@@ -1,6 +1,10 @@
 {
   "schemaVersion": 1,
-  "completed": {},
+  "completed": {
+    "F01": {
+      "evidence": "docs/evidence/F01.md"
+    }
+  },
   "blocked": {},
   "ownerApprovedGates": []
 }
