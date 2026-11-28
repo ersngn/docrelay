@@ -1,0 +1,33 @@
+# Local development services only. Never point this at production data or credentials.
+# Usage (from repo root):
+#   cp infra/docker/local.env.example infra/docker/local.env   # then set a local-only password
+#   docker compose -f infra/docker/compose.yaml --env-file infra/docker/local.env up -d --wait
+name: docrelay-local
+
+services:
+  postgres:
+    # PostgreSQL 17 per SAD §02 ("17 veya 18"); final major version follows provider decision D-01.
+    image: postgres:17.8-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DOCRELAY_PG_DATABASE:-docrelay}
+      # Bootstrap superuser for local DDL only. F02 adds separate migration and non-owner runtime roles.
+      POSTGRES_USER: ${DOCRELAY_PG_ADMIN_USER:-docrelay_admin}
+      POSTGRES_PASSWORD: ${DOCRELAY_PG_ADMIN_PASSWORD:?Set DOCRELAY_PG_ADMIN_PASSWORD in infra/docker/local.env}
+    ports:
+      # Loopback only: the database must not be reachable from other hosts on the network.
+      - "127.0.0.1:${DOCRELAY_PG_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Object storage: intentionally not provisioned yet. Provider/emulator choice is open decision D-02
+  # (version pinning, content-length enforcement) and is delivered by spike D01. See
+  # docs/development/LOCAL_ENVIRONMENT.md#object-storage.
+
+volumes:
+  postgres-data:

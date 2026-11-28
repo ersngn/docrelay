@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk.Worker">
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../BuildingBlocks/Infrastructure/DocRelay.BuildingBlocks.Infrastructure.csproj" />
+    <ProjectReference Include="../../Modules/Identity/DocRelay.Identity.Infrastructure/DocRelay.Identity.Infrastructure.csproj" />
+    <ProjectReference Include="../../Modules/Workspaces/DocRelay.Workspaces.Infrastructure/DocRelay.Workspaces.Infrastructure.csproj" />
+    <ProjectReference Include="../../Modules/Contacts/DocRelay.Contacts.Infrastructure/DocRelay.Contacts.Infrastructure.csproj" />
+    <ProjectReference Include="../../Modules/Templates/DocRelay.Templates.Infrastructure/DocRelay.Templates.Infrastructure.csproj" />
+    <ProjectReference Include="../../Modules/Collections/DocRelay.Collections.Infrastructure/DocRelay.Collections.Infrastructure.csproj" />
+    <ProjectReference Include="../../Modules/Access/DocRelay.Access.Infrastructure/DocRelay.Access.Infrastructure.csproj" />
+    <ProjectReference Include="../../Modules/Documents/DocRelay.Documents.Infrastructure/DocRelay.Documents.Infrastructure.csproj" />
+    <ProjectReference Include="../../Modules/Automation/DocRelay.Automation.Infrastructure/DocRelay.Automation.Infrastructure.csproj" />
+    <ProjectReference Include="../../Modules/Billing/DocRelay.Billing.Infrastructure/DocRelay.Billing.Infrastructure.csproj" />
+    <ProjectReference Include="../../Modules/Exports/DocRelay.Exports.Infrastructure/DocRelay.Exports.Infrastructure.csproj" />
+    <ProjectReference Include="../../Modules/Audit/DocRelay.Audit.Infrastructure/DocRelay.Audit.Infrastructure.csproj" />
+    <ProjectReference Include="../../Modules/Reporting/DocRelay.Reporting.Infrastructure/DocRelay.Reporting.Infrastructure.csproj" />
+  </ItemGroup>
+
+</Project>

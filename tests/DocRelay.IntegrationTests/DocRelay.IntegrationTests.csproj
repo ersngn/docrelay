@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Hosts/DocRelay.Api/DocRelay.Api.csproj" />
+    <ProjectReference Include="../../src/Hosts/DocRelay.Worker/DocRelay.Worker.csproj" />
+  </ItemGroup>
+
+</Project>

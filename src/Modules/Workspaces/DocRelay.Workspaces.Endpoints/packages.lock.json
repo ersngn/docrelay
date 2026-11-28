@@ -1,0 +1,39 @@
+{
+  "version": 2,
+  "dependencies": {
+    "net10.0": {
+      "docrelay.buildingblocks.application": {
+        "type": "Project",
+        "dependencies": {
+          "DocRelay.SharedKernel": "[1.0.0, )"
+        }
+      },
+      "docrelay.buildingblocks.endpoints": {
+        "type": "Project",
+        "dependencies": {
+          "DocRelay.BuildingBlocks.Application": "[1.0.0, )"
+        }
+      },
+      "docrelay.sharedkernel": {
+        "type": "Project"
+      },
+      "docrelay.workspaces.application": {
+        "type": "Project",
+        "dependencies": {
+          "DocRelay.BuildingBlocks.Application": "[1.0.0, )",
+          "DocRelay.Workspaces.Contracts": "[1.0.0, )",
+          "DocRelay.Workspaces.Domain": "[1.0.0, )"
+        }
+      },
+      "docrelay.workspaces.contracts": {
+        "type": "Project"
+      },
+      "docrelay.workspaces.domain": {
+        "type": "Project",
+        "dependencies": {
+          "DocRelay.SharedKernel": "[1.0.0, )"
+        }
+      }
+    }
+  }
+}

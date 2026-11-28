@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../DocRelay.Documents.Application/DocRelay.Documents.Application.csproj" />
+    <ProjectReference Include="../DocRelay.Documents.Contracts/DocRelay.Documents.Contracts.csproj" />
+    <ProjectReference Include="../../../BuildingBlocks/Endpoints/DocRelay.BuildingBlocks.Endpoints.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -13,6 +13,22 @@ Base `/api/v1`. Browser-facing BFF/reverse proxy exposes same-origin business, r
 
 Bootstrap via GET `/auth/csrf`, `/recipient/csrf`, `/platform/csrf`; cookie-bound token, require `X-CSRF-Token` plus strict Origin check for every browser mutation (also sign-in, token exchange and OTP). Refresh CSRF token after principal rotation; webhooks use provider signature instead. 401 means authenticate; 403 means same-tenant forbidden or step-up/CSRF; 404 hides outside scope. Always verify live membership, status and assignment before reading/writing; never trust `WorkspaceId`, role, price, object key or actor from JSON. Recipient cookie is scoped to link, epoch, workspace, collection; own in-flight upload ownership verified by link/contact lineage, not just session ID, so authorized resumption is possible after session rotation. Admin uses separate MFA and metadata-only control-plane projection; never use unrestricted RLS bypass in the public request path. Administration roles are explicit policies, not general support access. Rate limits on account/OTP/sign-in, upload quota and dispatch per workspace and subject; values are configurable. Rate-limit responses include Retry-After. Avoid leaking email existence via register/reset/resend. No raw token in URL logs; initial link landing uses scrubbed URL, then explicit POST exchange, replace browser URL. Proposal OTP 5 min/5 attempts, resend cooldown 60 s; session 30 min idle / 8 h absolute, final TTL review required.
 
+### 1.1 Infrastructure endpoints (outside the versioned business contract)
+Approved in ADR-012. These routes are infrastructure probes for orchestrators and load balancers. They
+are **not** part of the public `/api/v1` business API, are not listed in `openapi.yaml` or the endpoint
+catalogue, carry no version, and give clients no compatibility guarantee.
+
+| Route | Purpose | Behaviour |
+|---|---|---|
+| `GET /health/live` | Liveness: the process is up and serving HTTP | `200 text/plain "Healthy"`. Runs **no dependency checks** (SAD §14) and returns no tenant, user, version or configuration data. Anonymous, `Cache-Control: no-store`, host-filtered by `AllowedHosts`. |
+| `GET /health/ready` (planned, F02+) | Readiness: database reachable and schema compatible | Not implemented yet. Will report only an aggregate status, never connection strings, error text or dependency details. |
+
+Rules:
+- Health routes must never be exposed through the public BFF/edge route allowlist. Only the
+  orchestrator, load balancer or private network may reach them.
+- Never add business data, identifiers or build/commit details to health responses.
+- If health checks need richer diagnostics, they go to telemetry, not to the HTTP response.
+
 ## 2. Request, response, pagination and localization
 JSON camelCase, enum wire values snake_case from Database Design (e.g. `ready_for_review`, `email_otp`), UUID strings, ISO-8601 UTC timestamps with offset, IANA timezone; date-only values YYYY-MM-DD. `version` serialized decimal string to avoid JS int64 loss. Money minor units with currency; cap all exposed monetary/byte counters at safe JSON integer (2^53−1) or migrate to decimal-string contract before exceeding; no floating money. Unknown JSON properties rejected, null only when schema allows, PATCH missing means unchanged; no generic JSON Patch. DTO fields do not expose EF entities or persistence secrets. Use trim/normalization, reject whitespace-only mandatory strings, Guid.Empty and ambiguous local times, validate date ranges/min<=max, ordered fields unique, not just JSON structural checks. `Accept-Language` explicitly tr/en selected by client; fallback actor/workspace locale, public default en; stable codes independent of locale; UI localizes status labels. Cursor opaque, signed/bound to workspace, subject, filters, sort; default 25, max 100, stable `(updated_at,id)` or `(created_at,id)` per resource; no total by default. Under concurrent changes non-snapshot list can shift; client deduplicates by ID; export uses frozen manifest. Return `items`, `nextCursor` null at end; query filters applied after authorization. Filter status matches listed resource enum or a documented adapter-specific status.
 

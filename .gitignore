@@ -11,10 +11,15 @@ secrets/
 **/obj/
 **/node_modules/
 **/.next/
+*.tsbuildinfo
+next-env.d.ts
 **/TestResults/
 **/coverage/
 __pycache__/
 .DS_Store
+
+# Claude Code worktrees (isolated task checkouts)
+.claude/worktrees/
 
 # Local-only tool state and credentials
 .env
@@ -30,6 +35,10 @@ __pycache__/
 .impeccable/screenshots/
 config/mcp-local.json
 config/mcp-figma-manual.json
+# Named env files (local.env, prod.env, billing.live.env ...); only *.env.example templates are tracked.
+*.env
+*.env.*
+!*.env.example
 
 # Marketing deployment local output
 .vercel/

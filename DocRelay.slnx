@@ -1,0 +1,110 @@
+<Solution>
+  <Folder Name="/src/" />
+  <Folder Name="/src/BuildingBlocks/" />
+  <Folder Name="/src/BuildingBlocks/Application/">
+    <Project Path="src/BuildingBlocks/Application/DocRelay.BuildingBlocks.Application.csproj" />
+  </Folder>
+  <Folder Name="/src/BuildingBlocks/Endpoints/">
+    <Project Path="src/BuildingBlocks/Endpoints/DocRelay.BuildingBlocks.Endpoints.csproj" />
+  </Folder>
+  <Folder Name="/src/BuildingBlocks/Infrastructure/">
+    <Project Path="src/BuildingBlocks/Infrastructure/DocRelay.BuildingBlocks.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/src/BuildingBlocks/SharedKernel/">
+    <Project Path="src/BuildingBlocks/SharedKernel/DocRelay.SharedKernel.csproj" />
+  </Folder>
+  <Folder Name="/src/Hosts/">
+    <Project Path="src/Hosts/DocRelay.Api/DocRelay.Api.csproj" />
+    <Project Path="src/Hosts/DocRelay.Worker/DocRelay.Worker.csproj" />
+  </Folder>
+  <Folder Name="/src/Modules/" />
+  <Folder Name="/src/Modules/Access/">
+    <Project Path="src/Modules/Access/DocRelay.Access.Application/DocRelay.Access.Application.csproj" />
+    <Project Path="src/Modules/Access/DocRelay.Access.Contracts/DocRelay.Access.Contracts.csproj" />
+    <Project Path="src/Modules/Access/DocRelay.Access.Domain/DocRelay.Access.Domain.csproj" />
+    <Project Path="src/Modules/Access/DocRelay.Access.Endpoints/DocRelay.Access.Endpoints.csproj" />
+    <Project Path="src/Modules/Access/DocRelay.Access.Infrastructure/DocRelay.Access.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/src/Modules/Audit/">
+    <Project Path="src/Modules/Audit/DocRelay.Audit.Application/DocRelay.Audit.Application.csproj" />
+    <Project Path="src/Modules/Audit/DocRelay.Audit.Contracts/DocRelay.Audit.Contracts.csproj" />
+    <Project Path="src/Modules/Audit/DocRelay.Audit.Domain/DocRelay.Audit.Domain.csproj" />
+    <Project Path="src/Modules/Audit/DocRelay.Audit.Endpoints/DocRelay.Audit.Endpoints.csproj" />
+    <Project Path="src/Modules/Audit/DocRelay.Audit.Infrastructure/DocRelay.Audit.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/src/Modules/Automation/">
+    <Project Path="src/Modules/Automation/DocRelay.Automation.Application/DocRelay.Automation.Application.csproj" />
+    <Project Path="src/Modules/Automation/DocRelay.Automation.Contracts/DocRelay.Automation.Contracts.csproj" />
+    <Project Path="src/Modules/Automation/DocRelay.Automation.Domain/DocRelay.Automation.Domain.csproj" />
+    <Project Path="src/Modules/Automation/DocRelay.Automation.Endpoints/DocRelay.Automation.Endpoints.csproj" />
+    <Project Path="src/Modules/Automation/DocRelay.Automation.Infrastructure/DocRelay.Automation.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/src/Modules/Billing/">
+    <Project Path="src/Modules/Billing/DocRelay.Billing.Application/DocRelay.Billing.Application.csproj" />
+    <Project Path="src/Modules/Billing/DocRelay.Billing.Contracts/DocRelay.Billing.Contracts.csproj" />
+    <Project Path="src/Modules/Billing/DocRelay.Billing.Domain/DocRelay.Billing.Domain.csproj" />
+    <Project Path="src/Modules/Billing/DocRelay.Billing.Endpoints/DocRelay.Billing.Endpoints.csproj" />
+    <Project Path="src/Modules/Billing/DocRelay.Billing.Infrastructure/DocRelay.Billing.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/src/Modules/Collections/">
+    <Project Path="src/Modules/Collections/DocRelay.Collections.Application/DocRelay.Collections.Application.csproj" />
+    <Project Path="src/Modules/Collections/DocRelay.Collections.Contracts/DocRelay.Collections.Contracts.csproj" />
+    <Project Path="src/Modules/Collections/DocRelay.Collections.Domain/DocRelay.Collections.Domain.csproj" />
+    <Project Path="src/Modules/Collections/DocRelay.Collections.Endpoints/DocRelay.Collections.Endpoints.csproj" />
+    <Project Path="src/Modules/Collections/DocRelay.Collections.Infrastructure/DocRelay.Collections.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/src/Modules/Contacts/">
+    <Project Path="src/Modules/Contacts/DocRelay.Contacts.Application/DocRelay.Contacts.Application.csproj" />
+    <Project Path="src/Modules/Contacts/DocRelay.Contacts.Contracts/DocRelay.Contacts.Contracts.csproj" />
+    <Project Path="src/Modules/Contacts/DocRelay.Contacts.Domain/DocRelay.Contacts.Domain.csproj" />
+    <Project Path="src/Modules/Contacts/DocRelay.Contacts.Endpoints/DocRelay.Contacts.Endpoints.csproj" />
+    <Project Path="src/Modules/Contacts/DocRelay.Contacts.Infrastructure/DocRelay.Contacts.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/src/Modules/Documents/">
+    <Project Path="src/Modules/Documents/DocRelay.Documents.Application/DocRelay.Documents.Application.csproj" />
+    <Project Path="src/Modules/Documents/DocRelay.Documents.Contracts/DocRelay.Documents.Contracts.csproj" />
+    <Project Path="src/Modules/Documents/DocRelay.Documents.Domain/DocRelay.Documents.Domain.csproj" />
+    <Project Path="src/Modules/Documents/DocRelay.Documents.Endpoints/DocRelay.Documents.Endpoints.csproj" />
+    <Project Path="src/Modules/Documents/DocRelay.Documents.Infrastructure/DocRelay.Documents.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/src/Modules/Exports/">
+    <Project Path="src/Modules/Exports/DocRelay.Exports.Application/DocRelay.Exports.Application.csproj" />
+    <Project Path="src/Modules/Exports/DocRelay.Exports.Contracts/DocRelay.Exports.Contracts.csproj" />
+    <Project Path="src/Modules/Exports/DocRelay.Exports.Domain/DocRelay.Exports.Domain.csproj" />
+    <Project Path="src/Modules/Exports/DocRelay.Exports.Endpoints/DocRelay.Exports.Endpoints.csproj" />
+    <Project Path="src/Modules/Exports/DocRelay.Exports.Infrastructure/DocRelay.Exports.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/src/Modules/Identity/">
+    <Project Path="src/Modules/Identity/DocRelay.Identity.Application/DocRelay.Identity.Application.csproj" />
+    <Project Path="src/Modules/Identity/DocRelay.Identity.Contracts/DocRelay.Identity.Contracts.csproj" />
+    <Project Path="src/Modules/Identity/DocRelay.Identity.Domain/DocRelay.Identity.Domain.csproj" />
+    <Project Path="src/Modules/Identity/DocRelay.Identity.Endpoints/DocRelay.Identity.Endpoints.csproj" />
+    <Project Path="src/Modules/Identity/DocRelay.Identity.Infrastructure/DocRelay.Identity.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/src/Modules/Reporting/">
+    <Project Path="src/Modules/Reporting/DocRelay.Reporting.Application/DocRelay.Reporting.Application.csproj" />
+    <Project Path="src/Modules/Reporting/DocRelay.Reporting.Contracts/DocRelay.Reporting.Contracts.csproj" />
+    <Project Path="src/Modules/Reporting/DocRelay.Reporting.Domain/DocRelay.Reporting.Domain.csproj" />
+    <Project Path="src/Modules/Reporting/DocRelay.Reporting.Endpoints/DocRelay.Reporting.Endpoints.csproj" />
+    <Project Path="src/Modules/Reporting/DocRelay.Reporting.Infrastructure/DocRelay.Reporting.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/src/Modules/Templates/">
+    <Project Path="src/Modules/Templates/DocRelay.Templates.Application/DocRelay.Templates.Application.csproj" />
+    <Project Path="src/Modules/Templates/DocRelay.Templates.Contracts/DocRelay.Templates.Contracts.csproj" />
+    <Project Path="src/Modules/Templates/DocRelay.Templates.Domain/DocRelay.Templates.Domain.csproj" />
+    <Project Path="src/Modules/Templates/DocRelay.Templates.Endpoints/DocRelay.Templates.Endpoints.csproj" />
+    <Project Path="src/Modules/Templates/DocRelay.Templates.Infrastructure/DocRelay.Templates.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/src/Modules/Workspaces/">
+    <Project Path="src/Modules/Workspaces/DocRelay.Workspaces.Application/DocRelay.Workspaces.Application.csproj" />
+    <Project Path="src/Modules/Workspaces/DocRelay.Workspaces.Contracts/DocRelay.Workspaces.Contracts.csproj" />
+    <Project Path="src/Modules/Workspaces/DocRelay.Workspaces.Domain/DocRelay.Workspaces.Domain.csproj" />
+    <Project Path="src/Modules/Workspaces/DocRelay.Workspaces.Endpoints/DocRelay.Workspaces.Endpoints.csproj" />
+    <Project Path="src/Modules/Workspaces/DocRelay.Workspaces.Infrastructure/DocRelay.Workspaces.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/DocRelay.ArchitectureTests/DocRelay.ArchitectureTests.csproj" />
+    <Project Path="tests/DocRelay.IntegrationTests/DocRelay.IntegrationTests.csproj" />
+    <Project Path="tests/DocRelay.UnitTests/DocRelay.UnitTests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,8 @@
+@import "tailwindcss";
+@import "@docrelay/design-tokens/theme.css";
+
+body {
+  background: var(--dr-canvas);
+  color: var(--dr-text);
+  font-family: var(--dr-font);
+}

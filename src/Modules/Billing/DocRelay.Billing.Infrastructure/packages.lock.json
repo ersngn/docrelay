@@ -1,0 +1,61 @@
+{
+  "version": 2,
+  "dependencies": {
+    "net10.0": {
+      "Microsoft.Extensions.Primitives": {
+        "type": "Transitive",
+        "resolved": "10.0.15",
+        "contentHash": "NjzLiZ1/bYx8VwLqHxNnCfDTQQbCY7P1dwT7JM5FiANiaSfI6UKHi0/sla+jyRbOIbPAMJkhWQ/9pH3tMf+IrQ=="
+      },
+      "docrelay.billing.application": {
+        "type": "Project",
+        "dependencies": {
+          "DocRelay.Billing.Contracts": "[1.0.0, )",
+          "DocRelay.Billing.Domain": "[1.0.0, )",
+          "DocRelay.BuildingBlocks.Application": "[1.0.0, )"
+        }
+      },
+      "docrelay.billing.contracts": {
+        "type": "Project"
+      },
+      "docrelay.billing.domain": {
+        "type": "Project",
+        "dependencies": {
+          "DocRelay.SharedKernel": "[1.0.0, )"
+        }
+      },
+      "docrelay.buildingblocks.application": {
+        "type": "Project",
+        "dependencies": {
+          "DocRelay.SharedKernel": "[1.0.0, )"
+        }
+      },
+      "docrelay.buildingblocks.infrastructure": {
+        "type": "Project",
+        "dependencies": {
+          "DocRelay.BuildingBlocks.Application": "[1.0.0, )",
+          "Microsoft.Extensions.Configuration.Abstractions": "[10.0.15, )",
+          "Microsoft.Extensions.DependencyInjection.Abstractions": "[10.0.15, )"
+        }
+      },
+      "docrelay.sharedkernel": {
+        "type": "Project"
+      },
+      "Microsoft.Extensions.Configuration.Abstractions": {
+        "type": "CentralTransitive",
+        "requested": "[10.0.15, )",
+        "resolved": "10.0.15",
+        "contentHash": "0vztB/x4zuR/KT82cgTiiw9DqigfT1FjBgq9FjEFvJUgeacjTG4e7hWD2PCRXzL2kWWl/vBAwtXddIRV3AIU6Q==",
+        "dependencies": {
+          "Microsoft.Extensions.Primitives": "10.0.15"
+        }
+      },
+      "Microsoft.Extensions.DependencyInjection.Abstractions": {
+        "type": "CentralTransitive",
+        "requested": "[10.0.15, )",
+        "resolved": "10.0.15",
+        "contentHash": "KczR2nV7ooeimtZxAawPht/FJUHnX+uoWy7y4pba+iaRQBwUM2NwtiqZg+/FpZDHUf2RkkzveGkhMTWDNzmDUA=="
+      }
+    }
+  }
+}
