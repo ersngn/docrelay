@@ -56,7 +56,7 @@ public sealed class PostgresFixture : IAsyncLifetime
     public async ValueTask DisposeAsync() => await _container.DisposeAsync();
 
     /// <summary>Runtime services exactly as API/Worker register them, plus the probe context.</summary>
-    public ServiceProvider CreateRuntimeServices(Action<NpgsqlConnectionStringBuilder>? configure = null)
+    public ServiceProvider CreateRuntimeServices(Action<NpgsqlConnectionStringBuilder>? configure = null, Action<IServiceCollection>? services = null)
     {
         var builder = new NpgsqlConnectionStringBuilder(RuntimeConnectionString);
         configure?.Invoke(builder);
@@ -67,10 +67,11 @@ public sealed class PostgresFixture : IAsyncLifetime
             })
             .Build();
 
-        var services = new ServiceCollection();
-        services.AddDocRelayPersistence(configuration);
-        services.AddTenantDbContext<ProbeDbContext>(ProbeDbContext.SchemaName);
-        return services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
+        var collection = new ServiceCollection();
+        collection.AddDocRelayPersistence(configuration);
+        collection.AddTenantDbContext<ProbeDbContext>(ProbeDbContext.SchemaName);
+        services?.Invoke(collection);
+        return collection.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
     }
 
     public string WithCredentials(string user, string secret)

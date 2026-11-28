@@ -1,0 +1,105 @@
+using System.Net.Http.Json;
+using System.Text.Json;
+using DocRelay.Api;
+using DocRelay.BuildingBlocks.Application.Idempotency;
+using DocRelay.BuildingBlocks.Endpoints.Security;
+using DocRelay.IntegrationTests.Idempotency;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+
+namespace DocRelay.IntegrationTests.Api;
+
+/// <summary>
+/// The production API pipeline (<see cref="ApiHost"/>) on an in-memory TestServer, plus the test-only
+/// probe module, test authentication and, optionally, the in-memory idempotency double. HTTPS base
+/// address so the CSRF cookie and Origin rules behave as in production.
+/// </summary>
+internal sealed class TestApiHost : IAsyncDisposable
+{
+    public const string PortalOrigin = "https://portal.docrelay.test";
+
+    private readonly WebApplication _app;
+
+    private TestApiHost(WebApplication app)
+    {
+        _app = app;
+    }
+
+    public IServiceProvider Services => _app.Services;
+
+    public ProbeData Data => _app.Services.GetRequiredService<ProbeData>();
+
+    public static async Task<TestApiHost> StartAsync(bool withIdempotencyDouble = true)
+    {
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+        {
+            EnvironmentName = "Testing",
+            ApplicationName = typeof(ApiEntryPoint).Assembly.GetName().Name,
+        });
+        builder.WebHost.UseTestServer();
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            [$"{CsrfOptions.SectionName}:AllowedOrigins:0"] = PortalOrigin,
+        });
+
+        ApiHost.ConfigureServices(builder);
+
+        builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
+        builder.Services.AddAuthentication(TestAuthenticationHandler.SchemeName)
+            .AddScheme<AuthenticationSchemeOptions, TestAuthenticationHandler>(TestAuthenticationHandler.SchemeName, null);
+        builder.Services.AddPipelineProbe();
+        if (withIdempotencyDouble)
+        {
+            builder.Services.Replace(ServiceDescriptor.Singleton<IIdempotencyStore>(new InMemoryIdempotencyStore(TimeProvider.System)));
+        }
+
+        var app = ApiHost.Build(builder, [.. ApiModuleCatalog.Endpoints, new PipelineProbeEndpoints()]);
+        await app.StartAsync();
+        return new TestApiHost(app);
+    }
+
+    public HttpClient CreateClient(string? subject = null, string audience = "business", string? role = null)
+    {
+        var client = _app.GetTestServer().CreateClient();
+        client.BaseAddress = new Uri("https://localhost");
+        if (subject is not null)
+        {
+            client.DefaultRequestHeaders.Add(TestAuthenticationHandler.SubjectHeader, subject);
+            client.DefaultRequestHeaders.Add(TestAuthenticationHandler.AudienceHeader, audience);
+        }
+
+        if (role is not null)
+        {
+            client.DefaultRequestHeaders.Add(TestAuthenticationHandler.RoleHeader, role);
+        }
+
+        return client;
+    }
+
+    /// <summary>A client that passes CSRF like the portal: allowed Origin, antiforgery cookie and header.</summary>
+    public async Task<HttpClient> CreateBrowserClientAsync(string? subject = "member-ab", string audience = "business")
+    {
+        var client = CreateClient(subject, audience);
+        using var response = await client.GetAsync(new Uri("/api/v1/probe/csrf", UriKind.Relative));
+        response.EnsureSuccessStatusCode();
+        var token = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("token").GetString()!;
+        var cookie = response.Headers.GetValues("Set-Cookie").Single(c => c.StartsWith(CsrfOptions.CookieName + "=", StringComparison.Ordinal));
+
+        client.DefaultRequestHeaders.Add("Cookie", cookie.Split(';')[0]);
+        client.DefaultRequestHeaders.Add(CsrfOptions.HeaderName, token);
+        client.DefaultRequestHeaders.Add("Origin", PortalOrigin);
+        return client;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _app.StopAsync();
+        await _app.DisposeAsync();
+    }
+}

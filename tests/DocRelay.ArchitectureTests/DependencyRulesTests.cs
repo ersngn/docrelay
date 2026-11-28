@@ -69,6 +69,27 @@ public sealed class DependencyRulesTests
     }
 
     [Theory]
+    [InlineData("DocRelay.Collections.Application")]
+    [InlineData("DocRelay.Collections.Endpoints")]
+    [InlineData("DocRelay.BuildingBlocks.Application")]
+    [InlineData("DocRelay.BuildingBlocks.Endpoints")]
+    [InlineData("DocRelay.SharedKernel")]
+    public void FluentValidation_outside_infrastructure_is_reported(string project)
+    {
+        var violations = DependencyRules.FindViolations([P(project, packages: ["fluentvalidation"])]);
+
+        Assert.Contains(violations, v => v.Contains("fluentvalidation", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("DocRelay.Collections.Infrastructure")]
+    [InlineData("DocRelay.BuildingBlocks.Infrastructure")]
+    public void FluentValidation_in_infrastructure_is_allowed(string project)
+    {
+        Assert.Empty(DependencyRules.FindViolations([P(project, packages: ["FluentValidation"])]));
+    }
+
+    [Theory]
     [InlineData("DocRelay.Collections.Domain")]
     [InlineData("DocRelay.Collections.Application")]
     [InlineData("DocRelay.Collections.Contracts")]

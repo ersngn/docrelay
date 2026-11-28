@@ -1,0 +1,194 @@
+# ADR-014 — F03 API pipeline: CQRS dispatcher (D-08), validation, HTTP contract primitives and contract tooling
+
+- **Status:** Proposed. The owner's decisions of 2026-11-29 (below) are recorded; the ADR becomes
+  Accepted only on the owner's review of the F03 PR. It closes **D-08** once accepted.
+- **Date:** 2026-11-29
+- **Owner:** product/engineering owner
+- **Story:** F03 — API pipeline ve sözleşme (F03-T01..T03)
+- **Impacted specs:** SAD §03 "Command / query pipeline", §17/§18 (D-08); API Specification §1–3, §8;
+  API Implementation Guide §1–3, §8; ADR-012 §2 (dependency boundaries); ADR-013 decision 3 and the
+  deferred-decisions table; backlog F03/F04 (see "Outstanding acceptance criterion")
+
+## Owner decisions (2026-11-29)
+| # | Question | Decision |
+|---|---|---|
+| 1 | D-08 dispatcher and validation | **Custom in-repo dispatcher + FluentValidation.** BuildingBlocks.Application stays free of FluentValidation; the adapter lives in an outer layer. Explicit DI registration, ordered pipeline behaviors. |
+| 2 | OpenAPI tooling | **openapi-typescript + oasdiff**, pinned, licences verified, contract checks and type generation in CI. |
+| 3 | Idempotency store | **Port only, no table.** No partial `messaging` schema and no table without its workspace-registry FK. Abstraction, conflict handling and contract tests run against test doubles. Durable idempotency is not advertised and dependent production mutations stay disabled until the PostgreSQL implementation exists. |
+| 4 | SDK 10.0.404 | Reuse the existing user-local install from the F02 work; no system SDK change, no sudo. |
+
+## Decisions
+
+### 1. CQRS dispatcher (closes D-08)
+- **Contracts (BuildingBlocks.Application, no packages):** `ICommand<TResult>`, `IQuery<TResult>`,
+  `ICommandHandler<,>`, `IQueryHandler<,>`, `IPipelineBehavior<,>`, `IDispatcher`, `Result<T>` and `Error`.
+  Handlers return `Result<T>`, which stays internal and is mapped to HTTP only in BuildingBlocks.Endpoints
+  (API guide §8).
+- **Explicit registration (BuildingBlocks.Infrastructure):** `AddDocRelayCqrs()` registers the dispatcher
+  and the fixed behavior order. Modules register each handler with `AddCommandHandler<TCommand, TResult, THandler>()`
+  or `AddQueryHandler<…>()`. There is no assembly scanning.
+- **Fixed behavior order** (SAD §03), outermost first, owned centrally so no module can reorder it:
+  1. `AuthorizationBehavior`: resolves exactly one `IRequestAuthorizer<TRequest>`. A request without an
+     authorizer **fails closed** (403 `FORBIDDEN`) unless it implements `IPublicRequest`. On success with a
+     workspace, the behavior calls `WorkspaceScope.Enter(verifiedWorkspaceId)`. That is the only production
+     call site of `Enter()`, enforced by an architecture guardrail (ADR-013 decision 3).
+  2. `ValidationBehavior`: runs every `IRequestValidator<TRequest>`; field errors → 400 `VALIDATION_FAILED`.
+  3. `IdempotencyBehavior`: commands implementing `IIdempotentCommand` only (decision 4).
+  4. The handler. It opens its own tenant transaction with `ExecuteInTenantTransactionAsync`, so the
+     transaction stays on the module's own DbContext. Queries skip idempotency but still read in a scoped
+     transaction (SAD §03).
+- **Why custom:** about 200 lines, no licence or key management, and no dependency in Application. MediatR
+  13+ is commercially licensed. The ban on MediatR in Application and Domain stays.
+
+### 2. Validation (FluentValidation adapter)
+- `IRequestValidator<TRequest>` is the port in BuildingBlocks.Application.
+- **FluentValidation 12.2.0** (Apache-2.0, no dependencies on net8.0+) is referenced **only** by Infrastructure
+  projects: BuildingBlocks.Infrastructure (the `FluentRequestValidator<T>` adapter) and module Infrastructure
+  (concrete `AbstractValidator<TCommand>` classes). Register with `AddRequestValidator<TRequest, TValidator>()`.
+  Architecture tests forbid it everywhere else.
+- Validator messages are never returned. The adapter maps FluentValidation error codes to stable field codes
+  (`REQUIRED`, `TOO_LONG`, `OUT_OF_RANGE`, `INVALID_FORMAT`, `INVALID`), which are localized from resources.
+- Shape validation must not reveal cross-tenant existence. Domain guards remain authoritative.
+
+### 3. HTTP pipeline (BuildingBlocks.Endpoints and the API host)
+- **Middleware order:** exception handler → status-code problems → `Cache-Control: no-store` → routing →
+  authentication → CSRF → authorization → endpoints.
+- **Route groups:** `/api/v1`, then one group per module tagged with the module name. The group
+  **requires authorization by default** (fail closed); public operations must opt out with `AllowAnonymous()`.
+- **Problem Details (RFC 9457):**
+  - Exactly the OpenAPI `Problem` shape: `type`, `title`, `status`, `code`, `traceId`, optional `detail`,
+    `instance` and `errors[]`. No other members, no stack trace, no exception text.
+  - Media type `application/problem+json`; `type` is `urn:docrelay:problem:<code>`. A URN avoids asserting a
+    production domain, which is still provisional.
+  - `title` and field messages are localized from `ProblemMessages.resx` / `.tr.resx`. They mirror
+    `docs/api/error_catalog.json` and a test fails on drift. Codes and statuses come from that catalog only.
+  - **Language:** explicit `Accept-Language` `tr` or `en`, otherwise `en`. Actor/workspace locale fallback
+    arrives with I0x/W0x. `Content-Language` is set on every response.
+  - **Framework errors are mapped too:** 400 (malformed or unknown JSON) → `VALIDATION_FAILED`, 401 →
+    `AUTH_REQUIRED`, 403 → `FORBIDDEN`, 404 and 405 → `NOT_FOUND` (405 is not in the contract and would reveal
+    the route shape), 413, 415, 429, 500 → `INTERNAL_ERROR`, 503.
+- **401/403 without redirects:** an `IAuthorizationMiddlewareResultHandler` writes 401 `AUTH_REQUIRED` or
+  403 `FORBIDDEN` itself, so no authentication handler's challenge or forbid runs. A future cookie scheme
+  (I02) cannot redirect API calls to a login page. **No authentication scheme is added.** `ICurrentActor`
+  reads the authenticated principal through the documented claim names `sub` and `docrelay:aud`, which I02
+  must issue.
+- **CSRF:** every unsafe method on **every** endpoint needs the following. The middleware decides from
+  endpoint metadata, never from the raw path: routing is case-insensitive, so a path-prefix test could be
+  bypassed with `/API/V1`.
+  - an `Origin` header that exactly matches `Api:AllowedOrigins`. Missing or foreign → 403 `CSRF_INVALID`;
+  - a valid `X-CSRF-Token`, checked by ASP.NET Core antiforgery (shared framework, no package), with cookie
+    `__Host-dr-csrf` (Secure, HttpOnly, SameSite=Strict, Path=/).
+
+  Webhook endpoints opt out explicitly with `DisableCsrf()`, and must verify the provider signature instead.
+  The token-issuing endpoints (`/auth/csrf`, `/recipient/csrf`, `/platform/csrf`) belong to I02/A02/ADM-04.
+- **JSON:** camelCase, snake_case enums, unknown members rejected (`UnmappedMemberHandling.Disallow`).
+  `Int64AsStringConverter` is available for `version` and other int64 fields.
+
+### 4. Concurrency, idempotency and pagination primitives
+- **ETag / If-Match (API guide §3):**
+  - `EntityTag.For(resource, id, audience, variant, version)` builds an opaque strong tag
+    (`"v1.<base64url SHA-256>"`) bound to the resource, audience, variant and persisted version.
+  - Endpoints call `RequireIfMatch()`. A missing header or `*` (alone or inside a list) → 428
+    `PRECONDITION_REQUIRED`. A tag that is
+    weak, part of a list, or malformed is passed through and can never match.
+  - Handlers compare the tag against the current version **inside** their transaction → 412 `VERSION_MISMATCH`.
+    A database concurrency token remains each story's duty.
+- **Idempotency (port only, owner decision 3):**
+  - Port: `IIdempotencyStore`, with `ReserveAsync` → `Reserved` | `Replay(receipt)` | `Conflict` | `InProgress`,
+    then `CompleteAsync` / `AbandonAsync`.
+  - **Scope:** audience + actor digest + **authorized** workspace + operation + key. The behavior runs after
+    authorization, so a replay is re-authorized.
+  - **Fingerprint:** SHA-256 over the operation, the route resource and canonical JSON of the payload plus
+    the original `If-Match`.
+  - **Outcomes:** same key + different fingerprint → 409 `IDEMPOTENCY_CONFLICT`; in flight → 409
+    `OPERATION_IN_PROGRESS`; replay → the handler's `ReplayAsync` returns the current state of the receipt's
+    resource.
+  - **Handler failure:** a failure `Result` → `AbandonAsync`, so a corrected retry is possible. Handler
+    contract: a failure `Result` means **nothing was committed**.
+  - **Handler exception:** the outcome is unknown, because the handler may have committed before throwing.
+    The reservation stays in progress until it expires, so a retry gets 409 `OPERATION_IN_PROGRESS`
+    instead of a second execution (fail safe).
+  - **Binding requirement for the durable store (F04-T04):** reservation and completion must happen
+    inside the handler's tenant transaction, through a unit-of-work hook, so a rollback also removes the
+    reservation and a commit includes the receipt. This closes the gap between commit and `CompleteAsync`
+    that a port outside the transaction cannot close.
+  - The receipt holds only the resource id and the outcome status, never response bodies, secrets or URLs
+    (Database Design `messaging.idempotency_requests`).
+  - **Production default:** the API registers `UnavailableIdempotencyStore`, so every idempotent command
+    **fails closed** with 503 `SERVICE_UNAVAILABLE`. The only working store is a test double.
+    `IdempotencyStoreContractTests` is the abstract suite that the future PostgreSQL store must also pass:
+    same and different payload, isolation across workspace/actor/operation, 32-way concurrent reservation,
+    expiry and abandonment.
+- **Cursor pagination:**
+  - The cursor is opaque and protected with ASP.NET Core Data Protection (purpose `DocRelay.Cursor.v1`). It is
+    bound to workspace, audience + subject, list name, a filter digest and the sort order, and carries the
+    keyset position `(timestamp, id)`.
+  - Any tampering, or a mismatch with the current request → 400 `INVALID_CURSOR`. Limit defaults to 25, max
+    100. Filters apply after authorization.
+  - Production Data Protection key storage and sharing across instances is an infrastructure decision, made
+    with D-01 together with the cookie keys of I02.
+
+### 5. Contract tooling (F03-T03)
+| Tool | Version | Licence | Use |
+|---|---|---|---|
+| `openapi-typescript` | 7.13.0 (devDependency of `packages/api-types`) | MIT | Generates `packages/api-types/src/schema.d.ts` from `docs/api/openapi.yaml`. CI regenerates the file and fails on drift, and a type test proves the client types compile. |
+| `oasdiff` | v1.41.0 binary, SHA-256 pinned per platform in `scripts/check_openapi_breaking.sh` | Apache-2.0 | `oasdiff breaking` of the PR's contract against the merge base on `main`; any `ERR`-level change fails CI. Downloaded in CI or on demand only. Not a repository dependency. |
+| FluentValidation | 12.2.0 | Apache-2.0 | Decision 2 |
+
+- `openapi-typescript` declares a peer dependency on `typescript ^5`. The repo pins TS 6.0.3, so
+  `peerDependencyRules.allowedVersions` records that exception explicitly. Generation and type checks are
+  verified on 6.0.3.
+- **Runtime ⊆ contract:** `OpenApiRouteContractTests` enumerates every production `/api/v1` endpoint the API
+  host maps and fails if its method and path template are missing from `openapi.yaml`. The parser is
+  checked against the documented 179 operations. The contract stays contract-first (API Specification §8);
+  no runtime OpenAPI generator package is added.
+
+## Outstanding acceptance criterion and the F03/F04 backlog conflict
+- **Criterion:** "Aynı idempotency anahtarı farklı payload ile 409" (same idempotency key with a different
+  payload → 409; API-08). It is met **only against the contract test double**.
+- **Why the durable store is missing:**
+  - The durable store is `messaging.idempotency_requests`. It needs the `messaging` schema, which ADR-013
+    assigns to F04.
+  - It also needs the registry FK `workspace_id → workspace.workspaces(id)`, which cannot exist before W01.
+- **The conflict:** F04 depends on F03, so F03 cannot wait for F04's schema without a cycle.
+- **Proposed resolution (owner approval required; nothing is marked done):**
+  1. Split the durable PostgreSQL `IIdempotencyStore` out of F03 into a new technical task `F04-T04`
+     ("Durable idempotency store on messaging.idempotency_requests"). It runs after W01 has created
+     `workspace.workspaces`, or with W01 if the owner orders it so. Its acceptance:
+     - it passes `IdempotencyStoreContractTests` on real PostgreSQL with RLS;
+     - it adds the registry FK;
+     - it reserves the key in the **same** tenant transaction as the side effect.
+  2. Every story that exposes an idempotent mutation (K02, D0x upload finalize, review, export, batch) depends
+     on `F04-T04`. Until then, those commands fail closed with 503.
+  3. F03 becomes completable when the owner accepts this ADR and the split. Until then, **F03 gets no
+     `progress.json` completion entry** and its PR stays draft.
+
+  The backlog CSVs are an immutable baseline, so they are not edited here. The owner records the split.
+
+## Consequences
+- Every request needs an authorizer or an explicit `IPublicRequest` marker, and the workspace scope is entered
+  in one audited place.
+- Every API error has one stable, localized shape, including framework-generated errors.
+- No mutation that requires `Idempotency-Key` can run in production until the durable store exists.
+- Contract-breaking OpenAPI changes and stale TS types fail CI.
+
+## Deferred
+| Item | Owner |
+|---|---|
+| Durable idempotency store and registry FK | F04-T04 (proposed), after W01 |
+| Authentication schemes, CSRF token endpoints, session rotation | I02 (business), A02 (recipient), ADM-04 (platform) |
+| Membership/role authorizers | W01/W04 |
+| Data Protection key ring storage and sharing | Infrastructure, with D-01 |
+| Rate limiting (429 `RATE_LIMITED` mapping exists) | I02 and owning stories |
+| Actor/workspace locale fallback | I0x/W0x |
+| Forwarded headers behind a TLS-terminating proxy (trusted proxies only; until then non-HTTPS mutations fail closed) | Infrastructure, with D-01 |
+| Startup guard rejecting module-registered `IPipelineBehavior` types outside the central order | First story that registers module handlers |
+| Time-limited cursors (`ToTimeLimitedDataProtector`); every page re-authorizes today | K03 |
+
+**Security review (F03 PR, read-only reviewer).** Fixed:
+- a CSRF bypass through path casing;
+- unsafe endpoints outside `/api/v1` were not protected by default;
+- `*` inside an `If-Match` list;
+- the idempotency key was released after a handler exception, which could cause double execution.
+
+Each fix has a regression test. The items above are deferred with owners.

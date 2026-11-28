@@ -11,3 +11,10 @@ mandatory RLS with the EF filter and write guards, and disabled provider retries
 may only be called after application-level authorization; RLS does not replace authentication or
 authorization.** Its W01 onboarding/bootstrap-authorization design is a mandatory dependency, and its
 deferred decisions table names an owner for every open item.
+
+ADR-014 (**Proposed**, 2026-11-29; owner decisions recorded, accepted on review of the F03 PR) records
+F03's API pipeline. It resolves D-08 with a custom dispatcher and FluentValidation confined to
+Infrastructure. It defines RFC 9457 Problem Details with TR/EN resources, 401/403 without redirects,
+CSRF, If-Match/ETag, an idempotency **port** with fail-closed 503 until a durable store exists, signed
+cursors, and the openapi-typescript and oasdiff contract tooling. It also proposes the F03/F04 split of
+the durable idempotency store (F04-T04).

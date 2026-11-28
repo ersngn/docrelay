@@ -42,6 +42,23 @@ public static class DependencyRules
     private static readonly string[] ForbiddenInnerPackagePrefixes =
         ["Microsoft.EntityFrameworkCore", "Npgsql", "Microsoft.AspNetCore", "FluentValidation", "MediatR", "Paddle"];
 
+    /// <summary>
+    /// FluentValidation is adopted only behind the validation port, in Infrastructure projects (ADR-014
+    /// decision 2): BuildingBlocks.Infrastructure (adapter) and module Infrastructure (validators).
+    /// </summary>
+    public static bool IsForbiddenValidationReference(string sourceProject, string packageOrAssembly)
+    {
+        if (!packageOrAssembly.StartsWith("FluentValidation", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var source = Classify(sourceProject);
+        var isInfrastructure = source.Kind == ProjectKind.BuildingBlocksInfrastructure
+            || (source.Kind == ProjectKind.Module && source.Layer == Layer.Infrastructure);
+        return !isInfrastructure && source.Kind != ProjectKind.Host;
+    }
+
     public static ProjectClassification Classify(string projectName)
     {
         switch (projectName)
@@ -161,6 +178,11 @@ public static class DependencyRules
         foreach (var package in project.PackageReferences.Where(p => IsForbiddenPersistenceReference(project.Name, p)))
         {
             yield return $"{project.Name}: package '{package}' not allowed in Endpoints; persistence belongs to Infrastructure.";
+        }
+
+        foreach (var package in project.PackageReferences.Where(p => IsForbiddenValidationReference(project.Name, p)))
+        {
+            yield return $"{project.Name}: package '{package}' allowed only in Infrastructure projects (ADR-014).";
         }
 
         if (isInner || isApplication)

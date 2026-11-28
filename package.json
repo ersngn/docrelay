@@ -12,5 +12,12 @@
     "build": "pnpm -r --if-present run build",
     "test": "pnpm -r --if-present run test",
     "verify": "pnpm lint && pnpm typecheck && pnpm build && pnpm test"
+  },
+  "pnpm": {
+    "peerDependencyRules": {
+      "allowedVersions": {
+        "openapi-typescript>typescript": "6.0.3"
+      }
+    }
   }
 }

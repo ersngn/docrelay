@@ -19,6 +19,9 @@
     <PackageVersion Include="Npgsql" Version="10.0.4" />
     <PackageVersion Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
   </ItemGroup>
+  <ItemGroup Label="Validation (ADR-014: Infrastructure projects only)">
+    <PackageVersion Include="FluentValidation" Version="12.2.0" />
+  </ItemGroup>
   <ItemGroup Label="Test tooling (ADR-012 Accepted; Testcontainers per SAD §16, ADR-013)">
     <PackageVersion Include="xunit.v3" Version="4.0.3" />
     <PackageVersion Include="Testcontainers.PostgreSql" Version="4.17.0" />

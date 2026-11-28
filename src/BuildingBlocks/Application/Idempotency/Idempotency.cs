@@ -1,0 +1,243 @@
+using System.Security.Cryptography;
+using System.Text;
+using DocRelay.BuildingBlocks.Application.Cqrs;
+using DocRelay.BuildingBlocks.Application.Results;
+using DocRelay.BuildingBlocks.Application.Security;
+using DocRelay.BuildingBlocks.Application.Tenancy;
+
+namespace DocRelay.BuildingBlocks.Application.Idempotency;
+
+/// <summary>The client's key plus a digest of the canonical request (route resource, payload, original If-Match).</summary>
+public sealed record IdempotencyRequest
+{
+    public const int MinKeyLength = 16;
+    public const int MaxKeyLength = 120;
+    public const int MaxOperationLength = 100;
+
+    public IdempotencyRequest(string operation, string key, ReadOnlyMemory<byte> fingerprint)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(operation);
+        if (operation.Length > MaxOperationLength)
+        {
+            throw new ArgumentException("Operation name is too long.", nameof(operation));
+        }
+
+        if (!IsValidKey(key))
+        {
+            throw new ArgumentException("Idempotency key must be 16–120 visible ASCII characters.", nameof(key));
+        }
+
+        if (fingerprint.Length != SHA256.HashSizeInBytes)
+        {
+            throw new ArgumentException("Fingerprint must be a SHA-256 digest.", nameof(fingerprint));
+        }
+
+        Operation = operation;
+        Key = key;
+        Fingerprint = fingerprint;
+    }
+
+    public string Operation { get; }
+
+    public string Key { get; }
+
+    public ReadOnlyMemory<byte> Fingerprint { get; }
+
+    /// <summary>OpenAPI: 16–120 characters. Restricted to visible ASCII so keys are safe to store and compare.</summary>
+    public static bool IsValidKey(string? key) =>
+        key is { Length: >= MinKeyLength and <= MaxKeyLength } && key.All(static c => c is > ' ' and <= '~');
+}
+
+/// <summary>A command whose effect must happen at most once per key (API guide §3).</summary>
+public interface IIdempotentCommand
+{
+    IdempotencyRequest Idempotency { get; }
+}
+
+/// <summary>
+/// Implemented by the handler of an <see cref="IIdempotentCommand"/>. A replay returns the
+/// <b>current</b> state of the receipt's resource (the original ETag may have advanced) after the caller
+/// was re-authorized; nothing sensitive is cached.
+/// </summary>
+public interface IIdempotentHandler<in TCommand, TResult>
+{
+    IdempotencyReceipt CreateReceipt(TResult result);
+
+    Task<Result<TResult>> ReplayAsync(TCommand command, IdempotencyReceipt receipt, CancellationToken cancellationToken);
+}
+
+/// <summary>What is kept for replay: result reference and outcome only (no body, secret or presigned URL).</summary>
+public sealed record IdempotencyReceipt(Guid? ResourceId, int StatusCode);
+
+/// <summary>
+/// Isolation scope of a key (Database Design <c>UNIQUE(workspace_id, actor_scope_hash, operation, idempotency_key)</c>).
+/// The workspace is the one the pipeline authorized and entered, never a client value.
+/// </summary>
+public sealed record IdempotencyScope(Guid WorkspaceId, string ActorScope, string Operation, string Key)
+{
+    /// <summary>Hex SHA-256 of audience and subject, so the store never holds raw subject ids.</summary>
+    public static string DigestActor(ICurrentActor actor)
+    {
+        ArgumentNullException.ThrowIfNull(actor);
+        var material = Encoding.UTF8.GetBytes($"{actor.Audience}\n{actor.SubjectId}");
+        return Convert.ToHexStringLower(SHA256.HashData(material));
+    }
+}
+
+public enum IdempotencyReservationStatus
+{
+    /// <summary>This caller owns the key and must Complete or Abandon it.</summary>
+    Reserved,
+
+    /// <summary>Same key, same fingerprint, completed: replay the receipt.</summary>
+    Replay,
+
+    /// <summary>Same key, different fingerprint: 409 IDEMPOTENCY_CONFLICT.</summary>
+    Conflict,
+
+    /// <summary>Same key, same fingerprint, still running: 409 OPERATION_IN_PROGRESS.</summary>
+    InProgress,
+
+    /// <summary>No durable store is available: fail closed (503).</summary>
+    Unavailable,
+}
+
+public sealed record IdempotencyReservation(IdempotencyReservationStatus Status, Guid ReservationId = default, IdempotencyReceipt? Receipt = null);
+
+/// <summary>
+/// Idempotency store port. Implementations must make <see cref="ReserveAsync"/> atomic under concurrency
+/// (exactly one <see cref="IdempotencyReservationStatus.Reserved"/> per live scope), compare the
+/// fingerprint before the in-progress state, treat expired entries as absent and isolate scopes completely.
+/// A durable implementation reserves in the same tenant transaction as the side effect (ADR-014 §4).
+/// All implementations must pass <c>IdempotencyStoreContractTests</c>.
+/// </summary>
+public interface IIdempotencyStore
+{
+    Task<IdempotencyReservation> ReserveAsync(IdempotencyScope scope, ReadOnlyMemory<byte> fingerprint, DateTimeOffset expiresAt, CancellationToken cancellationToken);
+
+    Task CompleteAsync(IdempotencyScope scope, Guid reservationId, IdempotencyReceipt receipt, CancellationToken cancellationToken);
+
+    Task AbandonAsync(IdempotencyScope scope, Guid reservationId, CancellationToken cancellationToken);
+}
+
+/// <summary>
+/// The production default until the durable PostgreSQL store exists (owner decision 3, ADR-014): every
+/// idempotent command fails closed with 503. Durable idempotency is not advertised.
+/// </summary>
+public sealed class UnavailableIdempotencyStore : IIdempotencyStore
+{
+    public Task<IdempotencyReservation> ReserveAsync(IdempotencyScope scope, ReadOnlyMemory<byte> fingerprint, DateTimeOffset expiresAt, CancellationToken cancellationToken) =>
+        Task.FromResult(new IdempotencyReservation(IdempotencyReservationStatus.Unavailable));
+
+    public Task CompleteAsync(IdempotencyScope scope, Guid reservationId, IdempotencyReceipt receipt, CancellationToken cancellationToken) =>
+        throw new InvalidOperationException("No idempotency store is available.");
+
+    public Task AbandonAsync(IdempotencyScope scope, Guid reservationId, CancellationToken cancellationToken) =>
+        throw new InvalidOperationException("No idempotency store is available.");
+}
+
+public sealed class IdempotencyOptions
+{
+    /// <summary>Replay window; API guide §3 proposes 24 h. Domain unique keys still prevent duplicates beyond it.</summary>
+    public TimeSpan ReplayWindow { get; set; } = TimeSpan.FromHours(24);
+}
+
+/// <summary>Deterministic request digest: operation, route resource, canonical payload bytes and original If-Match.</summary>
+public static class IdempotencyFingerprint
+{
+    public static byte[] Compute(string operation, string resource, ReadOnlySpan<byte> canonicalPayload, string? ifMatch)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(operation);
+        ArgumentNullException.ThrowIfNull(resource);
+
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        AppendField(hash, Encoding.UTF8.GetBytes(operation));
+        AppendField(hash, Encoding.UTF8.GetBytes(resource));
+        AppendField(hash, canonicalPayload);
+        AppendField(hash, Encoding.UTF8.GetBytes(ifMatch ?? ""));
+        return hash.GetHashAndReset();
+    }
+
+    // Length-prefixed fields: no two different inputs share an encoding.
+    private static void AppendField(IncrementalHash hash, ReadOnlySpan<byte> field)
+    {
+        Span<byte> length = stackalloc byte[4];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(length, field.Length);
+        hash.AppendData(length);
+        hash.AppendData(field);
+    }
+}
+
+/// <summary>
+/// Third pipeline stage, after authorization (a replay is re-authorized) and validation. Applies only to
+/// <see cref="IIdempotentCommand"/>s; requires an entered workspace scope.
+/// </summary>
+public sealed class IdempotencyBehavior<TRequest, TResult>(
+    IIdempotencyStore store,
+    ICurrentActor actor,
+    IWorkspaceScope workspaceScope,
+    IdempotencyOptions options,
+    TimeProvider clock,
+    IServiceProvider services) : IPipelineBehavior<TRequest, TResult>
+    where TRequest : IRequest<TResult>
+{
+    public async Task<Result<TResult>> HandleAsync(TRequest request, RequestHandlerDelegate<TResult> next, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(next);
+
+        if (request is not IIdempotentCommand idempotent)
+        {
+            return await next(cancellationToken).ConfigureAwait(false);
+        }
+
+        var workspaceId = workspaceScope.WorkspaceId
+            ?? throw new InvalidOperationException("Idempotent commands require an authorized workspace scope.");
+        var handler = ResolveIdempotentHandler();
+        var key = idempotent.Idempotency;
+        var scope = new IdempotencyScope(workspaceId, IdempotencyScope.DigestActor(actor), key.Operation, key.Key);
+
+        var reservation = await store.ReserveAsync(scope, key.Fingerprint, clock.GetUtcNow() + options.ReplayWindow, cancellationToken)
+            .ConfigureAwait(false);
+
+        switch (reservation.Status)
+        {
+            case IdempotencyReservationStatus.Replay:
+                return await handler.ReplayAsync(request, reservation.Receipt!, cancellationToken).ConfigureAwait(false);
+            case IdempotencyReservationStatus.Conflict:
+                return new Error(ErrorCodes.IdempotencyConflict);
+            case IdempotencyReservationStatus.InProgress:
+                return new Error(ErrorCodes.OperationInProgress);
+            case IdempotencyReservationStatus.Reserved:
+                break;
+            default:
+                return new Error(ErrorCodes.ServiceUnavailable);
+        }
+
+        // If the handler throws, the outcome is unknown: it may have committed first. Releasing the key could run
+        // the side effect twice, so the reservation stays in progress until it expires (fail safe). The durable
+        // store must reserve inside the handler's tenant transaction, so a rollback also removes the
+        // reservation (ADR-014 §4, F04-T04).
+        var result = await next(cancellationToken).ConfigureAwait(false);
+
+        if (result.IsSuccess)
+        {
+            await store.CompleteAsync(scope, reservation.ReservationId, handler.CreateReceipt(result.Value), CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        else
+        {
+            // Handler contract: a failure Result means nothing was committed. Release the key so a corrected
+            // retry can run.
+            await store.AbandonAsync(scope, reservation.ReservationId, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        return result;
+    }
+
+    private IIdempotentHandler<TRequest, TResult> ResolveIdempotentHandler()
+    {
+        var handlerType = typeof(ICommandHandler<,>).MakeGenericType(typeof(TRequest), typeof(TResult));
+        return services.GetService(handlerType) as IIdempotentHandler<TRequest, TResult>
+            ?? throw new InvalidOperationException($"The handler of {typeof(TRequest).Name} must implement IIdempotentHandler.");
+    }
+}
