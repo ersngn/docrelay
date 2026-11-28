@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- One-shot migration job (SAD §14): applies module migrations with the DDL role. API and Worker never migrate. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- Local-only secrets (connection strings) live outside the repo: dotnet user-secrets. -->
+    <UserSecretsId>docrelay-migrator-3c0f6a51-6f0e-4b7a-9d6e-2a1b8f4c7e92</UserSecretsId>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../BuildingBlocks/Infrastructure/DocRelay.BuildingBlocks.Infrastructure.csproj" />
+    <ProjectReference Include="../../Modules/Identity/DocRelay.Identity.Infrastructure/DocRelay.Identity.Infrastructure.csproj" />
+    <ProjectReference Include="../../Modules/Workspaces/DocRelay.Workspaces.Infrastructure/DocRelay.Workspaces.Infrastructure.csproj" />
+    <ProjectReference Include="../../Modules/Contacts/DocRelay.Contacts.Infrastructure/DocRelay.Contacts.Infrastructure.csproj" />
+    <ProjectReference Include="../../Modules/Templates/DocRelay.Templates.Infrastructure/DocRelay.Templates.Infrastructure.csproj" />
+    <ProjectReference Include="../../Modules/Collections/DocRelay.Collections.Infrastructure/DocRelay.Collections.Infrastructure.csproj" />
+    <ProjectReference Include="../../Modules/Access/DocRelay.Access.Infrastructure/DocRelay.Access.Infrastructure.csproj" />
+    <ProjectReference Include="../../Modules/Documents/DocRelay.Documents.Infrastructure/DocRelay.Documents.Infrastructure.csproj" />
+    <ProjectReference Include="../../Modules/Automation/DocRelay.Automation.Infrastructure/DocRelay.Automation.Infrastructure.csproj" />
+    <ProjectReference Include="../../Modules/Billing/DocRelay.Billing.Infrastructure/DocRelay.Billing.Infrastructure.csproj" />
+    <ProjectReference Include="../../Modules/Exports/DocRelay.Exports.Infrastructure/DocRelay.Exports.Infrastructure.csproj" />
+    <ProjectReference Include="../../Modules/Audit/DocRelay.Audit.Infrastructure/DocRelay.Audit.Infrastructure.csproj" />
+    <ProjectReference Include="../../Modules/Reporting/DocRelay.Reporting.Infrastructure/DocRelay.Reporting.Infrastructure.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,5 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
 
+  <PropertyGroup>
+    <!-- Local-only secrets (connection strings) live outside the repo: dotnet user-secrets. -->
+    <UserSecretsId>docrelay-api-e5774280-eb96-41ba-a448-b9140d65e6a4</UserSecretsId>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectReference Include="../../BuildingBlocks/Infrastructure/DocRelay.BuildingBlocks.Infrastructure.csproj" />
     <ProjectReference Include="../../BuildingBlocks/Endpoints/DocRelay.BuildingBlocks.Endpoints.csproj" />

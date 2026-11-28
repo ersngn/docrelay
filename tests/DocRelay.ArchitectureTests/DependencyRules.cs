@@ -26,7 +26,17 @@ public static class DependencyRules
         "Documents", "Automation", "Billing", "Exports", "Audit", "Reporting",
     ];
 
-    public static readonly IReadOnlyList<string> Hosts = ["DocRelay.Api", "DocRelay.Worker"];
+    public static readonly IReadOnlyList<string> Hosts = ["DocRelay.Api", "DocRelay.Worker", "DocRelay.Migrator"];
+
+    // Endpoints invoke Application only; they must never touch persistence directly (ADR-013).
+    private static readonly string[] PersistencePackagePrefixes = ["Microsoft.EntityFrameworkCore", "Npgsql"];
+
+    public static bool IsForbiddenPersistenceReference(string sourceProject, string packageOrAssembly)
+    {
+        var source = Classify(sourceProject);
+        return source.Kind == ProjectKind.Module && source.Layer == Layer.Endpoints
+            && PersistencePackagePrefixes.Any(prefix => packageOrAssembly.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+    }
 
     // Framework-dependent packages that must never enter Domain or Contracts (SAD §04 coding standards).
     private static readonly string[] ForbiddenInnerPackagePrefixes =
@@ -147,6 +157,11 @@ public static class DependencyRules
             || (source.Kind == ProjectKind.Module && source.Layer is Layer.Domain or Layer.Contracts);
         var isApplication = source.Kind == ProjectKind.BuildingBlocksApplication
             || (source.Kind == ProjectKind.Module && source.Layer == Layer.Application);
+
+        foreach (var package in project.PackageReferences.Where(p => IsForbiddenPersistenceReference(project.Name, p)))
+        {
+            yield return $"{project.Name}: package '{package}' not allowed in Endpoints; persistence belongs to Infrastructure.";
+        }
 
         if (isInner || isApplication)
         {
