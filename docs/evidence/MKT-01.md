@@ -1,11 +1,16 @@
 # MKT-01 — Bilingual marketing site: evidence
 
-- **Branch:** `task/MKT-01-marketing`, based on `main` @ 2d03f9d (F01 merged). Draft PR only.
+- **Branch / PR:** `task/MKT-01-marketing`, draft PR #6. Based on `main` @ 2d03f9d. `main` has since
+  moved (F02, PR #5) without touching `.github`, `apps`, root `package.json` or the lockfile.
+- **Verified commit:** 74788e5. GitHub Actions run 46199803419: all 4 jobs passed. The commit after it
+  only updates this evidence file.
 - **Track:** marketing workstream (`docs/backlog/marketing_stories.csv`). Not recorded in
   `docs/backlog/progress.json`; MKT-01 is tracked separately from the 71-story product backlog.
-- **Toolchain:** macOS arm64, Node v26.13.1, pnpm 9.15.9, Next.js 16.4.6, Playwright 1.65.1
-  (Chrome for Testing 159, headless shell). All data synthetic; no credentials, no network calls
-  from the form, no deployment.
+- **Toolchain:** macOS arm64 locally and `ubuntu-24.04` in CI. Node v26.13.1, pnpm 9.15.9, Next.js
+  16.4.6, Playwright 1.65.1 (Chromium 159). All data synthetic. No credentials, no network calls from
+  the form, no deployment.
+- **Owner review of PR #6 (2026-11-29):** architecture, routes, design direction, tokens, Playwright,
+  axe-core, self-hosted Inter and `globalNotFound` approved. The requested final changes are below.
 
 ## Scope delivered
 | Page | TR | EN |
@@ -15,81 +20,106 @@
 | How it works | `/tr/nasil-calisir` | `/en/how-it-works` |
 | Use cases | `/tr/kullanim-alanlari` | `/en/use-cases` |
 | Security | `/tr/guvenlik` | `/en/security` |
-| Early access | `/tr/erken-erisim` | `/en/early-access` |
+| Early access (form preview) | `/tr/erken-erisim` | `/en/early-access` |
 
-Also: `/` bilingual language chooser (hreflang `x-default`), translated global 404, `robots.txt`
-(disallow all), `sitemap.xml` (12 URLs with alternates), per-locale OG image placeholder
-(`/{locale}/og-image`), favicon.
+Also included:
+- `/` bilingual language chooser (hreflang `x-default`) and a translated global 404;
+- `robots.txt` (disallow all) and `sitemap.xml` (12 URLs with alternates);
+- a per-locale OG image placeholder (`/{locale}/og-image`) and a favicon.
 
-## Acceptance criteria (MARKETING_PRD / MKT-01)
-| Criterion | Evidence |
+## Final changes requested in the owner review
+| Request | Implementation |
 |---|---|
-| TR/EN routes, no untranslated UI strings | `content/en.ts` defines the shape; `tr.ts` is typed against it. `test/unit/content.test.ts`: identical key structure, no empty strings, no copied EN prose in TR, Turkish characters present. |
-| Responsive 320/390/768/1200/1440 | `e2e/smoke.spec.ts` "no horizontal overflow" × 5 widths × 12 pages; 1199/1200 nav breakpoint test; screenshots below. |
-| Keyboard, semantic headings, visible focus, WCAG 2.2 AA target | axe-core 4.14.1 (`wcag2a/aa`, `wcag21a/aa`, `wcag22aa`, `best-practice`) on 14 URLs × 2 widths: 0 violations. Skip link, mobile menu (Escape + focus return; closes when focus leaves, WCAG 2.4.11), FAQ via keyboard, error-summary focus and links. Post-build test: exactly one `h1`, `main`/`header`/`footer` on every page. |
-| Canonical, hreflang, sitemap, robots, OG, per-page metadata | `test/unit/seo.test.ts` (6) and `test/app.test.mjs` (12 per-page checks on built HTML: lang, canonical, `tr`/`en`/`x-default`, `og:locale`, localized `og:image:alt`, description). |
-| Preview non-indexed | `INDEXING_APPROVED = false`; `<meta name="robots" content="noindex, nofollow">` + `X-Robots-Tag` on every response, 404s included (e2e) + `robots.txt` `Disallow: /`. |
-| No unsupported social proof, false security claims, fake stats, unapproved prices | 9 forbidden-pattern tests over every TR/EN string (prices/currencies, 399/499/$19/$24, ISO/SOC2, "GDPR/KVKK compliant", testimonials/customer counts, numeric stats/percentages, uptime, IBAN/deposit/checkout, guarantee language). Features and security items carry a visible "Planned for first beta" chip; Security page has a "What we do not claim" section. |
-| No payment, deposit or live third-party form | No checkout/payment UI. CSP `form-action 'none'`, `connect-src 'self'`, no third-party origins; post-build test asserts no external script, iframe or `paddle\|stripe\|iyzico`. |
-| Mock form, no false success | `lib/early-access.ts` `submitPreview()` never touches the network (unit test stubs `fetch` to throw). e2e: zero network requests during submit, nothing in local/session storage or cookies, success text "nothing was submitted … not sent or stored", fields cleared. Consent optional and unticked. Honeypot. |
-| Approved tokens and Inter | Colours only via `var(--dr-*)`, `dr-*` utilities or `tokens.json`; `test/unit/tokens-only.test.ts` fails on any literal hex/rgb/hsl in app source. Inter self-hosted by `next/font` (latin + latin-ext). |
+| 1. Browser E2E in CI | `.github/workflows/ci.yml` job `marketing-e2e`, isolated from the backend and database jobs:<br>• no services or secrets; installs Chromium plus system deps with `playwright install --with-deps chromium`, at the version pinned in the lockfile<br>• builds the production app and runs all smoke, accessibility and responsive tests<br>• uploads synthetic screenshots as a 14-day artifact; on failure, uploads the HTML report and traces as a 7-day artifact |
+| 2. Hygiene policy kept | Image rules unchanged. Screenshot hashes in `docs/evidence/MKT-01/screenshots.sha256`; review images come from the CI artifact (below). |
+| 3. Preview and policy wording | • AI training: EN "We do not plan to use customer documents to train AI models." / TR "Müşteri belgelerini yapay zekâ modellerinin eğitimi için kullanmayı planlamıyoruz."<br>• All six security principles, the Home security points, How-it-works step 3, the reminder text and the activity-history feature are now worded as planned or designed behaviour.<br>• CTAs read "Preview the early-access form" / "Erken erişim formunu önizle"; the submit button is "Check my entry (preview, nothing is sent)".<br>• The Founding block states "The list is not open yet. This preview shows the planned form; nothing is collected." The approved founding heading, body and disclaimer are kept verbatim.<br>• FAQ, use-case closing text, page description and benefits heading no longer imply an open list.<br>• Contract tests: `content.test.ts` (3 new) and `app.test.mjs`. |
+| 4. Deployment configuration | `lib/deploy-preflight.mjs`, loaded by `next.config.mjs`:<br>• hosted builds (`VERCEL`, `NETLIFY`, `CF_PAGES` or `MARKETING_HOSTED=1`) fail without an https, non-local `MARKETING_SITE_URL`<br>• `MARKETING_PUBLIC_LAUNCH` is always refused<br>• local and CI builds are unaffected<br>Docs: `docs/marketing/PREVIEW_DEPLOYMENT.md` (required config, access protection, indexing layers) and `apps/marketing/.env.example`. |
+| 5. CSP | Unchanged; no directive loosened. `'unsafe-inline'` is documented as a production security blocker in `next.config.mjs`, `PREVIEW_DEPLOYMENT.md` and in the preflight's public-launch refusal. |
 
-## Commands and results (final run)
+## Commands and results (final run, commit 74788e5)
 ```
-pnpm install --frozen-lockfile                 → exit 0
-CI=true pnpm verify                            → exit 0
-  lint: marketing OK, portal OK
-  typecheck: marketing OK, portal OK
-  build: marketing OK (20 static routes), portal OK
-  test: design-tokens 5/5, portal 2/2, marketing 55/55
-        (unit 34: routes 4, early-access 9, content 14, seo 6, tokens-only 1;
-         post-build 21: headers/CSP 2, pre-render/404 2, per-page 12, form, third-party,
-         robots/sitemap, chooser, token CSS)
-pnpm --filter @docrelay/marketing exec playwright test   → 47 passed, 0 failed
-python3 scripts/check_repo_hygiene.py          → passed
-python3 scripts/check_commercial_readiness.py check-leads → BLOCKED (2/2 lead gates pending), as expected
+pnpm install --frozen-lockfile                                → exit 0
+CI=true pnpm verify                                           → exit 0
+  lint OK (marketing, portal) · typecheck OK · build OK (marketing 20 static routes, portal)
+  tests: design-tokens 5/5, portal 2/2, marketing 64/64
+         (unit 43: routes 4, early-access 9, content 17, seo 6, tokens-only 1, deploy-preflight 6;
+          post-build 21)
+pnpm --filter @docrelay/marketing test:e2e                    → 47 passed, 6 skipped (opt-in screenshot specs), 0 failed
+SCREENSHOTS=1 … playwright test e2e/screenshots.spec.ts      → 6 passed, 39 PNGs
+python3 scripts/check_repo_hygiene.py                         → passed (413 tracked files)
+python3 scripts/check_commercial_readiness.py check-leads     → exit 2, BLOCKED (2/2 lead gates pending), as expected
 ```
+Preflight on real builds (`pnpm --filter @docrelay/marketing build`):
+```
+VERCEL=1 (no URL)                                   → build fails: "MARKETING_SITE_URL is required for any hosted preview"
+MARKETING_HOSTED=1 MARKETING_SITE_URL=http://localhost:3001 → fails: must use https; must not be a local host
+MARKETING_PUBLIC_LAUNCH=1                           → fails: "Public launch is not authorized. Unresolved blockers: …"
+MARKETING_HOSTED=1 MARKETING_SITE_URL=https://preview.example.test → exit 0; canonical https://preview.example.test/tr/guvenlik
+```
+
+## GitHub Actions
+| Run | Commit | Hygiene | .NET | Frontend | Marketing E2E |
+|---|---|---|---|---|---|
+| 46198395757 | 7db32fe | pass | pass | pass | (job not yet added) |
+| 46199458229 | 9dcbe2e | pass | pass | pass | **fail**: `/en/use-cases` overflowed by 5px at 320px with Linux fonts |
+| 46199803419 | 74788e5 | pass | pass | pass | **pass**: 47 passed, screenshots 6 passed |
+
+The CI failure was real and did not show on macOS. The fix in 74788e5:
+- buttons may wrap (the header CTA stays on one line);
+- grid items may shrink below min-content;
+- the responsive test now also fails on content that is clipped by `overflow:hidden` and therefore
+  invisible to the scroll-width check.
+
+That stricter check reproduced the problem locally before the fix (`/tr` Founding block, 2px over).
+
+## Accessibility
+axe-core 4.14.1 runs the `wcag2a/aa`, `wcag21a/aa`, `wcag22aa` and `best-practice` rules on 14 URLs
+(chooser, 12 pages, global 404) at 390 and 1440px: **0 violations**, locally and in CI.
+
+Other checks:
+- keyboard: skip link, mobile menu (Escape returns focus; the menu closes when focus leaves it, WCAG
+  2.4.11) and the FAQ;
+- the form's error summary receives focus and links to each field;
+- exactly one `h1` per page, plus the `main`, `header` and `footer` landmarks.
 
 ## Mutation checks (all reverted)
 | Injected change | Result |
 |---|---|
-| Hero status copy → "Founding price $19/month." | 2 content tests failed (currency, speculative price) |
-| `submitPreview()` calls `fetch("/api/leads", { method: "POST" })` | "preview submission never sends or stores data" failed |
-| `#ff0000` added to `components/Layout.tsx` | tokens-only test failed |
-| Post-build test before the OG fix | caught missing `og:image` on all 10 sub-pages (real bug, fixed) |
+| Hero status → "Founding price $19/month." | 2 content tests failed |
+| `submitPreview()` calls `fetch("/api/leads", { method: "POST" })` | no-network test failed |
+| `#ff0000` added to a component | tokens-only test failed |
+| Copy contract tests written before the rewording | 3/3 failed, then passed |
 
-## Independent review
-A reviewer subagent read the uncommitted diff (read-only) and reported 0 critical, 3 important and
-9 minor findings. Fixed: global 404 untranslated/no `lang`; open mobile menu could obscure focus;
-"scoped" mistranslated as *kapsamlı*; other Turkish wording; present-tense security claims on Home;
-unsubscribe/consent wording; duplicate live-region announcements; duplicate heading; English-only OG
-alt; hand-copied hex values (now from `tokens.json`, guarded by a test). Not changed, listed as owner
-decisions: CSP `script-src 'unsafe-inline'` and `MARKETING_SITE_URL` default.
-
-## Screenshots
-39 full-page PNGs: all 13 pages at 390 and 1440 px; TR/EN home and EN early access at 320, 768 and
-1200 px; plus mobile-menu-open, form-errors, form-preview-result and skip-link-focus states.
-Captured with `SCREENSHOTS=1 pnpm --filter @docrelay/marketing exec playwright test e2e/screenshots.spec.ts`.
-
-**Not committed:** `scripts/check_repo_hygiene.py` blocks images outside `apps/*/public/` and
-`tests/fixtures/synthetic/`, and this story does not weaken that guard. The files are kept locally in
-the gitignored `docs/evidence/MKT-01/screenshots/`, and their SHA-256 hashes are committed in
-`docs/evidence/MKT-01/screenshots.sha256`. Owner decision: allowlist a reviewed evidence-image path, or
-attach the images to the PR manually. Full-page captures show the sticky header partway down the page
-when the capture began scrolled; this is a capture artifact, not a layout bug.
+## Screenshots (human visual review)
+- **CI artifact `mkt-01-screenshots`** from run 46199803419: 39 synthetic full-page PNGs, retained 14
+  days (expires 2026-12-12). It contains all 13 pages at 390 and 1440px; TR/EN home and EN early
+  access at 320, 768 and 1200px; and the mobile menu, form errors, form preview result and skip-link
+  focus states. Every CI run regenerates it.
+- **Local copies** live in the gitignored `docs/evidence/MKT-01/screenshots/`. Their SHA-256 hashes
+  are in `docs/evidence/MKT-01/screenshots.sha256`; the CI copies render on Linux, so their hashes differ.
+- Images are not committed: the hygiene guard is unchanged.
+- In full-page captures, the sticky header can appear partway down the page. This is a capture
+  artifact, not a layout bug.
 
 ## Not run, and why
-- Lighthouse: not installed; axe and Playwright cover the accessibility and SEO structure. Run it on
-  the preview deployment once one exists.
-- Real devices, VoiceOver/NVDA and Safari/Firefox: Chromium only. Required before public release (UI_Design_System §07).
-- E2E in CI: not added. CI needs a Playwright browser install step, which is a CI/owner decision.
-- Impeccable / Figma MCP: not available in this session. The existing Figma frames are product UI, not marketing.
+- **Lighthouse, real devices, VoiceOver/NVDA, Safari/Firefox:** not run. These are public-launch
+  blockers (see below); Playwright runs Chromium only.
+- **Impeccable / Figma MCP:** not available in this session.
 
-## Deviations and decisions to record
-- Marketing type scale (display ≤ 3.75rem, h1, h2, lead) extends the app scale (display 32px) for
-  landing-page hierarchy. Inter, weights and rem units unchanged; colour tokens unchanged.
-- Navy bands reuse the approved **dark** semantic tokens (`data-theme="dark"`) for text, links and focus on Midnight Navy.
-- New devDependencies: `@playwright/test` 1.65.1 (Apache-2.0) and `axe-core` 4.14.1 (MPL-2.0, already
-  in the lockfile transitively). See `docs/development/FRONTEND_LICENSES.md`.
-- `experimental.globalNotFound` is enabled: the documented Next.js 16 mechanism for apps with multiple root layouts.
-- The build downloads Inter from Google Fonts at **build** time; visitors never contact Google.
+## Remaining public-launch blockers (`docs/marketing/PREVIEW_DEPLOYMENT.md`)
+1. Owner approval for indexing; trade name and domain clearance; final OG artwork.
+2. CSP `script-src 'unsafe-inline'` replaced by a reviewed nonce/hash strategy; HSTS at the host.
+3. Lead gates (`check-leads`): privacy notice, controller, processor, retention and consent storage.
+   The form stays mock-only until then.
+4. A published security contact and disclosure process.
+5. Lighthouse, real-device, screen-reader and cross-browser testing.
+6. Owner or legal review of the policy wording.
+
+Any hosted preview additionally needs an owner decision, access protection and `MARKETING_SITE_URL`.
+
+## Deviations recorded
+- Marketing type scale (display ≤ 3.75rem) extends the app scale. Inter, weights, rem units and
+  colour tokens are unchanged. Navy bands reuse the approved dark semantic tokens.
+- New devDependencies `@playwright/test` 1.65.1 and `axe-core` 4.14.1, and the self-hosted Inter font
+  (OFL-1.1): approved; see `docs/development/FRONTEND_LICENSES.md`.
+- `experimental.globalNotFound`: approved.
