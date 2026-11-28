@@ -1,0 +1,5 @@
+# PAY-01 / B02 — Paddle sandbox feasibility and provider interface
+
+Requires backlog eligibility and approved narrow scope. Before implementing, read `CLAUDE.md`, `docs/decisions/ADR-011-paddle-billing-and-founding-customer.md`, `docs/billing/BILLING_PROVIDER_ARCHITECTURE.md`, `docs/billing/BILLING_CONTRACT_GAPS.md` and the existing OpenAPI/database contracts.
+
+Use only sandbox/test data. Map current B01/B02 requirements to concrete EF entities and endpoint operations. Where discrepancies exist, create a proposed migration/contract diff and obtain approval. Build a fake provider for deterministic tests, an `IBillingProvider` seam, and where required a **sandbox-only** Paddle proof-of-concept with no live secret or buyer payments. Verify provider pricing preview and country-specific TRY/other USD plan logic. Report fees/merchant/accounting unknowns as open decisions, not resolved facts. Create a feature branch and draft PR, run actual tests. Do not configure live checkout, buy domains, submit live merchant onboarding or merge autonomously.

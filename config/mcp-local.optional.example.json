@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "anytype": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@anyproto/anytype-mcp"],
+      "env": {
+        "OPENAPI_MCP_HEADERS": "${ANYTYPE_MCP_HEADERS}",
+        "ANYTYPE_API_BASE_URL": "${ANYTYPE_API_BASE_URL:-http://127.0.0.1:31009}"
+      }
+    },
+    "agentation": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "agentation-mcp", "server"]
+    }
+  }
+}

@@ -1,0 +1,56 @@
+﻿id,title,criterion,stories
+FR-001,E-posta ile hesap açma/giriş,Doğrulanmamış e-posta ile hassas işlemler başlatılamaz; hata mesajları güvenli ve yerelleştirilmiş,I01 I02 I04 I03
+FR-002,Workspace oluşturma,"Ad, fatura ülkesi, para birimi, dil ve saat dilimi tanımlanır",W01 W02
+FR-003,Üye daveti ve roller,Davet süreli ve iptal edilebilir; rol değişikliği sonraki isteklerde etkilidir,W03 W04
+FR-004,Workspace izolasyonu,Başka workspace ID'siyle veri ve dosya alınamaz; negatif erişim testleri geçer,F02 F03 W01 W04 H03 G01
+FR-005,Profil ve tercih ayarları,"İsim, dil, saat dilimi ve temel bildirim tercihleri güncellenebilir",F05 W02 I03
+FR-010,Contact CRUD,Ad/ünvan ve erişim e-postasıyla kişi/kurum oluşturulur; arşivlenebilir,C01
+FR-011,CSV içe aktarma,"Önizleme, sütun eşleme, doğrulama, satır bazlı hata raporu bulunur",C03
+FR-012,Contact Group,Kullanıcı alıcıları gruplara ekleyip çıkarabilir,C02
+FR-013,Template CRUD,"Başlık, açıklama, öğeler, zorunluluk ve sıralama kaydedilir",T02
+FR-014,Requirement türleri,"File, ShortText, LongText, Number, Date, SingleChoice desteklenir",T01 R02
+FR-015,Şablondan kopyalama,Collection oluşturulduğunda şablon snapshot'ı alınır; sonraki düzenlemeler aktif talebi değiştirmez,T03 K01
+FR-016,Şablonun yeniden kullanımı,Şablon tekli ve toplu taleplerde seçilebilir,T02 T03 K05
+FR-020,Collection oluşturma,"Alıcı, şablon/öğeler, mesaj, son tarih, sorumlu atanır",K01
+FR-021,Toplu oluşturma,"Çoklu alıcıya, her biri izole ayrı Collection'lar oluşturulur; kısmi hata raporlanır",K05
+FR-022,Taslak ve gönderim,Taslak gönderilmeden alıcı tarafından açılamaz; gönderim kayıt altına alınır,K01 K02
+FR-023,Durum ve ilerleme,Alıcı bazında kabul edilen zorunlu öğe sayısı ve eksikler görünür,K03
+FR-024,Süre ve bağlantı,"Due date ile link expiration ayrıdır; süresi geçen talep “gecikti” görünür, otomatik silinmez",A01 K02 K03 K04
+FR-025,Tamamlama,Tüm zorunlu öğeler kabul edilmedikçe otomatik tamamlanmaz; yetkili override gerekçeli kayıtla yapılır,R03 K04
+FR-026,İptal / yeniden aç,İptal edilen talebe yeni gönderim yapılamaz; yeniden açma audit edilip bağlantı yenilenir,K04
+FR-030,Hesapsız erişim,Davetteki özel link alıcıya yalnızca ilgili Collection'ı açar,A01 A02
+FR-031,Mobil uyumlu akış,iOS/Android güncel tarayıcılarda dosya seçme/kamera ve durum ekranı kullanılabilir,F05 A03 G05
+FR-032,Yükleme yetkisi,"Token kapsamı, geçerlilik, iptal, kota ve rate limit denetlenir",A01 A02 D02
+FR-033,Çoklu dosya,Bir requirement için izin verilen sayıda dosya seçilebilir; yükleme ilerlemesi görünür,R00 D02 R01
+FR-034,Açık açıklamalar,"Her requirement için talep edenin açıklaması, zorunluluk ve izin verilen formatlar görünür",A03 R02
+FR-035,Kaldığı yerden devam,Geçerli link ile onaylanan öğeler ve bekleyenler tekrar görülür,A03 R00 R01
+FR-036,Hassas bağlantı doğrulaması,İşletme hassas talep için e-posta OTP'yi etkinleştirebilir; OTP brute-force korumalıdır,A02
+FR-040,Dosya yükleme,"Varsayılan PDF, PNG/JPG, DOCX, XLSX, CSV; dosya başına önerilen başlangıç limiti 25 MB (konfigüre edilebilir)",D02
+FR-041,Güvenlik hattı,Dosya karantinaya alınır; tür/uzantı kontrolü ve zararlı yazılım taraması geçmeden erişilebilir olmaz,D01 D03
+FR-042,İnceleme kuyruğu,Yetkili kullanıcı ReadyForReview öğelerini listeler; PendingScan dosyaları önizlenmez/indirilmez,D03 D04 R03
+FR-043,Kabul veya ret,Ret sırasında gerekçe zorunludur; alıcı eksik/ret durumunu açıkça görür,R03
+FR-044,Yeniden yükleme,Yeni Submission/Version oluşturulur; önceki sürüm audit ve saklama politikasına göre korunur,R01 R03
+FR-045,Yetkili indirme,Her dosya talebinde izin tekrar kontrol edilir; kısa ömürlü indirme linki üretilir,D04 X01
+FR-046,ZIP dışa aktarma,Yetkili kişi collection/batch dosyalarını güvenli asenkron job ile dışa aktarır; dosyalar anlamlı klasörlenir,X01
+FR-050,İlk davet,"Alıcıya TR/EN dilinde, işletme adı, son tarih ve özel bağlantı içeren e-posta gider",N01 K02
+FR-051,ReminderPolicy,Varsayılan “3 gün önce / son gün / 3 gün sonra” kuralı düzenlenebilir; zaman dilimi dikkate alınır,N02
+FR-052,Eksik öğe odaklı mesaj,Yalnızca bekleyen/reddedilen gerekli öğeler özetlenir; tamamlananlar yeniden istenmez,N02 N03
+FR-053,Duruma göre durdurma,Completed/Cancelled için hatırlatma gönderilmez; review bekleyen öğe alıcıdan tekrar istenmez,N02 N03
+FR-054,Sağlam teslimat,Outbox + retry + idempotency; aynı kural/collection için aynı bildirim tekrarlanmaz,F04 N01 N03
+FR-055,İletişim tercihleri,Zorunlu işlem mesajları ve ticari pazarlama mesajları ayrı tutulur,N03
+FR-060,Dashboard,"Aktif, geciken, inceleme bekleyen, tamamlanan collection sayısı ve filtreler",H01
+FR-061,Arama/filtre,"Contact, sorumlu, tarih, durum ve batch filtreleri uygulanabilir",C01 K03 H01
+FR-062,Audit trail,"Oluşturma, davet, erişim, upload, review, indirme, silme, rol değişikliği kaydedilir",U01 P01 P02 H04 H05
+FR-063,Plan/deneme,"14 günlük deneme; plan limitleri backend'de uygulanır, ödeme akışı TR/global yapılandırılır",B01 B02 G04 B03 G06
+FR-064,Kullanım gösterimi,"Aktif collection, ekip üyesi ve depolama sayacı görünür",B01
+FR-065,Kota davranışı,Kota dolduğunda mevcut alıcıların kritik işlemleri aniden engellenmez; yeni collection açımı sınırlanır,B01 K02 B03
+NFR-01,Availability,"Beta dahili hedef ≥ %99,5 aylık; müşteri SLA'sı ayrıca tanımlanır",G02 G06
+NFR-02,Performans,ılımlı test yükünde admin API p95 < 500 ms (dosya transferi hariç),G03
+NFR-03,Upload UX,25 MB'lık dosyada bağlantı kopması için açık hata/tekrar deneme; gizli veri kaybı yok,D02 G03
+NFR-04,Recovery,"Hedef RPO ≤ 24 saat, RTO ≤ 8 saat; restore tatbikatıyla doğrulanır",G02
+NFR-05,Ölçeklenebilirlik,İlk 100 workspace için yük/saklama modellemesi; plan dışı yükte koruma,G03
+NFR-06,Erişilebilirlik,"WCAG 2.2 AA hedefi; klavye, ekran okuyucu ve mobil test",F05 G05
+NFR-07,Güvenlik,Yayın öncesi kritik/yüksek yetki ve dosya güvenliği bulgusu sıfır,F02 D01 I04 U01 D03 H03 G01
+NFR-08,Gözlemlenebilirlik,"Hata, job, teslimat ve tarama metrikleri için dashboard/alarm",F01 G02 H04 H05
+NFR-09,Veri bütünlüğü,Transactional outbox; çift event ve tekrar gönderimde idempotent davranış,F01 F03 F04 G03
+NFR-10,Uyumluluk,TR ve global sözleşme/veri aktarım kararları hukuki incelemeye sunulmuş,B02 G04 P01 P02 G06

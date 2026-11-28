@@ -1,0 +1,41 @@
+﻿id,scenario,expected,stories,status
+AT-01,Owner 3 dakikada ilk Collection oluşturur,"Temel akış tamamlanır, kayıt kaybolmaz",I01 I02 W01 C01 K01 K02,Not run
+AT-02,Aynı şablon 50 farklı alıcıya gönderilir,50 bağımsız Collection; başka alıcının dosyası görünmez,K05 A02 F02,Not run
+AT-03,Alıcı mobilde PDF yükler,Tarama sonrası inceleme kuyruğunda belirir; güvenli önizleme mümkündür,A03 R00 D02 D03 R01 D04 R03,Not run
+AT-04,Zararlı/uygunsuz dosya yüklenir,Karantina; indirme/önizleme engeli; audit ve güvenli hata,D03 G01,Not run
+AT-05,Kullanıcı yanlış workspace document ID'sini dener,403/404; içerik ve metadata sızmaz,F02 W04 D04 G01,Not run
+AT-06,İnceleyen belgeyi reddeder,"Gerekçe zorunlu, alıcı yeniden yükleyebilir, önceki sürüm izlenebilir",R01 R03,Not run
+AT-07,Hatırlatma worker aynı olayı 2 kez işler,Tek e-posta; idempotency kaydı ve retry doğru,F04 N03,Not run
+AT-08,Tüm zorunlu öğeler onaylanır,Collection Completed; aktif reminder durur,R03 K04 N03,Not run
+AT-09,Link iptal edilir / süresi dolar,"Yeni alıcı işlemleri reddedilir, geçmiş kayıtlar korunur",A01 A02 K04,Not run
+AT-10,Billing kotası aşılır,Yeni collection engellenir; mevcut alıcının güvenli teslimi devam eder,B01 K02 D02,Not run
+AT-11,TR kullanıcı hesabı / EN alıcı portalı,Tüm sistem/işlem mesajları seçilen dilde doğru görüntülenir,F05 I03 N01 A03,Not run
+AT-12,Retention job çalışır,"Kapsamdaki dosyalar silinir, audit korunması hukuki politikaya uyar",P01 P02,Not run
+AT-13,Yedekten geri dönülür,Tanımlanan RPO/RTO koşulları altında kayıtlar doğrulanır,G02,Not run
+AT-14,Bir kullanıcıdan rol alınır,Eski signed URL/oturum davranışları güvenlik politikasına göre yönetilir,W04 I04 D04,Not run
+API-01,Business cookie against platform/recipient API,"401, no cross-audience access",I02 A02 H03,Not run
+API-02,Workspace A reads B ID or mixed nested IDs,404 and zero leakage,F02 W04 D04,Not run
+API-03,Member unassigned / viewer mutation / no download flag,"403 or 404 by scope, no sign grant",W04 D04,Not run
+API-04,"Missing/bad CSRF, cross-origin mutation",403; no changes,F03 I02 A02,Not run
+API-05,Invalid/expired/revoked link and OTP brute force,Generic 401/429; epoch checked live,A01 A02,Not run
+API-06,Draft preview/link vs send,Draft invisible; preview side-effect-free; send atomic,K01 K02,Not run
+API-07,Two send requests compete for last slot,"One active, other 409; no double reservation",K02 B01,Not run
+API-08,Same idempotency key same/different payload,"Same intent receipt, changed payload 409",F03 K02,Not run
+API-09,Missing/stale ETag and parallel review,428/412; only one current review,F03 R03,Not run
+API-10,Signed upload URL overwritten after finalize,"Exact version scanned and served, or fail closed",D01 D02 D03,Not run
+API-11,Wrong hash/oversize/malware/timeout,422/413/409; no clean download,D02 D03 D04,Not run
+API-12,Finalize replay + stale scan event,No duplicate file/quota; current attempt unchanged,D02 D03 R01,Not run
+API-13,Multiple files and invalid ID mixture,"Atomic reject, other owner's file never attached",R01,Not run
+API-14,Reject without reason and wrong scalar type,422; no submission/review update,R02 R03,Not run
+API-15,Complete with required outstanding,422; N/A requires specific reason and audit,K04 R03,Not run
+API-16,Reminder when all uploaded or collection terminal,No dispatch; no eligible requirement conflict,N02 N03,Not run
+API-17,Batch/import partial retry,Result per item/row; no recreation of successes,K05 C03,Not run
+API-18,Verifying unsigned webhook / duplicate/out-of-order,Reject unsigned; one inbox effect; reconcile provider,N03 B03,Not run
+API-19,Checkout return URL tampered,No paid entitlement without verified event,B03,Not run
+API-20,Export revoke/delete/download race,No new grant after revoke; expiry/proxy policy applies,X01,Not run
+API-21,Legal hold before deletion,Job blocked; reason and audit recorded,P01 P02,Not run
+API-22,Admin job retry or forbidden document read,Scoped MFA/policy; no content; lease fencing,H03 H05,Not run
+API-23,Cursor substituted between tenants/filters,400 or 404; never leak data,F03 K03,Not run
+API-24,TR/EN problem payload + enum + JSON precision,"Stable code, localized messages; typed client compiles",F03 F05 R02,Not run
+API-25,Session rotation/revocation during upload,New issuance denied unless valid refreshed grant; no old grant reactivation,A02 D02,Not run
+API-26,List/detail response includes prohibited token/key,Contract/security test fails; redaction required,A01 D04 H04 H05 U01,Not run

@@ -1,0 +1,8 @@
+id,track,title,stage,depends_on,status,notes
+PAY-01,Billing,Paddle-first provider feasibility and fiscal review,Sandbox,F01;B01;B02,Proposed,No production payments
+PAY-02,Billing,Paddle sandbox checkout and secure webhook E2E,Sandbox,PAY-01;B03,Proposed,Fake and sandbox-only
+COM-01,Legal,Verify Turkey tax path and merchant/MoR treatment,Human approval,B02,Pending owner,Written accountant advice and Paddle acceptance
+COM-02,Legal,Review TR/global B2B terms privacy invoicing,Human approval,COM-01;G04,Pending owner,No live money until reviewed
+MKT-05,Marketing,Founding Customer interest CTA and truthful application form,Interest,MKT-01,Proposed,Actual lead capture requires check-leads gate
+PAY-03,Billing,Production billing release checks,Paid beta,PAY-02;COM-01;COM-02;G01;G04;G06,Pending owner,Requires check-live and separate production enablement
+MKT-06,Marketing,Founding paid beta information and checkout,After commercial approvals,MKT-05;PAY-03,Pending owner,Only available beta functionality and approved price

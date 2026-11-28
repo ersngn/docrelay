@@ -1,0 +1,7 @@
+id,epic,title,phase,depends_on,story_points,status,source
+MKT-01,Marketing,Bilingual early-access marketing website,MVP,F01,8,Proposed,docs/marketing/MKT-01.md
+MKT-02,Marketing,Country-specific approved pricing page,Pre-launch,MKT-01,5,Proposed,docs/marketing/MARKETING_PRD.md
+MKT-03,Marketing,SEO use-case landing pages,Growth,MKT-01,5,Proposed,docs/marketing/MARKETING_PRD.md
+MKT-04,Marketing,Approved lead capture and email consent,Pre-launch,MKT-01,5,Proposed,docs/marketing/MARKETING_PRD.md
+MKT-05,Marketing,Founding Customer interest CTA and copy (non-paid),MVP,MKT-01,3,Proposed,docs/billing/FOUNDING_CUSTOMER_PROGRAM.md
+MKT-06,Marketing,Founding paid beta offer and approved checkout copy,Pre-launch gated,MKT-05;PAY-03;G04,5,Blocked on owner/legal/provider approval,docs/billing/FOUNDING_CUSTOMER_PROGRAM.md

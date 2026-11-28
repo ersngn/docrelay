@@ -1,0 +1,656 @@
+﻿id,epic,title,actor,story,phase,priority,points,hours,start_sprint,sprint,status,deps,requirements,screens,operations,criteria,tests
+F01,Foundation,Solution ve CI temeli,Geliştirici,Geliştirici olarak modüler solution ve kalite kapılarını kurmak istiyorum; böylece modüllerin bağımsız test edilebilmesi.,MVP,P0,5,18,1,1,Backlog,,"NFR-08
+NFR-09",,,"Temiz checkout ile build/test pipeline çalışır
+Modüller yalnız izinli Contracts referanslarıyla haberleşir
+Secret ve test verisi repoya girmez",
+F02,Foundation,Database migration ve tenant transaction,Geliştirici,Geliştirici olarak tenant-aware DbContext ve RLS kurmak istiyorum; böylece çapraz tenant veri sızıntısını önlemek.,MVP,P0,8,32,1,1,Backlog,F01,"FR-004
+NFR-07",,,"RLS runtime rolünde zorunludur
+Tenant context yoksa sorgu fail closed
+Connection pool tekrar kullanımında A verisi B'ye görünmez","AT-02
+AT-05
+API-02"
+F03,Foundation,API pipeline ve sözleşme,Geliştirici,Geliştirici olarak ortak API altyapısı kurmak istiyorum; böylece frontend ile tutarlı hata ve mutasyon davranışı.,MVP,P0,8,30,2,2,Backlog,"F01
+F02","NFR-09
+FR-004",,,"401/403 redirect yerine ProblemDetails döner
+Stale/missing If-Match 412/428
+Aynı idempotency anahtarı farklı payload ile 409
+Cursor tenant/filtreye bağlıdır","API-04
+API-08
+API-09
+API-23
+API-24"
+F04,Foundation,"Outbox, inbox ve job runtime",Geliştirici,Geliştirici olarak dayanıklı asenkron işlem altyapısı kurmak istiyorum; böylece retry sırasında yan etkileri kontrol etmek.,MVP,P0,8,30,2,2,Backlog,"F02
+F03","FR-054
+NFR-09",,,"Transaction rollback outbox bırakmaz
+Duplicate event ikinci business effect üretmez
+Worker crash sonrası lease süresi dolunca iş devam eder
+Poison job redacted DLQ'ya gider",AT-07
+F05,Foundation,"UI shell, TR/EN ve erişilebilirlik",İşletme kullanıcısı,İşletme kullanıcısı olarak responsive uygulamada kendi dilimde gezinmek istiyorum; böylece tutarlı ve anlaşılır kullanım.,MVP,P0,8,30,3,3,Backlog,F01,"FR-031
+FR-005
+NFR-06",,,"TR/EN route ve metinler düzenli kalır
+Klavye focus ve 320px mobile overflow testleri geçer
+Loading/empty/error durumları ortak bileşenlerle görünür","AT-11
+API-24"
+D01,Documents,Private storage ve dosya taraması spike,Geliştirici,Geliştirici olarak depolama ve tarama sağlayıcısını doğrulamak istiyorum; böylece güvenli immutable dosya hattını seçmek.,MVP,P0,5,20,3,3,Backlog,"F01
+F04","FR-041
+NFR-07",,,"Versioned staging ve exact-version read kanıtlanır
+Scanner timeout fail closed
+Cloud region/DPA kararı gerçek müşteri verisi öncesi onaylanır",API-10
+I01,Identity,Kayıt ve e-posta doğrulama,Owner,Owner olarak hesap açıp e-postamı doğrulamak istiyorum; böylece güvenli biçimde başlamamı sağlamak.,MVP,P0,5,20,3,4,Backlog,"F03
+F04
+F05",FR-001,"AUTH-01
+AUTH-02
+AUTH-03","Register
+VerifyEmail
+ResendVerification
+GetBusinessCsrf","Kayıt yanıtı hesap varlığını açıklamaz
+Süreli doğrulama tokenı tek kez tüketilir
+Doğrulanmamış hesap hassas operasyon yapamaz",AT-01
+I02,Identity,"Giriş, çıkış ve oturum",Üye,Üye olarak güvenli giriş ve oturum kapatma istiyorum; böylece hesabımı korumak.,MVP,P0,5,20,4,4,Backlog,I01,FR-001,"AUTH-01
+BUS-17","SignIn
+SignOut","Doğru parola ve doğrulama geçerli session üretir
+Hatalı giriş generic hata ve rate limit verir
+Çıkışta session iptal edilir ve CSRF denetlenir","AT-01
+API-01
+API-04"
+W01,Workspaces,Workspace onboarding ve seçim,Owner,Owner olarak işletmemi oluşturup seçmek istiyorum; böylece tenant bağlamında çalışmak.,MVP,P0,5,20,4,4,Backlog,"I02
+F02","FR-002
+FR-004","AUTH-04
+BUS-17","ListWorkspaces
+CreateWorkspace
+GetWorkspace","Üyelik ve owner atomik oluşur
+TR/EN, ülke/saat dilimi validasyonu geçer
+Üye olmayan workspace görünmez",AT-01
+B01,Billing,"Plan, trial, entitlements ve kota",Owner,Owner olarak plan limitleri içinde trial başlatmak istiyorum; böylece tüketimi öngörülebilir kılmak.,MVP,P0,8,32,5,5,Backlog,"W01
+F02
+F04","FR-063
+FR-064
+FR-065","BUS-01
+BUS-18","ListEligiblePrices
+GetSubscription
+GetUsage","14 gün trial seeded price ile oluşur
+TR TRY ve global USD uygun ülke ile seçilir
+Reserved/committed kota race safe
+Mevcut teslim politikası yeni activation'dan ayrılır","AT-10
+API-07"
+B02,Billing,Ödeme sağlayıcısı feasibility,Owner,Owner olarak TR ve global ödeme akışını doğrulamak istiyorum; böylece iki pazarda yasal tahsilat yapabilmek.,MVP,P0,5,18,5,5,Backlog,B01,"FR-063
+NFR-10",,,"Sandbox checkout TR ve global country/currency doğrular
+Fatura/vergi/iade ve provider kabulü belgelenir
+Hukuki/finans gate onaysız live ödeme açılmaz",
+G04,Launch,"TR/global hukuk, marka ve pricing kararı",Ürün sahibi,Ürün sahibi olarak iki pazarın lansman koşullarını onaylamak istiyorum; böylece hukuki ve ticari riskleri azaltmak.,MVP,P0,5,18,5,6,Backlog,"B02
+D01","NFR-10
+FR-063",,,"Marka/domain araştırması ve karar kaydı
+KVKK/GDPR veri akışı ve aktarım sözleşmeleri hukukçuya sunulur
+Saklama/OTP/limit/fiyat ve vergi politikaları onaylanır",
+I04,Identity,"MFA, cihaz oturumları ve step-up",Üye,Üye olarak hassas işlemler için ek doğrulama yapmak istiyorum; böylece hesap ele geçirme riskini azaltmak.,MVP,P0,8,28,6,6,Backlog,I02,"FR-001
+NFR-07","AUTH-01
+BUS-17","VerifySignInMfa
+ListSessions
+RevokeSession
+BeginMfaSetup
+ConfirmMfa
+DisableMfa
+StepUp","MFA challenge session'a bağlı ve rate limited
+İptal edilen session yeni işlem yapamaz
+Step-up süresi/eylemi server-side doğrulanır",AT-14
+N01,Automation,Davet e-postası ve teslimat worker,Geliştirici,Geliştirici olarak TR/EN daveti güvenilir biçimde göndermek istiyorum; böylece alıcının doğru linki almasını sağlamak.,MVP,P0,5,20,6,6,Backlog,"F04
+W01","FR-050
+FR-054",,,"Locale ve due date doğru
+Token ve PII loglanmaz
+Provider timeout belirsizse retry/reconcile politikası duplicate riskini kontrol eder",AT-11
+U01,Audit,İşlem geçmişi ve audit standardı,Admin,Admin olarak kritik işlemleri izlemek istiyorum; böylece hesap verebilirlik ve güvenlik sağlamak.,MVP,P0,5,20,7,7,Backlog,"F03
+W01","FR-062
+NFR-07","BUS-05
+BUS-14",ListActivity,"Actor, time, resource, outcome ve correlation ID görünür
+Ham token veya belge içeriği yok
+Append-only runtime role
+Tenant scope enforced",API-26
+W02,Workspaces,Workspace ayarları,Admin,Admin olarak işletme tercihlerini düzenlemek istiyorum; böylece talep varsayılanlarını yönetmek.,MVP,P0,3,12,7,7,Backlog,W01,"FR-002
+FR-005","BUS-17
+BUS-19","UpdateWorkspace
+GetWorkspaceSettings
+UpdateWorkspaceSettings","Yetkili değişiklik ETag ile korunur
+Varsayılanlar mevcut aktif talepleri sessizce değiştirmez",
+C01,Contacts,Contact CRUD ve arama,Member,Member olarak alıcılarımı kaydetmek ve filtrelemek istiyorum; böylece her talebi tekrar veri girmeden oluşturmak.,MVP,P0,5,20,7,7,Backlog,"W01
+F03","FR-010
+FR-061",BUS-09,"ListContacts
+CreateContact
+GetContact
+UpdateContact
+ArchiveContact
+RestoreContact","Contact türü ve e-posta geçerli
+Archive mevcut Collection snapshotını değiştirmez
+Cursor/filter tenant scoped",AT-01
+T01,Templates,Universal requirement config,Member,Member olarak dosya ve bilgi alanları tanımlamak istiyorum; böylece sektörden bağımsız şablonlar oluşturmak.,MVP,P0,8,28,8,8,Backlog,"F03
+W01",FR-014,,,"Altı alan türü geçerli config ile saklanır
+Geçersiz tür/JSON/limit 400 veya 422
+Server ve UI aynı discriminated contractı kullanır",
+T02,Templates,Şablon kütüphanesi ve taslak,Member,Member olarak şablon oluşturmak ve düzenlemek istiyorum; böylece tekrarlı talepleri standartlaştırmak.,MVP,P0,5,22,8,8,Backlog,"T01
+F05","FR-013
+FR-016","BUS-03
+BUS-11
+BUS-12","ListTemplates
+CreateTemplate
+GetTemplate
+UpdateTemplateMetadata
+ListTemplateVersions
+GetTemplateVersion
+CreateTemplateDraft
+GetTemplateDraft
+ReplaceTemplateFields","Draft kaydedilip yeniden açılır
+Field key/position benzersiz
+Yetki ve stale version denetlenir",
+T03,Templates,Yayınlama ve snapshot,Member,Member olarak şablonu yayımlayıp çoğaltmak istiyorum; böylece mevcut talepleri bozmadan yeniden kullanmak.,MVP,P0,5,18,8,9,Backlog,T02,"FR-015
+FR-016","BUS-11
+BUS-12","PublishTemplate
+ArchiveTemplate
+DuplicateTemplate","Published sürüm değiştirilemez
+Clone bağımsız draft açar
+Archive yeni seçimden kalkar ama geçmiş referans korunur",
+K01,Collections,Collection draft ve builder,Member,Member olarak alıcı seçip taslak oluşturmak istiyorum; böylece talebimi kaybetmeden düzenlemek.,MVP,P0,8,32,9,9,Backlog,"C01
+T03
+W02","FR-020
+FR-022
+FR-015","BUS-03
+BUS-05","CreateCollectionDraft
+GetCollection
+UpdateCollectionDraft
+ReplaceDraftRequirements
+PreviewCollection","Draft alıcıya görünmez
+Template snapshot bağımsızdır
+Draft delivery/OTP/reminder ayarları saklanır
+Preview yan etkisiz ve gerçek recipient alanlarını gösterir","AT-01
+API-06"
+A01,Access,Davet bağlantısı ve iptal,Member,Member olarak süreli güvenli bağlantı üretmek ve iptal etmek istiyorum; böylece sadece ilgili alıcının erişmesini sağlamak.,MVP,P0,5,20,9,10,Backlog,"K01
+F03","FR-030
+FR-032
+FR-024",BUS-05,"GetCollectionAccess
+RotateCollectionAccess
+RevokeCollectionAccess","Token hash saklanır, response/log'a ham token sızmaz
+Rotation önceki epoch'u geçersiz kılar
+Expiry due date'den bağımsızdır","AT-09
+API-05
+API-26"
+K02,Collections,Talebi gönderme ve quota,Member,Member olarak taslağı aktive edip davet oluşturmak istiyorum; böylece alıcının belge teslimini başlatmak.,MVP,P0,8,32,10,10,Backlog,"K01
+A01
+B01
+N01","FR-022
+FR-024
+FR-050
+FR-065","BUS-03
+BUS-05",SendCollection,"Send atomik olarak quota, active state, link ve outbox oluşturur
+Son slot yarışında sadece biri kazanır
+Aynı key tekrarında aynı receipt
+Draft expiry due date'den ayrı","AT-01
+AT-10
+API-06
+API-07
+API-08"
+K03,Collections,"Liste, filtre ve detay",Member,Member olarak taleplerin durumunu ve eksikleri görmek istiyorum; böylece öncelikli işlemleri belirlemek.,MVP,P0,5,20,10,10,Backlog,K01,"FR-023
+FR-061
+FR-024","BUS-02
+BUS-05
+BUS-07","ListCollections
+GetRequirement
+GetCollectionActivity","Required accepted/N/A hesabı belirli kurala bağlı
+Overdue UTC ve timezone ile hesaplanır
+Filtre/cursor kaynak kapsamını korur",API-23
+A02,Access,Recipient exchange ve OTP,Recipient,Recipient olarak davet bağlantısıyla hesabım olmadan erişmek istiyorum; böylece güvenli ve kolay teslim yapmak.,MVP,P0,8,30,11,11,Backlog,"A01
+K02
+I04","FR-030
+FR-036
+FR-032","REC-01
+REC-05","GetRecipientCsrf
+ExchangeRecipientLink
+VerifyRecipientOtp
+ResendRecipientOtp
+RevokeRecipientSession","Kapsamı tek Collection
+OTP deneme/süre/yenileme sınırlı
+Business/platform cookie kabul edilmez
+Revoke sonrası yeni issuance yok","AT-02
+AT-09
+API-01
+API-04
+API-05
+API-25"
+A03,Access,Checklist ve teslim özeti,Recipient,Recipient olarak istenenleri ve ilerlememi görmek istiyorum; böylece hangi adımı tamamlamam gerektiğini bilmek.,MVP,P0,5,20,11,11,Backlog,"A02
+K03
+F05","FR-031
+FR-034
+FR-035","REC-02
+REC-03
+REC-04
+REC-05","GetRecipientCollection
+GetRecipientSummary
+GetRecipientRequirement","Required/optional, formats ve due date gösterilir
+Accepted/in-review/missing ayrılır
+Reload aynı authorized veriyi gösterir
+Diğer alıcı metadata yok","AT-03
+AT-11"
+R00,Collections,Dosya teslimi taslağı,Recipient,Recipient olarak dosya yüklemeden önce bir teslim girişimi açmak istiyorum; böylece resumable upload ve sahiplik sınırını korumak.,MVP,P0,3,12,11,12,Backlog,A03,"FR-033
+FR-035",REC-03,"BeginFileSubmission
+ListRecipientDraftSubmissions
+AbandonFileSubmission","Attempt aynı requirement ve recipient lineage'a bağlıdır
+Draft başka alıcıya açılamaz
+Abandon sonrası yeni upload grant yok",AT-03
+D02,Documents,"Upload init, transfer ve finalize",Recipient,Recipient olarak dosyalarımı güvenli biçimde yüklemek istiyorum; böylece API üzerinden ağır dosya taşımamak.,MVP,P0,8,32,12,12,Backlog,"D01
+A02
+B01
+R00","FR-032
+FR-033
+FR-040
+NFR-03",REC-03,"InitializeUpload
+GetUploadStatus
+FinalizeUpload
+AbortUpload","Boyut/MIME/kota rezervasyonu kontrol edilir
+Finalize exact storage version/hash doğrular
+Replay ikinci file/ledger kaydı üretmez
+Abort ve timeout rezervasyonu bırakır","AT-03
+AT-10
+API-10
+API-11
+API-12
+API-25"
+D03,Documents,Malware scan ve karantina,İşletme kullanıcısı,İşletme kullanıcısı olarak yalnız temiz dosyaları incelemek istiyorum; böylece zararlı içeriğe maruz kalmamak.,MVP,P0,8,32,12,13,Backlog,"D02
+F04","FR-041
+FR-042
+NFR-07",,,"Signature/MIME/AV kontrolleri başarısızsa quarantine
+Timeout erişim vermez
+Exact bytes temiz alana taşınır
+Stale event güncel submission'ı bozmaz","AT-03
+AT-04
+API-10
+API-11
+API-12"
+R01,Collections,File submission ve sürümler,Recipient,Recipient olarak bir gereksinime belge seti teslim etmek istiyorum; böylece eksik veya hatalı belgeyi düzeltebilmek.,MVP,P0,8,30,13,13,Backlog,"D03
+A03","FR-033
+FR-044
+FR-035","REC-03
+REC-05","GetRecipientSubmission
+SubmitFileAttempt","Birden çok temiz veya pending-scan file aynı attempt'a bağlanır
+Mixed ownership atomik reddedilir
+ReadyForReview yalnız tüm dosyalar temizken
+Yeni attempt eskiyi ezmez","AT-03
+AT-06
+API-12
+API-13"
+R02,Collections,Scalar teslim ve validasyon,Recipient,Recipient olarak metin sayı tarih veya seçim yanıtlamak istiyorum; böylece belge harici bilgileri göndermek.,MVP,P0,5,18,13,13,Backlog,"A03
+T01","FR-014
+FR-034",REC-04,SubmitAnswer,"Yanlış tür/limit reddedilir
+Valid yanıt yeni submission üretir
+Önceki attempt korunur
+Sonuç review kuyruğuna yansır","API-14
+API-24"
+W03,Workspaces,Ekip ve davet,Admin,Admin olarak üyelerimi davet etmek ve davet durumunu izlemek istiyorum; böylece iş yükünü paylaşmak.,MVP,P0,5,22,14,14,Backlog,"W01
+I02
+F04",FR-003,"AUTH-04
+BUS-16","ListMembers
+GetMember
+ListInvitations
+InviteMember
+GetInvitation
+ResendInvitation
+RevokeInvitation
+AcceptInvitation","Davet süreli ve iptal edilebilir
+E-posta/tenant/rol eşleşmeden kabul olmaz
+Tekrar kabul duplicate membership üretmez",
+W04,Workspaces,Rol ve kaynak yetkileri,Owner,Owner olarak üyelerin erişimlerini değiştirmek istiyorum; böylece belgeleri gerektiği kadar paylaşmak.,MVP,P0,8,28,14,14,Backlog,"W03
+I04","FR-003
+FR-004",BUS-16,"UpdateMemberRole
+RemoveMember
+UpdateMemberPermissions
+TransferOwner","Viewer mutasyon yapamaz
+Member scope dışı kaynaklara erişemez
+Owner transfer step-up ve audit gerektirir
+Son owner kaldırılamaz","AT-05
+AT-14
+API-02
+API-03"
+D04,Documents,Yetkili dosya önizleme ve indirme,Reviewer,Reviewer olarak temiz belgeye güvenli erişmek istiyorum; böylece dosyayı inceleyebilmek.,MVP,P0,5,20,14,15,Backlog,"D03
+R01
+W04","FR-045
+FR-042","BUS-05
+BUS-07
+BUS-15
+REC-03","GetDocumentMetadata
+AuthorizeDocumentDownload
+AuthorizeRecipientDownload","Quarantined/pending dosyada grant yok
+Her issuance current scope ve epoch kontrol eder
+Kısa TTL ve audit uygulanır
+Untrusted inline preview izole edilir","AT-03
+AT-05
+AT-14
+API-02
+API-03
+API-11
+API-26"
+R03,Collections,Review kuyruğu ve karar,Reviewer,Reviewer olarak belgeleri kabul veya gerekçeli reddetmek istiyorum; böylece eksiklerin kapanmasını sağlamak.,MVP,P0,8,30,15,15,Backlog,"R01
+R02
+D04
+K03","FR-042
+FR-043
+FR-044
+FR-025","BUS-06
+BUS-07","ListReviewQueue
+GetReviewDetail
+ReviewSubmission","Yalnız güncel ready attempt incelenir
+Reject reason zorunlu
+Parallel review tek karar verir
+Tüm required accepted veya yetkili N/A olduğunda tamamlanır","AT-03
+AT-06
+AT-08
+API-09
+API-14
+API-15"
+K04,Collections,"Atama, son tarih ve yaşam döngüsü",Admin,"Admin olarak talebi güncellemek, kapatmak ve yeniden açmak istiyorum; böylece değişen süreçleri güvenle yönetmek.",MVP,P0,8,30,15,16,Backlog,"K02
+R03","FR-024
+FR-025
+FR-026",BUS-05,"ChangeCollectionDueDate
+AssignCollection
+CompleteCollection
+CancelCollection
+ReopenCollection
+ArchiveCollection
+MarkNotApplicable","Outstanding required varsa normal complete reddedilir
+Override ve N/A gerekçe+yetki ister
+Cancel alıcı oturumunu sonlandırır
+Reopen yeni epoch ve audit üretir","AT-08
+AT-09
+API-15"
+N02,Automation,Reminder policy ve preview,Admin,Admin olarak hatırlatma kurallarını ayarlamak istiyorum; böylece alıcıları gereksiz mesajla rahatsız etmemek.,MVP,P0,5,20,16,16,Backlog,"K02
+N01
+W02","FR-051
+FR-052
+FR-053","BUS-05
+BUS-13","ListReminderPolicies
+CreateReminderPolicy
+GetReminderPolicy
+UpdateReminderPolicy
+GetCollectionReminderPolicy
+UpdateCollectionReminderPolicy
+PreviewReminder","Timezone/DST ve sıra validasyonu
+Preview yalnız bekleyen/reddedilen required öğeleri içerir
+Review bekleyen veya terminal için dispatch yok",API-16
+N03,Automation,Reminder dispatch ve delivery log,Member,Member olarak eksik için manuel/otomatik hatırlatma ve teslim takibi yapmak istiyorum; böylece manuel belge takibini azaltmak.,MVP,P0,8,28,16,17,Backlog,"N02
+R03
+F04","FR-052
+FR-053
+FR-054
+FR-055","BUS-05
+BUS-13
+BUS-14","SendReminder
+ListNotifications
+GetNotification
+ListDeliveryAttempts
+ReceiveEmailWebhook","Dispatch öncesi eligibility tekrar kontrol edilir
+Terminal/accepted/in-review öğeler yeniden istenmez
+Signed webhook dedup
+Provider outcome log güvenli redacted","AT-07
+AT-08
+API-16
+API-18"
+H01,Reporting,Dashboard ve ürün metrikleri,Member,Member olarak işlem bekleyen talepleri görmek istiyorum; böylece iş yükünü önceliklendirmek.,MVP,P0,5,20,17,17,Backlog,"K03
+R03
+U01","FR-060
+FR-061",BUS-01,GetDashboard,"Aktif/geciken/in-review/tamamlanan sayılar tanımlı durumlarla uyumlu
+Scope filtreleri korunur
+Projection lag gösterilir
+PII analytics'e düşmez",
+I03,Identity,Parola kurtarma ve profil,Üye,Üye olarak hesap erişimimi kurtarmak ve profilimi düzenlemek istiyorum; böylece hesap yönetimini self-service yapmak.,MVP,P0,5,20,17,17,Backlog,I02,"FR-001
+FR-005","AUTH-03
+AUTH-04
+BUS-17","RequestPasswordReset
+ResetPassword
+GetProfile
+UpdateProfile
+ChangePassword","Reset yanıtı hesap keşfine izin vermez
+Reset token tekrar kullanılamaz
+Dil/saat dilimi ve marketing tercihi kalıcı olur
+Parola değişiminde belirlenen oturumlar iptal edilir",AT-11
+C02,Contacts,Contact grupları,Member,Member olarak alıcı grupları oluşturmak istiyorum; böylece toplu talepleri kolaylaştırmak.,MVP,P0,5,18,17,18,Backlog,C01,FR-012,BUS-10,"ListContactGroups
+CreateContactGroup
+GetContactGroup
+UpdateContactGroup
+DeleteContactGroup
+ListGroupMembers
+AddGroupMembers
+RemoveGroupMember","Grup üyeleri aynı tenant'tan
+Duplicate ekleme tekrar kayıt üretmez
+Grup silme contact silmez",
+C03,Contacts,CSV içe aktarma,Member,Member olarak CSV ile alıcıları önizleyip eklemek istiyorum; böylece toplu veri girişini hızlandırmak.,MVP,P0,8,32,18,18,Backlog,"C01
+F04
+D01",FR-011,BUS-10,"UploadContactCsv
+GetContactImport
+ValidateContactImport
+ListContactImportRows
+CommitContactImport","CSV staging/size/tür kontrolünden geçer
+Mapping satır hatalarını gösterir
+Commit başarılı satırları yeniden oluşturmaz
+Formula injection güvenli export ile önlenir",API-17
+K05,Collections,Batch oluşturma ve retry,Member,Member olarak bir şablonu çok sayıda alıcıya göndermek istiyorum; böylece manuel işi azaltmak.,MVP,P0,8,32,18,19,Backlog,"K02
+C02","FR-021
+FR-016","BUS-02
+BUS-04
+BUS-08","ListBatches
+PreviewBatch
+CreateBatch
+GetBatch
+ListBatchItems
+RetryBatchItems","50 alıcıya 50 izole talep
+Preview quota ve invalid alıcıları gösterir
+Retry yalnız failed items işler
+Başarılılar duplicate olmaz","AT-02
+API-17"
+X01,Exports,ZIP export ve güvenli erişim,Member,Member olarak yetkili belgeleri paket olarak indirmek istiyorum; böylece tamamlanan işleri dışa aktarmak.,MVP,P0,8,30,19,19,Backlog,"D04
+F04
+K03","FR-046
+FR-045","BUS-05
+BUS-08
+BUS-15","ListExports
+CreateExport
+GetExport
+AuthorizeExportDownload
+RevokeExport","202 job status poll
+Yalnız clean authorized version snapshot
+ZIP path traversal engellenir
+Revoke sonrası yeni grant yok ve TTL cleanup",API-20
+B03,Billing,"Checkout, webhook ve abonelik",Owner,Owner olarak abonelik satın almak ve yönetmek istiyorum; böylece planımı kesintisiz kullanmak.,MVP,P0,8,32,20,20,Backlog,"B02
+I04
+F04","FR-063
+FR-065",BUS-18,"CreateCheckout
+CreateBillingPortal
+CancelSubscription
+ListInvoices
+ReceiveBillingWebhook","Redirect tek başına paid vermez
+Raw signed webhook durable inbox ve dedup
+Out-of-order reconcile
+Grace mevcut alıcıyı beklenmedik kilitlemez","API-18
+API-19"
+P01,Workspaces,Retention ve deletion pipeline,Owner,Owner olarak saklama politikasını tanımlayıp güvenli silmek istiyorum; böylece veri minimizasyonu sağlamak.,MVP,P0,8,32,20,21,Backlog,"D03
+U01
+F04
+I04","FR-062
+NFR-10",BUS-19,"PreviewRetention
+UpdateRetention","Preview yan etkisiz
+Politika değişikliği mevcut snapshotı sessizce değiştirmez
+Worker hold ve kapsamı yeniden kontrol eder
+Staging/version/backup cleanup ayrı izlenir","AT-12
+API-21"
+P02,Workspaces,Privacy request ve legal hold,Owner,Owner olarak veri taleplerini ve yasal saklamayı yönetmek istiyorum; böylece yetkili ve izlenebilir işlem yapmak.,MVP,P0,8,32,21,21,Backlog,"P01
+W04","FR-062
+NFR-10",BUS-19,"ListPrivacyRequests
+CreatePrivacyRequest
+GetPrivacyRequest
+ApprovePrivacyRequest
+DenyPrivacyRequest
+ListLegalHolds
+CreateLegalHold
+GetLegalHold
+ReleaseLegalHold","Silme step-up ve bağımsız approver gerektirir
+Hold varsa silme engellenir
+Kayıtlı subject scope dışına çıkılmaz
+Backup cleanup durumu yanlış tamamlandı göstermez","AT-12
+API-21"
+H03,Reporting,Ayrı platform admin kimliği,Platform Admin,Platform Admin olarak operasyon paneline ayrı kimlikle giriş yapmak istiyorum; böylece tenant erişimi ile kontrol düzlemini ayırmak.,MVP,P0,8,28,21,22,Backlog,"I04
+F03","FR-004
+NFR-07","ADM-01
+ADM-03
+ADM-04","GetPlatformCsrf
+SignInPlatform
+VerifyPlatformMfa
+StepUpPlatform
+SignOutPlatform","Platform MFA zorunlu
+Business cookie kabul edilmez
+Privilege step-up ve redacted audit
+Dosya içeriğine genel erişim yok","API-01
+API-22"
+G01,Launch,Security hardening ve abuse önleme,Sistem sahibi,Sistem sahibi olarak yayın öncesi riskleri kapatmak istiyorum; böylece müşteri verisini korumak.,MVP,P0,8,32,22,22,Backlog,"W04
+A02
+D04
+R03
+H03","FR-004
+NFR-07",,,"Tenant/recipient/platform negatif testleri geçer
+Rate limit ve abuse testleri çalışır
+Kritik/yüksek bulgu açık kalmaz
+Dış pentest kapsamı kaydedilir","AT-04
+AT-05"
+G02,Launch,"Observability, backup ve restore",Sistem sahibi,Sistem sahibi olarak sistemi izlemek ve geri yüklemek istiyorum; böylece kesintileri ve veri kaybını azaltmak.,MVP,P0,8,32,23,23,Backlog,"F04
+D03
+P01","NFR-01
+NFR-04
+NFR-08",,,"Alert scan/job/reminder lag çalışır
+Restore RPO<=24h RTO<=8h hedefiyle ölçülür
+Metadata ve object version tutarlılığı doğrulanır
+Log PII içermez",AT-13
+H02,Reporting,Yardım merkezi,Üye,Üye olarak destek ve yardım içeriğine erişmek istiyorum; böylece temel sorunları self-service çözmek.,MVP,P0,3,10,23,23,Backlog,F05,,BUS-20,ListHelpArticles,"TR/EN temel rehber ve iletişim yolu görünür
+Harici support yoksa sahte ticket/status gösterilmez",
+G05,Launch,Pilot ve UX doğrulama,Ürün sahibi,Ürün sahibi olarak gerçek iş akışını iki pazarda gözlemlemek istiyorum; böylece ürün değerini doğrulamak.,MVP,P0,5,24,23,24,Backlog,"G01
+G02
+G04
+R03
+N03
+H01","NFR-06
+FR-031",,,"TR ve EN pilotta consent/permission tamamlanır
+5-8 moderasyonlu test ve bulgular kayıtlı
+First request/time to completion ölçülür
+Kritik usability kusuru kapatılır",
+H04,Reporting,Platform workspace ve billing operasyonu,Platform Admin,Platform Admin olarak workspace durumunu ve abonelikleri yönetmek istiyorum; böylece olaylara kontrollü müdahale etmek.,MVP,P0,5,22,24,24,Backlog,"H03
+B03
+U01","FR-062
+NFR-08","ADM-01
+ADM-02
+ADM-04","GetPlatformDashboard
+ListPlatformWorkspaces
+GetPlatformWorkspace
+SuspendWorkspace
+RestoreWorkspace
+ReconcileWorkspaceBilling","Suspend/restore reason ve step-up
+Reconcile provider state ile
+Dashboard gerçek aggregate veriler
+Dosya ve raw token görünmez",API-26
+H05,Reporting,Job operasyonları ve privacy audit,Platform Admin,Platform Admin olarak başarısız job ve privacy kayıtlarını takip etmek istiyorum; böylece işleri güvenli şekilde kurtarmak.,MVP,P0,5,22,24,24,Backlog,"H03
+P02
+F04","FR-062
+NFR-08","ADM-03
+ADM-04","ListPlatformJobs
+GetPlatformJob
+RetryPlatformJob
+ListPlatformPrivacyRequests
+ListPlatformAudit","Retry allowlist ve lease fencing kullanır
+Raw payload yok
+Admin audit değiştirilemez
+Privacy metadata minumum kapsamda","API-22
+API-26"
+G03,Launch,Performans ve contract regression,Geliştirici,Geliştirici olarak uçtan uca sistem kapasitesini ölçmek istiyorum; böylece yayın risklerini azaltmak.,MVP,P0,8,30,25,25,Backlog,"K05
+C03
+N03
+X01
+H01
+B03
+H04
+H05","NFR-02
+NFR-03
+NFR-05
+NFR-09",,,"20 RPS/50 burst ve 100 tenant fixture ile p95 hedefi raporlanır
+API-01..26 ve AT-01..14 sonuçları kaydedilir
+25 MB upload retry ve scan p95 hedefi doğrulanır",
+G06,Launch,Production deployment ve eşzamanlı lansman,Sistem sahibi,Sistem sahibi olarak TR ve global ürünü güvenle yayına almak istiyorum; böylece ücretli müşteri kabul etmek.,MVP,P0,5,22,25,25,Backlog,"G03
+G05
+B03
+H02","NFR-01
+NFR-10
+FR-063",,,"Rollback ve smoke test hazır
+TR/EN landing, fatura, destek, privacy ve trial akışı çalışır
+Tüm go/no-go gate'leri onaylı
+Kritik bulguda release durur",
+Z01,Conditional,Support entegrasyonu,Üye,Üye olarak destek talebi açıp durumunu izlemek istiyorum; böylece yardım süreçlerini takip etmek.,Conditional,Conditional,5,20,,,Backlog,H02,,BUS-20,"CreateSupportRequest
+GetSupportStatus","Provider ve veri işleme koşulları onaylı
+Ticket idempotent oluşturulur
+Fail durumda kullanıcıya dürüst hata gösterilir",
+Z02,Conditional,Incident ve alert yönetimi,Platform Admin,Platform Admin olarak olayları ve uyarı eşiklerini yönetmek istiyorum; böylece operasyon müdahalesini izlemek.,Conditional,Conditional,8,30,,,Backlog,"H05
+G02",NFR-08,"ADM-01
+ADM-03","ListIncidents
+CreateIncident
+ResolveIncident
+GetIncident
+SetAlertThreshold","Harici provider/onaylı persistence bulunur
+Incident state geçişleri auditli
+Threshold yetkisi ve step-up doğrulanır",
+Z03,Conditional,Abuse case management,Platform Admin,Platform Admin olarak kötüye kullanım vakalarını incelemek istiyorum; böylece spam ve phishing riskini azaltmak.,Conditional,Conditional,5,20,,,Backlog,"H04
+G01",NFR-07,ADM-04,ListAbuseCases,"Vaka kaynağı ve izinli metadata tanımlanır
+Dosya içeriği yok
+Liste erişimi ayrı policy ile sınırlandırılır",
+V01,Growth,Recurring Collection,Admin,Admin olarak aylık veya yıllık taleplerin otomatik açılmasını sağlamak istiyorum; böylece tekrar eden manuel işi azaltmak.,V2,P1,8,32,,,Backlog,"N03
+K05
+B01",,,,"DST ve takvim recurrence doğru
+Duplicate schedule tek talep üretir
+Kota dolduğunda açıklanabilir sonuç",
+V02,Growth,Koşullu requirement,Member,Member olarak yanıtlara göre ek belge istemek istiyorum; böylece dinamik süreç kurmak.,V2,P1,8,32,,,Backlog,"T03
+R02",,,,"Kural graph döngüsüz
+Invisible required alan tamamlanmayı engellemez
+Snapshot değişmez",
+V03,Growth,Recipient inbox,Recipient,Recipient olarak aynı işletmeden gelen taleplerimi tek yerde görmek istiyorum; böylece birden çok linki takip etmemek.,V2,P1,8,32,,,Backlog,"A02
+A03",,,,"Doğrulanmış alıcı kimliği ile yalnız kendi talepleri görünür
+Cross-workspace birleşim yok
+Revoke etkilidir",
+V04,Growth,Drive ve OneDrive relay,Admin,Admin olarak kabul edilen dosyaları harici depoya aktarmak istiyorum; böylece arşivleme emeğini azaltmak.,V2,P1,8,40,,,Backlog,"X01
+R03",,,,"OAuth scope minimum
+Yalnız authorized clean version aktarılır
+Retry duplicate oluşturmamayı hedefler
+Transfer durumu görünür",
+V05,Growth,Workspace branding,Owner,Owner olarak logo renk ve gönderici kimliği ayarlamak istiyorum; böylece alıcılarda kurumsal güven oluşturmak.,V2,P1,5,20,,,Backlog,"F05
+N01",,,,"Logo güvenli yüklenir
+Contrast korunur
+Custom sender domain doğrulanmadan kullanılmaz",
+V06,Growth,Public integration API ve webhooks,Admin,Admin olarak yetkili sistemleri DocRelay'e bağlamak istiyorum; böylece iş akışlarını otomatikleştirmek.,V2,P1,8,40,,,Backlog,"F03
+F04
+G01",,,,"Scoped key rotate/revoke çalışır
+Outbound webhook signed ve retry idempotent
+SSRF önlemi test edilir",
+V07,Growth,Advanced analytics,Owner,Owner olarak gecikme ve takip maliyetini ölçmek istiyorum; böylece süreçleri iyileştirmek.,V2,P1,5,24,,,Backlog,"H01
+N03",,,,"Metric denominator tanımlı
+Manual follow-up ve first-pass acceptance ölçülür
+PII dışarı çıkmaz",
+V08,Growth,OCR ve AI precheck,Reviewer,Reviewer olarak olası yanlış belgeyi erken görmek istiyorum; böylece inceleme zamanını azaltmak.,V3,P2,8,40,,,Backlog,"D03
+R03
+G04",,,,"AI yalnız öneri verir
+Provider ve veri transferi onaylı
+False positive/negative ölçülür
+İnsan kararı korunur",
+V09,Growth,WhatsApp/SMS,Admin,Admin olarak uygun kanaldan hatırlatma göndermek istiyorum; böylece erişim oranını artırmak.,V3,P2,8,32,,,Backlog,"N03
+G04",,,,"Consent ve kanal kuralları doğrulanır
+Opt-out işlenir
+Sadece güvenli link gönderilir",
+V10,Growth,Expiry ve renewal,Admin,Admin olarak süreli belgenin yenilenmesini istemek istiyorum; böylece uygunluk sürelerini takip etmek.,V3,P2,8,32,,,Backlog,"V01
+R03",,,,"Expiry tarihi doğrulanır
+Tek renewal occurrence açılır
+Eski sürüm retention politikasına bağlı",
+V11,Growth,"SSO, SCIM ve white-label",Enterprise Owner,Enterprise Owner olarak kurumsal kimlik ve marka ayarlarını yönetmek istiyorum; böylece merkezi IT ile uyumlu çalışmak.,V3,P2,13,60,,,Backlog,"V05
+I04
+W04",,,,"IdP issuer/audience doğrulanır
+Deprovision erişimi kaldırır
+Custom domain TLS ve tenant routing güvenli",
+V12,Growth,Multi-region data residency,Enterprise Owner,Enterprise Owner olarak uygun veri bölgesini seçmek istiyorum; böylece sözleşme ve residency ihtiyaçlarını karşılamak.,V3,P2,13,60,,,Backlog,"G04
+G02",,,,"Region policy tüm data/backup/worker akışını kapsar
+Cross-region erişim ve transfer denetimli
+Migration/rollback proof",

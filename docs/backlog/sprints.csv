@@ -1,0 +1,102 @@
+﻿sprint,stories,completed,points,hours,capacity,goal
+1,"F01
+F02","F01
+F02",13,50,60,Solution ve CI temeli / Database migration ve tenant transaction
+2,"F03
+F04","F03
+F04",16,60,60,"API pipeline ve sözleşme / Outbox, inbox ve job runtime"
+3,"F05
+D01
+I01","F05
+D01",13,59,60,"UI shell, TR/EN ve erişilebilirlik / Private storage ve dosya taraması spike / Kayıt ve e-posta doğrulama"
+4,"I01
+I02
+W01","I01
+I02
+W01",15,51,60,"Kayıt ve e-posta doğrulama / Giriş, çıkış ve oturum / Workspace onboarding ve seçim"
+5,"B01
+B02
+G04","B01
+B02",13,58,60,"Plan, trial, entitlements ve kota / Ödeme sağlayıcısı feasibility / TR/global hukuk, marka ve pricing kararı"
+6,"G04
+I04
+N01","G04
+I04
+N01",18,58,60,"TR/global hukuk, marka ve pricing kararı / MFA, cihaz oturumları ve step-up / Davet e-postası ve teslimat worker"
+7,"U01
+W02
+C01","U01
+W02
+C01",13,52,60,İşlem geçmişi ve audit standardı / Workspace ayarları / Contact CRUD ve arama
+8,"T01
+T02
+T03","T01
+T02",13,58,60,Universal requirement config / Şablon kütüphanesi ve taslak / Yayınlama ve snapshot
+9,"T03
+K01
+A01","T03
+K01",13,57,60,Yayınlama ve snapshot / Collection draft ve builder / Davet bağlantısı ve iptal
+10,"A01
+K02
+K03","A01
+K02
+K03",18,57,60,"Davet bağlantısı ve iptal / Talebi gönderme ve quota / Liste, filtre ve detay"
+11,"A02
+A03
+R00","A02
+A03",13,59,60,Recipient exchange ve OTP / Checklist ve teslim özeti / Dosya teslimi taslağı
+12,"R00
+D02
+D03","R00
+D02",11,59,60,"Dosya teslimi taslağı / Upload init, transfer ve finalize / Malware scan ve karantina"
+13,"D03
+R01
+R02","D03
+R01
+R02",21,56,60,Malware scan ve karantina / File submission ve sürümler / Scalar teslim ve validasyon
+14,"W03
+W04
+D04","W03
+W04",13,59,60,Ekip ve davet / Rol ve kaynak yetkileri / Yetkili dosya önizleme ve indirme
+15,"D04
+R03
+K04","D04
+R03",13,55,60,"Yetkili dosya önizleme ve indirme / Review kuyruğu ve karar / Atama, son tarih ve yaşam döngüsü"
+16,"K04
+N02
+N03","K04
+N02",13,57,60,"Atama, son tarih ve yaşam döngüsü / Reminder policy ve preview / Reminder dispatch ve delivery log"
+17,"N03
+H01
+I03
+C02","N03
+H01
+I03",18,60,60,Reminder dispatch ve delivery log / Dashboard ve ürün metrikleri / Parola kurtarma ve profil / Contact grupları
+18,"C02
+C03
+K05","C02
+C03",13,51,60,Contact grupları / CSV içe aktarma / Batch oluşturma ve retry
+19,"K05
+X01","K05
+X01",16,48,60,Batch oluşturma ve retry / ZIP export ve güvenli erişim
+20,"B03
+P01",B03,8,56,60,"Checkout, webhook ve abonelik / Retention ve deletion pipeline"
+21,"P01
+P02
+H03","P01
+P02",16,53,60,Retention ve deletion pipeline / Privacy request ve legal hold / Ayrı platform admin kimliği
+22,"H03
+G01","H03
+G01",16,47,60,Ayrı platform admin kimliği / Security hardening ve abuse önleme
+23,"G02
+H02
+G05","G02
+H02",11,60,60,"Observability, backup ve restore / Yardım merkezi / Pilot ve UX doğrulama"
+24,"G05
+H04
+H05","G05
+H04
+H05",15,50,60,Pilot ve UX doğrulama / Platform workspace ve billing operasyonu / Job operasyonları ve privacy audit
+25,"G03
+G06","G03
+G06",13,52,60,Performans ve contract regression / Production deployment ve eşzamanlı lansman

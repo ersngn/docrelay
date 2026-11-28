@@ -1,0 +1,167 @@
+{
+  "VALIDATION_FAILED": {
+    "status": 400,
+    "tr": "Girdileri kontrol edin.",
+    "en": "Check the provided fields."
+  },
+  "INVALID_CURSOR": {
+    "status": 400,
+    "tr": "Listeyi yeniden yükleyin.",
+    "en": "Reload the list."
+  },
+  "AUTH_REQUIRED": {
+    "status": 401,
+    "tr": "Oturum açın.",
+    "en": "Sign in required."
+  },
+  "INVALID_CREDENTIALS": {
+    "status": 401,
+    "tr": "Giriş bilgileri doğrulanamadı.",
+    "en": "Could not verify credentials."
+  },
+  "LINK_INVALID": {
+    "status": 401,
+    "tr": "Bağlantıya erişilemiyor.",
+    "en": "This link is unavailable."
+  },
+  "OTP_INVALID": {
+    "status": 401,
+    "tr": "Kod doğrulanamadı.",
+    "en": "Could not verify the code."
+  },
+  "WEBHOOK_SIGNATURE_INVALID": {
+    "status": 401,
+    "tr": "İstek doğrulanamadı.",
+    "en": "Request verification failed."
+  },
+  "FORBIDDEN": {
+    "status": 403,
+    "tr": "Bu işlem için yetkiniz yok.",
+    "en": "You do not have permission."
+  },
+  "CSRF_INVALID": {
+    "status": 403,
+    "tr": "Oturumu yenileyin.",
+    "en": "Refresh your session."
+  },
+  "STEP_UP_REQUIRED": {
+    "status": 403,
+    "tr": "Tekrar doğrulama gerekiyor.",
+    "en": "Recent authentication required."
+  },
+  "NOT_FOUND": {
+    "status": 404,
+    "tr": "Kaynak bulunamadı.",
+    "en": "Resource not found."
+  },
+  "STATE_CONFLICT": {
+    "status": 409,
+    "tr": "İşlemin mevcut durumu uygun değil.",
+    "en": "The current state does not allow this operation."
+  },
+  "IDEMPOTENCY_CONFLICT": {
+    "status": 409,
+    "tr": "İşlem anahtarı farklı bir istekle kullanıldı.",
+    "en": "The key was used for a different request."
+  },
+  "OPERATION_IN_PROGRESS": {
+    "status": 409,
+    "tr": "İşlem devam ediyor.",
+    "en": "Operation is in progress."
+  },
+  "QUOTA_EXCEEDED": {
+    "status": 409,
+    "tr": "Paket kullanım sınırına ulaşıldı.",
+    "en": "Plan limit reached."
+  },
+  "PLAN_RESTRICTED": {
+    "status": 409,
+    "tr": "Paket bu işlemi desteklemiyor.",
+    "en": "Plan does not permit this operation."
+  },
+  "REVIEW_STALE": {
+    "status": 409,
+    "tr": "Belge artık güncel değil.",
+    "en": "The submission is no longer current."
+  },
+  "UPLOAD_EXPIRED": {
+    "status": 409,
+    "tr": "Yükleme süresi doldu.",
+    "en": "Upload expired."
+  },
+  "FILE_NOT_CLEAN": {
+    "status": 409,
+    "tr": "Dosya henüz erişilebilir değil.",
+    "en": "The file is not available."
+  },
+  "NO_ELIGIBLE_REQUIREMENTS": {
+    "status": 409,
+    "tr": "Hatırlatılacak eksik öğe bulunamadı.",
+    "en": "No eligible items to remind."
+  },
+  "LEGAL_HOLD_ACTIVE": {
+    "status": 409,
+    "tr": "Saklama engeli nedeniyle işlem yapılamıyor.",
+    "en": "An active legal hold prevents this action."
+  },
+  "DUPLICATE_CONTACT": {
+    "status": 409,
+    "tr": "Bu alıcı mevcut.",
+    "en": "The contact already exists."
+  },
+  "VERSION_MISMATCH": {
+    "status": 412,
+    "tr": "Kayıt değişti; yeniden yükleyin.",
+    "en": "Resource changed; reload and retry."
+  },
+  "PAYLOAD_TOO_LARGE": {
+    "status": 413,
+    "tr": "Dosya veya istek boyutu sınırı aşıldı.",
+    "en": "Payload exceeds allowed size."
+  },
+  "UNSUPPORTED_MEDIA_TYPE": {
+    "status": 415,
+    "tr": "Dosya türü desteklenmiyor.",
+    "en": "Media type is not supported."
+  },
+  "DOMAIN_VALIDATION_FAILED": {
+    "status": 422,
+    "tr": "İş kurallarını kontrol edin.",
+    "en": "Check the business rules."
+  },
+  "REJECTION_REASON_REQUIRED": {
+    "status": 422,
+    "tr": "Ret gerekçesi zorunlu.",
+    "en": "A rejection reason is required."
+  },
+  "FILE_CHECKSUM_MISMATCH": {
+    "status": 422,
+    "tr": "Dosya doğrulaması başarısız.",
+    "en": "File verification failed."
+  },
+  "REQUIREMENTS_INCOMPLETE": {
+    "status": 422,
+    "tr": "Zorunlu öğeler tamamlanmadı.",
+    "en": "Required items are incomplete."
+  },
+  "PRECONDITION_REQUIRED": {
+    "status": 428,
+    "tr": "Güncel sürüm bilgisi gerekiyor.",
+    "en": "A current version precondition is required."
+  },
+  "RATE_LIMITED": {
+    "status": 429,
+    "tr": "Daha sonra tekrar deneyin.",
+    "en": "Try again later."
+  },
+  "INTERNAL_ERROR": {
+    "status": 500,
+    "tr": "Beklenmeyen hata.",
+    "en": "Unexpected error."
+  },
+  "SERVICE_UNAVAILABLE": {
+    "status": 503,
+    "tr": "Hizmet geçici olarak kullanılamıyor.",
+    "en": "Service temporarily unavailable."
+  }
+}

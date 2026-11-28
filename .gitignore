@@ -1,0 +1,42 @@
+.claude/settings.local.json
+CLAUDE.local.md
+.env
+.env.*
+!.env.example
+secrets/
+*.pem
+*.key
+*.pfx
+**/bin/
+**/obj/
+**/node_modules/
+**/.next/
+**/TestResults/
+**/coverage/
+__pycache__/
+.DS_Store
+
+# Local-only tool state and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.ua/
+.graphify/
+.claude-mem/
+.agentation/
+.impeccable/reports/
+.impeccable/screenshots/
+config/mcp-local.json
+config/mcp-figma-manual.json
+
+# Marketing deployment local output
+.vercel/
+**/out/
+
+# Billing sandbox/private configs and sensitive review artifacts
+config/billing.local.env
+config/billing.live.env
+**/paddle-webhook-payload-real*.json
+docs/evidence/commercial/private/

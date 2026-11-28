@@ -1,0 +1,132 @@
+{
+  "schemaVersion": 1,
+  "lastReviewedAt": null,
+  "note": "All pending. Only owner/legal/finance/security can approve with review evidence. This JSON file does not enforce live checkout.",
+  "groups": {
+    "leadCollection": [
+      "privacy_notice_and_processor_approved",
+      "lead_capture_security_reviewed"
+    ],
+    "livePayments": [
+      "privacy_notice_and_processor_approved",
+      "lead_capture_security_reviewed",
+      "paddle_merchant_eligibility_verified",
+      "turkish_tax_model_written_review",
+      "local_b2b_invoice_and_payout_review",
+      "approved_beta_scope_and_prices",
+      "published_terms_and_refunds",
+      "commercial_privacy_and_data_transfer_review",
+      "paddle_production_kyc_and_domain",
+      "sandbox_checkout_webhook_e2e_verified",
+      "production_security_review_passed",
+      "production_secrets_and_release_controls",
+      "owner_explicit_live_sales_approval"
+    ]
+  },
+  "gates": [
+    {
+      "id": "privacy_notice_and_processor_approved",
+      "label": "Lead privacy notice, provider DPA/retention, data controller and access review",
+      "status": "pending",
+      "approvedBy": null,
+      "approvedAt": null,
+      "evidence": null
+    },
+    {
+      "id": "lead_capture_security_reviewed",
+      "label": "Lead form rate limit, anti-spam, safe storage and consent lifecycle reviewed",
+      "status": "pending",
+      "approvedBy": null,
+      "approvedAt": null,
+      "evidence": null
+    },
+    {
+      "id": "paddle_merchant_eligibility_verified",
+      "label": "Merchant category, individual/sole trader verification, domain and payout eligibility confirmed",
+      "status": "pending",
+      "approvedBy": null,
+      "approvedAt": null,
+      "evidence": null
+    },
+    {
+      "id": "turkish_tax_model_written_review",
+      "label": "Written competent advice on Turkish tax/invoicing, including 20/B if relevant; no assumed exemption",
+      "status": "pending",
+      "approvedBy": null,
+      "approvedAt": null,
+      "evidence": null
+    },
+    {
+      "id": "local_b2b_invoice_and_payout_review",
+      "label": "B2B invoice acceptance and MoR payout/reconciliation plan approved",
+      "status": "pending",
+      "approvedBy": null,
+      "approvedAt": null,
+      "evidence": null
+    },
+    {
+      "id": "approved_beta_scope_and_prices",
+      "label": "Existing beta features, fees, benefits, regional prices and duration approved",
+      "status": "pending",
+      "approvedBy": null,
+      "approvedAt": null,
+      "evidence": null
+    },
+    {
+      "id": "published_terms_and_refunds",
+      "label": "TR/EN terms, disclosures, cancellation/refund policies legally approved",
+      "status": "pending",
+      "approvedBy": null,
+      "approvedAt": null,
+      "evidence": null
+    },
+    {
+      "id": "commercial_privacy_and_data_transfer_review",
+      "label": "Paid-customer privacy and international transfer/DPA assessment approved",
+      "status": "pending",
+      "approvedBy": null,
+      "approvedAt": null,
+      "evidence": null
+    },
+    {
+      "id": "paddle_production_kyc_and_domain",
+      "label": "Paddle production account, merchant KYC, domain and payout configured",
+      "status": "pending",
+      "approvedBy": null,
+      "approvedAt": null,
+      "evidence": null
+    },
+    {
+      "id": "sandbox_checkout_webhook_e2e_verified",
+      "label": "Actual checkout, signature, idempotency, replay, renewal and refund tests evidenced",
+      "status": "pending",
+      "approvedBy": null,
+      "approvedAt": null,
+      "evidence": null
+    },
+    {
+      "id": "production_security_review_passed",
+      "label": "Production security/tenant isolation/secrets review and remediation completed",
+      "status": "pending",
+      "approvedBy": null,
+      "approvedAt": null,
+      "evidence": null
+    },
+    {
+      "id": "production_secrets_and_release_controls",
+      "label": "Production keys in secret store, approval policy and protected release mechanism verified",
+      "status": "pending",
+      "approvedBy": null,
+      "approvedAt": null,
+      "evidence": null
+    },
+    {
+      "id": "owner_explicit_live_sales_approval",
+      "label": "Product Owner explicit authorization for paid live transactions",
+      "status": "pending",
+      "approvedBy": null,
+      "approvedAt": null,
+      "evidence": null
+    }
+  ]
+}

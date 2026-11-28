@@ -1,0 +1,14 @@
+name,source,type,phase,purpose,install_reference,recommended,caveat
+Superpowers,obra/superpowers,plugin,Core,Approved-story design/TDD/review; no reopening accepted specs,/plugin install superpowers@claude-plugins-official,yes,standard plugin hooks
+Graphify,Graphify-Labs/graphify,Python CLI + skill,After F01,Dependency graph from code; can be heavy,uv tool install graphifyy && graphify install --project,no,avoid strict/read denial and cloud sync until reviewed
+Caveman,juliusbrussee/caveman,plugin/CLI/router,Deferred,Potential token savings; risk to tool/prompt routing,/plugin marketplace add JuliusBrussee/caveman ; /plugin install caveman@caveman,no,"telemetry, optional cloud routing; manual approval"
+Claude-Mem,thedotmack/claude-mem,plugin + worker,Opt-in,Session context only; never source of truth,npx claude-mem install,no,"telemetry on by default; choose provider, cloud sync off"
+Impeccable,pbakaus/impeccable,skill/plugin/CLI,Frontend QA,UI/UX detector and critique,npx impeccable install,yes,may add hooks; verify pages in browser
+Taste Skill,leonxlnx/taste-skill,skill,Marketing,"Landing page design, optional",npx skills add https://github.com/Leonxlnx/taste-skill --skill design-taste-frontend,no,Node 22+ Chromium; not core app screens
+Humanizer,blader/humanizer,plugin,Marketing,Website/help center copy editing,/plugin marketplace add blader/humanizer ; /plugin install humanizer@humanizer,no,"avoid legal notices, specs, logs"
+Understand Anything,Egonex-AI/Understand-Anything,plugin + graph,On demand,Architecture reverse-engineering/diff impact,/plugin marketplace add Egonex-AI/Understand-Anything ; /plugin install understand-anything,no,heavy token; generated .ua graph; no auto-update initially
+Security Audit,cloudflare/security-audit-skill,skill,Security milestones,Structured security audit in sandbox,npx skills add https://github.com/cloudflare/security-audit-skill --skill security-audit,yes,"isolated environment, no secrets; may be costly"
+Agentation,benjitaylor/agentation,React dev dependency + optional MCP,Frontend QA,Annotate and relay visual feedback,npm install agentation -D,no,dev-only; optional npx -y agentation-mcp server
+Figma,figma.com,remote MCP plugin,Core design,Source design context and variables,claude plugin install figma@claude-plugins-official,yes,"OAuth, file permissions; no duplicate manual MCP"
+Anytype,anyproto/anytype-mcp,stdio MCP,Local optional,Knowledge management and ADR drafts,claude mcp add ... -- npx -y @anyproto/anytype-mcp,no,"localhost API, API key, not cloud available by default"
+UI UX Pro Max,nextlevelbuilder/ui-ux-pro-max-skill,plugin/skill,Frontend,Heuristics and layout guidance,/plugin marketplace add nextlevelbuilder/ui-ux-pro-max-skill ; /plugin install ui-ux-pro-max@ui-ux-pro-max-skill,yes,approved DocRelay tokens win

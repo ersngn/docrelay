@@ -1,0 +1,180 @@
+﻿operation,module,method,path,screen,phase,story,permission,cqrs
+GetBusinessCsrf,Identity,GET,/api/v1/auth/csrf,AUTH-01,MVP,I01,anonymous,GetBusinessCsrfQuery
+Register,Identity,POST,/api/v1/auth/register,AUTH-02,MVP,I01,anonymous,RegisterCommand
+SignIn,Identity,POST,/api/v1/auth/session,AUTH-01,MVP,I02,anonymous,SignInCommand
+VerifySignInMfa,Identity,POST,/api/v1/auth/mfa/verify,AUTH-01,MVP,I04,anonymous,VerifySignInMfaCommand
+VerifyEmail,Identity,POST,/api/v1/auth/email/verify,AUTH-03,MVP,I01,anonymous,VerifyEmailCommand
+ResendVerification,Identity,POST,/api/v1/auth/email/resend,AUTH-03,MVP,I01,anonymous,ResendVerificationCommand
+RequestPasswordReset,Identity,POST,/api/v1/auth/password/forgot,AUTH-03,MVP,I03,anonymous,RequestPasswordResetCommand
+ResetPassword,Identity,POST,/api/v1/auth/password/reset,AUTH-03,MVP,I03,anonymous,ResetPasswordCommand
+SignOut,Identity,DELETE,/api/v1/auth/session,AUTH-01 BUS-17,MVP,I02,session.self,SignOutCommand
+GetProfile,Identity,GET,/api/v1/me,AUTH-04 BUS-17,MVP,I03,session.self,GetProfileQuery
+UpdateProfile,Identity,PATCH,/api/v1/me,BUS-17,MVP,I03,session.self,UpdateProfileCommand
+ChangePassword,Identity,POST,/api/v1/me/password/change,BUS-17,MVP,I03,session.self,ChangePasswordCommand
+ListSessions,Identity,GET,/api/v1/me/sessions,BUS-17,MVP,I04,session.self,ListSessionsQuery
+RevokeSession,Identity,DELETE,/api/v1/me/sessions/{sessionId},BUS-17,MVP,I04,session.self,RevokeSessionCommand
+BeginMfaSetup,Identity,POST,/api/v1/me/mfa/setup,BUS-17,MVP,I04,session.self,BeginMfaSetupCommand
+ConfirmMfa,Identity,POST,/api/v1/me/mfa/confirm,BUS-17,MVP,I04,session.self,ConfirmMfaCommand
+StepUp,Identity,POST,/api/v1/me/step-up,BUS-17,MVP,I04,session.self,StepUpCommand
+ListWorkspaces,Workspaces,GET,/api/v1/workspaces,AUTH-04,MVP,W01,session.self,ListWorkspacesQuery
+CreateWorkspace,Workspaces,POST,/api/v1/workspaces,AUTH-04,MVP,W01,session.self,CreateWorkspaceCommand
+GetWorkspace,Workspaces,GET,/api/v1/workspaces/{workspaceId},BUS-17,MVP,W01,workspace.read,GetWorkspaceQuery
+UpdateWorkspace,Workspaces,PATCH,/api/v1/workspaces/{workspaceId},BUS-17,MVP,W02,workspace.manage,UpdateWorkspaceCommand
+GetWorkspaceSettings,Workspaces,GET,/api/v1/workspaces/{workspaceId}/settings,BUS-17 BUS-19,MVP,W02,workspace.read,GetWorkspaceSettingsQuery
+UpdateWorkspaceSettings,Workspaces,PATCH,/api/v1/workspaces/{workspaceId}/settings,BUS-17,MVP,W02,workspace.manage,UpdateWorkspaceSettingsCommand
+ListMembers,Workspaces,GET,/api/v1/workspaces/{workspaceId}/members,BUS-16,MVP,W03,team.read,ListMembersQuery
+UpdateMemberRole,Workspaces,PATCH,/api/v1/workspaces/{workspaceId}/members/{membershipId},BUS-16,MVP,W04,team.manage,UpdateMemberRoleCommand
+RemoveMember,Workspaces,DELETE,/api/v1/workspaces/{workspaceId}/members/{membershipId},BUS-16,MVP,W04,team.manage,RemoveMemberCommand
+ListInvitations,Workspaces,GET,/api/v1/workspaces/{workspaceId}/invitations,BUS-16,MVP,W03,team.read,ListInvitationsQuery
+InviteMember,Workspaces,POST,/api/v1/workspaces/{workspaceId}/invitations,BUS-16,MVP,W03,team.manage,InviteMemberCommand
+GetInvitation,Workspaces,GET,/api/v1/workspaces/{workspaceId}/invitations/{invitationId},BUS-16,MVP,W03,team.read,GetInvitationQuery
+ResendInvitation,Workspaces,POST,/api/v1/workspaces/{workspaceId}/invitations/{invitationId}/resend,BUS-16,MVP,W03,team.manage,ResendInvitationCommand
+RevokeInvitation,Workspaces,POST,/api/v1/workspaces/{workspaceId}/invitations/{invitationId}/revoke,BUS-16,MVP,W03,team.manage,RevokeInvitationCommand
+AcceptInvitation,Workspaces,POST,/api/v1/invitations/accept,AUTH-04 BUS-16,MVP,W03,session.self,AcceptInvitationCommand
+TransferOwner,Workspaces,POST,/api/v1/workspaces/{workspaceId}/owner-transfer,BUS-16,MVP,W04,owner.transfer,TransferOwnerCommand
+PreviewRetention,Workspaces,POST,/api/v1/workspaces/{workspaceId}/retention/preview,BUS-19,MVP,P01,privacy.manage,PreviewRetentionQuery
+UpdateRetention,Workspaces,PUT,/api/v1/workspaces/{workspaceId}/retention,BUS-19,MVP,P01,privacy.manage,UpdateRetentionCommand
+ListPrivacyRequests,Workspaces,GET,/api/v1/workspaces/{workspaceId}/privacy-requests,BUS-19,MVP,P02,privacy.manage,ListPrivacyRequestsQuery
+CreatePrivacyRequest,Workspaces,POST,/api/v1/workspaces/{workspaceId}/privacy-requests,BUS-19,MVP,P02,privacy.manage,CreatePrivacyRequestCommand
+GetPrivacyRequest,Workspaces,GET,/api/v1/workspaces/{workspaceId}/privacy-requests/{privacyRequestId},BUS-19,MVP,P02,privacy.manage,GetPrivacyRequestQuery
+ApprovePrivacyRequest,Workspaces,POST,/api/v1/workspaces/{workspaceId}/privacy-requests/{privacyRequestId}/approve,BUS-19,MVP,P02,privacy.approve,ApprovePrivacyRequestCommand
+ListLegalHolds,Workspaces,GET,/api/v1/workspaces/{workspaceId}/legal-holds,BUS-19,MVP,P02,privacy.manage,ListLegalHoldsQuery
+CreateLegalHold,Workspaces,POST,/api/v1/workspaces/{workspaceId}/legal-holds,BUS-19,MVP,P02,privacy.hold,CreateLegalHoldCommand
+GetLegalHold,Workspaces,GET,/api/v1/workspaces/{workspaceId}/legal-holds/{holdId},BUS-19,MVP,P02,privacy.manage,GetLegalHoldQuery
+ReleaseLegalHold,Workspaces,POST,/api/v1/workspaces/{workspaceId}/legal-holds/{holdId}/release,BUS-19,MVP,P02,privacy.hold,ReleaseLegalHoldCommand
+ListContacts,Contacts,GET,/api/v1/workspaces/{workspaceId}/contacts,BUS-09,MVP,C01,contacts.read,ListContactsQuery
+CreateContact,Contacts,POST,/api/v1/workspaces/{workspaceId}/contacts,BUS-09,MVP,C01,contacts.write,CreateContactCommand
+GetContact,Contacts,GET,/api/v1/workspaces/{workspaceId}/contacts/{contactId},BUS-09,MVP,C01,contacts.read,GetContactQuery
+UpdateContact,Contacts,PATCH,/api/v1/workspaces/{workspaceId}/contacts/{contactId},BUS-09,MVP,C01,contacts.write,UpdateContactCommand
+ArchiveContact,Contacts,POST,/api/v1/workspaces/{workspaceId}/contacts/{contactId}/archive,BUS-09,MVP,C01,contacts.write,ArchiveContactCommand
+RestoreContact,Contacts,POST,/api/v1/workspaces/{workspaceId}/contacts/{contactId}/restore,BUS-09,MVP,C01,contacts.write,RestoreContactCommand
+ListContactGroups,Contacts,GET,/api/v1/workspaces/{workspaceId}/contact-groups,BUS-10,MVP,C02,contacts.read,ListContactGroupsQuery
+CreateContactGroup,Contacts,POST,/api/v1/workspaces/{workspaceId}/contact-groups,BUS-10,MVP,C02,contacts.write,CreateContactGroupCommand
+GetContactGroup,Contacts,GET,/api/v1/workspaces/{workspaceId}/contact-groups/{groupId},BUS-10,MVP,C02,contacts.read,GetContactGroupQuery
+UpdateContactGroup,Contacts,PUT,/api/v1/workspaces/{workspaceId}/contact-groups/{groupId},BUS-10,MVP,C02,contacts.write,UpdateContactGroupCommand
+DeleteContactGroup,Contacts,DELETE,/api/v1/workspaces/{workspaceId}/contact-groups/{groupId},BUS-10,MVP,C02,contacts.write,DeleteContactGroupCommand
+ListGroupMembers,Contacts,GET,/api/v1/workspaces/{workspaceId}/contact-groups/{groupId}/members,BUS-10,MVP,C02,contacts.read,ListGroupMembersQuery
+AddGroupMembers,Contacts,POST,/api/v1/workspaces/{workspaceId}/contact-groups/{groupId}/members,BUS-10,MVP,C02,contacts.write,AddGroupMembersCommand
+RemoveGroupMember,Contacts,DELETE,/api/v1/workspaces/{workspaceId}/contact-groups/{groupId}/members/{contactId},BUS-10,MVP,C02,contacts.write,RemoveGroupMemberCommand
+UploadContactCsv,Contacts,POST,/api/v1/workspaces/{workspaceId}/contact-imports,BUS-10,MVP,C03,contacts.write,UploadContactCsvCommand
+GetContactImport,Contacts,GET,/api/v1/workspaces/{workspaceId}/contact-imports/{importId},BUS-10,MVP,C03,contacts.write,GetContactImportQuery
+ValidateContactImport,Contacts,PUT,/api/v1/workspaces/{workspaceId}/contact-imports/{importId}/mapping,BUS-10,MVP,C03,contacts.write,ValidateContactImportCommand
+ListContactImportRows,Contacts,GET,/api/v1/workspaces/{workspaceId}/contact-imports/{importId}/rows,BUS-10,MVP,C03,contacts.write,ListContactImportRowsQuery
+CommitContactImport,Contacts,POST,/api/v1/workspaces/{workspaceId}/contact-imports/{importId}/commit,BUS-10,MVP,C03,contacts.write,CommitContactImportCommand
+ListTemplates,Templates,GET,/api/v1/workspaces/{workspaceId}/templates,BUS-11,MVP,T02,templates.read,ListTemplatesQuery
+CreateTemplate,Templates,POST,/api/v1/workspaces/{workspaceId}/templates,BUS-12,MVP,T02,templates.write,CreateTemplateCommand
+GetTemplate,Templates,GET,/api/v1/workspaces/{workspaceId}/templates/{templateId},BUS-12,MVP,T02,templates.read,GetTemplateQuery
+UpdateTemplateMetadata,Templates,PATCH,/api/v1/workspaces/{workspaceId}/templates/{templateId},BUS-12,MVP,T02,templates.write,UpdateTemplateMetadataCommand
+ListTemplateVersions,Templates,GET,/api/v1/workspaces/{workspaceId}/templates/{templateId}/versions,BUS-12,MVP,T02,templates.read,ListTemplateVersionsQuery
+GetTemplateVersion,Templates,GET,/api/v1/workspaces/{workspaceId}/templates/{templateId}/versions/{templateVersionId},BUS-03 BUS-12,MVP,T02,templates.read,GetTemplateVersionQuery
+CreateTemplateDraft,Templates,POST,/api/v1/workspaces/{workspaceId}/templates/{templateId}/draft,BUS-12,MVP,T02,templates.write,CreateTemplateDraftCommand
+GetTemplateDraft,Templates,GET,/api/v1/workspaces/{workspaceId}/templates/{templateId}/draft,BUS-12,MVP,T02,templates.write,GetTemplateDraftQuery
+ReplaceTemplateFields,Templates,PUT,/api/v1/workspaces/{workspaceId}/templates/{templateId}/draft,BUS-12,MVP,T02,templates.write,ReplaceTemplateFieldsCommand
+PublishTemplate,Templates,POST,/api/v1/workspaces/{workspaceId}/templates/{templateId}/draft/publish,BUS-12,MVP,T03,templates.write,PublishTemplateCommand
+ArchiveTemplate,Templates,POST,/api/v1/workspaces/{workspaceId}/templates/{templateId}/archive,BUS-11,MVP,T03,templates.write,ArchiveTemplateCommand
+DuplicateTemplate,Templates,POST,/api/v1/workspaces/{workspaceId}/templates/{templateId}/duplicate,BUS-11,MVP,T03,templates.write,DuplicateTemplateCommand
+ListCollections,Collections,GET,/api/v1/workspaces/{workspaceId}/collections,BUS-02,MVP,K03,collections.read,ListCollectionsQuery
+CreateCollectionDraft,Collections,POST,/api/v1/workspaces/{workspaceId}/collections,BUS-03,MVP,K01,collections.write,CreateCollectionDraftCommand
+GetCollection,Collections,GET,/api/v1/workspaces/{workspaceId}/collections/{collectionId},BUS-03 BUS-05,MVP,K01,collections.read,GetCollectionQuery
+UpdateCollectionDraft,Collections,PATCH,/api/v1/workspaces/{workspaceId}/collections/{collectionId},BUS-03,MVP,K01,collections.write,UpdateCollectionDraftCommand
+ReplaceDraftRequirements,Collections,PUT,/api/v1/workspaces/{workspaceId}/collections/{collectionId}/requirements,BUS-03,MVP,K01,collections.write,ReplaceDraftRequirementsCommand
+PreviewCollection,Collections,POST,/api/v1/workspaces/{workspaceId}/collections/{collectionId}/preview,BUS-03,MVP,K01,collections.write,PreviewCollectionQuery
+SendCollection,Collections,POST,/api/v1/workspaces/{workspaceId}/collections/{collectionId}/send,BUS-03 BUS-05,MVP,K02,collections.send,SendCollectionCommand
+ChangeCollectionDueDate,Collections,PATCH,/api/v1/workspaces/{workspaceId}/collections/{collectionId}/due-date,BUS-05,MVP,K04,collections.write,ChangeCollectionDueDateCommand
+AssignCollection,Collections,PATCH,/api/v1/workspaces/{workspaceId}/collections/{collectionId}/assignment,BUS-05,MVP,K04,collections.assign,AssignCollectionCommand
+CompleteCollection,Collections,POST,/api/v1/workspaces/{workspaceId}/collections/{collectionId}/complete,BUS-05,MVP,K04,collections.write,CompleteCollectionCommand
+CancelCollection,Collections,POST,/api/v1/workspaces/{workspaceId}/collections/{collectionId}/cancel,BUS-05,MVP,K04,collections.manage,CancelCollectionCommand
+ReopenCollection,Collections,POST,/api/v1/workspaces/{workspaceId}/collections/{collectionId}/reopen,BUS-05,MVP,K04,collections.manage,ReopenCollectionCommand
+ArchiveCollection,Collections,POST,/api/v1/workspaces/{workspaceId}/collections/{collectionId}/archive,BUS-05,MVP,K04,collections.manage,ArchiveCollectionCommand
+GetRequirement,Collections,GET,/api/v1/workspaces/{workspaceId}/collections/{collectionId}/requirements/{requirementId},BUS-05 BUS-07,MVP,K03,collections.read,GetRequirementQuery
+MarkNotApplicable,Collections,POST,/api/v1/workspaces/{workspaceId}/collections/{collectionId}/requirements/{requirementId}/not-applicable,BUS-05,MVP,K04,collections.override,MarkNotApplicableCommand
+ListReviewQueue,Collections,GET,/api/v1/workspaces/{workspaceId}/reviews,BUS-06,MVP,R03,reviews.read,ListReviewQueueQuery
+GetReviewDetail,Collections,GET,/api/v1/workspaces/{workspaceId}/collections/{collectionId}/requirements/{requirementId}/review,BUS-07,MVP,R03,reviews.read,GetReviewDetailQuery
+ReviewSubmission,Collections,POST,/api/v1/workspaces/{workspaceId}/collections/{collectionId}/requirements/{requirementId}/reviews,BUS-07,MVP,R03,reviews.write,ReviewSubmissionCommand
+ListBatches,Collections,GET,/api/v1/workspaces/{workspaceId}/batches,BUS-02 BUS-08,MVP,K05,collections.read,ListBatchesQuery
+CreateBatch,Collections,POST,/api/v1/workspaces/{workspaceId}/batches,BUS-04,MVP,K05,collections.send,CreateBatchCommand
+GetBatch,Collections,GET,/api/v1/workspaces/{workspaceId}/batches/{batchId},BUS-08,MVP,K05,collections.read,GetBatchQuery
+ListBatchItems,Collections,GET,/api/v1/workspaces/{workspaceId}/batches/{batchId}/items,BUS-08,MVP,K05,collections.read,ListBatchItemsQuery
+RetryBatchItems,Collections,POST,/api/v1/workspaces/{workspaceId}/batches/{batchId}/retry,BUS-08,MVP,K05,collections.send,RetryBatchItemsCommand
+GetCollectionAccess,Access,GET,/api/v1/workspaces/{workspaceId}/collections/{collectionId}/access,BUS-05,MVP,A01,access.manage,GetCollectionAccessQuery
+RotateCollectionAccess,Access,POST,/api/v1/workspaces/{workspaceId}/collections/{collectionId}/access/rotate,BUS-05,MVP,A01,access.manage,RotateCollectionAccessCommand
+RevokeCollectionAccess,Access,POST,/api/v1/workspaces/{workspaceId}/collections/{collectionId}/access/revoke,BUS-05,MVP,A01,access.manage,RevokeCollectionAccessCommand
+GetRecipientCsrf,Access,GET,/api/v1/recipient/csrf,REC-01,MVP,A02,anonymous,GetRecipientCsrfQuery
+ExchangeRecipientLink,Access,POST,/api/v1/recipient/access/exchange,REC-01,MVP,A02,anonymous,ExchangeRecipientLinkCommand
+VerifyRecipientOtp,Access,POST,/api/v1/recipient/otp/verify,REC-01,MVP,A02,anonymous,VerifyRecipientOtpCommand
+ResendRecipientOtp,Access,POST,/api/v1/recipient/otp/resend,REC-01,MVP,A02,anonymous,ResendRecipientOtpCommand
+RevokeRecipientSession,Access,DELETE,/api/v1/recipient/session,REC-05,MVP,A02,recipient.session,RevokeRecipientSessionCommand
+GetRecipientCollection,Access,GET,/api/v1/recipient/collection,REC-02,MVP,A03,recipient.read,GetRecipientCollectionQuery
+GetRecipientSummary,Access,GET,/api/v1/recipient/summary,REC-05,MVP,A03,recipient.read,GetRecipientSummaryQuery
+GetRecipientRequirement,Access,GET,/api/v1/recipient/requirements/{requirementId},REC-03 REC-04,MVP,A03,recipient.read,GetRecipientRequirementQuery
+BeginFileSubmission,Access,POST,/api/v1/recipient/requirements/{requirementId}/submissions,REC-03,MVP,R00,recipient.submit,BeginFileSubmissionCommand
+GetRecipientSubmission,Access,GET,/api/v1/recipient/requirements/{requirementId}/submissions/{submissionId},REC-03 REC-05,MVP,R01,recipient.read,GetRecipientSubmissionQuery
+SubmitFileAttempt,Access,POST,/api/v1/recipient/requirements/{requirementId}/submissions/{submissionId}/submit,REC-03,MVP,R01,recipient.submit,SubmitFileAttemptCommand
+SubmitAnswer,Access,POST,/api/v1/recipient/requirements/{requirementId}/answer,REC-04,MVP,R02,recipient.submit,SubmitAnswerCommand
+InitializeUpload,Documents,POST,/api/v1/recipient/requirements/{requirementId}/submissions/{submissionId}/uploads,REC-03,MVP,D02,recipient.upload,InitializeUploadCommand
+GetUploadStatus,Documents,GET,/api/v1/recipient/requirements/{requirementId}/submissions/{submissionId}/uploads/{uploadId},REC-03,MVP,D02,recipient.upload,GetUploadStatusQuery
+FinalizeUpload,Documents,POST,/api/v1/recipient/requirements/{requirementId}/submissions/{submissionId}/uploads/{uploadId}/finalize,REC-03,MVP,D02,recipient.upload,FinalizeUploadCommand
+AbortUpload,Documents,DELETE,/api/v1/recipient/requirements/{requirementId}/submissions/{submissionId}/uploads/{uploadId},REC-03,MVP,D02,recipient.upload,AbortUploadCommand
+GetDocumentMetadata,Documents,GET,/api/v1/workspaces/{workspaceId}/documents/{fileId},BUS-07 BUS-05,MVP,D04,documents.read,GetDocumentMetadataQuery
+AuthorizeDocumentDownload,Documents,POST,/api/v1/workspaces/{workspaceId}/documents/{fileId}/download,BUS-07 BUS-15,MVP,D04,documents.download,AuthorizeDocumentDownloadCommand
+AuthorizeRecipientDownload,Documents,POST,/api/v1/recipient/requirements/{requirementId}/files/{fileId}/download,REC-03,MVP,D04,recipient.download,AuthorizeRecipientDownloadCommand
+ListReminderPolicies,Automation,GET,/api/v1/workspaces/{workspaceId}/reminder-policies,BUS-13,MVP,N02,automation.read,ListReminderPoliciesQuery
+CreateReminderPolicy,Automation,POST,/api/v1/workspaces/{workspaceId}/reminder-policies,BUS-13,MVP,N02,automation.manage,CreateReminderPolicyCommand
+GetReminderPolicy,Automation,GET,/api/v1/workspaces/{workspaceId}/reminder-policies/{policyId},BUS-13,MVP,N02,automation.read,GetReminderPolicyQuery
+UpdateReminderPolicy,Automation,PUT,/api/v1/workspaces/{workspaceId}/reminder-policies/{policyId},BUS-13,MVP,N02,automation.manage,UpdateReminderPolicyCommand
+GetCollectionReminderPolicy,Automation,GET,/api/v1/workspaces/{workspaceId}/collections/{collectionId}/reminder-policy,BUS-05 BUS-13,MVP,N02,automation.read,GetCollectionReminderPolicyQuery
+UpdateCollectionReminderPolicy,Automation,PUT,/api/v1/workspaces/{workspaceId}/collections/{collectionId}/reminder-policy,BUS-13,MVP,N02,automation.collection.manage,UpdateCollectionReminderPolicyCommand
+PreviewReminder,Automation,POST,/api/v1/workspaces/{workspaceId}/collections/{collectionId}/reminders/preview,BUS-05 BUS-13,MVP,N02,automation.collection.manage,PreviewReminderQuery
+SendReminder,Automation,POST,/api/v1/workspaces/{workspaceId}/collections/{collectionId}/reminders,BUS-05 BUS-13,MVP,N03,automation.collection.manage,SendReminderCommand
+ListNotifications,Automation,GET,/api/v1/workspaces/{workspaceId}/notifications,BUS-14,MVP,N03,activity.read,ListNotificationsQuery
+GetNotification,Automation,GET,/api/v1/workspaces/{workspaceId}/notifications/{notificationId},BUS-14,MVP,N03,activity.read,GetNotificationQuery
+ListDeliveryAttempts,Automation,GET,/api/v1/workspaces/{workspaceId}/notifications/{notificationId}/attempts,BUS-14,MVP,N03,activity.read,ListDeliveryAttemptsQuery
+ReceiveEmailWebhook,Automation,POST,/api/v1/webhooks/email/{provider},BUS-14,MVP,N03,provider.signature,ReceiveEmailWebhookCommand
+ListEligiblePrices,Billing,GET,/api/v1/workspaces/{workspaceId}/billing/prices,BUS-18,MVP,B01,billing.read,ListEligiblePricesQuery
+GetSubscription,Billing,GET,/api/v1/workspaces/{workspaceId}/billing/subscription,BUS-18,MVP,B01,billing.read,GetSubscriptionQuery
+GetUsage,Billing,GET,/api/v1/workspaces/{workspaceId}/billing/usage,BUS-18 BUS-01,MVP,B01,billing.usage,GetUsageQuery
+CreateCheckout,Billing,POST,/api/v1/workspaces/{workspaceId}/billing/checkout,BUS-18,MVP,B03,billing.manage,CreateCheckoutCommand
+CreateBillingPortal,Billing,POST,/api/v1/workspaces/{workspaceId}/billing/portal,BUS-18,MVP,B03,billing.manage,CreateBillingPortalCommand
+CancelSubscription,Billing,POST,/api/v1/workspaces/{workspaceId}/billing/subscription/cancel,BUS-18,MVP,B03,billing.manage,CancelSubscriptionCommand
+ListInvoices,Billing,GET,/api/v1/workspaces/{workspaceId}/billing/invoices,BUS-18,MVP,B03,billing.read,ListInvoicesQuery
+ReceiveBillingWebhook,Billing,POST,/api/v1/webhooks/billing/{provider},BUS-18,MVP,B03,provider.signature,ReceiveBillingWebhookCommand
+ListExports,Exports,GET,/api/v1/workspaces/{workspaceId}/exports,BUS-15,MVP,X01,exports.read,ListExportsQuery
+CreateExport,Exports,POST,/api/v1/workspaces/{workspaceId}/exports,BUS-05 BUS-08 BUS-15,MVP,X01,exports.create,CreateExportCommand
+GetExport,Exports,GET,/api/v1/workspaces/{workspaceId}/exports/{exportId},BUS-15,MVP,X01,exports.read,GetExportQuery
+AuthorizeExportDownload,Exports,POST,/api/v1/workspaces/{workspaceId}/exports/{exportId}/download,BUS-15,MVP,X01,exports.download,AuthorizeExportDownloadCommand
+RevokeExport,Exports,POST,/api/v1/workspaces/{workspaceId}/exports/{exportId}/revoke,BUS-15,MVP,X01,exports.create,RevokeExportCommand
+ListActivity,Audit,GET,/api/v1/workspaces/{workspaceId}/activity,BUS-14 BUS-05,MVP,U01,activity.read,ListActivityQuery
+ListPlatformAudit,Audit,GET,/api/v1/platform/audit,ADM-04,MVP,H05,ops.audit.read,ListPlatformAuditQuery
+GetDashboard,Reporting,GET,/api/v1/workspaces/{workspaceId}/dashboard,BUS-01,MVP,H01,collections.read,GetDashboardQuery
+ListHelpArticles,Reporting,GET,/api/v1/workspaces/{workspaceId}/help/articles,BUS-20,MVP,H02,workspace.read,ListHelpArticlesQuery
+CreateSupportRequest,Reporting,POST,/api/v1/workspaces/{workspaceId}/support-requests,BUS-20,Conditional,Z01,workspace.read,CreateSupportRequestCommand
+GetPlatformDashboard,Reporting,GET,/api/v1/platform/dashboard,ADM-01,MVP,H04,ops.health.read,GetPlatformDashboardQuery
+ListPlatformWorkspaces,Reporting,GET,/api/v1/platform/workspaces,ADM-02,MVP,H04,ops.workspace.read,ListPlatformWorkspacesQuery
+GetPlatformWorkspace,Reporting,GET,/api/v1/platform/workspaces/{workspaceId},ADM-02,MVP,H04,ops.workspace.read,GetPlatformWorkspaceQuery
+SuspendWorkspace,Reporting,POST,/api/v1/platform/workspaces/{workspaceId}/suspend,ADM-02 ADM-04,MVP,H04,ops.workspace.suspend,SuspendWorkspaceCommand
+RestoreWorkspace,Reporting,POST,/api/v1/platform/workspaces/{workspaceId}/restore,ADM-02,MVP,H04,ops.workspace.suspend,RestoreWorkspaceCommand
+ReconcileWorkspaceBilling,Reporting,POST,/api/v1/platform/workspaces/{workspaceId}/billing/reconcile,ADM-02,MVP,H04,ops.billing.reconcile,ReconcileWorkspaceBillingCommand
+ListPlatformJobs,Reporting,GET,/api/v1/platform/jobs,ADM-03,MVP,H05,ops.jobs.read,ListPlatformJobsQuery
+GetPlatformJob,Reporting,GET,/api/v1/platform/jobs/{jobId},ADM-03,MVP,H05,ops.jobs.read,GetPlatformJobQuery
+RetryPlatformJob,Reporting,POST,/api/v1/platform/jobs/{jobId}/retry,ADM-03,MVP,H05,ops.jobs.retry,RetryPlatformJobCommand
+ListIncidents,Reporting,GET,/api/v1/platform/incidents,ADM-03,Conditional,Z02,ops.health.read,ListIncidentsQuery
+CreateIncident,Reporting,POST,/api/v1/platform/incidents,ADM-03,Conditional,Z02,ops.incidents.manage,CreateIncidentCommand
+ResolveIncident,Reporting,POST,/api/v1/platform/incidents/{incidentRef}/resolve,ADM-03,Conditional,Z02,ops.incidents.manage,ResolveIncidentCommand
+ListAbuseCases,Reporting,GET,/api/v1/platform/abuse-cases,ADM-04,Conditional,Z03,ops.security.read,ListAbuseCasesQuery
+ListPlatformPrivacyRequests,Reporting,GET,/api/v1/platform/privacy-requests,ADM-04,MVP,H05,ops.privacy.read,ListPlatformPrivacyRequestsQuery
+SetAlertThreshold,Reporting,PUT,/api/v1/platform/alert-thresholds,ADM-01,Conditional,Z02,ops.alerts.manage,SetAlertThresholdCommand
+GetPlatformCsrf,Reporting,GET,/api/v1/platform/csrf,ADM-01,MVP,H03,anonymous,GetPlatformCsrfQuery
+SignInPlatform,Reporting,POST,/api/v1/platform/session,ADM-01,MVP,H03,anonymous,SignInPlatformCommand
+VerifyPlatformMfa,Reporting,POST,/api/v1/platform/session/mfa,ADM-01,MVP,H03,anonymous,VerifyPlatformMfaCommand
+StepUpPlatform,Reporting,POST,/api/v1/platform/step-up,ADM-03 ADM-04,MVP,H03,ops.session,StepUpPlatformCommand
+SignOutPlatform,Reporting,DELETE,/api/v1/platform/session,ADM-01,MVP,H03,ops.session,SignOutPlatformCommand
+GetSupportStatus,Reporting,GET,/api/v1/workspaces/{workspaceId}/support-requests/{supportRef},BUS-20,Conditional,Z01,workspace.read,GetSupportStatusQuery
+GetIncident,Reporting,GET,/api/v1/platform/incidents/{incidentRef},ADM-03,Conditional,Z02,ops.health.read,GetIncidentQuery
+GetMember,Workspaces,GET,/api/v1/workspaces/{workspaceId}/members/{membershipId},BUS-16,MVP,W03,team.read,GetMemberQuery
+GetCollectionActivity,Collections,GET,/api/v1/workspaces/{workspaceId}/collections/{collectionId}/activity,BUS-05,MVP,K03,activity.read,GetCollectionActivityQuery
+PreviewBatch,Collections,POST,/api/v1/workspaces/{workspaceId}/batches/preview,BUS-04,MVP,K05,collections.send,PreviewBatchQuery
+UpdateMemberPermissions,Workspaces,PATCH,/api/v1/workspaces/{workspaceId}/members/{membershipId}/permissions,BUS-16,MVP,W04,team.manage,UpdateMemberPermissionsCommand
+DenyPrivacyRequest,Workspaces,POST,/api/v1/workspaces/{workspaceId}/privacy-requests/{privacyRequestId}/deny,BUS-19,MVP,P02,privacy.approve,DenyPrivacyRequestCommand
+ListRecipientDraftSubmissions,Access,GET,/api/v1/recipient/requirements/{requirementId}/submissions,REC-03,MVP,R00,recipient.read,ListRecipientDraftSubmissionsQuery
+AbandonFileSubmission,Access,DELETE,/api/v1/recipient/requirements/{requirementId}/submissions/{submissionId},REC-03,MVP,R00,recipient.submit,AbandonFileSubmissionCommand
+DisableMfa,Identity,POST,/api/v1/me/mfa/disable,BUS-17,MVP,I04,session.self,DisableMfaCommand

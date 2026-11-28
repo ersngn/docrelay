@@ -1,0 +1,202 @@
+﻿screen_id,screen,operation,method,path,phase
+AUTH-01,Giriş / Sign in,GetBusinessCsrf,GET,/auth/csrf,MVP
+AUTH-01,Giriş / Sign in,SignIn,POST,/auth/session,MVP
+AUTH-01,Giriş / Sign in,VerifySignInMfa,POST,/auth/mfa/verify,MVP
+AUTH-01,Giriş / Sign in,SignOut,DELETE,/auth/session,MVP
+AUTH-02,Kayıt / Sign up,Register,POST,/auth/register,MVP
+AUTH-03,Doğrulama ve hesap kurtarma,VerifyEmail,POST,/auth/email/verify,MVP
+AUTH-03,Doğrulama ve hesap kurtarma,ResendVerification,POST,/auth/email/resend,MVP
+AUTH-03,Doğrulama ve hesap kurtarma,RequestPasswordReset,POST,/auth/password/forgot,MVP
+AUTH-03,Doğrulama ve hesap kurtarma,ResetPassword,POST,/auth/password/reset,MVP
+AUTH-04,Workspace onboarding ve seçim,GetProfile,GET,/me,MVP
+AUTH-04,Workspace onboarding ve seçim,ListWorkspaces,GET,/workspaces,MVP
+AUTH-04,Workspace onboarding ve seçim,CreateWorkspace,POST,/workspaces,MVP
+AUTH-04,Workspace onboarding ve seçim,AcceptInvitation,POST,/invitations/accept,MVP
+BUS-01,Dashboard,GetUsage,GET,/workspaces/{workspaceId}/billing/usage,MVP
+BUS-01,Dashboard,GetDashboard,GET,/workspaces/{workspaceId}/dashboard,MVP
+BUS-02,Collections listesi,ListCollections,GET,/workspaces/{workspaceId}/collections,MVP
+BUS-02,Collections listesi,ListBatches,GET,/workspaces/{workspaceId}/batches,MVP
+BUS-03,— Collection Builder (desktop),GetTemplateVersion,GET,/workspaces/{workspaceId}/templates/{templateId}/versions/{templateVersionId},MVP
+BUS-03,— Collection Builder (desktop),CreateCollectionDraft,POST,/workspaces/{workspaceId}/collections,MVP
+BUS-03,— Collection Builder (desktop),GetCollection,GET,/workspaces/{workspaceId}/collections/{collectionId},MVP
+BUS-03,— Collection Builder (desktop),UpdateCollectionDraft,PATCH,/workspaces/{workspaceId}/collections/{collectionId},MVP
+BUS-03,— Collection Builder (desktop),ReplaceDraftRequirements,PUT,/workspaces/{workspaceId}/collections/{collectionId}/requirements,MVP
+BUS-03,— Collection Builder (desktop),PreviewCollection,POST,/workspaces/{workspaceId}/collections/{collectionId}/preview,MVP
+BUS-03,— Collection Builder (desktop),SendCollection,POST,/workspaces/{workspaceId}/collections/{collectionId}/send,MVP
+BUS-04,Toplu talep / Batch oluşturma,CreateBatch,POST,/workspaces/{workspaceId}/batches,MVP
+BUS-04,Toplu talep / Batch oluşturma,PreviewBatch,POST,/workspaces/{workspaceId}/batches/preview,MVP
+BUS-05,Collection Detail,GetCollection,GET,/workspaces/{workspaceId}/collections/{collectionId},MVP
+BUS-05,Collection Detail,SendCollection,POST,/workspaces/{workspaceId}/collections/{collectionId}/send,MVP
+BUS-05,Collection Detail,ChangeCollectionDueDate,PATCH,/workspaces/{workspaceId}/collections/{collectionId}/due-date,MVP
+BUS-05,Collection Detail,AssignCollection,PATCH,/workspaces/{workspaceId}/collections/{collectionId}/assignment,MVP
+BUS-05,Collection Detail,CompleteCollection,POST,/workspaces/{workspaceId}/collections/{collectionId}/complete,MVP
+BUS-05,Collection Detail,CancelCollection,POST,/workspaces/{workspaceId}/collections/{collectionId}/cancel,MVP
+BUS-05,Collection Detail,ReopenCollection,POST,/workspaces/{workspaceId}/collections/{collectionId}/reopen,MVP
+BUS-05,Collection Detail,ArchiveCollection,POST,/workspaces/{workspaceId}/collections/{collectionId}/archive,MVP
+BUS-05,Collection Detail,GetRequirement,GET,/workspaces/{workspaceId}/collections/{collectionId}/requirements/{requirementId},MVP
+BUS-05,Collection Detail,MarkNotApplicable,POST,/workspaces/{workspaceId}/collections/{collectionId}/requirements/{requirementId}/not-applicable,MVP
+BUS-05,Collection Detail,GetCollectionAccess,GET,/workspaces/{workspaceId}/collections/{collectionId}/access,MVP
+BUS-05,Collection Detail,RotateCollectionAccess,POST,/workspaces/{workspaceId}/collections/{collectionId}/access/rotate,MVP
+BUS-05,Collection Detail,RevokeCollectionAccess,POST,/workspaces/{workspaceId}/collections/{collectionId}/access/revoke,MVP
+BUS-05,Collection Detail,GetDocumentMetadata,GET,/workspaces/{workspaceId}/documents/{fileId},MVP
+BUS-05,Collection Detail,GetCollectionReminderPolicy,GET,/workspaces/{workspaceId}/collections/{collectionId}/reminder-policy,MVP
+BUS-05,Collection Detail,PreviewReminder,POST,/workspaces/{workspaceId}/collections/{collectionId}/reminders/preview,MVP
+BUS-05,Collection Detail,SendReminder,POST,/workspaces/{workspaceId}/collections/{collectionId}/reminders,MVP
+BUS-05,Collection Detail,CreateExport,POST,/workspaces/{workspaceId}/exports,MVP
+BUS-05,Collection Detail,ListActivity,GET,/workspaces/{workspaceId}/activity,MVP
+BUS-05,Collection Detail,GetCollectionActivity,GET,/workspaces/{workspaceId}/collections/{collectionId}/activity,MVP
+BUS-06,Reviews kuyruğu,ListReviewQueue,GET,/workspaces/{workspaceId}/reviews,MVP
+BUS-07,— İnceleme (desktop),GetRequirement,GET,/workspaces/{workspaceId}/collections/{collectionId}/requirements/{requirementId},MVP
+BUS-07,— İnceleme (desktop),GetReviewDetail,GET,/workspaces/{workspaceId}/collections/{collectionId}/requirements/{requirementId}/review,MVP
+BUS-07,— İnceleme (desktop),ReviewSubmission,POST,/workspaces/{workspaceId}/collections/{collectionId}/requirements/{requirementId}/reviews,MVP
+BUS-07,— İnceleme (desktop),GetDocumentMetadata,GET,/workspaces/{workspaceId}/documents/{fileId},MVP
+BUS-07,— İnceleme (desktop),AuthorizeDocumentDownload,POST,/workspaces/{workspaceId}/documents/{fileId}/download,MVP
+BUS-08,Batch Detail,ListBatches,GET,/workspaces/{workspaceId}/batches,MVP
+BUS-08,Batch Detail,GetBatch,GET,/workspaces/{workspaceId}/batches/{batchId},MVP
+BUS-08,Batch Detail,ListBatchItems,GET,/workspaces/{workspaceId}/batches/{batchId}/items,MVP
+BUS-08,Batch Detail,RetryBatchItems,POST,/workspaces/{workspaceId}/batches/{batchId}/retry,MVP
+BUS-08,Batch Detail,CreateExport,POST,/workspaces/{workspaceId}/exports,MVP
+BUS-09,Contacts listesi ve detay,ListContacts,GET,/workspaces/{workspaceId}/contacts,MVP
+BUS-09,Contacts listesi ve detay,CreateContact,POST,/workspaces/{workspaceId}/contacts,MVP
+BUS-09,Contacts listesi ve detay,GetContact,GET,/workspaces/{workspaceId}/contacts/{contactId},MVP
+BUS-09,Contacts listesi ve detay,UpdateContact,PATCH,/workspaces/{workspaceId}/contacts/{contactId},MVP
+BUS-09,Contacts listesi ve detay,ArchiveContact,POST,/workspaces/{workspaceId}/contacts/{contactId}/archive,MVP
+BUS-09,Contacts listesi ve detay,RestoreContact,POST,/workspaces/{workspaceId}/contacts/{contactId}/restore,MVP
+BUS-10,CSV Import & Contact Groups,ListContactGroups,GET,/workspaces/{workspaceId}/contact-groups,MVP
+BUS-10,CSV Import & Contact Groups,CreateContactGroup,POST,/workspaces/{workspaceId}/contact-groups,MVP
+BUS-10,CSV Import & Contact Groups,GetContactGroup,GET,/workspaces/{workspaceId}/contact-groups/{groupId},MVP
+BUS-10,CSV Import & Contact Groups,UpdateContactGroup,PUT,/workspaces/{workspaceId}/contact-groups/{groupId},MVP
+BUS-10,CSV Import & Contact Groups,DeleteContactGroup,DELETE,/workspaces/{workspaceId}/contact-groups/{groupId},MVP
+BUS-10,CSV Import & Contact Groups,ListGroupMembers,GET,/workspaces/{workspaceId}/contact-groups/{groupId}/members,MVP
+BUS-10,CSV Import & Contact Groups,AddGroupMembers,POST,/workspaces/{workspaceId}/contact-groups/{groupId}/members,MVP
+BUS-10,CSV Import & Contact Groups,RemoveGroupMember,DELETE,/workspaces/{workspaceId}/contact-groups/{groupId}/members/{contactId},MVP
+BUS-10,CSV Import & Contact Groups,UploadContactCsv,POST,/workspaces/{workspaceId}/contact-imports,MVP
+BUS-10,CSV Import & Contact Groups,GetContactImport,GET,/workspaces/{workspaceId}/contact-imports/{importId},MVP
+BUS-10,CSV Import & Contact Groups,ValidateContactImport,PUT,/workspaces/{workspaceId}/contact-imports/{importId}/mapping,MVP
+BUS-10,CSV Import & Contact Groups,ListContactImportRows,GET,/workspaces/{workspaceId}/contact-imports/{importId}/rows,MVP
+BUS-10,CSV Import & Contact Groups,CommitContactImport,POST,/workspaces/{workspaceId}/contact-imports/{importId}/commit,MVP
+BUS-11,Templates Library,ListTemplates,GET,/workspaces/{workspaceId}/templates,MVP
+BUS-11,Templates Library,ArchiveTemplate,POST,/workspaces/{workspaceId}/templates/{templateId}/archive,MVP
+BUS-11,Templates Library,DuplicateTemplate,POST,/workspaces/{workspaceId}/templates/{templateId}/duplicate,MVP
+BUS-12,Template Builder,CreateTemplate,POST,/workspaces/{workspaceId}/templates,MVP
+BUS-12,Template Builder,GetTemplate,GET,/workspaces/{workspaceId}/templates/{templateId},MVP
+BUS-12,Template Builder,UpdateTemplateMetadata,PATCH,/workspaces/{workspaceId}/templates/{templateId},MVP
+BUS-12,Template Builder,ListTemplateVersions,GET,/workspaces/{workspaceId}/templates/{templateId}/versions,MVP
+BUS-12,Template Builder,GetTemplateVersion,GET,/workspaces/{workspaceId}/templates/{templateId}/versions/{templateVersionId},MVP
+BUS-12,Template Builder,CreateTemplateDraft,POST,/workspaces/{workspaceId}/templates/{templateId}/draft,MVP
+BUS-12,Template Builder,GetTemplateDraft,GET,/workspaces/{workspaceId}/templates/{templateId}/draft,MVP
+BUS-12,Template Builder,ReplaceTemplateFields,PUT,/workspaces/{workspaceId}/templates/{templateId}/draft,MVP
+BUS-12,Template Builder,PublishTemplate,POST,/workspaces/{workspaceId}/templates/{templateId}/draft/publish,MVP
+BUS-13,Automation & Reminder Policies,ListReminderPolicies,GET,/workspaces/{workspaceId}/reminder-policies,MVP
+BUS-13,Automation & Reminder Policies,CreateReminderPolicy,POST,/workspaces/{workspaceId}/reminder-policies,MVP
+BUS-13,Automation & Reminder Policies,GetReminderPolicy,GET,/workspaces/{workspaceId}/reminder-policies/{policyId},MVP
+BUS-13,Automation & Reminder Policies,UpdateReminderPolicy,PUT,/workspaces/{workspaceId}/reminder-policies/{policyId},MVP
+BUS-13,Automation & Reminder Policies,GetCollectionReminderPolicy,GET,/workspaces/{workspaceId}/collections/{collectionId}/reminder-policy,MVP
+BUS-13,Automation & Reminder Policies,UpdateCollectionReminderPolicy,PUT,/workspaces/{workspaceId}/collections/{collectionId}/reminder-policy,MVP
+BUS-13,Automation & Reminder Policies,PreviewReminder,POST,/workspaces/{workspaceId}/collections/{collectionId}/reminders/preview,MVP
+BUS-13,Automation & Reminder Policies,SendReminder,POST,/workspaces/{workspaceId}/collections/{collectionId}/reminders,MVP
+BUS-14,Activity / Delivery Log,ListNotifications,GET,/workspaces/{workspaceId}/notifications,MVP
+BUS-14,Activity / Delivery Log,GetNotification,GET,/workspaces/{workspaceId}/notifications/{notificationId},MVP
+BUS-14,Activity / Delivery Log,ListDeliveryAttempts,GET,/workspaces/{workspaceId}/notifications/{notificationId}/attempts,MVP
+BUS-14,Activity / Delivery Log,ReceiveEmailWebhook,POST,/webhooks/email/{provider},MVP
+BUS-14,Activity / Delivery Log,ListActivity,GET,/workspaces/{workspaceId}/activity,MVP
+BUS-15,Exports & Downloads,AuthorizeDocumentDownload,POST,/workspaces/{workspaceId}/documents/{fileId}/download,MVP
+BUS-15,Exports & Downloads,ListExports,GET,/workspaces/{workspaceId}/exports,MVP
+BUS-15,Exports & Downloads,CreateExport,POST,/workspaces/{workspaceId}/exports,MVP
+BUS-15,Exports & Downloads,GetExport,GET,/workspaces/{workspaceId}/exports/{exportId},MVP
+BUS-15,Exports & Downloads,AuthorizeExportDownload,POST,/workspaces/{workspaceId}/exports/{exportId}/download,MVP
+BUS-15,Exports & Downloads,RevokeExport,POST,/workspaces/{workspaceId}/exports/{exportId}/revoke,MVP
+BUS-16,Team & Invitations,ListMembers,GET,/workspaces/{workspaceId}/members,MVP
+BUS-16,Team & Invitations,UpdateMemberRole,PATCH,/workspaces/{workspaceId}/members/{membershipId},MVP
+BUS-16,Team & Invitations,RemoveMember,DELETE,/workspaces/{workspaceId}/members/{membershipId},MVP
+BUS-16,Team & Invitations,ListInvitations,GET,/workspaces/{workspaceId}/invitations,MVP
+BUS-16,Team & Invitations,InviteMember,POST,/workspaces/{workspaceId}/invitations,MVP
+BUS-16,Team & Invitations,GetInvitation,GET,/workspaces/{workspaceId}/invitations/{invitationId},MVP
+BUS-16,Team & Invitations,ResendInvitation,POST,/workspaces/{workspaceId}/invitations/{invitationId}/resend,MVP
+BUS-16,Team & Invitations,RevokeInvitation,POST,/workspaces/{workspaceId}/invitations/{invitationId}/revoke,MVP
+BUS-16,Team & Invitations,AcceptInvitation,POST,/invitations/accept,MVP
+BUS-16,Team & Invitations,TransferOwner,POST,/workspaces/{workspaceId}/owner-transfer,MVP
+BUS-16,Team & Invitations,GetMember,GET,/workspaces/{workspaceId}/members/{membershipId},MVP
+BUS-16,Team & Invitations,UpdateMemberPermissions,PATCH,/workspaces/{workspaceId}/members/{membershipId}/permissions,MVP
+BUS-17,Workspace / Profile / Security Settings,SignOut,DELETE,/auth/session,MVP
+BUS-17,Workspace / Profile / Security Settings,GetProfile,GET,/me,MVP
+BUS-17,Workspace / Profile / Security Settings,UpdateProfile,PATCH,/me,MVP
+BUS-17,Workspace / Profile / Security Settings,ChangePassword,POST,/me/password/change,MVP
+BUS-17,Workspace / Profile / Security Settings,ListSessions,GET,/me/sessions,MVP
+BUS-17,Workspace / Profile / Security Settings,RevokeSession,DELETE,/me/sessions/{sessionId},MVP
+BUS-17,Workspace / Profile / Security Settings,BeginMfaSetup,POST,/me/mfa/setup,MVP
+BUS-17,Workspace / Profile / Security Settings,ConfirmMfa,POST,/me/mfa/confirm,MVP
+BUS-17,Workspace / Profile / Security Settings,StepUp,POST,/me/step-up,MVP
+BUS-17,Workspace / Profile / Security Settings,GetWorkspace,GET,/workspaces/{workspaceId},MVP
+BUS-17,Workspace / Profile / Security Settings,UpdateWorkspace,PATCH,/workspaces/{workspaceId},MVP
+BUS-17,Workspace / Profile / Security Settings,GetWorkspaceSettings,GET,/workspaces/{workspaceId}/settings,MVP
+BUS-17,Workspace / Profile / Security Settings,UpdateWorkspaceSettings,PATCH,/workspaces/{workspaceId}/settings,MVP
+BUS-17,Workspace / Profile / Security Settings,DisableMfa,POST,/me/mfa/disable,MVP
+BUS-18,Billing & Usage,ListEligiblePrices,GET,/workspaces/{workspaceId}/billing/prices,MVP
+BUS-18,Billing & Usage,GetSubscription,GET,/workspaces/{workspaceId}/billing/subscription,MVP
+BUS-18,Billing & Usage,GetUsage,GET,/workspaces/{workspaceId}/billing/usage,MVP
+BUS-18,Billing & Usage,CreateCheckout,POST,/workspaces/{workspaceId}/billing/checkout,MVP
+BUS-18,Billing & Usage,CreateBillingPortal,POST,/workspaces/{workspaceId}/billing/portal,MVP
+BUS-18,Billing & Usage,CancelSubscription,POST,/workspaces/{workspaceId}/billing/subscription/cancel,MVP
+BUS-18,Billing & Usage,ListInvoices,GET,/workspaces/{workspaceId}/billing/invoices,MVP
+BUS-18,Billing & Usage,ReceiveBillingWebhook,POST,/webhooks/billing/{provider},MVP
+BUS-19,Retention & Data Requests,GetWorkspaceSettings,GET,/workspaces/{workspaceId}/settings,MVP
+BUS-19,Retention & Data Requests,PreviewRetention,POST,/workspaces/{workspaceId}/retention/preview,MVP
+BUS-19,Retention & Data Requests,UpdateRetention,PUT,/workspaces/{workspaceId}/retention,MVP
+BUS-19,Retention & Data Requests,ListPrivacyRequests,GET,/workspaces/{workspaceId}/privacy-requests,MVP
+BUS-19,Retention & Data Requests,CreatePrivacyRequest,POST,/workspaces/{workspaceId}/privacy-requests,MVP
+BUS-19,Retention & Data Requests,GetPrivacyRequest,GET,/workspaces/{workspaceId}/privacy-requests/{privacyRequestId},MVP
+BUS-19,Retention & Data Requests,ApprovePrivacyRequest,POST,/workspaces/{workspaceId}/privacy-requests/{privacyRequestId}/approve,MVP
+BUS-19,Retention & Data Requests,ListLegalHolds,GET,/workspaces/{workspaceId}/legal-holds,MVP
+BUS-19,Retention & Data Requests,CreateLegalHold,POST,/workspaces/{workspaceId}/legal-holds,MVP
+BUS-19,Retention & Data Requests,GetLegalHold,GET,/workspaces/{workspaceId}/legal-holds/{holdId},MVP
+BUS-19,Retention & Data Requests,ReleaseLegalHold,POST,/workspaces/{workspaceId}/legal-holds/{holdId}/release,MVP
+BUS-19,Retention & Data Requests,DenyPrivacyRequest,POST,/workspaces/{workspaceId}/privacy-requests/{privacyRequestId}/deny,MVP
+BUS-20,Help & Support,ListHelpArticles,GET,/workspaces/{workspaceId}/help/articles,MVP
+BUS-20,Help & Support,CreateSupportRequest,POST,/workspaces/{workspaceId}/support-requests,Conditional
+BUS-20,Help & Support,GetSupportStatus,GET,/workspaces/{workspaceId}/support-requests/{supportRef},Conditional
+REC-01,Davet açılışı ve OTP,GetRecipientCsrf,GET,/recipient/csrf,MVP
+REC-01,Davet açılışı ve OTP,ExchangeRecipientLink,POST,/recipient/access/exchange,MVP
+REC-01,Davet açılışı ve OTP,VerifyRecipientOtp,POST,/recipient/otp/verify,MVP
+REC-01,Davet açılışı ve OTP,ResendRecipientOtp,POST,/recipient/otp/resend,MVP
+REC-02,Talep özeti / Checklist,GetRecipientCollection,GET,/recipient/collection,MVP
+REC-03,Dosya yükleme ve yeniden yükleme,GetRecipientRequirement,GET,/recipient/requirements/{requirementId},MVP
+REC-03,Dosya yükleme ve yeniden yükleme,BeginFileSubmission,POST,/recipient/requirements/{requirementId}/submissions,MVP
+REC-03,Dosya yükleme ve yeniden yükleme,GetRecipientSubmission,GET,/recipient/requirements/{requirementId}/submissions/{submissionId},MVP
+REC-03,Dosya yükleme ve yeniden yükleme,SubmitFileAttempt,POST,/recipient/requirements/{requirementId}/submissions/{submissionId}/submit,MVP
+REC-03,Dosya yükleme ve yeniden yükleme,InitializeUpload,POST,/recipient/requirements/{requirementId}/submissions/{submissionId}/uploads,MVP
+REC-03,Dosya yükleme ve yeniden yükleme,GetUploadStatus,GET,/recipient/requirements/{requirementId}/submissions/{submissionId}/uploads/{uploadId},MVP
+REC-03,Dosya yükleme ve yeniden yükleme,FinalizeUpload,POST,/recipient/requirements/{requirementId}/submissions/{submissionId}/uploads/{uploadId}/finalize,MVP
+REC-03,Dosya yükleme ve yeniden yükleme,AbortUpload,DELETE,/recipient/requirements/{requirementId}/submissions/{submissionId}/uploads/{uploadId},MVP
+REC-03,Dosya yükleme ve yeniden yükleme,AuthorizeRecipientDownload,POST,/recipient/requirements/{requirementId}/files/{fileId}/download,MVP
+REC-03,Dosya yükleme ve yeniden yükleme,ListRecipientDraftSubmissions,GET,/recipient/requirements/{requirementId}/submissions,MVP
+REC-03,Dosya yükleme ve yeniden yükleme,AbandonFileSubmission,DELETE,/recipient/requirements/{requirementId}/submissions/{submissionId},MVP
+REC-04,Bilgi alanı yanıtı,GetRecipientRequirement,GET,/recipient/requirements/{requirementId},MVP
+REC-04,Bilgi alanı yanıtı,SubmitAnswer,POST,/recipient/requirements/{requirementId}/answer,MVP
+REC-05,"Teslim özeti, dönüş ve kapanış",RevokeRecipientSession,DELETE,/recipient/session,MVP
+REC-05,"Teslim özeti, dönüş ve kapanış",GetRecipientSummary,GET,/recipient/summary,MVP
+REC-05,"Teslim özeti, dönüş ve kapanış",GetRecipientSubmission,GET,/recipient/requirements/{requirementId}/submissions/{submissionId},MVP
+ADM-01,Platform operasyon dashboard,GetPlatformDashboard,GET,/platform/dashboard,MVP
+ADM-01,Platform operasyon dashboard,SetAlertThreshold,PUT,/platform/alert-thresholds,Conditional
+ADM-01,Platform operasyon dashboard,GetPlatformCsrf,GET,/platform/csrf,MVP
+ADM-01,Platform operasyon dashboard,SignInPlatform,POST,/platform/session,MVP
+ADM-01,Platform operasyon dashboard,VerifyPlatformMfa,POST,/platform/session/mfa,MVP
+ADM-01,Platform operasyon dashboard,SignOutPlatform,DELETE,/platform/session,MVP
+ADM-02,Workspace & Subscription operasyonu,ListPlatformWorkspaces,GET,/platform/workspaces,MVP
+ADM-02,Workspace & Subscription operasyonu,GetPlatformWorkspace,GET,/platform/workspaces/{workspaceId},MVP
+ADM-02,Workspace & Subscription operasyonu,SuspendWorkspace,POST,/platform/workspaces/{workspaceId}/suspend,MVP
+ADM-02,Workspace & Subscription operasyonu,RestoreWorkspace,POST,/platform/workspaces/{workspaceId}/restore,MVP
+ADM-02,Workspace & Subscription operasyonu,ReconcileWorkspaceBilling,POST,/platform/workspaces/{workspaceId}/billing/reconcile,MVP
+ADM-03,Job Queue & Incident Management,ListPlatformJobs,GET,/platform/jobs,MVP
+ADM-03,Job Queue & Incident Management,GetPlatformJob,GET,/platform/jobs/{jobId},MVP
+ADM-03,Job Queue & Incident Management,RetryPlatformJob,POST,/platform/jobs/{jobId}/retry,MVP
+ADM-03,Job Queue & Incident Management,ListIncidents,GET,/platform/incidents,Conditional
+ADM-03,Job Queue & Incident Management,CreateIncident,POST,/platform/incidents,Conditional
+ADM-03,Job Queue & Incident Management,ResolveIncident,POST,/platform/incidents/{incidentRef}/resolve,Conditional
+ADM-03,Job Queue & Incident Management,StepUpPlatform,POST,/platform/step-up,MVP
+ADM-03,Job Queue & Incident Management,GetIncident,GET,/platform/incidents/{incidentRef},Conditional
+ADM-04,"Abuse, Privacy & Admin Audit",ListPlatformAudit,GET,/platform/audit,MVP
+ADM-04,"Abuse, Privacy & Admin Audit",SuspendWorkspace,POST,/platform/workspaces/{workspaceId}/suspend,MVP
+ADM-04,"Abuse, Privacy & Admin Audit",ListAbuseCases,GET,/platform/abuse-cases,Conditional
+ADM-04,"Abuse, Privacy & Admin Audit",ListPlatformPrivacyRequests,GET,/platform/privacy-requests,MVP
+ADM-04,"Abuse, Privacy & Admin Audit",StepUpPlatform,POST,/platform/step-up,MVP
