@@ -17,12 +17,6 @@
           "DocRelay.SharedKernel": "[1.0.0, )"
         }
       },
-      "docrelay.documents.domain": {
-        "type": "Project",
-        "dependencies": {
-          "DocRelay.SharedKernel": "[1.0.0, )"
-        }
-      },
       "docrelay.sharedkernel": {
         "type": "Project"
       }
