@@ -64,6 +64,51 @@ class RepoHygieneTests(unittest.TestCase):
         result = self.run_in_repo({'tests/fixtures/synthetic/sample.pdf': b'%PDF-1.7'})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_example_suffix_does_not_whitelist_secret_directories_or_keys(self):
+        self.assertBlocked({'secrets/prod.example.json': '{}'}, 'secrets/prod.example.json')
+        self.assertBlocked({'certs/server.example.pem': 'x'}, 'server.example.pem')
+
+    def test_path_rules_are_case_insensitive(self):
+        self.assertBlocked({'.ENV': 'X=1\n'}, '.ENV')
+        self.assertBlocked({'certs/KEY.PEM': 'x'}, 'KEY.PEM')
+        self.assertBlocked({'uploads/Passport.PDF': b'%PDF'}, 'Passport.PDF')
+
+    def test_named_env_files_are_blocked_but_examples_allowed(self):
+        self.assertBlocked({'apps/portal/prod.env': 'X=1\n'}, 'prod.env')
+        self.assertBlocked({'infra/docker/local.env': 'X=1\n'}, 'local.env')
+        result = self.run_in_repo({'infra/docker/local.env.example': 'X=\n', '.env.example': 'X=\n'})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_database_dumps_are_blocked(self):
+        self.assertBlocked({'db/backup.sql': 'COPY'}, 'backup.sql')
+        self.assertBlocked({'tmp/prod_dump.sql': 'COPY'}, 'prod_dump.sql')
+
+    def test_connection_string_password_is_blocked(self):
+        self.assertBlocked({'src/appsettings.Production.json':
+                            '{"ConnectionStrings":{"Db":"Host=db;Username=app;Pass' + 'word=hunter2x"}}'},
+                           'connection string password')
+        self.assertBlocked({'x.yaml': 'url: "Server=db;User ID=sa;p' + 'wd=S3cret!"'}, 'connection string password')
+
+    def test_connection_string_placeholders_are_allowed(self):
+        result = self.run_in_repo({
+            'a.json': '{"Db":"Host=localhost;Username=app;Password="}',
+            'b.yaml': 'conn: "Host=db;Password=${DOCRELAY_PG_PASSWORD}"',
+            'c.md': 'Use `Password={password}` or Password=<secret> in user secrets.',
+        })
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_more_document_and_archive_types_are_blocked(self):
+        for name in ['scan.webp', 'scan.HEIF', 'contract.rtf', 'contract.odt', 'bundle.7z', 'bundle.tar.gz', 'id.gif']:
+            self.assertBlocked({f'uploads/{name}': b'x'}, name)
+
+    def test_public_web_images_allowed_but_not_documents(self):
+        result = self.run_in_repo({'apps/marketing/public/og.png': b'\x89PNG', 'apps/portal/public/logo.webp': b'RIFF'})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertBlocked({'apps/marketing/public/brochure.pdf': b'%PDF'}, 'brochure.pdf')
+
+    def test_large_files_are_reported_not_silently_skipped(self):
+        self.assertBlocked({'data/blob.txt': 'a' * 2_100_000}, 'too large to scan')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,3 +1,4 @@
+using DocRelay.BuildingBlocks.Endpoints.Modules;
 using DocRelay.BuildingBlocks.Infrastructure.Modules;
 
 namespace DocRelay.Api;

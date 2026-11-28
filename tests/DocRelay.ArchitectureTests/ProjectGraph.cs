@@ -7,7 +7,8 @@ public sealed record ProjectInfo(
     string Name,
     IReadOnlyCollection<string> ProjectReferences,
     IReadOnlyCollection<string> PackageReferences,
-    IReadOnlyCollection<string> FrameworkReferences);
+    IReadOnlyCollection<string> FrameworkReferences,
+    IReadOnlyCollection<string> AssemblyReferences);
 
 public static class ProjectGraph
 {
@@ -46,7 +47,8 @@ public static class ProjectGraph
             Path.GetFileNameWithoutExtension(csprojPath),
             projectReferences,
             Includes("PackageReference"),
-            Includes("FrameworkReference"));
+            Includes("FrameworkReference"),
+            Includes("Reference"));
     }
 
     private static bool IsBuildOutput(string path)

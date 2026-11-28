@@ -2,7 +2,7 @@ namespace DocRelay.ArchitectureTests;
 
 public enum Layer { Domain, Application, Infrastructure, Contracts, Endpoints }
 
-public enum ProjectKind { SharedKernel, BuildingBlocksApplication, BuildingBlocksInfrastructure, Module, Host, Unknown }
+public enum ProjectKind { SharedKernel, BuildingBlocksApplication, BuildingBlocksInfrastructure, BuildingBlocksEndpoints, Module, Host, Unknown }
 
 public sealed record ProjectClassification(ProjectKind Kind, string? Module = null, Layer? Layer = null);
 
@@ -17,6 +17,7 @@ public static class DependencyRules
     public const string SharedKernel = "DocRelay.SharedKernel";
     public const string BuildingBlocksApplication = "DocRelay.BuildingBlocks.Application";
     public const string BuildingBlocksInfrastructure = "DocRelay.BuildingBlocks.Infrastructure";
+    public const string BuildingBlocksEndpoints = "DocRelay.BuildingBlocks.Endpoints";
 
     /// <summary>Bounded contexts approved in SAD §03.</summary>
     public static readonly IReadOnlyList<string> Modules =
@@ -38,6 +39,7 @@ public static class DependencyRules
             case SharedKernel: return new(ProjectKind.SharedKernel);
             case BuildingBlocksApplication: return new(ProjectKind.BuildingBlocksApplication);
             case BuildingBlocksInfrastructure: return new(ProjectKind.BuildingBlocksInfrastructure);
+            case BuildingBlocksEndpoints: return new(ProjectKind.BuildingBlocksEndpoints);
         }
 
         if (Hosts.Contains(projectName))
@@ -83,6 +85,22 @@ public static class DependencyRules
         return violations;
     }
 
+    /// <summary>
+    /// Applies the same layer rules to a compiled assembly reference. SDK project references are
+    /// transitive, so e.g. Endpoints can compile against its own Domain through Application; only the
+    /// compiled output reveals such use. Non-DocRelay assemblies are covered by the package rules.
+    /// </summary>
+    public static bool IsCompiledReferenceAllowed(string sourceAssembly, string referencedAssembly)
+    {
+        if (!referencedAssembly.StartsWith("DocRelay.", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        var source = Classify(sourceAssembly);
+        return source.Kind == ProjectKind.Unknown || IsAllowed(source, Classify(referencedAssembly));
+    }
+
     private static bool IsAllowed(ProjectClassification source, ProjectClassification target)
     {
         if (target.Kind == ProjectKind.Unknown)
@@ -101,6 +119,7 @@ public static class DependencyRules
             ProjectKind.SharedKernel => false,
             ProjectKind.BuildingBlocksApplication => Kind(ProjectKind.SharedKernel),
             ProjectKind.BuildingBlocksInfrastructure => Kind(ProjectKind.SharedKernel, ProjectKind.BuildingBlocksApplication),
+            ProjectKind.BuildingBlocksEndpoints => Kind(ProjectKind.SharedKernel, ProjectKind.BuildingBlocksApplication),
             // Hosts compose modules through Infrastructure (services) and Endpoints (routes), never other hosts.
             ProjectKind.Host => target.Kind != ProjectKind.Host
                 && (target.Kind != ProjectKind.Module || target.Layer is Layer.Infrastructure or Layer.Endpoints),
@@ -113,7 +132,8 @@ public static class DependencyRules
                     || Own(Layer.Domain, Layer.Contracts) || OtherModuleContracts(),
                 Layer.Infrastructure => Kind(ProjectKind.SharedKernel, ProjectKind.BuildingBlocksApplication, ProjectKind.BuildingBlocksInfrastructure)
                     || Own(Layer.Domain, Layer.Application, Layer.Contracts) || OtherModuleContracts(),
-                Layer.Endpoints => Kind(ProjectKind.SharedKernel, ProjectKind.BuildingBlocksApplication, ProjectKind.BuildingBlocksInfrastructure)
+                // Endpoints invoke Application only (SAD §03); no persistence/storage building block.
+                Layer.Endpoints => Kind(ProjectKind.SharedKernel, ProjectKind.BuildingBlocksApplication, ProjectKind.BuildingBlocksEndpoints)
                     || Own(Layer.Application, Layer.Contracts),
                 _ => false,
             },
@@ -127,6 +147,15 @@ public static class DependencyRules
             || (source.Kind == ProjectKind.Module && source.Layer is Layer.Domain or Layer.Contracts);
         var isApplication = source.Kind == ProjectKind.BuildingBlocksApplication
             || (source.Kind == ProjectKind.Module && source.Layer == Layer.Application);
+
+        if (isInner || isApplication)
+        {
+            // Raw <Reference> items bypass package management and review entirely.
+            foreach (var assembly in project.AssemblyReferences)
+            {
+                yield return $"{project.Name}: raw assembly reference '{assembly}' not allowed; use a reviewed PackageReference in an outer layer.";
+            }
+        }
 
         if (isInner)
         {
@@ -155,7 +184,8 @@ public static class DependencyRules
     }
 
     public static bool IsFrameworkPackage(string packageOrAssembly) =>
-        ForbiddenInnerPackagePrefixes.Any(prefix => packageOrAssembly.StartsWith(prefix, StringComparison.Ordinal));
+        // NuGet package IDs are case-insensitive.
+        ForbiddenInnerPackagePrefixes.Any(prefix => packageOrAssembly.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Module-level graph: module A depends on B when any A project references any B project.</summary>
     public static IEnumerable<string> FindModuleCycles(IReadOnlyCollection<ProjectInfo> projects)

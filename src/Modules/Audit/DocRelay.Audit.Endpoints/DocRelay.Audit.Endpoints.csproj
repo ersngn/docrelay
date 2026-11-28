@@ -7,7 +7,7 @@
   <ItemGroup>
     <ProjectReference Include="../DocRelay.Audit.Application/DocRelay.Audit.Application.csproj" />
     <ProjectReference Include="../DocRelay.Audit.Contracts/DocRelay.Audit.Contracts.csproj" />
-    <ProjectReference Include="../../../BuildingBlocks/Infrastructure/DocRelay.BuildingBlocks.Infrastructure.csproj" />
+    <ProjectReference Include="../../../BuildingBlocks/Endpoints/DocRelay.BuildingBlocks.Endpoints.csproj" />
   </ItemGroup>
 
 </Project>

@@ -64,11 +64,19 @@ adding NetArchTest/ArchUnitNET, so no further third-party licence review is need
 - `Application` → own Domain + own Contracts + BuildingBlocks.Application + other modules' Contracts;
   no ASP.NET Core/EF Core/Npgsql/FluentValidation/MediatR.
 - `Infrastructure` → own Application/Domain/Contracts + BuildingBlocks + other modules' Contracts.
-- `Endpoints` → own Application/Contracts + BuildingBlocks.
-- Hosts reference only module Infrastructure/Endpoints; no host references another host.
+- `Endpoints` → own Application/Contracts + SharedKernel, BuildingBlocks.Application and
+  **BuildingBlocks.Endpoints**. Endpoints may not reference BuildingBlocks.Infrastructure, so HTTP code
+  cannot compile against the persistence, outbox or storage primitives that F02/F04 add there.
+- Hosts reference only module Infrastructure/Endpoints and building blocks; no host references another host.
 - The module-level dependency graph must be acyclic.
-- `BuildingBlocks.Infrastructure` references the ASP.NET Core shared framework so that
-  `IEndpointModule` (route registration) can live beside `IModule` (service registration).
+- **Adds a fourth building block to SAD §04:** `src/BuildingBlocks/Endpoints` (`IEndpointModule`,
+  ASP.NET Core shared framework only). `BuildingBlocks.Infrastructure` holds `IModule` and depends only
+  on `Microsoft.Extensions.{DependencyInjection,Configuration}.Abstractions` 10.0.5. The Worker uses
+  `Microsoft.Extensions.Hosting` 10.0.5, all of them Microsoft first-party and MIT-licensed.
+- Rules are checked twice: on csproj references (including raw `<Reference>` items, case-insensitive
+  package IDs, and a ban on nested `Directory.Build.*` files and `GlobalPackageReference`), and on
+  **compiled** assembly references. The second check catches transitive leaks, for example Endpoints
+  using its own Domain through Application.
 
 ### 5. Operational endpoint outside the OpenAPI contract
 The API exposes `GET /health/live` (liveness, no dependency checks, SAD §14) outside `/api/v1`. It is
@@ -84,11 +92,22 @@ choice depends on open decision D-02 (version pinning, content-length enforcemen
 owns. Candidate evaluation criteria are listed in `docs/development/LOCAL_ENVIRONMENT.md`.
 
 ### 7. Secret and test-data guard
-`scripts/check_repo_hygiene.py` (tests in `scripts/tests/test_repo_hygiene.py`) runs in CI and blocks
-`.env`/key/dump paths, private-key and provider-token patterns, and document/image/CSV files outside
-`tests/fixtures/synthetic/`. It is a first line of defence only. **Recommended:** enable GitHub
-secret scanning and push protection on the repository. Gitleaks or similar tools would need a separate
-review.
+`scripts/check_repo_hygiene.py` (tests in `scripts/tests/test_repo_hygiene.py`) runs in CI. Path
+matching is case-insensitive. It blocks:
+- key, `secrets/` and dump paths, whatever their suffix;
+- all env files except `*.example` templates;
+- private-key, provider-token and literal connection-string passwords;
+- files larger than 2 MB, which cannot be scanned;
+- document, image and archive files outside `tests/fixtures/synthetic/`.
+
+**Policy proposal:** images (not documents) under `apps/*/public/` are allowed as reviewed web assets,
+for example MKT-01's OG images and logos. `.github/dependabot.yml` proposes weekly updates for actions,
+NuGet and npm, all reviewed and none auto-merged. The guard is a first line of defence only.
+**Recommended:** enable GitHub secret scanning and push protection on the repository. Gitleaks or
+similar tools would need a separate review.
+
+`AllowedHosts` defaults to `localhost;127.0.0.1;[::1]`. Deployments must set the real host names
+through configuration (`AllowedHosts` environment variable), never `*`.
 
 ### 8. Licence notes for the frontend production tree
 `pnpm licenses list --prod` returned MIT, Apache-2.0, ISC, BSD-3-Clause and 0BSD, plus

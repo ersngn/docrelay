@@ -7,7 +7,7 @@
   <ItemGroup>
     <ProjectReference Include="../DocRelay.Workspaces.Application/DocRelay.Workspaces.Application.csproj" />
     <ProjectReference Include="../DocRelay.Workspaces.Contracts/DocRelay.Workspaces.Contracts.csproj" />
-    <ProjectReference Include="../../../BuildingBlocks/Infrastructure/DocRelay.BuildingBlocks.Infrastructure.csproj" />
+    <ProjectReference Include="../../../BuildingBlocks/Endpoints/DocRelay.BuildingBlocks.Endpoints.csproj" />
   </ItemGroup>
 
 </Project>

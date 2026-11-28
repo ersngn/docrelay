@@ -3,8 +3,9 @@ namespace DocRelay.ArchitectureTests;
 /// <summary>Proves the rule engine detects violations, so the repository-wide checks are not vacuous.</summary>
 public sealed class DependencyRulesTests
 {
-    private static ProjectInfo P(string name, string[]? refs = null, string[]? packages = null, string[]? frameworks = null) =>
-        new(name, refs ?? [], packages ?? [], frameworks ?? []);
+    private static ProjectInfo P(string name, string[]? refs = null, string[]? packages = null, string[]? frameworks = null,
+        string[]? assemblies = null) =>
+        new(name, refs ?? [], packages ?? [], frameworks ?? [], assemblies ?? []);
 
     [Fact]
     public void Allowed_layering_produces_no_violations()
@@ -13,14 +14,16 @@ public sealed class DependencyRulesTests
         {
             P(DependencyRules.SharedKernel),
             P(DependencyRules.BuildingBlocksApplication, [DependencyRules.SharedKernel]),
-            P(DependencyRules.BuildingBlocksInfrastructure, [DependencyRules.BuildingBlocksApplication], frameworks: ["Microsoft.AspNetCore.App"]),
+            P(DependencyRules.BuildingBlocksInfrastructure, [DependencyRules.BuildingBlocksApplication]),
+            P(DependencyRules.BuildingBlocksEndpoints, [DependencyRules.BuildingBlocksApplication], frameworks: ["Microsoft.AspNetCore.App"]),
             P("DocRelay.Collections.Domain", [DependencyRules.SharedKernel]),
             P("DocRelay.Collections.Contracts"),
             P("DocRelay.Collections.Application", ["DocRelay.Collections.Domain", "DocRelay.Collections.Contracts", "DocRelay.Billing.Contracts"]),
             P("DocRelay.Collections.Infrastructure", ["DocRelay.Collections.Application", DependencyRules.BuildingBlocksInfrastructure]),
-            P("DocRelay.Collections.Endpoints", ["DocRelay.Collections.Application", "DocRelay.Collections.Contracts"], frameworks: ["Microsoft.AspNetCore.App"]),
+            P("DocRelay.Collections.Endpoints", ["DocRelay.Collections.Application", "DocRelay.Collections.Contracts", DependencyRules.BuildingBlocksEndpoints],
+                frameworks: ["Microsoft.AspNetCore.App"]),
             P("DocRelay.Billing.Contracts"),
-            P("DocRelay.Api", ["DocRelay.Collections.Infrastructure", "DocRelay.Collections.Endpoints"]),
+            P("DocRelay.Api", ["DocRelay.Collections.Infrastructure", "DocRelay.Collections.Endpoints", DependencyRules.BuildingBlocksEndpoints]),
         };
 
         Assert.Empty(DependencyRules.FindViolations(projects));
@@ -39,6 +42,11 @@ public sealed class DependencyRulesTests
     [InlineData("DocRelay.Api", "DocRelay.Collections.Domain")]
     [InlineData("DocRelay.Api", "DocRelay.Worker")]
     [InlineData("DocRelay.SharedKernel", "DocRelay.BuildingBlocks.Application")]
+    [InlineData("DocRelay.Collections.Endpoints", "DocRelay.BuildingBlocks.Infrastructure")]
+    [InlineData("DocRelay.Collections.Infrastructure", "DocRelay.BuildingBlocks.Endpoints")]
+    [InlineData("DocRelay.Collections.Application", "DocRelay.BuildingBlocks.Endpoints")]
+    [InlineData("DocRelay.BuildingBlocks.Infrastructure", "DocRelay.BuildingBlocks.Endpoints")]
+    [InlineData("DocRelay.BuildingBlocks.Endpoints", "DocRelay.BuildingBlocks.Infrastructure")]
     public void Forbidden_reference_is_reported(string source, string target)
     {
         var violations = DependencyRules.FindViolations([P(source, [target]), P(target)]);
@@ -51,6 +59,8 @@ public sealed class DependencyRulesTests
     [InlineData("DocRelay.Collections.Contracts", "FluentValidation")]
     [InlineData("DocRelay.SharedKernel", "Newtonsoft.Json")]
     [InlineData("DocRelay.Collections.Application", "Npgsql.EntityFrameworkCore.PostgreSQL")]
+    [InlineData("DocRelay.Collections.Application", "npgsql")] // NuGet IDs are case-insensitive
+    [InlineData("DocRelay.BuildingBlocks.Application", "microsoft.entityframeworkcore")]
     public void Framework_package_in_inner_layer_is_reported(string project, string package)
     {
         var violations = DependencyRules.FindViolations([P(project, packages: [package])]);
@@ -67,6 +77,29 @@ public sealed class DependencyRulesTests
         var violations = DependencyRules.FindViolations([P(project, frameworks: ["Microsoft.AspNetCore.App"])]);
 
         Assert.Single(violations);
+    }
+
+    [Theory]
+    [InlineData("DocRelay.Collections.Domain")]
+    [InlineData("DocRelay.Collections.Contracts")]
+    [InlineData("DocRelay.Collections.Application")]
+    public void Raw_assembly_reference_in_inner_layer_is_reported(string project)
+    {
+        var violations = DependencyRules.FindViolations([P(project, assemblies: ["Some.Vendor.Sdk"])]);
+
+        Assert.Contains(violations, v => v.Contains("Some.Vendor.Sdk", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("DocRelay.Collections.Endpoints", "DocRelay.Collections.Domain", false)]
+    [InlineData("DocRelay.Collections.Application", "DocRelay.Collections.Infrastructure", false)]
+    [InlineData("DocRelay.Collections.Infrastructure", "DocRelay.Documents.Domain", false)]
+    [InlineData("DocRelay.Collections.Endpoints", "DocRelay.Collections.Application", true)]
+    [InlineData("DocRelay.Collections.Application", "DocRelay.Billing.Contracts", true)]
+    [InlineData("DocRelay.Collections.Application", "System.Runtime", true)] // non-DocRelay assemblies are judged by package rules
+    public void Compiled_reference_check_applies_layer_rules_within_a_module(string source, string target, bool allowed)
+    {
+        Assert.Equal(allowed, DependencyRules.IsCompiledReferenceAllowed(source, target));
     }
 
     [Fact]

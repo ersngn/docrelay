@@ -15,20 +15,27 @@ import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 
-# Paths that must never be committed (mirrors .gitignore and .claude/rules/data-boundaries.md).
-FORBIDDEN_PATHS = [
-    '.env', '.env.*', '*.pem', '*.key', '*.pfx', '*.p12', 'id_rsa*', 'id_ed25519*',
-    'secrets/*', 'config/billing.local.env', 'config/billing.live.env',
-    'config/mcp-local.json', 'config/mcp-figma-manual.json', 'infra/docker/local.env',
+# Secret, credential and dump paths (mirrors .gitignore and .claude/rules/data-boundaries.md).
+# Never allowlisted, whatever their suffix. All path matching is case-insensitive.
+SECRET_PATHS = [
+    '*.pem', '*.key', '*.pfx', '*.p12', 'id_rsa*', 'id_ed25519*',
+    'secrets/*', '*/secrets/*', 'config/mcp-local.json', 'config/mcp-figma-manual.json',
     '*paddle-webhook-payload-real*.json', 'docs/evidence/commercial/private/*',
-    '*.dump', '*.sql.gz', '*.bak',
+    '*.dump', '*.sql.gz', '*.bak', '*backup*.sql', '*dump*.sql',
 ]
-ALLOWED_PATHS = ['*.env.example', '.env.example', '*.example.*']
+# Environment files (.env, .env.local, local.env, prod.env, billing.live.env ...).
+# Only "*.example" templates are allowed.
+ENV_PATHS = ['.env', '.env.*', '*.env', '*.env.*']
+ENV_TEMPLATE_SUFFIX = '.example'
 
 # Real customer documents must not enter the repo. Synthetic fixtures need a reviewed location.
-DOCUMENT_EXTENSIONS = {'.pdf', '.doc', '.docx', '.xls', '.xlsx', '.jpg', '.jpeg', '.png', '.heic',
-                       '.tif', '.tiff', '.zip', '.csv.gz'}
+DOCUMENT_EXTENSIONS = ('.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ods', '.odt', '.rtf', '.pages',
+                       '.jpg', '.jpeg', '.png', '.webp', '.gif', '.heic', '.heif', '.tif', '.tiff', '.bmp',
+                       '.zip', '.7z', '.rar', '.tar', '.tgz', '.gz')
 SYNTHETIC_FIXTURE_DIRS = ['tests/fixtures/synthetic/']
+# Public web assets of the Next.js apps (logos, OG images) are reviewed in PRs; documents stay blocked there.
+WEB_ASSET_GLOB = 'apps/*/public/*'
+WEB_IMAGE_EXTENSIONS = ('.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.ico', '.avif')
 TRACKED_CSV_ALLOWED = ['docs/']  # backlog/catalog CSVs; other CSVs are treated as data
 
 CONTENT_PATTERNS = [
@@ -38,6 +45,9 @@ CONTENT_PATTERNS = [
     ('Paddle live key', re.compile(r'\bpdl_live_[A-Za-z0-9_]{16,}')),
     ('Slack token', re.compile(r'\bxox[baprs]-[A-Za-z0-9-]{10,}')),
     ('Stripe live key', re.compile(r'\b[rs]k_live_[A-Za-z0-9]{16,}')),
+    # ADO.NET/Npgsql style connection-string keys "Password" / "Pwd" with a literal value. Empty values and placeholders such as
+    # ${VAR}, {name}, <secret> or %VAR% are allowed.
+    ('connection string password', re.compile(r'(?i)\b(?:password|pwd)\s*=\s*(?![$<{%\s;"\'`])[^;"\'`\s]+')),
 ]
 MAX_SCAN_BYTES = 2_000_000
 
@@ -52,29 +62,39 @@ def tracked_files(root: Path) -> list[str]:
 
 
 def matches(path: str, patterns: list[str]) -> bool:
-    name = PurePosixPath(path).name
-    return any(fnmatch.fnmatch(path, p) or fnmatch.fnmatch(name, p) for p in patterns)
+    lower = path.lower()
+    name = PurePosixPath(lower).name
+    return any(fnmatch.fnmatchcase(lower, p) or fnmatch.fnmatchcase(name, p) for p in patterns)
 
 
 def path_findings(path: str) -> list[str]:
     findings = []
-    if matches(path, FORBIDDEN_PATHS) and not matches(path, ALLOWED_PATHS):
-        findings.append(f'{path}: forbidden secret/credential/dump path')
     lower = path.lower()
-    in_fixtures = any(lower.startswith(d) for d in SYNTHETIC_FIXTURE_DIRS)
-    if not in_fixtures:
-        if any(lower.endswith(ext) for ext in DOCUMENT_EXTENSIONS):
-            findings.append(f'{path}: document/image file outside {SYNTHETIC_FIXTURE_DIRS[0]} (possible real test data)')
-        elif lower.endswith('.csv') and not any(lower.startswith(d) for d in TRACKED_CSV_ALLOWED):
-            findings.append(f'{path}: CSV data file outside docs/ or synthetic fixtures')
+    if matches(path, SECRET_PATHS):
+        findings.append(f'{path}: forbidden secret/credential/dump path')
+    elif matches(path, ENV_PATHS) and not lower.endswith(ENV_TEMPLATE_SUFFIX):
+        findings.append(f'{path}: environment file; commit only a *{ENV_TEMPLATE_SUFFIX} template without values')
+
+    if any(lower.startswith(d) for d in SYNTHETIC_FIXTURE_DIRS):
+        return findings
+    if fnmatch.fnmatchcase(lower, WEB_ASSET_GLOB) and lower.endswith(WEB_IMAGE_EXTENSIONS):
+        return findings
+    if lower.endswith(DOCUMENT_EXTENSIONS):
+        findings.append(f'{path}: document/image/archive file outside {SYNTHETIC_FIXTURE_DIRS[0]} (possible real test data)')
+    elif lower.endswith('.csv') and not any(lower.startswith(d) for d in TRACKED_CSV_ALLOWED):
+        findings.append(f'{path}: CSV data file outside docs/ or synthetic fixtures')
     return findings
 
 
 def content_findings(root: Path, path: str) -> list[str]:
+    # Reads the working-tree copy. In CI this equals the committed tree; as a pre-commit hook,
+    # unstaged edits are scanned as well (stricter, never weaker).
     full = root / path
     try:
-        if not full.is_file() or full.stat().st_size > MAX_SCAN_BYTES:
+        if not full.is_file():
             return []
+        if full.stat().st_size > MAX_SCAN_BYTES:
+            return [f'{path}: file too large to scan (> {MAX_SCAN_BYTES} bytes); review it or keep it out of git']
         text = full.read_bytes().decode('utf-8', errors='ignore')
     except OSError:
         return []

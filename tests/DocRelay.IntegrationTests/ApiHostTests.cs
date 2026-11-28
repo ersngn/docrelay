@@ -33,6 +33,21 @@ public sealed class ApiHostTests(WebApplicationFactory<ApiEntryPoint> factory) :
         Assert.True(response.Headers.CacheControl?.NoStore, $"{path} must send Cache-Control: no-store");
     }
 
+    [Theory]
+    [InlineData("localhost", HttpStatusCode.OK)]
+    [InlineData("127.0.0.1", HttpStatusCode.OK)]
+    [InlineData("evil.example", HttpStatusCode.BadRequest)]
+    public async Task Host_filtering_accepts_only_configured_hosts(string host, HttpStatusCode expected)
+    {
+        using var client = factory.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri("/health/live", UriKind.Relative));
+        request.Headers.Host = host;
+
+        using var response = await client.SendAsync(request, TestContext.Current.CancellationToken);
+
+        Assert.Equal(expected, response.StatusCode);
+    }
+
     [Fact]
     public async Task Unknown_api_route_is_not_found()
     {

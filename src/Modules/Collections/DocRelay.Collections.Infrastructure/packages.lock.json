@@ -2,6 +2,11 @@
   "version": 2,
   "dependencies": {
     "net10.0": {
+      "Microsoft.Extensions.Primitives": {
+        "type": "Transitive",
+        "resolved": "10.0.5",
+        "contentHash": "/HUHJ0tw/LQvD0DZrz50eQy/3z7PfX7WWEaXnjKTV9/TNdcgFlNTZGo49QhS7PTmhDqMyHRMqAXSBxLh0vso4g=="
+      },
       "docrelay.buildingblocks.application": {
         "type": "Project",
         "dependencies": {
@@ -11,7 +16,9 @@
       "docrelay.buildingblocks.infrastructure": {
         "type": "Project",
         "dependencies": {
-          "DocRelay.BuildingBlocks.Application": "[1.0.0, )"
+          "DocRelay.BuildingBlocks.Application": "[1.0.0, )",
+          "Microsoft.Extensions.Configuration.Abstractions": "[10.0.5, )",
+          "Microsoft.Extensions.DependencyInjection.Abstractions": "[10.0.5, )"
         }
       },
       "docrelay.collections.application": {
@@ -19,8 +26,7 @@
         "dependencies": {
           "DocRelay.BuildingBlocks.Application": "[1.0.0, )",
           "DocRelay.Collections.Contracts": "[1.0.0, )",
-          "DocRelay.Collections.Domain": "[1.0.0, )",
-          "DocRelay.Documents.Domain": "[1.0.0, )"
+          "DocRelay.Collections.Domain": "[1.0.0, )"
         }
       },
       "docrelay.collections.contracts": {
@@ -32,14 +38,23 @@
           "DocRelay.SharedKernel": "[1.0.0, )"
         }
       },
-      "docrelay.documents.domain": {
-        "type": "Project",
-        "dependencies": {
-          "DocRelay.SharedKernel": "[1.0.0, )"
-        }
-      },
       "docrelay.sharedkernel": {
         "type": "Project"
+      },
+      "Microsoft.Extensions.Configuration.Abstractions": {
+        "type": "CentralTransitive",
+        "requested": "[10.0.5, )",
+        "resolved": "10.0.5",
+        "contentHash": "P09QpTHjqHmCLQOTC+WyLkoRNxek4NIvfWt+TnU0etoDUSRxcltyd6+j/ouRbMdLR0j44GqGO+lhI2M4fAHG4g==",
+        "dependencies": {
+          "Microsoft.Extensions.Primitives": "10.0.5"
+        }
+      },
+      "Microsoft.Extensions.DependencyInjection.Abstractions": {
+        "type": "CentralTransitive",
+        "requested": "[10.0.5, )",
+        "resolved": "10.0.5",
+        "contentHash": "iVMtq9eRvzyhx8949EGT0OCYJfXi737SbRVzWXE5GrOgGj5AaZ9eUuxA/BSUfmOMALKn/g8KfFaNQw0eiB3lyA=="
       }
     }
   }

@@ -49,38 +49,63 @@ public sealed class SolutionArchitectureTests
     }
 
     /// <summary>
-    /// Second line of defence on compiled output: catches transitive or package-introduced
-    /// references that a csproj-only check could miss.
+    /// Second line of defence on compiled output. Project references are transitive, so a csproj-only
+    /// check cannot see e.g. Endpoints code using its own Domain via Application. Compiled references
+    /// list only assemblies whose types are actually used, so the full layer rules apply without false positives.
     /// </summary>
     [Fact]
-    public void Compiled_module_assemblies_respect_layering()
+    public void Compiled_assemblies_respect_layering()
     {
         var assemblies = LoadDocRelayAssemblies();
         Assert.Contains(assemblies, a => a.GetName().Name == "DocRelay.Collections.Domain");
+        Assert.Contains(assemblies, a => a.GetName().Name == DependencyRules.BuildingBlocksEndpoints);
 
         var violations = new List<string>();
         foreach (var assembly in assemblies)
         {
-            var source = DependencyRules.Classify(assembly.GetName().Name!);
-            if (source.Kind != ProjectKind.Module)
-            {
-                continue;
-            }
-
+            var name = assembly.GetName().Name!;
+            var source = DependencyRules.Classify(name);
             foreach (var reference in assembly.GetReferencedAssemblies().Select(r => r.Name!))
             {
-                var target = DependencyRules.Classify(reference);
-                var crossesModule = target.Kind == ProjectKind.Module && target.Module != source.Module && target.Layer != Layer.Contracts;
-                var innerUsesFramework = source.Layer is Layer.Domain or Layer.Contracts or Layer.Application
+                var innerUsesFramework = (source.Kind is ProjectKind.SharedKernel or ProjectKind.BuildingBlocksApplication
+                        || (source.Kind == ProjectKind.Module && source.Layer is Layer.Domain or Layer.Contracts or Layer.Application))
                     && DependencyRules.IsFrameworkPackage(reference);
-                if (crossesModule || innerUsesFramework)
+                if (innerUsesFramework || !DependencyRules.IsCompiledReferenceAllowed(name, reference))
                 {
-                    violations.Add($"{assembly.GetName().Name} -> {reference}");
+                    violations.Add($"{name} -> {reference}");
                 }
             }
         }
 
         Assert.True(violations.Count == 0, string.Join(Environment.NewLine, violations));
+    }
+
+    /// <summary>
+    /// csproj parsing cannot see references injected by nested Directory.Build.* files or by
+    /// GlobalPackageReference (which adds a package to every project, including Domain).
+    /// </summary>
+    [Fact]
+    public void No_hidden_build_imports_can_inject_dependencies()
+    {
+        var nested = Directory.EnumerateFiles(Path.Combine(_root, "src"), "Directory.Build.*", SearchOption.AllDirectories)
+            .Concat(Directory.EnumerateFiles(Path.Combine(_root, "src"), "Directory.Packages.props", SearchOption.AllDirectories))
+            .Select(path => Path.GetRelativePath(_root, path))
+            .ToList();
+        Assert.True(nested.Count == 0, "Nested build files under src/ are not allowed: " + string.Join(", ", nested));
+
+        foreach (var file in new[] { "Directory.Build.props", "Directory.Packages.props", "Directory.Build.targets" })
+        {
+            var path = Path.Combine(_root, file);
+            if (!File.Exists(path))
+            {
+                continue;
+            }
+
+            var document = XDocument.Load(path);
+            Assert.Empty(document.Descendants("GlobalPackageReference"));
+            Assert.Empty(document.Descendants("PackageReference"));
+            Assert.Empty(document.Descendants("Reference"));
+        }
     }
 
     private static List<Assembly> LoadDocRelayAssemblies() =>

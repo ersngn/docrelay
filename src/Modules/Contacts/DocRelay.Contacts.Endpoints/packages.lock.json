@@ -8,7 +8,7 @@
           "DocRelay.SharedKernel": "[1.0.0, )"
         }
       },
-      "docrelay.buildingblocks.infrastructure": {
+      "docrelay.buildingblocks.endpoints": {
         "type": "Project",
         "dependencies": {
           "DocRelay.BuildingBlocks.Application": "[1.0.0, )"

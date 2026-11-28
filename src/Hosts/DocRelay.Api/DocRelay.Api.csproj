@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../../BuildingBlocks/Infrastructure/DocRelay.BuildingBlocks.Infrastructure.csproj" />
+    <ProjectReference Include="../../BuildingBlocks/Endpoints/DocRelay.BuildingBlocks.Endpoints.csproj" />
     <ProjectReference Include="../../Modules/Identity/DocRelay.Identity.Infrastructure/DocRelay.Identity.Infrastructure.csproj" />
     <ProjectReference Include="../../Modules/Identity/DocRelay.Identity.Endpoints/DocRelay.Identity.Endpoints.csproj" />
     <ProjectReference Include="../../Modules/Workspaces/DocRelay.Workspaces.Infrastructure/DocRelay.Workspaces.Infrastructure.csproj" />

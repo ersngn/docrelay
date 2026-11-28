@@ -14,7 +14,7 @@ marketing site. Status: **F01 foundation scaffold**. There is no product functio
 DocRelay.slnx                 # .NET solution (all src/ and tests/ projects)
 src/Hosts/DocRelay.Api        # HTTP composition root (/api/v1, /health/live)
 src/Hosts/DocRelay.Worker     # background composition root
-src/BuildingBlocks/           # SharedKernel, Application, Infrastructure (IModule, IEndpointModule)
+src/BuildingBlocks/           # SharedKernel, Application, Infrastructure (IModule), Endpoints (IEndpointModule)
 src/Modules/<Module>/DocRelay.<Module>.{Domain,Application,Infrastructure,Contracts,Endpoints}
 tests/DocRelay.UnitTests      # unit tests
 tests/DocRelay.ArchitectureTests  # module boundary rules (SAD §03)
@@ -53,7 +53,7 @@ permissions and no secrets.
 
 ## Run locally
 ```sh
-dotnet run --project src/Hosts/DocRelay.Api          # GET /health/live → Healthy
+dotnet run --project src/Hosts/DocRelay.Api          # GET /health/live → Healthy (AllowedHosts: localhost/127.0.0.1/[::1])
 dotnet run --project src/Hosts/DocRelay.Worker
 pnpm --filter @docrelay/portal dev                   # http://localhost:3000
 pnpm --filter @docrelay/marketing dev                # http://localhost:3001

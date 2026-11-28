@@ -35,7 +35,10 @@ __pycache__/
 .impeccable/screenshots/
 config/mcp-local.json
 config/mcp-figma-manual.json
-infra/docker/local.env
+# Named env files (local.env, prod.env, billing.live.env ...); only *.env.example templates are tracked.
+*.env
+*.env.*
+!*.env.example
 
 # Marketing deployment local output
 .vercel/

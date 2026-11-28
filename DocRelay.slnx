@@ -4,6 +4,9 @@
   <Folder Name="/src/BuildingBlocks/Application/">
     <Project Path="src/BuildingBlocks/Application/DocRelay.BuildingBlocks.Application.csproj" />
   </Folder>
+  <Folder Name="/src/BuildingBlocks/Endpoints/">
+    <Project Path="src/BuildingBlocks/Endpoints/DocRelay.BuildingBlocks.Endpoints.csproj" />
+  </Folder>
   <Folder Name="/src/BuildingBlocks/Infrastructure/">
     <Project Path="src/BuildingBlocks/Infrastructure/DocRelay.BuildingBlocks.Infrastructure.csproj" />
   </Folder>

@@ -1,6 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk.Worker">
 
   <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../../BuildingBlocks/Infrastructure/DocRelay.BuildingBlocks.Infrastructure.csproj" />
     <ProjectReference Include="../../Modules/Identity/DocRelay.Identity.Infrastructure/DocRelay.Identity.Infrastructure.csproj" />
     <ProjectReference Include="../../Modules/Workspaces/DocRelay.Workspaces.Infrastructure/DocRelay.Workspaces.Infrastructure.csproj" />

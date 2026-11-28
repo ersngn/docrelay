@@ -1,4 +1,4 @@
-using DocRelay.BuildingBlocks.Infrastructure.Modules;
+using DocRelay.BuildingBlocks.Endpoints.Modules;
 using Microsoft.AspNetCore.Routing;
 
 namespace DocRelay.Billing.Endpoints;
