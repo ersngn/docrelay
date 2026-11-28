@@ -76,6 +76,16 @@ BEGIN
   ALTER DEFAULT PRIVILEGES FOR ROLE docrelay_migrator REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 
   -- ---- Final assertions: fail closed on anything this script could not (or must not) fix itself ----
+  -- Safe repairs are done above. Everything below is either verification of those repairs or drift
+  -- whose repair could destroy or re-home data (ownership, default ACLs) and needs a human decision.
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = 'docrelay_app'
+             AND (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolinherit)) THEN
+    RAISE EXCEPTION 'docrelay_app attributes could not be restored (SUPERUSER/BYPASSRLS/CREATEROLE/CREATEDB/REPLICATION/INHERIT).';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_namespace n WHERE n.nspowner = 'docrelay_app'::regrole)
+     OR EXISTS (SELECT 1 FROM pg_catalog.pg_class c WHERE c.relowner = 'docrelay_app'::regrole) THEN
+    RAISE EXCEPTION 'docrelay_app owns schemas or relations; reassign them to docrelay_migrator deliberately (not done automatically).';
+  END IF;
   IF EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles u ON u.oid = m.member
              WHERE u.rolname = 'docrelay_app') THEN
     RAISE EXCEPTION 'docrelay_app still has role memberships; revoke them before continuing.';

@@ -84,6 +84,24 @@ public sealed class RoleDriftTests(PostgresFixture db)
         await db.RunBootstrapAsync(); // clean again
     }
 
+    [Fact]
+    public async Task Objects_owned_by_the_runtime_role_make_bootstrap_fail_closed()
+    {
+        var schema = $"drift_owned_{Guid.NewGuid():N}";
+        await AdminAsync($"CREATE SCHEMA {schema}; CREATE TABLE {schema}.owned (id uuid); ALTER TABLE {schema}.owned OWNER TO {DatabaseRoles.Runtime};");
+        try
+        {
+            var error = await ThrowsPostgresAsync(() => db.RunBootstrapAsync());
+            Assert.Contains("docrelay_app owns schemas or relations", error.MessageText, StringComparison.Ordinal);
+        }
+        finally
+        {
+            await AdminAsync($"DROP SCHEMA {schema} CASCADE;");
+        }
+
+        await db.RunBootstrapAsync(); // clean again
+    }
+
     private async Task AdminAsync(string sql, bool ignoreErrors = false)
     {
         await using var connection = new NpgsqlConnection(db.AdminConnectionString);

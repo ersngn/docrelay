@@ -74,6 +74,18 @@ registry. It also needs `UNIQUE (workspace_id, id)` and composite `(workspace_id
 keys for same-module children. `CatalogInvariantTests` fails the build for any `workspace_id` table
 without forced RLS.
 
+### Tenant data access rules (ADR-013)
+- **Authorize first, then scope.** Call `WorkspaceScope.Enter(id)` only after application-level
+  authentication and authorization succeeded for that exact workspace: a live membership with the
+  required role, or a valid recipient grant. Never call it with an id taken directly from a route,
+  query, header, cookie or body. **RLS does not replace authentication or authorization.** It only
+  confines queries to the workspace that was entered.
+- Read and write tenant data only through the module's tenant DbContext inside
+  `ExecuteInTenantTransactionAsync(...)`. Commands outside a scoped transaction are rejected.
+- Don't enable provider retries, DbContext pooling or a custom execution strategy, and never call
+  `set_config('app.workspace_id', …)` yourself. Guardrail tests fail the build for each of these.
+- Extra query filters must be **named** (`HasQueryFilter("Name", …)`) and configured in `ConfigureModel`.
+
 ### Runtime connection (API / Worker)
 Set `ConnectionStrings:DocRelayRuntime` through user secrets or an environment variable. It must use
 the `docrelay_app` role; nothing is committed. The runtime data source refuses superuser, BYPASSRLS

@@ -60,6 +60,47 @@ public sealed class TenantModelTests
         Assert.DoesNotContain(services, d => d.ServiceType.Name.Contains("DbContextPool", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// ADR-013: provider retries stay disabled. A retried statement could run outside the scoped
+    /// transaction, so enabling retries requires a reviewed execution-strategy design plus tests.
+    /// </summary>
+    [Fact]
+    public void Provider_retries_are_disabled_for_every_runtime_tenant_context()
+    {
+        var services = new ServiceCollection();
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                [$"ConnectionStrings:{PersistenceServiceCollectionExtensions.RuntimeConnectionStringName}"] = NoConnection,
+            })
+            .Build();
+        foreach (var module in ApiModuleCatalog.Modules)
+        {
+            module.AddServices(services, configuration);
+        }
+
+        using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+        var contextTypes = services.Select(d => d.ServiceType).Where(t => typeof(TenantDbContext).IsAssignableFrom(t)).Distinct().ToList();
+
+        Assert.Equal(11, contextTypes.Count); // every module except the control-plane Identity context
+        foreach (var type in contextTypes)
+        {
+            var context = (DbContext)scope.ServiceProvider.GetRequiredService(type);
+            Assert.False(context.Database.CreateExecutionStrategy().RetriesOnFailure, $"{type.Name} must not retry");
+        }
+    }
+
+    [Fact]
+    public void Provider_retries_are_disabled_for_every_migrator_context()
+    {
+        foreach (var module in DocRelay.Migrator.MigrationRunner.Modules)
+        {
+            using var context = module.CreateContext(NoConnection);
+            Assert.False(context.Database.CreateExecutionStrategy().RetriesOnFailure, $"{module.Module} migrator context must not retry");
+        }
+    }
+
     [Fact]
     public void Runtime_data_source_forces_safe_settings_without_connecting()
     {

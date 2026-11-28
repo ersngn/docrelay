@@ -380,6 +380,7 @@ Release gate mapping: AT-02 tenant batch isolation; AT-03/04 file safety; AT-05 
 | ADR-009 | Explicit domain ownership & review revision | Shared EF model / cross-module CRUD |
 | ADR-010 | Single approved data region candidate | Global replication by default; residency gate first |
 | ADR-012 | F01 foundation: separate portal/marketing apps, BuildingBlocks.Endpoints, toolchain pins, xUnit v3 + in-repo architecture tests | **Accepted 2026-11-28** (`docs/decisions/ADR-012-…`); single `src/Web` app rejected |
+| ADR-013 | Tenant persistence: `docrelay_migrator`/`docrelay_app` roles, Migrator job, transaction-local scope, mandatory RLS + EF filter/guards, no provider retries; `WorkspaceScope.Enter()` only after authorization | **Accepted 2026-11-29** (`docs/decisions/ADR-013-…`); W01 onboarding design is a mandatory dependency |
 
 Extraction strategy: Documents/scan worker easiest operational separation; then Automation/Exports by workload; Billing separate only when ownership and SLA justify. Keep event envelope version and contract backward compatibility, strangler routing, outbox dual delivery only with dedupe; no dual-write without reconciliation. Database ownership split through export/backfill/CDC plan and verify; no mandatory broker until need. Collections core stays coherent to avoid distributed aggregate transaction.
 
