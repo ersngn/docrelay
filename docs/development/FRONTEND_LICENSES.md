@@ -27,6 +27,11 @@ installs the `linux-x64`/`linux-arm64` equivalents under the same licences.
 | **CC-BY-4.0** | caniuse-lite (browser-support **data**) | Attribution to the data source is required when redistributed. Usually satisfied by a third-party notices entry. |
 | **LGPL-3.0-or-later** | @img/sharp-libvips-<platform> 1.3.5 (native libvips binary used by sharp, Next.js's optional image optimiser) | Copyleft for the library itself. When distributing it, provide the licence text and the library's corresponding source (or a written offer), keep it replaceable/relinkable, and don't forbid reverse engineering for debugging those modifications. **Review item:** decide whether production images distribute libvips (for example a self-built container) or whether image optimisation is disabled or provided by the host. |
 
+## Fonts shipped to browsers (MKT-01)
+| Licence | Asset | Obligation |
+|---|---|---|
+| SIL OFL-1.1 | Inter (latin + latin-ext subsets), downloaded at **build** time by `next/font/google` and self-hosted from `/_next/static/media`; visitors' browsers never contact Google | Bundling/embedding in web pages is allowed; the font may not be sold by itself, and Reserved Font Names apply to modified versions. Include the OFL text in third-party notices. Note: the build needs network access to Google Fonts. |
+
 ## Build/dev-only tooling (not in the runtime bundle)
 These are used to lint, type-check or compile CSS and are not shipped to users. Distribution
 obligations generally apply only if the tooling itself is redistributed, for example in a dev
@@ -34,8 +39,9 @@ container image published to others.
 
 | Licence | Packages | Note |
 |---|---|---|
-| MPL-2.0 | lightningcss (+ platform binary), used by Tailwind CSS 4 at build time; axe-core, used by `eslint-config-next`'s accessibility rules | File-level copyleft. Modified MPL files must be published under MPL; unmodified use at build time creates no obligation on DocRelay source. |
+| MPL-2.0 | lightningcss (+ platform binary), used by Tailwind CSS 4 at build time; axe-core, used by `eslint-config-next`'s accessibility rules and (MKT-01) as a direct devDependency of `apps/marketing` for browser accessibility checks; it is injected into the test browser only, never bundled | File-level copyleft. Modified MPL files must be published under MPL; unmodified use at build time creates no obligation on DocRelay source. |
 | Python-2.0 | argparse (ESLint dependency) | Permissive; keep the notice if redistributed. |
+| Apache-2.0 | @playwright/test / playwright-core 1.65.1 (MKT-01 browser smoke tests in `apps/marketing`; browsers are downloaded to the developer cache, not committed) | Permissive; keep the notice if redistributed. |
 | BlueOak-1.0.0 | minimatch, graceful-fs, @isaacs/nonrecursive-glob-match | Permissive. |
 | CC0-1.0 | language-subtag-registry | Public-domain dedication. |
 | MIT / Apache-2.0 / ISC / BSD-2-Clause / BSD-3-Clause | all remaining tooling packages | Permissive. |

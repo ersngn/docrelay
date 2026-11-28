@@ -1,8 +1,109 @@
 @import "tailwindcss";
 @import "@docrelay/design-tokens/theme.css";
 
+/*
+ * Marketing extensions. Colours only alias approved tokens (no new hex values). The marketing type
+ * scale is larger than the application scale (display 32px) because landing pages need headline
+ * hierarchy; it keeps Inter, the approved weights and rem units (text can scale to 200%).
+ */
+@theme inline {
+  --color-brand-navy: var(--dr-brand-navy);
+  --color-brand-blue: var(--dr-brand-relay-blue);
+  --color-brand-sky: var(--dr-brand-sky);
+  --color-brand-amber: var(--dr-brand-amber);
+  --font-sans: var(--font-inter), var(--dr-font);
+}
+
+:root {
+  --mk-display: clamp(2.375rem, 1.6rem + 2.9vw, 3.75rem);
+  --mk-h1: clamp(2rem, 1.45rem + 2.4vw, 3.25rem);
+  --mk-h2: clamp(1.625rem, 1.3rem + 1.45vw, 2.5rem);
+  --mk-lead: clamp(1.0625rem, 1rem + 0.3vw, 1.25rem);
+  --mk-header: 64px;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  scroll-padding-top: calc(var(--mk-header) + var(--dr-space-4));
+}
+
 body {
   background: var(--dr-canvas);
   color: var(--dr-text);
-  font-family: var(--dr-font);
+  font-family: var(--font-inter), var(--dr-font);
+  font-feature-settings: "cv11", "ss01";
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html { scroll-behavior: smooth; }
+}
+
+/* Navy brand bands reuse the approved dark semantic tokens for text, links and focus. */
+.band-navy {
+  background: var(--dr-brand-navy);
+  color: var(--dr-text);
+}
+
+@utility focus-ring {
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+  &:focus-visible {
+    outline-color: var(--dr-focus);
+  }
+}
+
+@utility text-display {
+  font-size: var(--mk-display);
+  line-height: 1.04;
+  letter-spacing: -0.035em;
+  font-weight: 700;
+  text-wrap: balance;
+}
+
+@utility text-h1 {
+  font-size: var(--mk-h1);
+  line-height: 1.08;
+  letter-spacing: -0.03em;
+  font-weight: 700;
+  text-wrap: balance;
+}
+
+@utility text-h2 {
+  font-size: var(--mk-h2);
+  line-height: 1.15;
+  letter-spacing: -0.025em;
+  font-weight: 600;
+  text-wrap: balance;
+}
+
+@utility text-lead {
+  font-size: var(--mk-lead);
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+
+/* Default visible focus for any interactive element not using the utility. */
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--dr-focus);
+  outline-offset: 2px;
+}
+
+/* Hairline grid used on concept "stages": an 8px layout rhythm, not decoration for its own sake. */
+.stage-grid {
+  background-color: var(--dr-brand-navy);
+  background-image:
+    linear-gradient(to right, color-mix(in srgb, var(--dr-brand-sky) 9%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--dr-brand-sky) 9%, transparent) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+details > summary { list-style: none; }
+details > summary::-webkit-details-marker { display: none; }
+details[open] .faq-chevron { transform: rotate(45deg); }
+.faq-chevron { transition: transform var(--dr-motion-normal) ease; }
+
+@media (forced-colors: active) {
+  .stage-grid { background-image: none; }
 }
