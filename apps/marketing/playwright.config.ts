@@ -1,16 +1,17 @@
 import { defineConfig, devices } from "@playwright/test";
 
-// Browser smoke tests against the production build (`pnpm build` first). Not part of `pnpm verify`
-// yet: CI would need a browser download step, which is an owner/CI decision (see PR notes).
+// Browser smoke tests against the production build (`pnpm build` first). Runs locally via
+// `pnpm test:e2e` and in CI as the isolated `marketing-e2e` job. All form input is synthetic.
 export default defineConfig({
   testDir: "./e2e",
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: 0,
-  reporter: [["list"]],
+  reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : [["list"]],
   use: {
     baseURL: "http://127.0.0.1:3101",
-    trace: "off",
+    trace: "retain-on-failure",
+    screenshot: "only-on-failure",
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: {

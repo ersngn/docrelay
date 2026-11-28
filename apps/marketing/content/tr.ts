@@ -13,7 +13,7 @@ const tr: Dictionary = {
     skipToContent: "Ana içeriğe geç",
     conceptLabel: "Konsept tasarım · örnek veriler",
     planned: "İlk beta için planlanıyor",
-    getEarlyAccess: "Erken erişim iste",
+    getEarlyAccess: "Erken erişim formunu önizle",
     seeHowItWorks: "Nasıl çalıştığını görün",
     learnMore: "Daha fazla bilgi",
     breadcrumbHome: "Ana sayfa",
@@ -63,7 +63,7 @@ const tr: Dictionary = {
     earlyAccess: {
       title: "Erken erişim ve kurucu müşteriler",
       description:
-        "DocRelay kurucu müşteri listesine ilginizi bildirin. Ödeme alınmaz; başvuru erişim veya indirim garantisi sağlamaz.",
+        "DocRelay kurucu müşteri listesi için planlanan erken erişim formunu önizleyin. Liste henüz açık değil; hiçbir bilgi toplanmaz ve ödeme alınmaz.",
     },
   },
   home: {
@@ -133,7 +133,7 @@ const tr: Dictionary = {
         "Her çalışma alanının verisi birbirinden ayrı tutulacak şekilde tasarlanıyor",
         "Dosyalar özel depolamada tutulacak",
         "Yüklenen dosyalar kimse açmadan önce taranacak",
-        "Alıcı bağlantıları yalnızca ilgili talebi açar; süresi dolabilir ve iptal edilebilir",
+        "Alıcı bağlantıları yalnızca ilgili talebi açacak, süresi dolabilecek ve iptal edilebilecek şekilde tasarlanıyor",
       ],
       cta: "Güvenlik yaklaşımımızı okuyun",
     },
@@ -142,7 +142,7 @@ const tr: Dictionary = {
       items: [
         {
           q: "DocRelay'i bugün kullanabilir miyim?",
-          a: "Henüz değil. DocRelay geliştirme aşamasındadır ve bu site bir önizlemedir. Erken erişime ilginizi bildirebilirsiniz; beta erişimi açıldığında sizinle iletişime geçebiliriz.",
+          a: "Henüz değil. DocRelay geliştirme aşamasındadır ve bu site bir önizlemedir. Erken erişim listesi henüz açık değil; bu site yalnızca planlanan formu önizler.",
         },
         {
           q: "Alıcıların hesap açması gerekecek mi?",
@@ -229,7 +229,7 @@ const tr: Dictionary = {
         items: [
           { title: "Otomatik hatırlatmalar", body: "Son tarih etrafında değiştirebileceğiniz varsayılan bir takvim. Hatırlatmalar yalnızca açık öğeleri listeler." },
           { title: "Net durum görünümü", body: "Aktif, geciken ve inceleme bekleyen talepleri görün, filtreleyin ve neyin kimde takıldığını bulun." },
-          { title: "Etkinlik geçmişi", body: "Davetler, yüklemeler, incelemeler ve indirmeler ekibinizin sonradan kontrol edebilmesi için kaydedilir." },
+          { title: "Etkinlik geçmişi", body: "Davetlerin, yüklemelerin, incelemelerin ve indirmelerin ekibinizin sonradan kontrol edebilmesi için kaydedilmesi planlanıyor." },
         ],
       },
       {
@@ -286,7 +286,7 @@ const tr: Dictionary = {
       {
         label: "3. adım",
         title: "İnceleyin, hatırlatın, tamamlayın",
-        body: "Dosyalar, ekibiniz açmadan önce güvenlik kontrolünden geçer. Ardından her öğeyi incelersiniz; takibi DocRelay üstlenir.",
+        body: "Dosyaların, ekibiniz açmadan önce güvenlik kontrolünden geçmesi planlanıyor. Ardından her öğeyi incelersiniz; takibi DocRelay'in üstlenmesi hedefleniyor.",
         points: [
           "Kabul edin ya da alıcının göreceği bir gerekçeyle reddedin",
           "Düzeltilen dosyalar yeni bir sürüm olarak gelir",
@@ -304,7 +304,7 @@ const tr: Dictionary = {
     },
     reminders: {
       heading: "İnsanların zamanına saygı duyan hatırlatmalar",
-      body: "Planlanan varsayılan ayar; son tarihten önce, son gün ve sonrasında birer hatırlatma gönderir. Bu takvimi değiştirebilirsiniz. Talep tamamlandığında ya da iptal edildiğinde hatırlatmalar durur; incelemenizi bekleyen öğeler alıcıdan asla yeniden istenmez.",
+      body: "Planlanan varsayılan ayar; son tarihten önce, son gün ve sonrasında birer hatırlatma gönderir. Bu takvimi değiştirebilirsiniz. Talep tamamlandığında ya da iptal edildiğinde hatırlatmaların durması ve incelemenizi bekleyen öğelerin alıcıdan yeniden istenmemesi planlanıyor.",
     },
   },
   useCases: {
@@ -326,7 +326,7 @@ const tr: Dictionary = {
     ],
     closing: {
       heading: "Süreciniz farklı mı görünüyor?",
-      body: "Başkalarından belge istiyorsanız aynı adımlar geçerlidir. Erken erişim listesine katılırken bize sürecinizden bahsedin.",
+      body: "Başkalarından belge istiyorsanız aynı adımlar geçerlidir. Erken erişim listesi açıldığında bize sürecinizden bahsedebileceksiniz.",
     },
   },
   security: {
@@ -341,12 +341,12 @@ const tr: Dictionary = {
     },
     principlesHeading: "DocRelay nasıl tasarlanıyor",
     principles: [
-      { title: "Çalışma alanı izolasyonu", body: "Her kuruluş kendi çalışma alanında çalışır. Erişim her istekte kontrol edilir ve veriler veritabanı düzeyinde ayrılır. Bu sınırı aşmayı deneyen otomatik testler planın parçasıdır." },
-      { title: "Özel dosya depolama", body: "Dosyalar herkese açık alanlarda değil, özel ve sürümlü depolamada tutulur. İndirmeler, yetki yeniden kontrol edildikten sonra verilen kısa ömürlü bağlantılarla yapılır." },
-      { title: "Erişimden önce tarama", body: "Her yükleme, türü doğrulanana ve zararlı yazılım taraması tamamlanana kadar bekletilir. O zamana kadar kimse önizleyemez veya indiremez." },
-      { title: "Tek talebe sınırlı alıcı bağlantıları", body: "Alıcı bağlantısı tek bir talebi açar. Bağlantıların süresi dolabilir ve iptal edilebilir; hassas talepler tek kullanımlık e-posta kodu isteyebilir." },
-      { title: "Etkinlik kayıtları", body: "Davet, yükleme, inceleme, indirme ve rol değişikliği gibi önemli işlemler, gereksiz kişisel veri tutulmadan kaydedilir." },
-      { title: "Veri minimizasyonu", body: "E-postalar belge içeriği taşımaz. Belge adları ve e-posta adresleri analitik verilere girmez. Müşteri belgeleri yapay zekâ modellerini eğitmek için kullanılmaz." },
+      { title: "Çalışma alanı izolasyonu", body: "Her kuruluşun kendi çalışma alanında çalışması planlanıyor. Tasarımda erişim her istekte kontrol edilecek ve veriler veritabanı düzeyinde ayrılacak. Bu sınırı aşmayı deneyen otomatik testler planın parçasıdır." },
+      { title: "Özel dosya depolama", body: "Dosyaların herkese açık alanlarda değil, özel ve sürümlü depolamada tutulması planlanıyor. İndirmeler, yetki yeniden kontrol edildikten sonra verilecek kısa ömürlü bağlantılarla yapılacak." },
+      { title: "Erişimden önce tarama", body: "Her yüklemenin, türü doğrulanana ve zararlı yazılım taraması tamamlanana kadar bekletilmesi planlanıyor. Tasarım gereği o zamana kadar kimse önizleyemeyecek veya indiremeyecek." },
+      { title: "Tek talebe sınırlı alıcı bağlantıları", body: "Alıcı bağlantısının tek bir talebi açması planlanıyor. Bağlantıların süresinin dolabilmesi ve iptal edilebilmesi, hassas taleplerde ise tek kullanımlık e-posta kodu istenebilmesi hedefleniyor." },
+      { title: "Etkinlik kayıtları", body: "Davet, yükleme, inceleme, indirme ve rol değişikliği gibi önemli işlemlerin, gereksiz kişisel veri tutulmadan kaydedilmesi planlanıyor." },
+      { title: "Veri minimizasyonu", body: "E-postaların belge içeriği taşımaması, belge adları ile e-posta adreslerinin analitik verilere girmemesi planlanıyor. Müşteri belgelerini yapay zekâ modellerinin eğitimi için kullanmayı planlamıyoruz." },
     ],
     notClaimed: {
       heading: "İddia etmediklerimiz",
@@ -369,7 +369,7 @@ const tr: Dictionary = {
       lead: "Her hafta belge toplayan, DocRelay'i erkenden denemek ve neyin işe yaradığını bize anlatmak isteyen ekipler arıyoruz.",
     },
     benefits: {
-      heading: "Katılmanın anlamı ne olabilir",
+      heading: "Liste açıldığında katılmanın anlamı ne olabilir",
       lead: "Planlar değişebilir. Aşağıdakilerin hiçbiri bir söz veya hak değildir.",
       items: [
         "Beta erişimi açıldığında listedeki ekipleri önce davet edebiliriz.",
@@ -390,11 +390,12 @@ const tr: Dictionary = {
     eyebrow: "Kurucu müşteriler",
     heading: "İlk müşterilerimiz arasında yer alın",
     body: "DocRelay, işletmelerin belge taleplerini, dosya teslimlerini ve inceleme süreçlerini tek yerden yönetmesine yardımcı olmak için geliştiriliyor. Erken erişim programına ilginizi bırakın; beta hazır olduğunda ve başvurular açıldığında sizinle iletişime geçebiliriz.",
-    cta: "Erken erişim listesine katıl",
+    cta: "Erken erişim formunu önizle",
+    previewStatus: "Liste henüz açık değil. Bu önizleme planlanan formu gösterir; hiçbir bilgi toplanmaz.",
     disclaimer: "Şu anda ödeme alınmıyor. Başvuru, ürün erişimi veya indirim garantisi sağlamaz.",
   },
   form: {
-    heading: "İlginizi bildirin",
+    heading: "Erken erişim formu önizlemesi",
     previewBanner: "Önizleme formu: girdiler tarayıcınızda kontrol edilir, ancak gönderilmez ve saklanmaz.",
     optional: "isteğe bağlı",
     required: "zorunlu",
@@ -407,7 +408,7 @@ const tr: Dictionary = {
       consent: { label: "Ara sıra ürün güncellemelerini e-postayla almak istiyorum.", hint: "Ayrı ve isteğe bağlıdır. Her güncelleme e-postasında abonelikten çıkma imkânı bulunacaktır." },
       website: { label: "Bu alanı boş bırakın" },
     },
-    submit: "Erken erişim listesine katıl (önizleme)",
+    submit: "Girdilerimi kontrol et (önizleme, hiçbir şey gönderilmez)",
     submitting: "Kontrol ediliyor…",
     errors: {
       summaryTitle: "Lütfen şunları düzeltin:",

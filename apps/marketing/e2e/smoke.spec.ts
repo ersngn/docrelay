@@ -55,7 +55,7 @@ test.describe("navigation and locale", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/en");
     await page.getByRole("button", { name: "Open menu" }).click();
-    const cta = page.getByRole("navigation", { name: "Main" }).last().getByRole("link", { name: "Get early access" });
+    const cta = page.getByRole("navigation", { name: "Main" }).last().getByRole("link", { name: "Preview the early-access form" });
     await cta.focus();
     await page.keyboard.press("Tab");
     await expect(page.getByRole("button", { name: "Open menu" })).toHaveAttribute("aria-expanded", "false");
@@ -123,7 +123,7 @@ test.describe("mock early-access form", () => {
 
   test("empty submit shows a focused error summary and field error", async ({ page }) => {
     await page.goto("/en/early-access");
-    await page.getByRole("button", { name: "Join the early access list (preview)" }).click();
+    await page.getByRole("button", { name: "Check my entry (preview, nothing is sent)" }).click();
     const summary = page.getByTestId("error-summary");
     await expect(summary).toBeFocused();
     await expect(summary).toContainText("Enter your work email.");
@@ -136,7 +136,7 @@ test.describe("mock early-access form", () => {
   test("invalid email is explained in text, not colour alone", async ({ page }) => {
     await page.goto("/tr/erken-erisim");
     await page.getByLabel(/İş e-postası/).fill("ad@ornek");
-    await page.getByRole("button", { name: "Erken erişim listesine katıl (önizleme)" }).click();
+    await page.getByRole("button", { name: "Girdilerimi kontrol et (önizleme, hiçbir şey gönderilmez)" }).click();
     await expect(page.getByText("E-posta adresini ad@ornek.com biçiminde girin.").first()).toBeVisible();
   });
 
@@ -149,7 +149,7 @@ test.describe("mock early-access form", () => {
     await page.getByLabel(/Work email/).fill("synthetic.person@example.com");
     await page.getByLabel(/Organisation/).fill("Synthetic Test Org");
     await page.getByLabel(/Send me occasional product updates/).check();
-    await page.getByRole("button", { name: "Join the early access list (preview)" }).click();
+    await page.getByRole("button", { name: "Check my entry (preview, nothing is sent)" }).click();
 
     const result = page.getByTestId("preview-result");
     await expect(result).toBeFocused();

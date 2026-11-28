@@ -28,11 +28,11 @@ test("screenshots of interactive states", async ({ page }) => {
   await page.screenshot({ path: `${OUT}/state_mobile-menu-open_390.png` });
   await page.setViewportSize({ width: 1200, height: 900 });
   await page.goto("/en/early-access");
-  await page.getByRole("button", { name: "Join the early access list (preview)" }).click();
+  await page.getByRole("button", { name: "Check my entry (preview, nothing is sent)" }).click();
   await page.getByTestId("error-summary").scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${OUT}/state_form-errors_1200.png`, fullPage: true });
   await page.getByLabel(/Work email/).fill("synthetic.person@example.com");
-  await page.getByRole("button", { name: "Join the early access list (preview)" }).click();
+  await page.getByRole("button", { name: "Check my entry (preview, nothing is sent)" }).click();
   await page.getByTestId("preview-result").waitFor();
   await page.screenshot({ path: `${OUT}/state_form-preview-result_1200.png`, fullPage: true });
   await page.goto("/en/features");

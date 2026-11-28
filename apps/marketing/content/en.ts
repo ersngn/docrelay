@@ -14,7 +14,7 @@ const en = {
     skipToContent: "Skip to main content",
     conceptLabel: "Concept design · illustrative data",
     planned: "Planned for first beta",
-    getEarlyAccess: "Get early access",
+    getEarlyAccess: "Preview the early-access form",
     seeHowItWorks: "See how it works",
     learnMore: "Learn more",
     breadcrumbHome: "Home",
@@ -65,7 +65,7 @@ const en = {
     earlyAccess: {
       title: "Early access and founding customers",
       description:
-        "Register interest in the DocRelay founding customer list. No payment is collected and joining does not guarantee access or discounts.",
+        "Preview the planned early-access form for the DocRelay founding customer list. The list is not open yet, nothing is collected and no payment is taken.",
     },
   },
   home: {
@@ -135,7 +135,7 @@ const en = {
         "Each workspace's data is designed to stay isolated",
         "Files are to be kept in private storage",
         "Uploads are to be scanned before anyone can open them",
-        "Recipient links open a single request and can expire or be revoked",
+        "Recipient links are designed to open a single request and to expire or be revoked",
       ],
       cta: "Read our security approach",
     },
@@ -144,7 +144,7 @@ const en = {
       items: [
         {
           q: "Can I use DocRelay today?",
-          a: "Not yet. DocRelay is in development and this site is a preview. You can register interest in early access, and we may contact you when beta access becomes available.",
+          a: "Not yet. DocRelay is in development and this site is a preview. The early access list is not open yet; this site only previews the planned form.",
         },
         {
           q: "Will recipients need to create an account?",
@@ -231,7 +231,7 @@ const en = {
         items: [
           { title: "Automatic reminders", body: "A default schedule around the due date that you can adjust. Reminders list only open items." },
           { title: "Clear status overview", body: "See active, overdue and ready-for-review requests, filter them and find who is blocking what." },
-          { title: "Activity history", body: "Invitations, uploads, reviews and downloads are recorded for your team to check later." },
+          { title: "Activity history", body: "Invitations, uploads, reviews and downloads are planned to be recorded for your team to check later." },
         ],
       },
       {
@@ -288,7 +288,7 @@ const en = {
       {
         label: "Step 3",
         title: "Review, remind, complete",
-        body: "Files are checked for safety before your team can open them. Then you review each item and DocRelay handles the follow-up.",
+        body: "Files are designed to be checked for safety before your team can open them. You then review each item, and DocRelay is designed to handle the follow-up.",
         points: [
           "Accept, or reject with a reason the recipient sees",
           "Corrected files arrive as a new version",
@@ -306,7 +306,7 @@ const en = {
     },
     reminders: {
       heading: "Reminders that respect people's time",
-      body: "The planned default sends a reminder before the due date, on the day and after it. You can change that schedule. Reminders stop once a request is completed or cancelled, and items waiting for your review are never requested again.",
+      body: "The planned default sends a reminder before the due date, on the day and after it. You can change that schedule. Reminders are designed to stop once a request is completed or cancelled, and never to request items that are waiting for your review.",
     },
   },
   useCases: {
@@ -328,7 +328,7 @@ const en = {
     ],
     closing: {
       heading: "Your process looks different?",
-      body: "If you request documents from other people, the same steps apply. Tell us about your process when you join the early access list.",
+      body: "If you request documents from other people, the same steps apply. Once the early access list opens, you will be able to tell us about your process.",
     },
   },
   security: {
@@ -343,12 +343,12 @@ const en = {
     },
     principlesHeading: "How DocRelay is designed",
     principles: [
-      { title: "Workspace isolation", body: "Each organisation works in its own workspace. Access is checked on every request and data is separated at the database level. Automated tests that try to cross that boundary are part of the plan." },
-      { title: "Private file storage", body: "Files are kept in private, versioned storage, never in public buckets. Downloads use short-lived links that are issued only after permission is checked again." },
-      { title: "Scan before access", body: "Every upload is held back until its type is verified and it is scanned for malware. Until then nobody can preview or download it." },
-      { title: "Scoped recipient links", body: "A recipient link opens a single request. Links can expire and be revoked, and sensitive requests can require a one-time email code." },
-      { title: "Activity records", body: "Important actions such as invitations, uploads, reviews, downloads and role changes are recorded, without storing unnecessary personal data." },
-      { title: "Data minimisation", body: "Emails never contain document contents. Document names and email addresses are kept out of analytics. Customer documents are not used to train AI models." },
+      { title: "Workspace isolation", body: "Each organisation is to work in its own workspace. The design checks access on every request and separates data at the database level. Automated tests that try to cross that boundary are part of the plan." },
+      { title: "Private file storage", body: "Files are to be stored in private, versioned storage, never in public buckets. Downloads are planned to use short-lived links, issued only after permission is checked again." },
+      { title: "Scan before access", body: "Each upload is to be held back until its type is verified and it has been scanned for malware. Until then, the design allows nobody to preview or download it." },
+      { title: "Scoped recipient links", body: "A recipient link is designed to open a single request. Links are planned to expire and be revocable, and sensitive requests could require a one-time email code." },
+      { title: "Activity records", body: "Important actions such as invitations, uploads, reviews, downloads and role changes are planned to be recorded, without storing unnecessary personal data." },
+      { title: "Data minimisation", body: "Emails are designed not to include document contents, and document names and email addresses are to be kept out of analytics. We do not plan to use customer documents to train AI models." },
     ],
     notClaimed: {
       heading: "What we do not claim",
@@ -371,7 +371,7 @@ const en = {
       lead: "We are looking for teams who collect documents every week and want to try DocRelay early and tell us what works.",
     },
     benefits: {
-      heading: "What joining could mean",
+      heading: "What joining could mean once the list opens",
       lead: "Plans may change. Nothing below is a promise or an entitlement.",
       items: [
         "We may invite listed teams first when beta access opens.",
@@ -392,11 +392,12 @@ const en = {
     eyebrow: "Founding customers",
     heading: "Join our founding customer list",
     body: "DocRelay is being built to help businesses request, collect, and review documents in one place. Register your interest and we may contact you when beta access becomes available.",
-    cta: "Join the early access list",
+    cta: "Preview the early-access form",
+    previewStatus: "The list is not open yet. This preview shows the planned form; nothing is collected.",
     disclaimer: "No payment is collected now. Joining does not guarantee access or discounts.",
   },
   form: {
-    heading: "Register your interest",
+    heading: "Early-access form preview",
     previewBanner: "Preview form: entries are checked in your browser but not sent or stored.",
     optional: "optional",
     required: "required",
@@ -409,7 +410,7 @@ const en = {
       consent: { label: "Send me occasional product updates by email.", hint: "Separate and optional. Every update email would include a way to unsubscribe." },
       website: { label: "Leave this field empty" },
     },
-    submit: "Join the early access list (preview)",
+    submit: "Check my entry (preview, nothing is sent)",
     submitting: "Checking…",
     errors: {
       summaryTitle: "Please fix the following:",

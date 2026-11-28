@@ -73,6 +73,10 @@ export function FoundingCta({ locale, dict, headingId, showButton = true }: { lo
             {f.heading}
           </h2>
           <p className="text-lead mt-4 max-w-[40rem] text-dr-muted">{f.body}</p>
+          <p className="mt-4 inline-flex items-start gap-2 rounded-dr-md border border-dr-border px-3 py-2 text-sm leading-6 text-dr-text" data-testid="founding-preview-status">
+            <Icon name="clock" size={18} className="mt-0.5 shrink-0 text-dr-primary" />
+            {f.previewStatus}
+          </p>
         </div>
         <div className="flex flex-col gap-4 desktop:items-start">
           {showButton ? (

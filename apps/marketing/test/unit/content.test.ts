@@ -82,3 +82,59 @@ test("form copy states that the preview sends and stores nothing", () => {
     assert.doesNotMatch(dict.form.success.body, /we (?:emailed|sent|will email)|e-posta gönderdik|kaydınız alındı/i);
   }
 });
+
+// Owner review of PR #6: the product is unbuilt, so policies are planned and the list is not open.
+test("AI-training statement is worded as a planned policy", () => {
+  const enText = en.security.principles.map((p) => p.body).join(" ");
+  const trText = tr.security.principles.map((p) => p.body).join(" ");
+  assert.ok(enText.includes("We do not plan to use customer documents to train AI models."));
+  assert.ok(trText.includes("Müşteri belgelerini yapay zekâ modellerinin eğitimi için kullanmayı planlamıyoruz."));
+});
+
+test("preview CTAs invite a form preview, never joining an existing list", () => {
+  assert.equal(en.founding.cta, "Preview the early-access form");
+  assert.equal(tr.founding.cta, "Erken erişim formunu önizle");
+  assert.equal(en.common.getEarlyAccess, "Preview the early-access form");
+  assert.equal(tr.common.getEarlyAccess, "Erken erişim formunu önizle");
+  assert.match(en.founding.previewStatus, /not open yet/i);
+  assert.match(tr.founding.previewStatus, /henüz açık değil/i);
+  const joinNow = /\b(?:join the early access list|get early access|register your interest|tell us about your process when you join)\b|listesine katıl\b|erken erişim iste\b|ilginizi bildirin/i;
+  for (const [locale, dict] of [["en", en], ["tr", tr]] as const) {
+    for (const { path, value } of leaves(dict)) {
+      // The approved founding heading/body are kept verbatim and qualified by founding.previewStatus.
+      if (path === "founding.heading" || path === "founding.body") continue;
+      assert.doesNotMatch(value as string, joinNow, `${locale}.${path}: "${value}"`);
+    }
+  }
+});
+
+test("security and workflow copy makes no present-tense operational promises", () => {
+  // Definitive claims about a running service; planned wording ("designed to", "will", "planned") is required.
+  const definitive: RegExp[] = [
+    /\bare not used to train\b/i,
+    /\b(?:emails|e-postalar) (?:never|asla)\b/i,
+    /\bAccess is checked\b/i,
+    /\bEvery upload is held back\b/i,
+    /\bFiles are kept\b/i,
+    /\bare recorded\b/i,
+    /\bFiles are checked\b/i,
+    /\bReminders stop\b/i,
+    /\beğitmek için kullanılmaz\b/i,
+    /\bkontrol edilir ve\b/i,
+    /\bkaydedilir\b/i,
+    /\bbekletilir\b/i,
+    /\bhatırlatmalar durur\b/i,
+  ];
+  const scopes = (d: typeof en) => [
+    ...d.security.principles.map((p) => p.body),
+    ...d.home.security.points,
+    ...d.howItWorks.steps.map((s) => s.body),
+    d.howItWorks.reminders.body,
+    ...d.features.groups.flatMap((g) => g.items.map((i) => i.body)),
+  ];
+  for (const [locale, dict] of [["en", en], ["tr", tr]] as const) {
+    for (const text of scopes(dict)) {
+      for (const pattern of definitive) assert.doesNotMatch(text, pattern, `${locale}: "${text}"`);
+    }
+  }
+});

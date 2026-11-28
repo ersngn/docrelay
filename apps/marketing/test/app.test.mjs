@@ -83,6 +83,9 @@ test("early access pages render the mock form, its preview label and the foundin
   const en = read(page("en/early-access"));
   assert.match(en, /Preview form: entries are checked in your browser but not sent or stored\./);
   assert.match(en, /No payment is collected now\. Joining does not guarantee access or discounts\./);
+  assert.match(en, /The list is not open yet\. This preview shows the planned form; nothing is collected\./);
+  assert.match(en, />Preview the early-access form</, "header CTA is a preview, not a sign-up");
+  assert.doesNotMatch(en, /Join the early access list|Get early access/);
   assert.doesNotMatch(en, /<form[^>]*action=/, "the mock form has no submission target");
   const tr = read(page("tr/erken-erisim"));
   assert.match(tr, /gönderilmez ve saklanmaz/);
