@@ -390,10 +390,10 @@ const en = {
   },
   founding: {
     eyebrow: "Founding customers",
-    heading: "Join our founding customer list",
-    body: "DocRelay is being built to help businesses request, collect, and review documents in one place. Register your interest and we may contact you when beta access becomes available.",
+    heading: "Explore our founding customer programme",
+    body: "DocRelay is being built to help businesses request, collect and review documents in one place. We plan to open a founding customer programme when beta access is ready. Registration is not open yet: the form on this site is an interactive preview only.",
     cta: "Preview the early-access form",
-    previewStatus: "The list is not open yet. This preview shows the planned form; nothing is collected.",
+    previewStatus: "What you enter in the preview is not sent or stored.",
     disclaimer: "No payment is collected now. Joining does not guarantee access or discounts.",
   },
   form: {

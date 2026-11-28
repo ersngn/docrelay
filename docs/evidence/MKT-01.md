@@ -36,6 +36,17 @@ Also included:
 | 4. Deployment configuration | `lib/deploy-preflight.mjs`, loaded by `next.config.mjs`:<br>• hosted builds (`VERCEL`, `NETLIFY`, `CF_PAGES` or `MARKETING_HOSTED=1`) fail without an https, non-local `MARKETING_SITE_URL`<br>• `MARKETING_PUBLIC_LAUNCH` is always refused<br>• local and CI builds are unaffected<br>Docs: `docs/marketing/PREVIEW_DEPLOYMENT.md` (required config, access protection, indexing layers) and `apps/marketing/.env.example`. |
 | 5. CSP | Unchanged; no directive loosened. `'unsafe-inline'` is documented as a production security blocker in `next.config.mjs`, `PREVIEW_DEPLOYMENT.md` and in the preflight's public-launch refusal. |
 
+## Founding copy decision (owner, 2026-11-29)
+The Founding section now describes a future programme rather than an open registration:
+- heading: EN "Explore our founding customer programme" / TR "Kurucu müşteri programımızı keşfedin";
+- the body states that registration is not open yet and that the form is an interactive preview only;
+- the no-payment / no-guarantee disclaimer is unchanged;
+- the status line now reads "What you enter in the preview is not sent or stored."
+
+The wording is recorded in `docs/marketing/FOUNDING_COPY_TR_EN.md`. Tests assert the exact headings and
+the "not open yet" / "interactive preview" statements, and they now reject "Join our founding customer
+list", "ilginizi bırakın" and "arasında yer alın" anywhere in the copy.
+
 ## Commands and results (final run, commit 74788e5)
 ```
 pnpm install --frozen-lockfile                                → exit 0

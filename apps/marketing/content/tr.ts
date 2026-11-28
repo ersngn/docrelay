@@ -388,10 +388,10 @@ const tr: Dictionary = {
   },
   founding: {
     eyebrow: "Kurucu müşteriler",
-    heading: "İlk müşterilerimiz arasında yer alın",
-    body: "DocRelay, işletmelerin belge taleplerini, dosya teslimlerini ve inceleme süreçlerini tek yerden yönetmesine yardımcı olmak için geliştiriliyor. Erken erişim programına ilginizi bırakın; beta hazır olduğunda ve başvurular açıldığında sizinle iletişime geçebiliriz.",
+    heading: "Kurucu müşteri programımızı keşfedin",
+    body: "DocRelay, işletmelerin belge taleplerini, dosya teslimlerini ve inceleme süreçlerini tek yerden yönetmesine yardımcı olmak için geliştiriliyor. Beta erişimi hazır olduğunda bir kurucu müşteri programı açmayı planlıyoruz. Kayıtlar henüz açık değil; bu sitedeki form yalnızca etkileşimli bir önizlemedir.",
     cta: "Erken erişim formunu önizle",
-    previewStatus: "Liste henüz açık değil. Bu önizleme planlanan formu gösterir; hiçbir bilgi toplanmaz.",
+    previewStatus: "Önizlemeye girdiğiniz bilgiler gönderilmez veya saklanmaz.",
     disclaimer: "Şu anda ödeme alınmıyor. Başvuru, ürün erişimi veya indirim garantisi sağlamaz.",
   },
   form: {

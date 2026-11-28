@@ -65,8 +65,13 @@ for (const [label, pattern] of forbidden) {
 }
 
 test("required Founding Customer statements are present verbatim", () => {
-  assert.equal(en.founding.heading, "Join our founding customer list");
-  assert.equal(tr.founding.heading, "İlk müşterilerimiz arasında yer alın");
+  // Owner copy decision on PR #6: a future programme, not an open registration.
+  assert.equal(en.founding.heading, "Explore our founding customer programme");
+  assert.equal(tr.founding.heading, "Kurucu müşteri programımızı keşfedin");
+  assert.match(en.founding.body, /Registration is not open yet/);
+  assert.match(en.founding.body, /interactive preview/);
+  assert.match(tr.founding.body, /Kayıtlar henüz açık değil/);
+  assert.match(tr.founding.body, /etkileşimli bir önizleme/);
   assert.equal(en.founding.disclaimer, "No payment is collected now. Joining does not guarantee access or discounts.");
   assert.equal(tr.founding.disclaimer, "Şu anda ödeme alınmıyor. Başvuru, ürün erişimi veya indirim garantisi sağlamaz.");
   assert.equal(en.home.hero.title, "Stop chasing documents. Collect everything in one place.");
@@ -96,13 +101,11 @@ test("preview CTAs invite a form preview, never joining an existing list", () =>
   assert.equal(tr.founding.cta, "Erken erişim formunu önizle");
   assert.equal(en.common.getEarlyAccess, "Preview the early-access form");
   assert.equal(tr.common.getEarlyAccess, "Erken erişim formunu önizle");
-  assert.match(en.founding.previewStatus, /not open yet/i);
-  assert.match(tr.founding.previewStatus, /henüz açık değil/i);
-  const joinNow = /\b(?:join the early access list|get early access|register your interest|tell us about your process when you join)\b|listesine katıl\b|erken erişim iste\b|ilginizi bildirin/i;
+  assert.match(en.founding.previewStatus, /not sent or stored/i);
+  assert.match(tr.founding.previewStatus, /gönderilmez veya saklanmaz/i);
+  const joinNow = /\b(?:join the early access list|join our founding customer list|get early access|register your interest|tell us about your process when you join)\b|listesine katıl\b|erken erişim iste\b|ilginizi bildirin|ilginizi bırakın|arasında yer alın/i;
   for (const [locale, dict] of [["en", en], ["tr", tr]] as const) {
     for (const { path, value } of leaves(dict)) {
-      // The approved founding heading/body are kept verbatim and qualified by founding.previewStatus.
-      if (path === "founding.heading" || path === "founding.body") continue;
       assert.doesNotMatch(value as string, joinNow, `${locale}.${path}: "${value}"`);
     }
   }
