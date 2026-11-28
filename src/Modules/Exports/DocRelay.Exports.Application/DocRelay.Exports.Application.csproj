@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="../DocRelay.Exports.Domain/DocRelay.Exports.Domain.csproj" />
+    <ProjectReference Include="../DocRelay.Exports.Contracts/DocRelay.Exports.Contracts.csproj" />
+    <ProjectReference Include="../../../BuildingBlocks/Application/DocRelay.BuildingBlocks.Application.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Kept deliberately small and dependency-free (SAD §04). -->
+
+</Project>

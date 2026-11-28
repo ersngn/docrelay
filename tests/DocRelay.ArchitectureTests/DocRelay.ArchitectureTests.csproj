@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Hosts are composition roots: referencing them loads every module assembly for compiled-reference checks. -->
+    <ProjectReference Include="../../src/Hosts/DocRelay.Api/DocRelay.Api.csproj" />
+    <ProjectReference Include="../../src/Hosts/DocRelay.Worker/DocRelay.Worker.csproj" />
+  </ItemGroup>
+
+</Project>

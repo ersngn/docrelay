@@ -1,0 +1,25 @@
+{
+  "version": 2,
+  "dependencies": {
+    "net10.0": {
+      "docrelay.audit.contracts": {
+        "type": "Project"
+      },
+      "docrelay.audit.domain": {
+        "type": "Project",
+        "dependencies": {
+          "DocRelay.SharedKernel": "[1.0.0, )"
+        }
+      },
+      "docrelay.buildingblocks.application": {
+        "type": "Project",
+        "dependencies": {
+          "DocRelay.SharedKernel": "[1.0.0, )"
+        }
+      },
+      "docrelay.sharedkernel": {
+        "type": "Project"
+      }
+    }
+  }
+}

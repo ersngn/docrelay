@@ -16,6 +16,9 @@ secrets/
 __pycache__/
 .DS_Store
 
+# Claude Code worktrees (isolated task checkouts)
+.claude/worktrees/
+
 # Local-only tool state and credentials
 .env
 .env.*
