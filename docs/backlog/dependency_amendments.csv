@@ -1,0 +1,8 @@
+id,kind,target,title,depends_on,status,decision,notes
+GATE-ADR015,owner_gate,,Approve ADR-015 workspace bootstrap authorization design,,Proposed,ADR-015,"Mandatory per ADR-013 condition 5; also approves Option B creation_requests, identity.outbound_messages and role-specific SELECT policies"
+W00,new_item,,Workspace registry schema prerequisite (no onboarding/API),F02;GATE-ADR015,Proposed,ADR-015 §1,"Registry table, migration, registry RLS, SELECT-only runtime grant, FK infrastructure; tracked separately from W01 completion"
+F04,added_dependency,F04,F04 requires the workspace registry for messaging FKs,W00,Proposed,ADR-015 §1,"Baseline F04 deps F02;F03 unchanged in stories.csv; held by progress.json blocked entry until W00 is merged"
+F04-T04,new_item,F04,Durable PostgreSQL idempotency store with transaction integration,F03;W00,Proposed,ADR-014 §4,"messaging.idempotency_requests with registry FK and RLS; reserve/complete inside the handler tenant transaction; passes IdempotencyStoreContractTests on PostgreSQL; production stays 503 until done"
+I01-T04,new_item,I01,Control-plane delivery of pre-workspace Identity email,F04;GATE-ADR015,Proposed,ADR-015 §6,"identity.outbound_messages without workspace_id; docrelay_control role; no synthetic workspace"
+W01,added_dependency,W01,W01 builds on the registry prerequisite and the approved bootstrap design,W00;GATE-ADR015,Proposed,ADR-015 §3-5,"Adds memberships, bootstrap command, control-plane directory and negative tests"
+F03,scope_amendment,F03,"Criterion 3 (idempotency 409) verified against the contract test double only",,Proposed,ADR-014 Amended acceptance scope,"Durable PostgreSQL idempotency is F04-T04 and must never be reported as complete under F03"

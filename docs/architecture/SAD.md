@@ -136,12 +136,12 @@ also fails the build pipeline.
 ### Command / query pipeline
 `Endpoint → identity + rate limit → workspace/recipient context → authorization → validation → idempotency → transactional handler → audit/outbox → response`. Queries skip command transaction/idempotency machinery but still use scoped DB transactions for RLS. Use lightweight in-process dispatcher over `ICommand<T>` / `IQuery<T>` and handlers. Decide MediatR vs custom dispatcher after license review; no framework dependency in Domain. FluentValidation adapter for shape validation if approved; domain guards remain authoritative. Explicit mapping for complex domain DTOs; EF projection for lists; avoid generic repository over every table. `ICollectionRepository` for aggregate persistence; `IUnitOfWork` only where transaction behavior is required.
 
-**Proposed refinement (ADR-014, pending owner acceptance with the F03 PR):** D-08 is resolved as an
+**Refinement (ADR-014, technical decisions accepted by the owner 2026-11-29):** D-08 is resolved as an
 in-repo dispatcher (no MediatR) with the fixed behavior order authorization → validation → idempotency
 → handler. `AuthorizationBehavior` is the only production caller of `WorkspaceScope.Enter()`.
 FluentValidation 12.2.0 is used only in Infrastructure projects, behind `IRequestValidator<T>`.
 Idempotency is a port only; the durable store is deferred (proposed F04-T04), so idempotent commands
-fail closed with 503 until it exists.
+fail closed with 503 until it exists (F04-T04, after the registry prerequisite W00, ADR-015).
 
 **Coding standards:** English identifiers (ASCII); nullable enabled, analyzers, async cancellation, no hardcoded localized error message. Stable error codes such as `COLLECTION.VERSION_CONFLICT`; codes map to TR/EN resource strings. Domain does not depend on EF, HTTP, translation or billing SDK.
 
@@ -413,7 +413,7 @@ Extraction strategy: Documents/scan worker easiest operational separation; then 
 | D-05 | Retention, backup lifecycle, quarantine/export TTL, legal holds / counsel + ops |
 | D-06 | Member/Viewer granular permissions and reopen/override behavior / product + security |
 | D-07 | Grace, hard storage/active quotas, abuse caps, support metadata / product + ops |
-| D-08 | Shared dispatcher/library license choices, package versions, IaC / engineering — **proposed resolution in ADR-014** (custom dispatcher + FluentValidation in Infrastructure; openapi-typescript + oasdiff) |
+| D-08 | Shared dispatcher/library license choices, package versions, IaC / engineering — **resolved in ADR-014, accepted 2026-11-29** (custom dispatcher + FluentValidation in Infrastructure; openapi-typescript + oasdiff) |
 | D-09 | Initial load profile and HA budget; availability and recovery sign-off / engineering + finance |
 | D-10 | Figma variants, sample data consistency and production UI localization / design |
 

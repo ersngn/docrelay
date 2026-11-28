@@ -8,6 +8,8 @@
       "evidence": "docs/evidence/F02.md"
     }
   },
-  "blocked": {},
+  "blocked": {
+    "F04": "Waits for W00 (workspace registry prerequisite) and owner approval of ADR-015; see docs/backlog/dependency_amendments.csv. Owner removes this entry when W00 is merged."
+  },
   "ownerApprovedGates": []
 }

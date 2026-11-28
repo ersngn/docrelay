@@ -1,7 +1,12 @@
 # ADR-014 — F03 API pipeline: CQRS dispatcher (D-08), validation, HTTP contract primitives and contract tooling
 
-- **Status:** Proposed. The owner's decisions of 2026-11-29 (below) are recorded; the ADR becomes
-  Accepted only on the owner's review of the F03 PR. It closes **D-08** once accepted.
+- **Status:**
+  - **Technical decisions §1–§5: Accepted** by the owner on 2026-11-29 (review of PR #7). This covers the
+    custom dispatcher and FluentValidation adapter, the fixed behavior order, RFC 9457 Problem Details
+    and fail-closed authorization, CSRF, ETag, cursors and the OpenAPI tooling, and port-only
+    idempotency with a fail-closed 503 in production. D-08 is closed.
+  - **Amended F03 acceptance scope and dependency plan** (section "Amended F03 acceptance scope"):
+    **Proposed**, pending owner approval together with ADR-015.
 - **Date:** 2026-11-29
 - **Owner:** product/engineering owner
 - **Story:** F03 — API pipeline ve sözleşme (F03-T01..T03)
@@ -143,27 +148,66 @@
   checked against the documented 179 operations. The contract stays contract-first (API Specification §8);
   no runtime OpenAPI generator package is added.
 
-## Outstanding acceptance criterion and the F03/F04 backlog conflict
-- **Criterion:** "Aynı idempotency anahtarı farklı payload ile 409" (same idempotency key with a different
-  payload → 409; API-08). It is met **only against the contract test double**.
-- **Why the durable store is missing:**
-  - The durable store is `messaging.idempotency_requests`. It needs the `messaging` schema, which ADR-013
-    assigns to F04.
-  - It also needs the registry FK `workspace_id → workspace.workspaces(id)`, which cannot exist before W01.
-- **The conflict:** F04 depends on F03, so F03 cannot wait for F04's schema without a cycle.
-- **Proposed resolution (owner approval required; nothing is marked done):**
-  1. Split the durable PostgreSQL `IIdempotencyStore` out of F03 into a new technical task `F04-T04`
-     ("Durable idempotency store on messaging.idempotency_requests"). It runs after W01 has created
-     `workspace.workspaces`, or with W01 if the owner orders it so. Its acceptance:
-     - it passes `IdempotencyStoreContractTests` on real PostgreSQL with RLS;
-     - it adds the registry FK;
-     - it reserves the key in the **same** tenant transaction as the side effect.
-  2. Every story that exposes an idempotent mutation (K02, D0x upload finalize, review, export, batch) depends
-     on `F04-T04`. Until then, those commands fail closed with 503.
-  3. F03 becomes completable when the owner accepts this ADR and the split. Until then, **F03 gets no
-     `progress.json` completion entry** and its PR stays draft.
+## Amended F03 acceptance scope (Proposed)
+**Criterion 3, "Aynı idempotency anahtarı farklı payload ile 409"** (same key with a different payload →
+409; API-08), is amended. For F03 it reads:
 
-  The backlog CSVs are an immutable baseline, so they are not edited here. The owner records the split.
+> The idempotency **contract** (409 `IDEMPOTENCY_CONFLICT` on a changed payload, 409
+> `OPERATION_IN_PROGRESS` while in flight, replay after re-authorization, and isolation by workspace,
+> actor, operation and key) is implemented in the pipeline and tested end to end against the in-memory
+> **test double** and `IdempotencyStoreContractTests`. **Durable PostgreSQL idempotency is not part of
+> F03.**
+
+- **Never claim the durable criterion is complete under F03.** The evidence, PR and any completion entry
+  must say "test double only".
+- **Production stays fail-closed.** `UnavailableIdempotencyStore` remains the registered default, and
+  every idempotent command returns 503 `SERVICE_UNAVAILABLE`. This lasts until F04-T04 is merged with its
+  transaction integration and tests. Removing the default before then is a reviewed change that must
+  cite F04-T04's evidence.
+- The other F03 criteria (401/403, 412/428, cursor binding) are fully met.
+
+### F04-T04: durable idempotency (separately tracked)
+- **Tracking:** `docs/backlog/dependency_amendments.csv`. The baseline `stories.csv` and
+  `technical_tasks.csv` stay unchanged.
+- **Dependencies:** F03 and **W00**. W00 is the registry prerequisite in ADR-015 §1, so F04-T04 does
+  **not** wait for W01. F04 cannot complete without F04-T04.
+- **Acceptance:**
+  1. `messaging.idempotency_requests` exists exactly as Database Design §08 defines it, with
+     `UNIQUE(workspace_id, id)`, the registry FK to `workspace.workspaces(id)`, ENABLE + FORCE RLS
+     `tenant_scope`, and a least-privilege runtime grant. `CatalogInvariantTests` pass.
+  2. The store passes `IdempotencyStoreContractTests` on real PostgreSQL, run as the runtime role.
+  3. **Transaction integration.**
+     - The reservation is inserted in the **same** tenant transaction as the side effect, and the receipt
+       is written before commit.
+     - A rollback removes the reservation.
+     - A commit followed by an exception never runs the effect twice.
+     - A failed `Complete` rolls back the effect.
+     - Each case has a fault-injection test.
+  4. **Concurrency:** parallel same-key requests produce one effect, enforced by the unique constraint
+     rather than by an application lock, and are tested with 32 connections.
+  5. **Production switch:** only after 1–4 pass is `UnavailableIdempotencyStore` replaced. The 503
+     regression test is updated to assert the durable path.
+- **Downstream:** every story that exposes an idempotent mutation (`CreateWorkspace` in W01, K02, upload
+  finalize, review, export, batch) depends on F04-T04 through F04.
+- **Bootstrap exception:** `CreateWorkspace` idempotency is keyed per user before the workspace exists
+  (ADR-015 §4, Option B).
+
+### Acyclic dependency plan
+The full design is in ADR-015. The plan is validated by `scripts/check_dependency_plan.py`, which runs
+in CI.
+```
+F01 → F02 → F03 (this PR, amended scope)
+GATE-ADR015 (owner approves ADR-015)
+  → W00 registry schema (F02 + gate; no onboarding/API)
+  → F04 (+ F04-T04 durable idempotency)       ← also F03
+  → F05 → I01 (+ I01-T04 control-plane identity email) → I02 → W01 (+ W00, gate) → N01
+```
+- **Holding F04:** `progress.json` keeps F04 in `blocked` until W00 is merged. `backlog.py next` (left
+  unchanged) therefore selects F05, not F04, after F03 merges.
+- **Tracking W00, F04-T04 and I01-T04:** like MKT-01, the owner selects them explicitly; they are not
+  in `stories.csv`.
+- **F03 completion:** F03 gets a completion entry only after the owner approves this amended scope and
+  ADR-015, and only with the "test double only" wording.
 
 ## Consequences
 - Every request needs an authorizer or an explicit `IPublicRequest` marker, and the workspace scope is entered
@@ -175,7 +219,7 @@
 ## Deferred
 | Item | Owner |
 |---|---|
-| Durable idempotency store and registry FK | F04-T04 (proposed), after W01 |
+| Durable idempotency store and registry FK | F04-T04, after W00 (not W01) |
 | Authentication schemes, CSRF token endpoints, session rotation | I02 (business), A02 (recipient), ADM-04 (platform) |
 | Membership/role authorizers | W01/W04 |
 | Data Protection key ring storage and sharing | Infrastructure, with D-01 |
