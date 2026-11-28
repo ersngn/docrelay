@@ -1,0 +1,66 @@
+# DocRelay
+
+Multi-tenant B2B document collection SaaS ("DocRelay" is a provisional name). This repository is a
+modular monolith: a .NET 10 API and Worker plus separate Next.js apps for the portal and the
+marketing site. Status: **F01 foundation scaffold**. There is no product functionality yet.
+
+- Agent/contributor rules: [`CLAUDE.md`](CLAUDE.md)
+- Workspace and tooling setup: [`README_SETUP.md`](README_SETUP.md), [`FIRST_DAY_START.md`](FIRST_DAY_START.md)
+- Local services: [`docs/development/LOCAL_ENVIRONMENT.md`](docs/development/LOCAL_ENVIRONMENT.md)
+- Toolchain and layout decisions (proposed): [`docs/decisions/proposed/ADR-012-f01-foundation-toolchain-and-layout.md`](docs/decisions/proposed/ADR-012-f01-foundation-toolchain-and-layout.md)
+
+## Layout
+```
+DocRelay.slnx                 # .NET solution (all src/ and tests/ projects)
+src/Hosts/DocRelay.Api        # HTTP composition root (/api/v1, /health/live)
+src/Hosts/DocRelay.Worker     # background composition root
+src/BuildingBlocks/           # SharedKernel, Application, Infrastructure (IModule, IEndpointModule)
+src/Modules/<Module>/DocRelay.<Module>.{Domain,Application,Infrastructure,Contracts,Endpoints}
+tests/DocRelay.UnitTests      # unit tests
+tests/DocRelay.ArchitectureTests  # module boundary rules (SAD §03)
+tests/DocRelay.IntegrationTests   # in-process host tests (PostgreSQL/Testcontainers from F02)
+apps/portal                   # authenticated business/recipient app (Next.js)
+apps/marketing                # public site (Next.js, placeholder until MKT-01)
+packages/design-tokens        # approved tokens from docs/design (drift-checked)
+infra/docker/compose.yaml     # local PostgreSQL
+scripts/check_repo_hygiene.py # secret/test-data guard (CI)
+```
+Modules: Identity, Workspaces, Contacts, Templates, Collections, Access, Documents, Automation,
+Billing, Exports, Audit, Reporting. Cross-module references are allowed **only** to another module's
+`Contracts` project. `tests/DocRelay.ArchitectureTests` enforces this.
+
+## Build and verify (clean checkout)
+Prerequisites: .NET SDK 10.0.201 (see `global.json`), Node.js 22.12+, pnpm 9.15.9 (`corepack enable`),
+Python 3.11+, Docker (local PostgreSQL only).
+
+```sh
+# Backend
+dotnet restore DocRelay.slnx --locked-mode
+dotnet build DocRelay.slnx -c Release --no-restore      # warnings are errors
+dotnet test --solution DocRelay.slnx -c Release --no-build
+
+# Frontend
+pnpm install --frozen-lockfile
+pnpm verify                                             # lint → typecheck → build → test
+
+# Repository guards and scripts
+python3 scripts/check_repo_hygiene.py
+python3 -m unittest discover -s scripts/tests -p 'test_*.py'
+python3 scripts/backlog.py validate
+```
+CI (`.github/workflows/ci.yml`) runs the same commands on every pull request, with read-only
+permissions and no secrets.
+
+## Run locally
+```sh
+dotnet run --project src/Hosts/DocRelay.Api          # GET /health/live → Healthy
+dotnet run --project src/Hosts/DocRelay.Worker
+pnpm --filter @docrelay/portal dev                   # http://localhost:3000
+pnpm --filter @docrelay/marketing dev                # http://localhost:3001
+```
+
+## Adding dependencies
+NuGet versions live only in `Directory.Packages.props`; lock files (`packages.lock.json`,
+`pnpm-lock.yaml`) are committed. Any new third-party package needs an explicit review or ADR
+(CLAUDE.md). Never commit `.env` files, keys, dumps or real documents. Use synthetic fixtures under
+`tests/fixtures/synthetic/`.

@@ -35,6 +35,7 @@ __pycache__/
 .impeccable/screenshots/
 config/mcp-local.json
 config/mcp-figma-manual.json
+infra/docker/local.env
 
 # Marketing deployment local output
 .vercel/
