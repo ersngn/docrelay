@@ -49,3 +49,9 @@ config/billing.local.env
 config/billing.live.env
 **/paddle-webhook-payload-real*.json
 docs/evidence/commercial/private/
+
+# Marketing browser-test output. Screenshots are kept local: the repo hygiene guard blocks images
+# outside apps/*/public and tests/fixtures/synthetic (see docs/evidence/MKT-01.md).
+apps/marketing/test-results/
+apps/marketing/playwright-report/
+docs/evidence/MKT-01/screenshots/
