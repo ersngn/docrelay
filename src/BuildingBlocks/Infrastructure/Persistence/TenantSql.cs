@@ -75,9 +75,11 @@ public static partial class TenantSql
     {
         ArgumentNullException.ThrowIfNull(name);
         if (!SafeIdentifier().IsMatch(name) || name.StartsWith("pg_", StringComparison.Ordinal)
-            || Encoding.UTF8.GetByteCount(name) > 63)
+            || ReservedNames.Contains(name) || Encoding.UTF8.GetByteCount(name) > 63)
         {
-            throw new ArgumentException($"'{name}' is not an allowed identifier (lowercase [a-z_][a-z0-9_]*, max 63 bytes, no pg_ prefix).", nameof(name));
+            throw new ArgumentException(
+                $"'{name}' is not an allowed identifier (lowercase [a-z_][a-z0-9_]*, max 63 bytes, no pg_ prefix, not public/information_schema).",
+                nameof(name));
         }
 
         return $"\"{name}\"";
@@ -95,6 +97,9 @@ public static partial class TenantSql
             CREATE POLICY {Identifier(PolicyName)} ON {t} USING ({c} = {CurrentWorkspaceExpression}) WITH CHECK ({c} = {CurrentWorkspaceExpression});
             """;
     }
+
+    // DocRelay objects never live in, or grant on, these schemas.
+    private static readonly HashSet<string> ReservedNames = new(StringComparer.Ordinal) { "public", "information_schema" };
 
     [GeneratedRegex("^[a-z_][a-z0-9_]*$", RegexOptions.CultureInvariant)]
     private static partial Regex SafeIdentifier();

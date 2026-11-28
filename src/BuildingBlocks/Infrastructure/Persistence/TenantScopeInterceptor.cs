@@ -67,6 +67,31 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope) : DbT
         return result;
     }
 
+    // A finished transaction must never authorize later commands, even if its object were reused.
+    public override void TransactionCommitted(DbTransaction transaction, TransactionEndEventData eventData) => Unmark(transaction);
+
+    public override Task TransactionCommittedAsync(DbTransaction transaction, TransactionEndEventData eventData, CancellationToken cancellationToken = default)
+    {
+        Unmark(transaction);
+        return Task.CompletedTask;
+    }
+
+    public override void TransactionRolledBack(DbTransaction transaction, TransactionEndEventData eventData) => Unmark(transaction);
+
+    public override Task TransactionRolledBackAsync(DbTransaction transaction, TransactionEndEventData eventData, CancellationToken cancellationToken = default)
+    {
+        Unmark(transaction);
+        return Task.CompletedTask;
+    }
+
+    public override void TransactionFailed(DbTransaction transaction, TransactionErrorEventData eventData) => Unmark(transaction);
+
+    public override Task TransactionFailedAsync(DbTransaction transaction, TransactionErrorEventData eventData, CancellationToken cancellationToken = default)
+    {
+        Unmark(transaction);
+        return Task.CompletedTask;
+    }
+
     // ---- commands -----------------------------------------------------------------------------
 
     public InterceptionResult<DbDataReader> ReaderExecuting(DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result)
@@ -126,21 +151,41 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope) : DbT
 
     private void ApplyScope(DbConnection connection, DbTransaction transaction)
     {
-        using var command = CreateScopeCommand(connection, transaction, RequireScope());
-        command.ExecuteNonQuery();
+        try
+        {
+            using var command = CreateScopeCommand(connection, transaction, RequireScope());
+            command.ExecuteNonQuery();
+        }
+        catch
+        {
+            // Never leave an unscoped transaction open on the connection.
+            transaction.Rollback();
+            throw;
+        }
+
         _scopedTransactions.AddOrUpdate(transaction, new object());
     }
 
     private async Task ApplyScopeAsync(DbConnection connection, DbTransaction transaction, CancellationToken cancellationToken)
     {
-        var command = CreateScopeCommand(connection, transaction, RequireScope());
-        await using (command.ConfigureAwait(false))
+        try
         {
-            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            var command = CreateScopeCommand(connection, transaction, RequireScope());
+            await using (command.ConfigureAwait(false))
+            {
+                await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+            await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            throw;
         }
 
         _scopedTransactions.AddOrUpdate(transaction, new object());
     }
+
+    private void Unmark(DbTransaction transaction) => _scopedTransactions.Remove(transaction);
 
     private static DbCommand CreateScopeCommand(DbConnection connection, DbTransaction transaction, Guid workspaceId)
     {

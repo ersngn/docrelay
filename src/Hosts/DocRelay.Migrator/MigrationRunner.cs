@@ -78,25 +78,19 @@ public static partial class MigrationRunner
         await using (connection.ConfigureAwait(false))
         {
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-            var command = new NpgsqlCommand(
-                "SELECT current_user, rolsuper, rolbypassrls FROM pg_catalog.pg_roles WHERE rolname = current_user", connection);
+            // session_user is the login role; current_user = session_user rules out "-c role=…" disguises.
+            var command = new NpgsqlCommand("""
+                SELECT session_user = $1 AND current_user = session_user AND NOT r.rolsuper AND NOT r.rolbypassrls
+                FROM pg_catalog.pg_roles r WHERE r.rolname = session_user
+                """, connection);
             await using (command.ConfigureAwait(false))
             {
-                var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-                await using (reader.ConfigureAwait(false))
+                command.Parameters.Add(new NpgsqlParameter { Value = DatabaseRoles.Migrator });
+                if (await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not true)
                 {
-                    if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-                    {
-                        throw new InvalidOperationException("Migrator role could not be verified.");
-                    }
-
-                    var user = reader.GetString(0);
-                    if (reader.GetBoolean(1) || reader.GetBoolean(2) || user == DatabaseRoles.Runtime)
-                    {
-                        throw new InvalidOperationException(
-                            $"Migrations must run as the dedicated DDL role ('{DatabaseRoles.Migrator}'), " +
-                            "not as a superuser, a BYPASSRLS role or the runtime role.");
-                    }
+                    throw new InvalidOperationException(
+                        $"Migrations must run as the dedicated DDL role ('{DatabaseRoles.Migrator}') without SUPERUSER or BYPASSRLS; " +
+                        "superuser, administrator and runtime credentials are refused.");
                 }
             }
         }

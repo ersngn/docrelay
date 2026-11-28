@@ -64,7 +64,7 @@ public sealed class DatabaseRoleTests(PostgresFixture db)
 
         var error = await ThrowsPostgresAsync(() => command.ExecuteNonQueryAsync(Ct));
 
-        Assert.Contains(error.SqlState, new[] { PostgresErrorCodes.InsufficientPrivilege, "42501" });
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, error.SqlState);
     }
 
     [Fact]
@@ -72,7 +72,7 @@ public sealed class DatabaseRoleTests(PostgresFixture db)
     {
         await using var source = RuntimeDataSource.Create(db.AdminConnectionString);
 
-        await ThrowsWithMessageAsync(async () => await source.DataSource.OpenConnectionAsync(Ct), "non-owner role without SUPERUSER or BYPASSRLS");
+        await ThrowsWithMessageAsync(async () => await source.DataSource.OpenConnectionAsync(Ct), "refusing to open tenant connections");
     }
 
     [Fact]
@@ -80,7 +80,7 @@ public sealed class DatabaseRoleTests(PostgresFixture db)
     {
         await using var source = RuntimeDataSource.Create(db.MigratorConnectionString);
 
-        await ThrowsWithMessageAsync(async () => await source.DataSource.OpenConnectionAsync(Ct), "non-owner role without SUPERUSER or BYPASSRLS");
+        await ThrowsWithMessageAsync(async () => await source.DataSource.OpenConnectionAsync(Ct), "refusing to open tenant connections");
     }
 
     [Fact]
@@ -100,7 +100,56 @@ public sealed class DatabaseRoleTests(PostgresFixture db)
 
         await using var source = RuntimeDataSource.Create(db.WithCredentials(roleName, secret));
 
-        await ThrowsWithMessageAsync(async () => await source.DataSource.OpenConnectionAsync(Ct), "non-owner role without SUPERUSER or BYPASSRLS");
+        await ThrowsWithMessageAsync(async () => await source.DataSource.OpenConnectionAsync(Ct), "refusing to open tenant connections");
+    }
+
+    [Fact]
+    public async Task Runtime_data_source_refuses_superuser_disguised_as_runtime_role()
+    {
+        var disguised = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Options = $"-c role={DatabaseRoles.Runtime}" };
+        await using var source = RuntimeDataSource.Create(disguised.ConnectionString);
+
+        await ThrowsWithMessageAsync(async () => await source.DataSource.OpenConnectionAsync(Ct), "refusing to open tenant connections");
+    }
+
+    [Fact]
+    public async Task Runtime_data_source_refuses_a_preset_workspace_setting()
+    {
+        var preset = new NpgsqlConnectionStringBuilder(db.RuntimeConnectionString)
+        {
+            Options = $"-c app.workspace_id={Guid.CreateVersion7():D}",
+        };
+        await using var source = RuntimeDataSource.Create(preset.ConnectionString);
+
+        await ThrowsWithMessageAsync(async () => await source.DataSource.OpenConnectionAsync(Ct), "refusing to open tenant connections");
+    }
+
+    [Fact]
+    public async Task Runtime_data_source_overrides_unsafe_connection_string_flags()
+    {
+        var unsafeSettings = new NpgsqlConnectionStringBuilder(db.RuntimeConnectionString)
+        {
+            IncludeErrorDetail = true,
+            LogParameters = true,
+            Enlist = true,
+            NoResetOnClose = true,
+        };
+        await using var source = RuntimeDataSource.Create(unsafeSettings.ConnectionString);
+
+        var effective = RuntimeDataSource.EffectiveSettings(source);
+        Assert.False(effective.IncludeErrorDetail);
+        Assert.False(effective.LogParameters);
+        Assert.False(effective.Enlist);
+        Assert.False(effective.NoResetOnClose);
+        Assert.False(effective.Multiplexing);
+    }
+
+    [Fact]
+    public async Task Migrator_refuses_superuser_disguised_as_migrator_role()
+    {
+        var disguised = new NpgsqlConnectionStringBuilder(db.AdminConnectionString) { Options = $"-c role={DatabaseRoles.Migrator}" };
+
+        await ThrowsWithMessageAsync(() => MigrationRunner.VerifyMigratorRoleAsync(disguised.ConnectionString, Ct), "dedicated DDL role");
     }
 
     [Theory]

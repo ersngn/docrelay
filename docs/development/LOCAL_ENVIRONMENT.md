@@ -31,15 +31,27 @@ docker compose -f infra/docker/compose.yaml --env-file infra/docker/local.env ps
 - `docrelay_app` is the API/Worker runtime role. It owns nothing, cannot run DDL and has no
   BYPASSRLS. It gets explicit DML grants per table.
 
-Choose two local-only passwords, then run:
+Run the script first without passwords, then set each password interactively with `\password`. It
+prompts without echoing and sends only a SCRAM hash, so the plaintext never appears in `ps`, shell
+history, server logs or error messages:
 ```sh
 docker compose -f infra/docker/compose.yaml --env-file infra/docker/local.env exec -T postgres \
-  psql -v ON_ERROR_STOP=1 -U docrelay_admin -d docrelay \
-  -c "SET docrelay.migrator_password = '<migrator-password>'" \
-  -c "SET docrelay.app_password = '<app-password>'" \
-  -f - < infra/db/bootstrap-roles.sql
+  psql -v ON_ERROR_STOP=1 -U docrelay_admin -d docrelay -f - < infra/db/bootstrap-roles.sql
+docker compose -f infra/docker/compose.yaml --env-file infra/docker/local.env exec postgres \
+  psql -U docrelay_admin -d docrelay -c '\password docrelay_migrator' -c '\password docrelay_app'
 ```
-The script is idempotent. It re-asserts role attributes and revokes stray memberships on every run.
+Automation (IaC) can instead pass a pre-hashed SCRAM verifier through the `docrelay.*_password`
+session settings described in the script header.
+
+The script is idempotent; run it again whenever drift is suspected. It does the following:
+- re-asserts role attributes;
+- removes role-level settings;
+- revokes memberships, including those granted by other administrators, and any direct database or
+  `public` schema privileges;
+- **fails** if anything remains that it must not repair itself, for example default privileges for
+  `docrelay_app` or a DocRelay role owning the database.
+
+The API/Worker data source independently refuses connections whose login role has drifted.
 
 ### Migrations (Migrator job, DDL role)
 API and Worker never change the schema. Apply all module migrations with the one-shot Migrator:

@@ -59,6 +59,8 @@ public sealed class TenantSqlTests
     [InlineData("con\"tacts")]
     [InlineData("1contacts")]
     [InlineData("pg_catalog")]               // reserved system prefix
+    [InlineData("public")]                   // never grant runtime access on the public schema
+    [InlineData("information_schema")]
     [InlineData("a_very_long_identifier_that_exceeds_the_postgresql_limit_of_63_bytes")]
     public void Unsafe_identifiers_are_rejected(string identifier)
     {

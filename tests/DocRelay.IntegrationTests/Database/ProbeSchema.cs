@@ -82,6 +82,10 @@ internal sealed class ProbeDbContext(DbContextOptions<ProbeDbContext> options, I
 {
     public const string SchemaName = ProbeSchema.Schema;
 
+    public const string HiddenFilterName = "HideHidden";
+
+    public const string HiddenLabel = "hidden";
+
     public override string Schema => SchemaName;
 
     public DbSet<ProbeWorkspace> Workspaces => Set<ProbeWorkspace>();
@@ -90,7 +94,7 @@ internal sealed class ProbeDbContext(DbContextOptions<ProbeDbContext> options, I
 
     public DbSet<ProbeChild> Children => Set<ProbeChild>();
 
-    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    protected override void ConfigureModel(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<ProbeWorkspace>(e =>
         {
@@ -118,7 +122,9 @@ internal sealed class ProbeDbContext(DbContextOptions<ProbeDbContext> options, I
                 .HasPrincipalKey(x => new { x.WorkspaceId, x.Id });
         });
 
-        // Tenant filter, workspace_id column mapping and model validation come from the base class.
-        base.OnModelCreating(modelBuilder);
+        // A module-owned named filter must coexist with the base TenantScope filter.
+        modelBuilder.Entity<ProbeChild>().HasQueryFilter(HiddenFilterName, c => c.Label != HiddenLabel);
+
+        // Tenant filter, workspace_id mapping and model validation are applied by the base class afterwards.
     }
 }

@@ -4,42 +4,86 @@ using static DocRelay.IntegrationTests.Database.TenantTestHelpers;
 
 namespace DocRelay.IntegrationTests.Database;
 
-/// <summary>
-/// Database-wide invariants that also guard every future migration: any table with a workspace_id
-/// column must have ENABLE + FORCE RLS and a tenant_scope policy on the transaction-local setting, and
-/// the runtime role must hold no TRUNCATE/REFERENCES/TRIGGER privilege anywhere.
-/// </summary>
+/// <summary>Runs <see cref="CatalogInvariants"/> on the real database and proves each rule detects violations.</summary>
 public sealed class CatalogInvariantTests(PostgresFixture db)
 {
-    private const string AppSchemas = "n.nspname NOT LIKE 'pg\\_%' AND n.nspname NOT IN ('information_schema', 'public')";
-
     [Fact]
-    public async Task Every_workspace_table_has_forced_rls_and_tenant_scope_policy()
+    public async Task Migrated_database_satisfies_all_tenant_invariants()
     {
         await using var connection = new NpgsqlConnection(db.AdminConnectionString);
         await connection.OpenAsync(Ct);
-        await using var command = new NpgsqlCommand($"""
-            SELECT n.nspname || '.' || c.relname
-            FROM pg_class c
-            JOIN pg_namespace n ON n.oid = c.relnamespace
-            JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'workspace_id' AND NOT a.attisdropped
-            WHERE c.relkind IN ('r', 'p') AND {AppSchemas}
-              AND NOT (c.relrowsecurity AND c.relforcerowsecurity AND a.attnotnull AND EXISTS (
-                    SELECT 1 FROM pg_policies p
-                    WHERE p.schemaname = n.nspname AND p.tablename = c.relname AND p.policyname = 'tenant_scope'
-                      AND p.qual LIKE '%app.workspace_id%' AND p.with_check LIKE '%app.workspace_id%'))
-            """, connection);
-        var offenders = new List<string>();
-        await using (var reader = await command.ExecuteReaderAsync(Ct))
+        await using var transaction = await connection.BeginTransactionAsync(Ct);
+
+        var violations = await CatalogInvariants.FindViolationsAsync(connection, transaction);
+
+        Assert.True(violations.Count == 0, string.Join(Environment.NewLine, violations));
+        await transaction.RollbackAsync(Ct);
+    }
+
+    [Fact]
+    public async Task Each_invariant_detects_a_matching_violation()
+    {
+        await using var connection = new NpgsqlConnection(db.AdminConnectionString);
+        await connection.OpenAsync(Ct);
+        await using var transaction = await connection.BeginTransactionAsync(Ct);
+        var bad = "invariant_bad";
+        string Good(string table) => TenantSql.EnableTenantRowLevelSecurity(bad, table);
+
+        await using (var setup = new NpgsqlCommand(string.Join('\n',
+            $"CREATE SCHEMA {bad};",
+            // registry for FKs
+            $"CREATE TABLE {bad}.ws (id uuid PRIMARY KEY);",
+            // 1. extra permissive policy opens the table (OR-combined)
+            $"CREATE TABLE {bad}.extra_policy (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, UNIQUE (workspace_id, id));",
+            Good("extra_policy"),
+            $"CREATE POLICY open_all ON {bad}.extra_policy USING (true);",
+            // 2. weakened canonical-looking policy
+            $"CREATE TABLE {bad}.weak_policy (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, UNIQUE (workspace_id, id));",
+            $"ALTER TABLE {bad}.weak_policy ENABLE ROW LEVEL SECURITY; ALTER TABLE {bad}.weak_policy FORCE ROW LEVEL SECURITY;",
+            $"CREATE POLICY tenant_scope ON {bad}.weak_policy USING (workspace_id = {TenantSql.CurrentWorkspaceExpression} OR true) WITH CHECK (true);",
+            // 3. policy limited to one role / command
+            $"CREATE TABLE {bad}.narrow_policy (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, UNIQUE (workspace_id, id));",
+            $"ALTER TABLE {bad}.narrow_policy ENABLE ROW LEVEL SECURITY; ALTER TABLE {bad}.narrow_policy FORCE ROW LEVEL SECURITY;",
+            $"CREATE POLICY tenant_scope ON {bad}.narrow_policy FOR SELECT TO docrelay_app USING (workspace_id = {TenantSql.CurrentWorkspaceExpression});",
+            // 4. workspace table without RLS
+            $"CREATE TABLE {bad}.no_rls (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, UNIQUE (workspace_id, id));",
+            // 5. RLS enabled but not forced
+            $"CREATE TABLE {bad}.not_forced (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, UNIQUE (workspace_id, id));",
+            Good("not_forced"),
+            $"ALTER TABLE {bad}.not_forced NO FORCE ROW LEVEL SECURITY;",
+            // 6. missing composite unique key and nullable workspace_id
+            $"CREATE TABLE {bad}.no_unique (id uuid PRIMARY KEY, workspace_id uuid);",
+            Good("no_unique"),
+            // 7. FK between workspace tables without workspace_id
+            $"CREATE TABLE {bad}.parent_ok (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, UNIQUE (workspace_id, id));",
+            Good("parent_ok"),
+            $"CREATE TABLE {bad}.child_single_fk (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, parent_id uuid REFERENCES {bad}.parent_ok (id), UNIQUE (workspace_id, id));",
+            Good("child_single_fk"),
+            // 8. runtime-accessible table without workspace_id and without RLS (unreviewed global table)
+            $"CREATE TABLE {bad}.global_unreviewed (id uuid PRIMARY KEY);",
+            $"GRANT USAGE ON SCHEMA {bad} TO docrelay_app; GRANT SELECT ON {bad}.global_unreviewed TO docrelay_app;"),
+            connection, transaction))
         {
-            while (await reader.ReadAsync(Ct))
-            {
-                offenders.Add(reader.GetString(0));
-            }
+            await setup.ExecuteNonQueryAsync(Ct);
         }
 
-        Assert.Empty(offenders);
-        Assert.True(await CountWorkspaceTablesAsync(connection) >= 2, "invariant must not be vacuous (probe tables)");
+        var violations = await CatalogInvariants.FindViolationsAsync(connection, transaction);
+        await transaction.RollbackAsync(Ct);
+
+        void Expect(string table, string fragment) => Assert.Contains(violations,
+            v => v.StartsWith($"{bad}.{table}:", StringComparison.Ordinal) && v.Contains(fragment, StringComparison.Ordinal));
+
+        Expect("extra_policy", "exactly one policy");
+        Expect("extra_policy", "policy open_all is not the canonical");
+        Expect("weak_policy", "policy tenant_scope is not the canonical");
+        Expect("narrow_policy", "policy tenant_scope is not the canonical");
+        Expect("no_rls", "RLS must be ENABLED and FORCED");
+        Expect("not_forced", "RLS must be ENABLED and FORCED");
+        Expect("no_unique", "missing UNIQUE (workspace_id, id)");
+        Expect("no_unique", "workspace_id must be NOT NULL");
+        Expect("child_single_fk", "must include workspace_id on both sides");
+        Expect("global_unreviewed", "RLS must be ENABLED and FORCED");
+        Assert.DoesNotContain(violations, v => v.StartsWith($"{bad}.parent_ok:", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -47,9 +91,9 @@ public sealed class CatalogInvariantTests(PostgresFixture db)
     {
         await using var connection = new NpgsqlConnection(db.AdminConnectionString);
         await connection.OpenAsync(Ct);
-        await using var command = new NpgsqlCommand($"""
+        await using var command = new NpgsqlCommand("""
             SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE c.relkind IN ('r', 'p', 'v', 'm') AND {AppSchemas}
+            WHERE c.relkind IN ('r', 'p', 'v', 'm') AND n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'
               AND (has_table_privilege($1, c.oid, 'TRUNCATE') OR has_table_privilege($1, c.oid, 'REFERENCES')
                    OR has_table_privilege($1, c.oid, 'TRIGGER'))
             """, connection);
@@ -59,26 +103,17 @@ public sealed class CatalogInvariantTests(PostgresFixture db)
     }
 
     [Fact]
-    public async Task Runtime_role_cannot_read_migration_history_or_unknown_tables()
+    public async Task Runtime_role_cannot_read_migration_history()
     {
         await using var connection = new NpgsqlConnection(db.AdminConnectionString);
         await connection.OpenAsync(Ct);
-        await using var command = new NpgsqlCommand($"""
-            SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        await using var command = new NpgsqlCommand("""
+            SELECT count(*) FROM pg_class c
             WHERE c.relname = $2 AND has_table_privilege($1, c.oid, 'SELECT')
             """, connection);
         command.Parameters.Add(new NpgsqlParameter { Value = DatabaseRoles.Runtime });
         command.Parameters.Add(new NpgsqlParameter { Value = ModuleDbContextOptions.MigrationsHistoryTable });
 
         Assert.Equal(0L, await CountAsync(command));
-    }
-
-    private static async Task<long> CountWorkspaceTablesAsync(NpgsqlConnection connection)
-    {
-        await using var command = new NpgsqlCommand($"""
-            SELECT count(*) FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE a.attname = 'workspace_id' AND c.relkind = 'r' AND {AppSchemas}
-            """, connection);
-        return await CountAsync(command);
     }
 }

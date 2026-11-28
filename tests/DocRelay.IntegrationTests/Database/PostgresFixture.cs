@@ -82,8 +82,11 @@ public sealed class PostgresFixture : IAsyncLifetime
 
     public static string RandomSecret() => Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
 
-    private async Task RunBootstrapAsync(string migratorPassword, string appPassword)
+    /// <summary>Runs infra/db/bootstrap-roles.sql as administrator; null passwords leave them unchanged.</summary>
+    public async Task RunBootstrapAsync(string? migratorPassword = null, string? appPassword = null)
     {
+        migratorPassword ??= "";
+        appPassword ??= "";
         var script = await File.ReadAllTextAsync(Path.Combine(RepositoryRoot(), "infra", "db", "bootstrap-roles.sql"));
         await using var connection = new NpgsqlConnection(AdminConnectionString);
         await connection.OpenAsync();

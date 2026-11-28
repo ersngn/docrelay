@@ -13,4 +13,10 @@
     <ProjectReference Include="../Application/DocRelay.BuildingBlocks.Application.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Raw RuntimeDataSource access is test-only; production code goes through tenant DbContexts. -->
+    <InternalsVisibleTo Include="DocRelay.IntegrationTests" />
+    <InternalsVisibleTo Include="DocRelay.UnitTests" />
+  </ItemGroup>
+
 </Project>
