@@ -89,7 +89,8 @@ src/
   Hosts/DocRelay.Worker/              # dispatch / scheduling
   BuildingBlocks/SharedKernel/        # Entity, ValueObject, DomainEvent
   BuildingBlocks/Application/         # Result, Error, clock, request context
-  BuildingBlocks/Infrastructure/      # outbox, telemetry, storage primitives
+  BuildingBlocks/Infrastructure/      # IModule; outbox, telemetry, storage primitives
+  BuildingBlocks/Endpoints/           # IEndpointModule; HTTP-only route registration (ADR-012)
   Modules/Collections/
     DocRelay.Collections.Domain/
     DocRelay.Collections.Application/
@@ -98,15 +99,39 @@ src/
     DocRelay.Collections.Endpoints/
   Modules/{Identity,Workspaces,Contacts,Templates,Access,Documents,
            Automation,Billing,Exports,Audit,Reporting}/
-  Web/                                # Next.js project
-    app/[locale]/(marketing)/
+apps/                                 # separate deployable Next.js apps (ADR-012)
+  portal/                             # authenticated business + recipient (+ platform until a separate ops origin is decided)
     app/[locale]/(business)/w/[workspaceId]/
     app/[locale]/(recipient)/r/
     app/[locale]/(platform)/ops/
     features/  components/  lib/api/  messages/
-tests/ Unit/ Integration/ Architecture/ E2E/ Security/
-infra/ docker/ iac/ .github/workflows/ docs/adr/
+  marketing/                          # public site; no tenant data, cookies or API session
+    app/[locale]/(marketing)/
+packages/
+  design-tokens/                      # approved tokens from docs/design (drift-checked); shared UI later in packages/ui
+tests/ DocRelay.UnitTests/ DocRelay.IntegrationTests/ DocRelay.ArchitectureTests/ (E2E/ Security/ later)
+infra/ docker/ iac/ .github/workflows/ docs/decisions/
 ```
+
+**Amendment (ADR-012, accepted 2026-11-28):** the single `src/Web/` project in v0.1 is replaced by two
+**separately deployable** Next.js apps, `apps/portal` and `apps/marketing`. They share only
+`packages/design-tokens` (and a future `packages/ui`), and use separate hosts, cookies and access
+policies. The marketing app never calls tenant APIs. Route-group names inside `apps/portal` are
+indicative until F05.
+
+**Building-block boundaries (ADR-012):**
+
+| Project | May reference | Must not reference / contain |
+|---|---|---|
+| SharedKernel | nothing | any package, framework reference or other project |
+| BuildingBlocks.Application | SharedKernel | ASP.NET Core, EF Core, Npgsql, FluentValidation, MediatR |
+| BuildingBlocks.Infrastructure | SharedKernel, BuildingBlocks.Application; reviewed infrastructure packages | ASP.NET Core shared framework; BuildingBlocks.Endpoints |
+| BuildingBlocks.Endpoints | SharedKernel, BuildingBlocks.Application; ASP.NET Core shared framework | BuildingBlocks.Infrastructure, persistence, storage or outbox types |
+| Module Endpoints | own Application + Contracts, BuildingBlocks.Endpoints/Application, SharedKernel | own Domain/Infrastructure, BuildingBlocks.Infrastructure, any other module project |
+
+`tests/DocRelay.ArchitectureTests` enforces these rules on both csproj references and compiled
+assembly references, so transitive use (for example Endpoints using Domain types through Application)
+also fails the build pipeline.
 
 ### Command / query pipeline
 `Endpoint → identity + rate limit → workspace/recipient context → authorization → validation → idempotency → transactional handler → audit/outbox → response`. Queries skip command transaction/idempotency machinery but still use scoped DB transactions for RLS. Use lightweight in-process dispatcher over `ICommand<T>` / `IQuery<T>` and handlers. Decide MediatR vs custom dispatcher after license review; no framework dependency in Domain. FluentValidation adapter for shape validation if approved; domain guards remain authoritative. Explicit mapping for complex domain DTOs; EF projection for lists; avoid generic repository over every table. `ICollectionRepository` for aggregate persistence; `IUnitOfWork` only where transaction behavior is required.
@@ -306,7 +331,7 @@ GitHub PR → lint + unit + architecture + integration (Postgres/S3 stub)
          → rolling deploy → health/smoke → observe → rollback image if safe
 ```
 
-Production migrations via separate one-shot job with DDL role; API cannot change schema. Backward compatibility for rolling deploy, schema rollback not automatic; forward fix for irreversible change. Feature flags control TR/global signup, provider routing, risky file types and beta cohorts; no tenant bypass flag. GitHub Actions OIDC for cloud role (no long-lived deploy keys), branch protection, reviewed PRs, environment approval and release evidence. API liveness no dependency checks; readiness DB connectivity + migration compatibility; worker heartbeat/job lag; scanner unavailable disables document release, not health falsely green. Secret rotation runbook; emergency kill switch for email/exports/upload.
+Production migrations via separate one-shot job with DDL role; API cannot change schema. Backward compatibility for rolling deploy, schema rollback not automatic; forward fix for irreversible change. Feature flags control TR/global signup, provider routing, risky file types and beta cohorts; no tenant bypass flag. GitHub Actions OIDC for cloud role (no long-lived deploy keys), branch protection, reviewed PRs, environment approval and release evidence. API liveness (`GET /health/live`) has no dependency checks; readiness (`/health/ready`, planned) checks DB connectivity and migration compatibility. Both are infrastructure probes outside the versioned `/api/v1` business contract and are not routed through the public edge (API Specification §1.1, ADR-012); worker heartbeat/job lag; scanner unavailable disables document release, not health falsely green. Secret rotation runbook; emergency kill switch for email/exports/upload.
 
 ## 15 — NFR, capacity ve cost model
 
@@ -354,6 +379,7 @@ Release gate mapping: AT-02 tenant batch isolation; AT-03/04 file safety; AT-05 
 | ADR-008 | TR/EN + regional price lists | Separate product forks; same code with config |
 | ADR-009 | Explicit domain ownership & review revision | Shared EF model / cross-module CRUD |
 | ADR-010 | Single approved data region candidate | Global replication by default; residency gate first |
+| ADR-012 | F01 foundation: separate portal/marketing apps, BuildingBlocks.Endpoints, toolchain pins, xUnit v3 + in-repo architecture tests | **Accepted 2026-11-28** (`docs/decisions/ADR-012-…`); single `src/Web` app rejected |
 
 Extraction strategy: Documents/scan worker easiest operational separation; then Automation/Exports by workload; Billing separate only when ownership and SLA justify. Keep event envelope version and contract backward compatibility, strangler routing, outbox dual delivery only with dedupe; no dual-write without reconciliation. Database ownership split through export/backfill/CDC plan and verify; no mandatory broker until need. Collections core stays coherent to avoid distributed aggregate transaction.
 

@@ -7,7 +7,8 @@ marketing site. Status: **F01 foundation scaffold**. There is no product functio
 - Agent/contributor rules: [`CLAUDE.md`](CLAUDE.md)
 - Workspace and tooling setup: [`README_SETUP.md`](README_SETUP.md), [`FIRST_DAY_START.md`](FIRST_DAY_START.md)
 - Local services: [`docs/development/LOCAL_ENVIRONMENT.md`](docs/development/LOCAL_ENVIRONMENT.md)
-- Toolchain and layout decisions (proposed): [`docs/decisions/proposed/ADR-012-f01-foundation-toolchain-and-layout.md`](docs/decisions/proposed/ADR-012-f01-foundation-toolchain-and-layout.md)
+- Toolchain, layout and boundary decisions (accepted): [`docs/decisions/ADR-012-f01-foundation-toolchain-and-layout.md`](docs/decisions/ADR-012-f01-foundation-toolchain-and-layout.md)
+- Frontend licence review notes: [`docs/development/FRONTEND_LICENSES.md`](docs/development/FRONTEND_LICENSES.md)
 
 ## Layout
 ```
@@ -30,7 +31,8 @@ Billing, Exports, Audit, Reporting. Cross-module references are allowed **only**
 `Contracts` project. `tests/DocRelay.ArchitectureTests` enforces this.
 
 ## Build and verify (clean checkout)
-Prerequisites: .NET SDK 10.0.201 (see `global.json`), Node.js 22.12+, pnpm 9.15.9 (`corepack enable`),
+Prerequisites: .NET SDK 10.0.404 or a later 10.0.4xx patch (see `global.json`), Node.js 26.13.1+ LTS
+(`.nvmrc`), pnpm 9.15.9 (`corepack enable`),
 Python 3.11+, Docker (local PostgreSQL only).
 
 ```sh

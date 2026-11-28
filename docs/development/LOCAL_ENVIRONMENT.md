@@ -6,8 +6,8 @@ and never copy customer documents onto a development machine (`.claude/rules/dat
 ## Prerequisites
 | Tool | Version | Check |
 |---|---|---|
-| .NET SDK | 10.0.201 or a later 10.0.2xx patch (`global.json`) | `dotnet --version` |
-| Node.js | 22.12+ (`.nvmrc`) | `node --version` |
+| .NET SDK | 10.0.404 or a later 10.0.4xx patch (`global.json`; runtime 10.0.15) | `dotnet --version` |
+| Node.js | 26.13.1+ LTS (`.nvmrc`; `engine-strict` rejects older) | `node --version` |
 | pnpm | 9.15.9 (`packageManager` in `package.json`; `corepack enable` installs it) | `pnpm --version` |
 | Docker Engine + Compose v2 | recent | `docker compose version` |
 | Python | 3.11+ (repository scripts) | `python3 --version` |
