@@ -1,0 +1,15 @@
+{
+  "name": "@docrelay/design-tokens",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Approved DocRelay design tokens (copies of docs/design, drift-checked by tests).",
+  "type": "module",
+  "exports": {
+    "./tokens.css": "./tokens.css",
+    "./theme.css": "./theme.css",
+    "./tokens.json": "./tokens.json"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
+  }
+}

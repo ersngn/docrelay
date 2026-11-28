@@ -11,6 +11,8 @@ secrets/
 **/obj/
 **/node_modules/
 **/.next/
+*.tsbuildinfo
+next-env.d.ts
 **/TestResults/
 **/coverage/
 __pycache__/
