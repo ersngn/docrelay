@@ -15,6 +15,7 @@
   </Folder>
   <Folder Name="/src/Hosts/">
     <Project Path="src/Hosts/DocRelay.Api/DocRelay.Api.csproj" />
+    <Project Path="src/Hosts/DocRelay.Migrator/DocRelay.Migrator.csproj" />
     <Project Path="src/Hosts/DocRelay.Worker/DocRelay.Worker.csproj" />
   </Folder>
   <Folder Name="/src/Modules/" />

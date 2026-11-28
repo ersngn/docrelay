@@ -70,7 +70,8 @@ public sealed class SolutionArchitectureTests
                 var innerUsesFramework = (source.Kind is ProjectKind.SharedKernel or ProjectKind.BuildingBlocksApplication
                         || (source.Kind == ProjectKind.Module && source.Layer is Layer.Domain or Layer.Contracts or Layer.Application))
                     && DependencyRules.IsFrameworkPackage(reference);
-                if (innerUsesFramework || !DependencyRules.IsCompiledReferenceAllowed(name, reference))
+                if (innerUsesFramework || DependencyRules.IsForbiddenPersistenceReference(name, reference)
+                    || !DependencyRules.IsCompiledReferenceAllowed(name, reference))
                 {
                     violations.Add($"{name} -> {reference}");
                 }

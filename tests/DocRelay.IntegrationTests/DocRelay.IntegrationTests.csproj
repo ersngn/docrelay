@@ -3,11 +3,14 @@
   <ItemGroup>
     <PackageReference Include="xunit.v3" />
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <!-- Real PostgreSQL for RLS/pool tests (SAD §16). Requires Docker; absence fails the run. -->
+    <PackageReference Include="Testcontainers.PostgreSql" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="../../src/Hosts/DocRelay.Api/DocRelay.Api.csproj" />
     <ProjectReference Include="../../src/Hosts/DocRelay.Worker/DocRelay.Worker.csproj" />
+    <ProjectReference Include="../../src/Hosts/DocRelay.Migrator/DocRelay.Migrator.csproj" />
   </ItemGroup>
 
 </Project>

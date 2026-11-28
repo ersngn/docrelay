@@ -3,6 +3,9 @@
   "completed": {
     "F01": {
       "evidence": "docs/evidence/F01.md"
+    },
+    "F02": {
+      "evidence": "docs/evidence/F02.md"
     }
   },
   "blocked": {},

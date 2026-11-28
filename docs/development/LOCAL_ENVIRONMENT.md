@@ -20,17 +20,86 @@ docker compose -f infra/docker/compose.yaml --env-file infra/docker/local.env ps
 ```
 - The image is `postgres:17.8-alpine`, published on `127.0.0.1:${DOCRELAY_PG_PORT:-5432}` only.
 - Compose refuses to start if `DOCRELAY_PG_ADMIN_PASSWORD` is empty (fail closed).
-- The container user is a **bootstrap superuser for local DDL only**. F02 introduces separate
-  migration (DDL) and non-owner, non-`BYPASSRLS` runtime roles. Application code must never connect
-  as this user.
+- The container user is a **bootstrap superuser used only to create roles** (next step).
+  Application code, the Migrator and tests never connect as this user.
 - Stop: `docker compose -f infra/docker/compose.yaml --env-file infra/docker/local.env down`.
   Add `-v` to delete the local data volume.
-- No connection string is committed. When F02 adds database access, it will read configuration from
-  user secrets or environment variables.
 
-Integration tests that need PostgreSQL (from F02 on) will use Testcontainers with their own throwaway
-container. If Docker is unavailable, that is a blocker; it is not a reason to skip the tests
-(CLAUDE.md).
+### Database roles (once per database)
+`infra/db/bootstrap-roles.sql` creates two LOGIN roles (ADR-013):
+- `docrelay_migrator` owns schemas and tables and is used only by the Migrator.
+- `docrelay_app` is the API/Worker runtime role. It owns nothing, cannot run DDL and has no
+  BYPASSRLS. It gets explicit DML grants per table.
+
+Run the script first without passwords, then set each password interactively with `\password`. It
+prompts without echoing and sends only a SCRAM hash, so the plaintext never appears in `ps`, shell
+history, server logs or error messages:
+```sh
+docker compose -f infra/docker/compose.yaml --env-file infra/docker/local.env exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U docrelay_admin -d docrelay -f - < infra/db/bootstrap-roles.sql
+docker compose -f infra/docker/compose.yaml --env-file infra/docker/local.env exec postgres \
+  psql -U docrelay_admin -d docrelay -c '\password docrelay_migrator' -c '\password docrelay_app'
+```
+Automation (IaC) can instead pass a pre-hashed SCRAM verifier through the `docrelay.*_password`
+session settings described in the script header.
+
+The script is idempotent; run it again whenever drift is suspected. It does the following:
+- re-asserts role attributes;
+- removes role-level settings;
+- revokes memberships, including those granted by other administrators, and any direct database or
+  `public` schema privileges;
+- **fails** if anything remains that it must not repair itself, for example default privileges for
+  `docrelay_app` or a DocRelay role owning the database.
+
+The API/Worker data source independently refuses connections whose login role has drifted.
+
+### Migrations (Migrator job, DDL role)
+API and Worker never change the schema. Apply all module migrations with the one-shot Migrator:
+```sh
+ConnectionStrings__DocRelayMigrator='Host=127.0.0.1;Port=5432;Database=docrelay;Username=docrelay_migrator;Password=<migrator-password>' \
+  dotnet run --project src/Hosts/DocRelay.Migrator
+```
+Exit codes: 0 means success, 1 means failure, and 2 means the connection string is missing. The
+Migrator refuses superuser, BYPASSRLS and runtime-role credentials.
+To add a migration to a module (pinned local tool, `.config/dotnet-tools.json`):
+```sh
+dotnet tool restore
+dotnet tool run dotnet-ef migrations add <Name> \
+  --project src/Modules/<Module>/DocRelay.<Module>.Infrastructure \
+  --startup-project src/Hosts/DocRelay.Migrator --context <Module>DbContext --output-dir Persistence/Migrations
+```
+Every tenant table migration must call `AddTenantTableSecurity(...)` (ENABLE + FORCE RLS, the
+`tenant_scope` policy and the runtime grant), or `AddRegistryTableSecurity(...)` for the workspace
+registry. It also needs `UNIQUE (workspace_id, id)` and composite `(workspace_id, parent_id)` foreign
+keys for same-module children. `CatalogInvariantTests` fails the build for any `workspace_id` table
+without forced RLS.
+
+### Tenant data access rules (ADR-013)
+- **Authorize first, then scope.** Call `WorkspaceScope.Enter(id)` only after application-level
+  authentication and authorization succeeded for that exact workspace: a live membership with the
+  required role, or a valid recipient grant. Never call it with an id taken directly from a route,
+  query, header, cookie or body. **RLS does not replace authentication or authorization.** It only
+  confines queries to the workspace that was entered.
+- Read and write tenant data only through the module's tenant DbContext inside
+  `ExecuteInTenantTransactionAsync(...)`. Commands outside a scoped transaction are rejected.
+- Don't enable provider retries, DbContext pooling or a custom execution strategy, and never call
+  `set_config('app.workspace_id', …)` yourself. Guardrail tests fail the build for each of these.
+- Extra query filters must be **named** (`HasQueryFilter("Name", …)`) and configured in `ConfigureModel`.
+
+### Runtime connection (API / Worker)
+Set `ConnectionStrings:DocRelayRuntime` through user secrets or an environment variable. It must use
+the `docrelay_app` role; nothing is committed. The runtime data source refuses superuser, BYPASSRLS
+and object-owner credentials.
+```sh
+dotnet user-secrets --project src/Hosts/DocRelay.Api set ConnectionStrings:DocRelayRuntime \
+  'Host=127.0.0.1;Port=5432;Database=docrelay;Username=docrelay_app;Password=<app-password>'
+```
+
+### Integration tests
+`tests/DocRelay.IntegrationTests` starts its own throwaway `postgres:17.8-alpine` through
+Testcontainers. It then runs the same bootstrap script and the Migrator with random per-run passwords,
+and connects as `docrelay_app`. The tests need Docker but don't use the compose database. If Docker is
+unavailable, that blocks the run; it is not a reason to skip the tests (CLAUDE.md).
 
 ## Object storage
 Not provisioned yet. DocRelay requires private, versioned, S3-compatible storage with exact-version

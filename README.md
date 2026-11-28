@@ -15,15 +15,17 @@ marketing site. Status: **F01 foundation scaffold**. There is no product functio
 DocRelay.slnx                 # .NET solution (all src/ and tests/ projects)
 src/Hosts/DocRelay.Api        # HTTP composition root (/api/v1, /health/live)
 src/Hosts/DocRelay.Worker     # background composition root
+src/Hosts/DocRelay.Migrator   # one-shot migration job (DDL role); API/Worker never migrate
 src/BuildingBlocks/           # SharedKernel, Application, Infrastructure (IModule), Endpoints (IEndpointModule)
 src/Modules/<Module>/DocRelay.<Module>.{Domain,Application,Infrastructure,Contracts,Endpoints}
 tests/DocRelay.UnitTests      # unit tests
 tests/DocRelay.ArchitectureTests  # module boundary rules (SAD §03)
-tests/DocRelay.IntegrationTests   # in-process host tests (PostgreSQL/Testcontainers from F02)
+tests/DocRelay.IntegrationTests   # host tests + real-PostgreSQL RLS/pool tests (Testcontainers; Docker required)
 apps/portal                   # authenticated business/recipient app (Next.js)
 apps/marketing                # public site (Next.js, placeholder until MKT-01)
 packages/design-tokens        # approved tokens from docs/design (drift-checked)
 infra/docker/compose.yaml     # local PostgreSQL
+infra/db/bootstrap-roles.sql  # creates docrelay_migrator / docrelay_app roles (run once per database)
 scripts/check_repo_hygiene.py # secret/test-data guard (CI)
 ```
 Modules: Identity, Workspaces, Contacts, Templates, Collections, Access, Documents, Automation,
@@ -39,7 +41,7 @@ Python 3.11+, Docker (local PostgreSQL only).
 # Backend
 dotnet restore DocRelay.slnx --locked-mode
 dotnet build DocRelay.slnx -c Release --no-restore      # warnings are errors
-dotnet test --solution DocRelay.slnx -c Release --no-build
+dotnet test --solution DocRelay.slnx -c Release --no-build   # needs Docker (Testcontainers PostgreSQL)
 
 # Frontend
 pnpm install --frozen-lockfile

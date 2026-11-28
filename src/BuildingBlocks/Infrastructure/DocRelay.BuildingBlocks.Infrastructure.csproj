@@ -1,13 +1,22 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- Outbox, telemetry and storage primitives (SAD §04). Deliberately no ASP.NET Core reference. -->
+  <!-- Outbox, telemetry, storage and persistence primitives (SAD §04). Deliberately no ASP.NET Core reference. -->
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
+    <PackageReference Include="Npgsql" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="../Application/DocRelay.BuildingBlocks.Application.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Raw RuntimeDataSource access is test-only; production code goes through tenant DbContexts. -->
+    <InternalsVisibleTo Include="DocRelay.IntegrationTests" />
+    <InternalsVisibleTo Include="DocRelay.UnitTests" />
   </ItemGroup>
 
 </Project>

@@ -80,6 +80,35 @@ public sealed class DependencyRulesTests
     }
 
     [Theory]
+    [InlineData("Microsoft.EntityFrameworkCore")]
+    [InlineData("Npgsql")]
+    [InlineData("npgsql.entityframeworkcore.postgresql")]
+    public void Persistence_package_in_endpoints_is_reported(string package)
+    {
+        var violations = DependencyRules.FindViolations([P("DocRelay.Collections.Endpoints", packages: [package])]);
+
+        Assert.Contains(violations, v => v.Contains(package, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("DocRelay.Collections.Endpoints", "Microsoft.EntityFrameworkCore", true)]
+    [InlineData("DocRelay.Collections.Endpoints", "Npgsql", true)]
+    [InlineData("DocRelay.Collections.Endpoints", "Microsoft.AspNetCore.Http.Abstractions", false)]
+    [InlineData("DocRelay.Collections.Infrastructure", "Npgsql", false)]
+    public void Persistence_assemblies_are_forbidden_only_in_endpoints(string source, string assembly, bool forbidden)
+    {
+        Assert.Equal(forbidden, DependencyRules.IsForbiddenPersistenceReference(source, assembly));
+    }
+
+    [Fact]
+    public void Migrator_is_an_approved_host_that_may_compose_module_infrastructure()
+    {
+        Assert.Equal(ProjectKind.Host, DependencyRules.Classify("DocRelay.Migrator").Kind);
+        Assert.Empty(DependencyRules.FindViolations([P("DocRelay.Migrator", ["DocRelay.Collections.Infrastructure"]), P("DocRelay.Collections.Infrastructure")]));
+        Assert.NotEmpty(DependencyRules.FindViolations([P("DocRelay.Api", ["DocRelay.Migrator"]), P("DocRelay.Migrator")]));
+    }
+
+    [Theory]
     [InlineData("DocRelay.Collections.Domain")]
     [InlineData("DocRelay.Collections.Contracts")]
     [InlineData("DocRelay.Collections.Application")]
