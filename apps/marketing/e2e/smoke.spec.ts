@@ -178,6 +178,16 @@ test.describe("responsive layout", () => {
         await page.goto(path);
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
         expect(overflow, `${path} at ${width}px`).toBeLessThanOrEqual(0);
+        // Also catch content that is wider than the viewport but clipped by overflow:hidden.
+        const clipped = await page.evaluate(() =>
+          [...document.querySelectorAll("main *")]
+            .filter((el) => !el.closest("[aria-hidden='true']") && el.getClientRects().length > 0)
+            .map((el) => ({ el, r: el.getBoundingClientRect() }))
+            .filter(({ r }) => r.width > 0 && r.left >= 0 && r.right > window.innerWidth + 0.5)
+            .map(({ el, r }) => `${el.tagName} right=${Math.round(r.right)} "${(el.textContent ?? "").trim().slice(0, 40)}"`)
+            .slice(0, 5),
+        );
+        expect(clipped, `${path} at ${width}px`).toEqual([]);
       }
     });
   }

@@ -58,7 +58,9 @@ export function SiteHeader({ locale, page, dict }: { locale: Locale; page: PageK
             <Icon name="globe" size={18} />
             {language.name}
           </a>
-          <ButtonLink href={cta.href}>{cta.label}</ButtonLink>
+          <ButtonLink href={cta.href} className="whitespace-nowrap">
+            {cta.label}
+          </ButtonLink>
         </div>
 
         <div className="flex items-center gap-1 desktop:hidden">

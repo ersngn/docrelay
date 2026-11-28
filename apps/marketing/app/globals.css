@@ -40,6 +40,12 @@ body {
   html { scroll-behavior: smooth; }
 }
 
+/* Grid items may shrink below their min-content width, so long words or buttons wrap instead of
+   widening the track past the viewport (caught at 320px by the e2e "clipped content" check). */
+:where(.grid) > * {
+  min-width: 0;
+}
+
 /* Navy brand bands reuse the approved dark semantic tokens for text, links and focus. */
 .band-navy {
   background: var(--dr-brand-navy);
