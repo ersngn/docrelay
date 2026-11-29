@@ -17,6 +17,13 @@
       "mergedOn": "2026-11-29",
       "securityTests": "ADR-015 §10.5, §10.11 (privilege-denial half), §10.12, §10.14 — registry parts",
       "deferred": "ADR-015 §10.11 INSERT/WITH CHECK half (runtime INSERT is granted only in W01) is a mandatory W01 acceptance requirement"
+    },
+    "F04-T04": {
+      "evidence": "docs/evidence/F04.md",
+      "mergedCommit": "88de63312fb1a497d641438dff81b39ec9e836c0",
+      "pr": "#10",
+      "mergedOn": "2026-11-29",
+      "summary": "Durable PostgreSQL idempotency (PostgresIdempotencyStore): reservation, business effect and receipt in one tenant unit of work; unique-key concurrency (32 concurrent same-key requests); transactional contract suite and fault injection; production switch commit 1343753"
     }
   }
 }
