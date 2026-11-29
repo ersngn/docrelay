@@ -101,7 +101,19 @@ public sealed class CatalogInvariantTests(PostgresFixture db)
             TenantSql.AddWorkspaceRegistryForeignKey(bad, "public_column"),
             $"GRANT SELECT (id) ON {bad}.public_column TO PUBLIC;",
             // 14. (review) TRUNCATE for a non-owner role
-            $"GRANT TRUNCATE ON {bad}.parent_ok TO docrelay_probe_reach;"),
+            $"GRANT TRUNCATE ON {bad}.parent_ok TO docrelay_probe_reach;",
+            // 15. (F04 / ADR-016 Q16) an extra, TO PUBLIC policy on the global queue
+            "CREATE POLICY q_public ON messaging.dispatch_queue USING (true);",
+            // 16. the scheduler reaching a tenant table
+            "GRANT SELECT (operation) ON messaging.idempotency_requests TO docrelay_scheduler;",
+            // 17. an extra scheduler column grant on the queue
+            "GRANT UPDATE (job_id) ON messaging.dispatch_queue TO docrelay_scheduler;",
+            // 18. the composite job binding FK removed
+            "ALTER TABLE messaging.dispatch_queue DROP CONSTRAINT fk_dispatch_queue_job;",
+            // 19. a tenant table whose registry FK cascades instead of RESTRICT
+            $"CREATE TABLE {bad}.cascade_fk (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, UNIQUE (workspace_id, id));",
+            Good("cascade_fk"),
+            $"ALTER TABLE {bad}.cascade_fk ADD CONSTRAINT fk_cascade_workspace FOREIGN KEY (workspace_id) REFERENCES workspace.workspaces (id) ON DELETE CASCADE;"),
             connection, transaction))
         {
             await setup.ExecuteNonQueryAsync(Ct);
@@ -129,6 +141,11 @@ public sealed class CatalogInvariantTests(PostgresFixture db)
         Expect("column_reach", "TO PUBLIC policy tenant_scope is reachable by role probe_column_reader");
         Expect("public_grant", "PUBLIC holds a privilege");
         Expect("public_column", "PUBLIC holds a column privilege");
+        Assert.Contains(violations, v => v.StartsWith("messaging.dispatch_queue: policy q_public is not one of the reviewed queue policies", StringComparison.Ordinal));
+        Assert.Contains(violations, v => v == "role docrelay_scheduler reaches messaging.idempotency_requests");
+        Assert.Contains(violations, v => v.StartsWith("messaging.dispatch_queue: docrelay_scheduler UPDATE columns", StringComparison.Ordinal));
+        Assert.Contains(violations, v => v.StartsWith("messaging.dispatch_queue: missing composite FK", StringComparison.Ordinal));
+        Expect("cascade_fk", "ON DELETE RESTRICT");
         Expect("parent_ok", "role docrelay_probe_reach holds TRUNCATE");
         Assert.Equal([$"{bad}.parent_ok: role docrelay_probe_reach holds TRUNCATE"],
             violations.Where(v => v.StartsWith($"{bad}.parent_ok:", StringComparison.Ordinal)));

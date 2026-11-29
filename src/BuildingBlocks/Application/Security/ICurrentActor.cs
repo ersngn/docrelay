@@ -7,6 +7,12 @@ public enum ActorAudience
     Business,
     Recipient,
     Platform,
+
+    /// <summary>
+    /// Internal background worker (Database Design <c>actor_type = 'system'</c>, ADR-016 §5). Created only by
+    /// the Worker host's trusted infrastructure, never from client input; the API host cannot produce it.
+    /// </summary>
+    System,
 }
 
 /// <summary>

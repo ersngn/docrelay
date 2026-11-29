@@ -1,6 +1,7 @@
 using DocRelay.BuildingBlocks.Endpoints;
 using DocRelay.BuildingBlocks.Endpoints.Modules;
 using DocRelay.BuildingBlocks.Infrastructure.Cqrs;
+using DocRelay.BuildingBlocks.Infrastructure.Jobs;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 
 namespace DocRelay.Api;
@@ -21,6 +22,9 @@ public static class ApiHost
         }
 
         builder.Services.AddDocRelayCqrs();
+        // Outbox and messaging context. Idempotent writes stay fail-closed (503) until the durable store is
+        // switched on after its PostgreSQL verification (ADR-014 F04 amendment A3).
+        builder.Services.AddDocRelayMessaging(builder.Configuration, durableIdempotency: false);
         builder.Services.AddDocRelayApi(builder.Configuration);
         builder.Services.AddHealthChecks();
     }

@@ -180,31 +180,37 @@ database default, and test Q28 checks it.
 
 1. **Eligible claim** (never returns exhausted rows):
    ```sql
-   UPDATE messaging.dispatch_queue
-   SET status = 'running', lease_token = $token, lease_until = now() + $lease, attempt_count = attempt_count + 1
-   WHERE id IN (
+   WITH candidates AS (
      SELECT id FROM messaging.dispatch_queue
      WHERE attempt_count < max_attempts
        AND ((status = 'queued' AND available_at <= now()) OR (status = 'running' AND lease_until < now()))
      ORDER BY available_at, id
      LIMIT $batch
      FOR UPDATE SKIP LOCKED)
-   RETURNING id, workspace_hint_id, job_id, attempt_count;
+   UPDATE messaging.dispatch_queue q
+   SET status = 'running', lease_token = $token, lease_until = now() + $lease, attempt_count = q.attempt_count + 1
+   FROM candidates c WHERE q.id = c.id
+   RETURNING q.id, q.workspace_hint_id, q.job_id, q.attempt_count;
    ```
 2. **Bounded exhausted claim**, a separate statement each cycle with its own small quota
    (`$finalize_batch`, default 10, configurable):
    ```sql
-   UPDATE messaging.dispatch_queue
-   SET lease_token = $token, lease_until = now() + $lease
-   WHERE id IN (
+   WITH candidates AS (
      SELECT id FROM messaging.dispatch_queue
      WHERE status = 'running' AND lease_until < now() AND attempt_count >= max_attempts
      ORDER BY lease_until, id
      LIMIT $finalize_batch
      FOR UPDATE SKIP LOCKED)
-   RETURNING id, workspace_hint_id, job_id, attempt_count;
+   UPDATE messaging.dispatch_queue q
+   SET lease_token = $token, lease_until = now() + $lease
+   FROM candidates c WHERE q.id = c.id
+   RETURNING q.id, q.workspace_hint_id, q.job_id, q.attempt_count;
    ```
    - These rows go only to **dead-letter finalization**, step 7; they are never executed.
+   - **Implementation note (found by test Q24):** both claims use a locking CTE, which PostgreSQL evaluates
+     exactly once. The earlier `WHERE id IN (SELECT … LIMIT … FOR UPDATE SKIP LOCKED)` form could be planned
+     as a join that re-evaluates the subquery, and so claimed more rows than `LIMIT`: 50 instead of 10 in the
+     test.
    - **Why poison jobs can't starve eligible work:**
      - the eligible claim never sees exhausted rows (the candidate predicate excludes them);
      - finalization is bounded per cycle and uses `SKIP LOCKED`;

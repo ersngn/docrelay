@@ -2,6 +2,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using DocRelay.Api;
 using DocRelay.BuildingBlocks.Application.Idempotency;
+using DocRelay.BuildingBlocks.Application.Transactions;
 using DocRelay.BuildingBlocks.Endpoints.Security;
 using DocRelay.IntegrationTests.Idempotency;
 using Microsoft.AspNetCore.Authentication;
@@ -54,6 +55,8 @@ internal sealed class TestApiHost : IAsyncDisposable
         builder.Services.AddAuthentication(TestAuthenticationHandler.SchemeName)
             .AddScheme<AuthenticationSchemeOptions, TestAuthenticationHandler>(TestAuthenticationHandler.SchemeName, null);
         builder.Services.AddPipelineProbe();
+        // The in-memory probe has no database: a unit-of-work double replaces the PostgreSQL one.
+        builder.Services.Replace(ServiceDescriptor.Scoped<ITenantUnitOfWork, TestTenantUnitOfWork>());
         if (withIdempotencyDouble)
         {
             builder.Services.Replace(ServiceDescriptor.Singleton<IIdempotencyStore>(new InMemoryIdempotencyStore(TimeProvider.System)));

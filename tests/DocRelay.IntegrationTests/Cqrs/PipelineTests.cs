@@ -3,6 +3,7 @@ using DocRelay.BuildingBlocks.Application.Idempotency;
 using DocRelay.BuildingBlocks.Application.Results;
 using DocRelay.BuildingBlocks.Application.Security;
 using DocRelay.BuildingBlocks.Application.Tenancy;
+using DocRelay.BuildingBlocks.Application.Transactions;
 using DocRelay.BuildingBlocks.Application.Validation;
 using DocRelay.BuildingBlocks.Infrastructure.Cqrs;
 using DocRelay.BuildingBlocks.Infrastructure.Validation;
@@ -108,6 +109,7 @@ public sealed class PipelineTests
         services.AddSingleton<Log>();
         services.AddDocRelayCqrs();
         services.AddScoped<ICurrentActor>(_ => new TestActor(subject));
+        services.AddScoped<ITenantUnitOfWork, TestTenantUnitOfWork>();
         services.AddCommandHandler<Ping, string, PingHandler>();
         services.AddQueryHandler<PublicPing, string, PublicPingHandler>();
         services.AddRequestAuthorizer<Ping, MembershipAuthorizer>();
@@ -122,10 +124,10 @@ public sealed class PipelineTests
     // ---------- dispatcher and order ----------
 
     [Fact]
-    public void Pipeline_order_is_authorization_validation_idempotency()
+    public void Pipeline_order_is_authorization_validation_transaction_idempotency()
     {
         Assert.Equal(
-            [typeof(AuthorizationBehavior<,>), typeof(ValidationBehavior<,>), typeof(IdempotencyBehavior<,>)],
+            [typeof(AuthorizationBehavior<,>), typeof(ValidationBehavior<,>), typeof(TransactionBehavior<,>), typeof(IdempotencyBehavior<,>)],
             CqrsServiceCollectionExtensions.PipelineOrder);
     }
 

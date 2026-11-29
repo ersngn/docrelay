@@ -1,10 +1,12 @@
+using DocRelay.BuildingBlocks.Infrastructure.Cqrs;
+using DocRelay.BuildingBlocks.Infrastructure.Jobs;
 using DocRelay.BuildingBlocks.Infrastructure.Modules;
 
 namespace DocRelay.Worker;
 
 /// <summary>
-/// Composition root for the background host (outbox dispatch, scheduling). No hosted services yet:
-/// outbox/job processing arrives with F04, so the worker currently only proves module composition.
+/// Composition root for the background host: module composition, the CQRS pipeline, the messaging building
+/// block and the job runtime (F04, ADR-016). It is the only host that registers the System worker actor.
 /// </summary>
 public static class WorkerHost
 {
@@ -31,6 +33,11 @@ public static class WorkerHost
         {
             module.AddServices(builder.Services, builder.Configuration);
         }
+
+        builder.Services.AddDocRelayCqrs();
+        builder.Services.AddDocRelayMessaging(builder.Configuration, durableIdempotency: false);
+        builder.Services.AddDocRelayJobRuntime(builder.Configuration);
+        builder.Services.AddHostedService<JobOrchestratorService>();
 
         return builder;
     }

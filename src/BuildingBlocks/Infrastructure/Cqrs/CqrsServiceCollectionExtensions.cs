@@ -2,6 +2,7 @@ using DocRelay.BuildingBlocks.Application.Cqrs;
 using DocRelay.BuildingBlocks.Application.Idempotency;
 using DocRelay.BuildingBlocks.Application.Security;
 using DocRelay.BuildingBlocks.Application.Tenancy;
+using DocRelay.BuildingBlocks.Application.Transactions;
 using DocRelay.BuildingBlocks.Application.Validation;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -9,8 +10,8 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace DocRelay.BuildingBlocks.Infrastructure.Cqrs;
 
 /// <summary>
-/// Explicit CQRS registration (ADR-014 decision 1). The behavior order is fixed here, outermost first:
-/// authorization → validation → idempotency → handler. Modules register handlers, authorizers and
+/// Explicit CQRS registration (ADR-014 decision 1 and F04 amendment A1). The behavior order is fixed here,
+/// outermost first: authorization → validation → transaction (unit of work) → idempotency → handler. Modules register handlers, authorizers and
 /// validators explicitly; there is no assembly scanning.
 /// </summary>
 public static class CqrsServiceCollectionExtensions
@@ -20,6 +21,7 @@ public static class CqrsServiceCollectionExtensions
     [
         typeof(AuthorizationBehavior<,>),
         typeof(ValidationBehavior<,>),
+        typeof(TransactionBehavior<,>),
         typeof(IdempotencyBehavior<,>),
     ];
 
@@ -39,6 +41,8 @@ public static class CqrsServiceCollectionExtensions
         services.TryAddScoped<ICurrentActor>(static _ => AnonymousActor.Instance);
         services.TryAddScoped<WorkspaceScope>();
         services.TryAddScoped<IWorkspaceScope>(static sp => sp.GetRequiredService<WorkspaceScope>());
+        // Fail closed when no tenant persistence is registered (AddDocRelayPersistence replaces it).
+        services.TryAddScoped<ITenantUnitOfWork, UnavailableTenantUnitOfWork>();
 
         foreach (var behavior in PipelineOrder)
         {

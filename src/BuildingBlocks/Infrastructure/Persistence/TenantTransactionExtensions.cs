@@ -7,14 +7,24 @@ public static class TenantTransactionExtensions
     /// <summary>
     /// Runs <paramref name="work"/> in one workspace-scoped transaction on one connection: begin
     /// (interceptor sets <c>app.workspace_id</c> transaction-locally), work, SaveChanges, commit.
-    /// Any exception rolls back. Nesting is rejected. Callers must already have verified membership or
-    /// grant and entered the <c>WorkspaceScope</c>.
+    /// Any exception rolls back. Independent nesting is rejected. When the DI scope has an active
+    /// <see cref="TenantUnitOfWork"/>, the context <b>joins</b> it instead (no commit here). Callers must already
+    /// have verified membership or grant and entered the <c>WorkspaceScope</c>.
     /// </summary>
     public static async Task<TResult> ExecuteInTenantTransactionAsync<TResult>(
         this TenantDbContext db, Func<CancellationToken, Task<TResult>> work, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(work);
+
+        // Inside the scope's tenant unit of work (ADR-014 F04 amendment A2): join it; the unit of work commits.
+        if (TenantUnitOfWorkAccess.ActiveFor(db) is { } unitOfWork)
+        {
+            await unitOfWork.EnlistAsync(db, cancellationToken).ConfigureAwait(false);
+            var joined = await work(cancellationToken).ConfigureAwait(false);
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            return joined;
+        }
 
         if (db.Database.CurrentTransaction is not null)
         {

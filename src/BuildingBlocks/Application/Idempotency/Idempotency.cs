@@ -4,6 +4,7 @@ using DocRelay.BuildingBlocks.Application.Cqrs;
 using DocRelay.BuildingBlocks.Application.Results;
 using DocRelay.BuildingBlocks.Application.Security;
 using DocRelay.BuildingBlocks.Application.Tenancy;
+using DocRelay.BuildingBlocks.Application.Transactions;
 
 namespace DocRelay.BuildingBlocks.Application.Idempotency;
 
@@ -169,13 +170,16 @@ public static class IdempotencyFingerprint
 }
 
 /// <summary>
-/// Third pipeline stage, after authorization (a replay is re-authorized) and validation. Applies only to
-/// <see cref="IIdempotentCommand"/>s; requires an entered workspace scope.
+/// Fourth pipeline stage, after authorization (a replay is re-authorized), validation and the transaction
+/// (ADR-014 F04 amendment). Applies only to <see cref="IIdempotentCommand"/>s; requires an entered workspace
+/// scope and an <b>active tenant unit of work</b>, so the reservation, business effect and receipt commit or
+/// roll back together. Without one it fails closed (503).
 /// </summary>
 public sealed class IdempotencyBehavior<TRequest, TResult>(
     IIdempotencyStore store,
     ICurrentActor actor,
     IWorkspaceScope workspaceScope,
+    ITenantUnitOfWork unitOfWork,
     IdempotencyOptions options,
     TimeProvider clock,
     IServiceProvider services) : IPipelineBehavior<TRequest, TResult>
@@ -192,6 +196,10 @@ public sealed class IdempotencyBehavior<TRequest, TResult>(
 
         var workspaceId = workspaceScope.WorkspaceId
             ?? throw new InvalidOperationException("Idempotent commands require an authorized workspace scope.");
+        if (!unitOfWork.IsActive)
+        {
+            return new Error(ErrorCodes.ServiceUnavailable); // the reservation must share the business transaction
+        }
         var handler = ResolveIdempotentHandler();
         var key = idempotent.Idempotency;
         var scope = new IdempotencyScope(workspaceId, IdempotencyScope.DigestActor(actor), key.Operation, key.Key);
