@@ -1,0 +1,112 @@
+using DocRelay.BuildingBlocks.Infrastructure.Persistence;
+using DocRelay.Migrator;
+using DocRelay.Workspaces.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
+using static DocRelay.IntegrationTests.Database.TenantTestHelpers;
+
+namespace DocRelay.IntegrationTests.Database;
+
+/// <summary>
+/// W00 migration lifecycle on a scratch database in the same container: bootstrap → migrate all → roll the
+/// Workspaces module back to InitialSchema → migrate forward again. Runs serially, because bootstrap touches
+/// cluster-wide role state.
+/// </summary>
+[Collection(RoleDriftCollection.Name)]
+public sealed class WorkspaceRegistryMigrationTests(PostgresFixture db)
+{
+    [Fact]
+    public async Task Registry_migration_applies_rolls_back_and_reapplies_cleanly_with_no_seed_rows()
+    {
+        var database = $"docrelay_w00_{Guid.NewGuid():N}"[..30];
+        await AdminExecAsync(null, $"CREATE DATABASE {database}");
+        try
+        {
+            await db.RunBootstrapAsync(database: database);
+            var migrator = PostgresFixture.ForDatabase(db.MigratorConnectionString, database);
+            await MigrationRunner.MigrateAllAsync(migrator, NullLogger.Instance, Ct);
+
+            await AssertRegistryAsync(database, present: true);
+            Assert.Equal(0L, await AdminCountAsync(database, "SELECT count(*) FROM workspace.workspaces"));
+
+            await using (var context = Workspaces(migrator))
+            {
+                var initial = context.Database.GetMigrations().First();
+                await context.GetService<IMigrator>().MigrateAsync(initial, cancellationToken: Ct);
+                Assert.Equal([initial], await context.Database.GetAppliedMigrationsAsync(Ct));
+            }
+
+            await AssertRegistryAsync(database, present: false);
+            Assert.Equal(1L, await AdminCountAsync(database,
+                $"SELECT count(*) FROM pg_namespace n WHERE n.nspname = 'workspace' AND has_schema_privilege('{DatabaseRoles.Runtime}', n.oid, 'USAGE')"));
+
+            await using (var context = Workspaces(migrator))
+            {
+                await context.Database.MigrateAsync(Ct);
+                Assert.Empty(await context.Database.GetPendingMigrationsAsync(Ct));
+            }
+
+            await AssertRegistryAsync(database, present: true);
+
+            await using var admin = new NpgsqlConnection(PostgresFixture.ForDatabase(db.AdminConnectionString, database));
+            await admin.OpenAsync(Ct);
+            await using var transaction = await admin.BeginTransactionAsync(Ct);
+            var violations = await CatalogInvariants.FindViolationsAsync(admin, transaction);
+            Assert.True(violations.Count == 0, string.Join(Environment.NewLine, violations));
+            await transaction.RollbackAsync(Ct);
+        }
+        finally
+        {
+            NpgsqlConnection.ClearAllPools();
+            await AdminExecAsync(null, $"DROP DATABASE IF EXISTS {database} WITH (FORCE)");
+        }
+    }
+
+    private static WorkspacesDbContext Workspaces(string connectionString) =>
+        (WorkspacesDbContext)MigrationRunner.Modules.Single(m => m.Module == "Workspaces").CreateContext(connectionString);
+
+    private async Task AssertRegistryAsync(string database, bool present)
+    {
+        var expected = present ? 1L : 0L;
+        Assert.Equal(expected, await AdminCountAsync(database, "SELECT count(*) FROM pg_class WHERE oid = to_regclass('workspace.workspaces')"));
+        Assert.Equal(expected, await AdminCountAsync(database, $"""
+            SELECT count(*) FROM pg_policies
+            WHERE schemaname = 'workspace' AND tablename = 'workspaces' AND policyname = 'tenant_scope'
+              AND roles = ARRAY['{DatabaseRoles.Runtime}']::name[] AND cmd = 'ALL'
+            """));
+        if (present)
+        {
+            Assert.Equal(1L, await AdminCountAsync(database, $"""
+                SELECT count(*) FROM pg_class c WHERE c.oid = 'workspace.workspaces'::regclass
+                  AND c.relrowsecurity AND c.relforcerowsecurity
+                  AND has_table_privilege('{DatabaseRoles.Runtime}', c.oid, 'SELECT')
+                  AND NOT has_table_privilege('{DatabaseRoles.Runtime}', c.oid, 'INSERT')
+                  AND NOT has_table_privilege('{DatabaseRoles.Runtime}', c.oid, 'UPDATE')
+                  AND NOT has_table_privilege('{DatabaseRoles.Runtime}', c.oid, 'DELETE')
+                """));
+        }
+    }
+
+    private async Task<long> AdminCountAsync(string database, string sql)
+    {
+        await using var connection = new NpgsqlConnection(PostgresFixture.ForDatabase(db.AdminConnectionString, database));
+        await connection.OpenAsync(Ct);
+#pragma warning disable CA2100 // test-only constant SQL
+        await using var command = new NpgsqlCommand(sql, connection);
+#pragma warning restore CA2100
+        return Convert.ToInt64(await command.ExecuteScalarAsync(Ct), System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private async Task AdminExecAsync(string? database, string sql)
+    {
+        await using var connection = new NpgsqlConnection(PostgresFixture.ForDatabase(db.AdminConnectionString, database));
+        await connection.OpenAsync(CancellationToken.None);
+#pragma warning disable CA2100 // test-only constant SQL; the database name is generated above
+        await using var command = new NpgsqlCommand(sql, connection);
+#pragma warning restore CA2100
+        await command.ExecuteNonQueryAsync(CancellationToken.None);
+    }
+}
