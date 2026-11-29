@@ -11,13 +11,20 @@
     "typecheck": "pnpm -r --if-present run typecheck",
     "build": "pnpm -r --if-present run build",
     "test": "pnpm -r --if-present run test",
-    "verify": "pnpm lint && pnpm typecheck && pnpm build && pnpm test"
+    "verify": "pnpm lint && pnpm typecheck && pnpm build && pnpm test",
+    "mcp:playwright": "playwright-mcp --headless --isolated --browser chromium --allowed-origins \"http://127.0.0.1:3000;http://127.0.0.1:3001;http://127.0.0.1:6006;http://localhost:3000;http://localhost:3001;http://localhost:6006\" --output-dir .playwright-mcp",
+    "mcp:shadcn": "shadcn mcp"
   },
   "pnpm": {
     "peerDependencyRules": {
       "allowedVersions": {
-        "openapi-typescript>typescript": "6.0.3"
+        "openapi-typescript>typescript": "6.0.3",
+        "tsconfck>typescript": "6.0.3"
       }
     }
+  },
+  "devDependencies": {
+    "@playwright/mcp": "0.0.86",
+    "shadcn": "4.23.1"
   }
 }

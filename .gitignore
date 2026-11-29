@@ -55,3 +55,10 @@ docs/evidence/commercial/private/
 apps/marketing/test-results/
 apps/marketing/playwright-report/
 docs/evidence/MKT-01/screenshots/
+
+# Frontend tooling output (F05 preflight): Storybook builds, story/visual test reports, Playwright MCP output
+packages/ui/storybook-static/
+packages/ui/test-results/
+packages/ui/playwright-report/
+.playwright-mcp/
+**/__vitest_*__/

@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "shadcn": {
+      "type": "stdio",
+      "command": "pnpm",
+      "args": ["--silent", "run", "mcp:shadcn"]
+    },
+    "playwright": {
+      "type": "stdio",
+      "command": "pnpm",
+      "args": ["--silent", "run", "mcp:playwright"]
+    }
+  }
+}
