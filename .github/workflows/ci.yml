@@ -99,3 +99,52 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Lint, typecheck, build, test
         run: pnpm verify
+
+  marketing-e2e:
+    # Browser smoke tests for the static marketing preview (MKT-01). Isolated from backend and
+    # database jobs: no services, no secrets, synthetic form input only.
+    name: Marketing browser E2E (Playwright Chromium)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      SCREENSHOT_DIR: docs/evidence/MKT-01/screenshots
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1 (version from packageManager)
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+      - name: Install Chromium and system dependencies (Playwright version from the lockfile)
+        run: pnpm --filter @docrelay/marketing exec playwright install --with-deps chromium
+      - name: Build marketing (production)
+        run: pnpm --filter @docrelay/marketing build
+      - name: Playwright smoke, accessibility and responsive tests
+        run: pnpm --filter @docrelay/marketing test:e2e
+      - name: Capture synthetic review screenshots
+        if: success()
+        env:
+          SCREENSHOTS: "1"
+        run: pnpm --filter @docrelay/marketing exec playwright test e2e/screenshots.spec.ts
+      - name: Upload review screenshots
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mkt-01-screenshots
+          path: ${{ env.SCREENSHOT_DIR }}
+          retention-days: 14
+          if-no-files-found: error
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mkt-01-playwright-report
+          path: |
+            apps/marketing/playwright-report
+            apps/marketing/test-results
+          retention-days: 7
+          if-no-files-found: ignore
