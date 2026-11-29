@@ -23,6 +23,8 @@ public static class PersistenceServiceCollectionExtensions
 
         services.TryAddScoped<WorkspaceScope>();
         services.TryAddScoped<IWorkspaceScope>(sp => sp.GetRequiredService<WorkspaceScope>());
+        services.TryAddScoped<TenantUnitOfWork>();
+        services.Replace(ServiceDescriptor.Scoped<Application.Transactions.ITenantUnitOfWork>(sp => sp.GetRequiredService<TenantUnitOfWork>()));
         services.TryAddSingleton(_ => RuntimeDataSource.Create(
             configuration.GetConnectionString(RuntimeConnectionStringName)
             ?? throw new InvalidOperationException($"ConnectionStrings:{RuntimeConnectionStringName} is not configured.")));
@@ -36,7 +38,8 @@ public static class PersistenceServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
         services.AddDbContext<TContext>((sp, options) => options
             .UseModuleNpgsql(sp.GetRequiredService<RuntimeDataSource>().DataSource, schema)
-            .AddInterceptors(new TenantScopeInterceptor(sp.GetRequiredService<IWorkspaceScope>())));
+            .AddInterceptors(new TenantScopeInterceptor(sp.GetRequiredService<IWorkspaceScope>(),
+                () => sp.GetService<TenantUnitOfWork>()?.IsActive == true)));
         return services;
     }
 }

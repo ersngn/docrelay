@@ -35,6 +35,9 @@ public static partial class MigrationRunner
     [
         Tenant<IdentityModuleDbContext>("Identity", IdentityModuleDbContext.SchemaName, (o, _) => new IdentityModuleDbContext(o)),
         Tenant<WorkspacesDbContext>("Workspaces", WorkspacesDbContext.SchemaName, (o, s) => new WorkspacesDbContext(o, s)),
+        // Technical messaging schema (F04, ADR-016): after the registry it references.
+        Tenant<BuildingBlocks.Infrastructure.Messaging.MessagingDbContext>("Messaging", BuildingBlocks.Infrastructure.Messaging.MessagingDbContext.SchemaName,
+            (o, s) => new BuildingBlocks.Infrastructure.Messaging.MessagingDbContext(o, s)),
         Tenant<ContactsDbContext>("Contacts", ContactsDbContext.SchemaName, (o, s) => new ContactsDbContext(o, s)),
         Tenant<TemplatesDbContext>("Templates", TemplatesDbContext.SchemaName, (o, s) => new TemplatesDbContext(o, s)),
         Tenant<CollectionsDbContext>("Collections", CollectionsDbContext.SchemaName, (o, s) => new CollectionsDbContext(o, s)),

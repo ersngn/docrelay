@@ -7,8 +7,10 @@ public sealed class MigratorCatalogTests
     [Fact]
     public void Migrator_covers_every_module_once_with_control_plane_and_registry_first()
     {
+        // Messaging is the technical schema (Database Design "12 domain modules + messaging"); it follows the
+        // registry its tables reference (ADR-016).
         Assert.Equal(
-            ["Identity", "Workspaces", "Contacts", "Templates", "Collections", "Access",
+            ["Identity", "Workspaces", "Messaging", "Contacts", "Templates", "Collections", "Access",
              "Documents", "Automation", "Billing", "Exports", "Audit", "Reporting"],
             MigrationRunner.Modules.Select(m => m.Module));
     }
@@ -17,7 +19,7 @@ public sealed class MigratorCatalogTests
     public void Each_module_owns_a_distinct_schema_from_the_database_design()
     {
         Assert.Equal(
-            ["identity", "workspace", "contacts", "templates", "collections", "access",
+            ["identity", "workspace", "messaging", "contacts", "templates", "collections", "access",
              "documents", "automation", "billing", "exports", "audit", "reporting"],
             MigrationRunner.Modules.Select(m => m.Schema));
     }

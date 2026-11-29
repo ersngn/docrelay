@@ -54,6 +54,48 @@ public sealed partial class PersistenceGuardrailTests
         Assert.True(offenders.Count == 0, "WorkspaceScope.Enter(…) outside AuthorizationBehavior: " + string.Join(", ", offenders));
     }
 
+    private IEnumerable<(string Path, string Text)> Sources() =>
+        SourceFiles().Select(f => (Path.GetRelativePath(_root, f).Replace('\\', '/'), File.ReadAllText(f)));
+
+    /// <summary>ADR-014 F04 amendment U15: only the unit of work opens raw runtime connections (no raw ADO beside EF).</summary>
+    [Fact]
+    public void Only_the_tenant_unit_of_work_opens_raw_runtime_connections()
+    {
+        var offenders = Sources()
+            .Where(s => s.Text.Contains("RuntimeDataSource", StringComparison.Ordinal) && s.Text.Contains("OpenConnection", StringComparison.Ordinal))
+            .Select(s => s.Path)
+            .Where(p => !p.EndsWith("BuildingBlocks/Infrastructure/Persistence/TenantUnitOfWorkImpl.cs", StringComparison.Ordinal))
+            .ToList();
+
+        Assert.True(offenders.Count == 0, "raw runtime connections outside TenantUnitOfWork: " + string.Join(", ", offenders));
+    }
+
+    /// <summary>
+    /// U15: no external I/O dependency in production code yet (F04 ships DB-only job types). Provider adapters
+    /// (I01-T04, N01) must be added to a reviewed allowlist and may only run in the worker orchestrator.
+    /// </summary>
+    [Fact]
+    public void No_http_client_in_production_code_yet()
+    {
+        var offenders = Sources().Where(s => s.Text.Contains("HttpClient", StringComparison.Ordinal)).Select(s => s.Path).ToList();
+
+        Assert.True(offenders.Count == 0, "HttpClient found: " + string.Join(", ", offenders));
+    }
+
+    /// <summary>ADR-016 §5 / Q26: the System actor exists only in trusted worker infrastructure.</summary>
+    [Fact]
+    public void System_actor_is_confined_to_worker_infrastructure()
+    {
+        var systemAudience = Sources().Where(s => s.Text.Contains("ActorAudience.System", StringComparison.Ordinal)).Select(s => s.Path).ToList();
+        var construction = Sources().Where(s => s.Text.Contains("new WorkerSystemActor(", StringComparison.Ordinal)).Select(s => s.Path).ToList();
+        var jobRuntime = Sources().Where(s => s.Text.Contains("AddDocRelayJobRuntime(", StringComparison.Ordinal)).Select(s => s.Path).ToList();
+
+        Assert.Equal(["src/BuildingBlocks/Infrastructure/Jobs/JobCommands.cs"], systemAudience);
+        Assert.Equal(["src/BuildingBlocks/Infrastructure/Jobs/JobOrchestrator.cs"], construction);
+        Assert.Equal(["src/BuildingBlocks/Infrastructure/Jobs/JobOrchestrator.cs", "src/Hosts/DocRelay.Worker/WorkerHost.cs"], jobRuntime.Order(StringComparer.Ordinal));
+        Assert.DoesNotContain(Sources(), s => s.Path.StartsWith("src/Hosts/DocRelay.Api/", StringComparison.Ordinal) && s.Text.Contains("JobRuntime", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void Guardrail_scanner_sees_production_sources()
     {

@@ -1,3 +1,4 @@
+using DocRelay.BuildingBlocks.Infrastructure.Messaging;
 using DocRelay.BuildingBlocks.Infrastructure.Persistence;
 using Npgsql;
 using static DocRelay.IntegrationTests.Database.TenantTestHelpers;
@@ -39,6 +40,12 @@ internal static class CatalogInvariants
 
     private const string PublicRole = "public";
 
+    /// <summary>
+    /// Reviewed non-tenant tables (ADR-015 §9 rule 3, ADR-016 §6), each pinned to its exact policies, grants and FKs.
+    /// Only the global dispatch queue exists so far.
+    /// </summary>
+    public static readonly IReadOnlySet<string> NonTenantTables = new HashSet<string>(StringComparer.Ordinal) { "messaging.dispatch_queue" };
+
     private const string AppSchemaFilter = "n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema'";
 
     private sealed record TableFacts(uint Oid, string Name, bool Rls, bool Force, bool HasWorkspaceId,
@@ -72,6 +79,16 @@ internal static class CatalogInvariants
                 violations.Add($"{t.Name}: missing UNIQUE (workspace_id, id)");
             }
 
+            if (NonTenantTables.Contains(t.Name))
+            {
+                if (!(t.Rls && t.Force))
+                {
+                    violations.Add($"{t.Name}: RLS must be ENABLED and FORCED");
+                }
+
+                continue; // exact policy set checked by DispatchQueueViolationsAsync
+            }
+
             if (t.Rls || policiesOnTable.Count > 0)
             {
                 var expected = t.HasWorkspaceId ? tenantExpression : registryExpression;
@@ -93,6 +110,8 @@ internal static class CatalogInvariants
         violations.AddRange(await MissingRegistryForeignKeysAsync(connection, transaction));
         violations.AddRange(await PublicPoliciesReachableByOtherRolesAsync(connection, transaction));
         violations.AddRange(await PublicOrTruncatePrivilegesAsync(connection, transaction));
+        violations.AddRange(await DispatchQueueViolationsAsync(connection, transaction));
+        violations.AddRange(await SchedulerScopeViolationsAsync(connection, transaction));
         return violations;
     }
 
@@ -203,7 +222,7 @@ internal static class CatalogInvariants
         // Every workspace_id table (outside reviewed test-only schemas) must reference the product registry
         // with a single-column FK on workspace_id.
         await using var command = new NpgsqlCommand($"""
-            SELECT n.nspname || '.' || c.relname || ': missing FOREIGN KEY (workspace_id) REFERENCES workspace.workspaces (id)'
+            SELECT n.nspname || '.' || c.relname || ': missing FOREIGN KEY (workspace_id) REFERENCES workspace.workspaces (id) ON DELETE RESTRICT'
             FROM pg_class c
             JOIN pg_namespace n ON n.oid = c.relnamespace
             JOIN pg_attribute ws ON ws.attrelid = c.oid AND ws.attname = 'workspace_id' AND NOT ws.attisdropped
@@ -214,7 +233,7 @@ internal static class CatalogInvariants
                 JOIN pg_attribute ra ON ra.attrelid = k.confrelid AND ra.attnum = k.confkey[1]
                 WHERE k.contype = 'f' AND k.conrelid = c.oid
                   AND rn.nspname = $2 AND rc.relname = $3
-                  AND k.conkey = ARRAY[ws.attnum] AND ra.attname = 'id')
+                  AND k.conkey = ARRAY[ws.attnum] AND ra.attname = 'id' AND k.confdeltype = 'r')
             """, connection, transaction);
         command.Parameters.Add(new NpgsqlParameter { Value = TestOnlySchemas.ToArray() });
         command.Parameters.Add(new NpgsqlParameter { Value = TenantSql.RegistrySchema });
@@ -261,6 +280,169 @@ internal static class CatalogInvariants
             WHERE c.relkind IN ('r', 'p') AND {AppSchemaFilter} AND has_table_privilege(r.oid, c.oid, 'TRUNCATE')
             """, connection, transaction);
         return await ReadStringsAsync(command);
+    }
+
+    private sealed record QueuePolicy(string Name, bool Permissive, string Command, string Roles, string? Using, string? Check);
+
+    /// <summary>ADR-016 §6: exact dispatch-queue policies, grants and FKs.</summary>
+    private static async Task<List<string>> DispatchQueueViolationsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction)
+    {
+        var violations = new List<string>();
+        const string table = "messaging.dispatch_queue";
+        if (!await ExistsAsync(connection, transaction, table))
+        {
+            return violations;
+        }
+
+        // Canonical policies: PostgreSQL's deparse of the production SQL on a scratch copy.
+        await ExecuteAsync(connection, transaction, string.Join('\n',
+            "SAVEPOINT canonical_queue;",
+            "CREATE SCHEMA invariant_queue;",
+            "CREATE TABLE invariant_queue.jobs (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, UNIQUE (workspace_id, id));",
+            MessagingSql.CreateDispatchQueue("invariant_queue"),
+            MessagingSql.DispatchQueuePolicies("invariant_queue")));
+        var expected = await QueuePoliciesAsync(connection, transaction, "invariant_queue");
+        await ExecuteAsync(connection, transaction, "ROLLBACK TO SAVEPOINT canonical_queue;");
+        var actual = await QueuePoliciesAsync(connection, transaction, "messaging");
+
+        foreach (var policy in actual.Except(expected))
+        {
+            violations.Add($"{table}: policy {policy.Name} is not one of the reviewed queue policies (roles {policy.Roles})");
+        }
+
+        foreach (var policy in expected.Except(actual))
+        {
+            violations.Add($"{table}: reviewed policy {policy.Name} is missing or altered");
+        }
+
+        // Exact column grants, and no table-level DML for any non-owner role.
+        violations.AddRange(await CompareColumnGrantsAsync(connection, transaction, DatabaseRoles.Scheduler, MessagingSql.SchedulerColumnGrants));
+        violations.AddRange(await CompareColumnGrantsAsync(connection, transaction, DatabaseRoles.Runtime, MessagingSql.RuntimeQueueColumnGrants));
+        await using (var tableGrants = new NpgsqlCommand("""
+            SELECT grantee || ' holds table-level ' || privilege_type
+            FROM information_schema.role_table_grants
+            WHERE table_schema = 'messaging' AND table_name = 'dispatch_queue' AND grantee <> 'docrelay_migrator'
+            """, connection, transaction))
+        {
+            violations.AddRange((await ReadStringsAsync(tableGrants)).Select(v => $"{table}: {v}"));
+        }
+
+        // Both FKs, ON DELETE RESTRICT: (workspace_hint_id, job_id) -> messaging.jobs (workspace_id, id); hint -> registry.
+        await using var fks = new NpgsqlCommand("""
+            SELECT
+              EXISTS (SELECT 1 FROM pg_constraint k
+                      WHERE k.contype = 'f' AND k.conrelid = 'messaging.dispatch_queue'::regclass
+                        AND k.confrelid = 'messaging.jobs'::regclass AND k.confdeltype = 'r'
+                        AND (SELECT array_agg(a.attname::text ORDER BY u.ord) FROM unnest(k.conkey) WITH ORDINALITY u(n, ord)
+                             JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = u.n) = ARRAY['workspace_hint_id', 'job_id']
+                        AND (SELECT array_agg(a.attname::text ORDER BY u.ord) FROM unnest(k.confkey) WITH ORDINALITY u(n, ord)
+                             JOIN pg_attribute a ON a.attrelid = k.confrelid AND a.attnum = u.n) = ARRAY['workspace_id', 'id']),
+              EXISTS (SELECT 1 FROM pg_constraint k
+                      WHERE k.contype = 'f' AND k.conrelid = 'messaging.dispatch_queue'::regclass
+                        AND k.confrelid = 'workspace.workspaces'::regclass AND k.confdeltype = 'r'
+                        AND (SELECT array_agg(a.attname::text) FROM unnest(k.conkey) u(n)
+                             JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = u.n) = ARRAY['workspace_hint_id'])
+            """, connection, transaction);
+        await using var reader = await fks.ExecuteReaderAsync(Ct);
+        await reader.ReadAsync(Ct);
+        if (!reader.GetBoolean(0))
+        {
+            violations.Add($"{table}: missing composite FK (workspace_hint_id, job_id) -> messaging.jobs (workspace_id, id) ON DELETE RESTRICT");
+        }
+
+        if (!reader.GetBoolean(1))
+        {
+            violations.Add($"{table}: missing FK workspace_hint_id -> workspace.workspaces (id) ON DELETE RESTRICT");
+        }
+
+        return violations;
+    }
+
+    /// <summary>ADR-016 §6.5: the scheduler reaches no relation but the queue, and no schema but messaging.</summary>
+    private static async Task<List<string>> SchedulerScopeViolationsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction)
+    {
+        await using var command = new NpgsqlCommand($"""
+            SELECT 'role docrelay_scheduler reaches ' || n.nspname || '.' || c.relname
+            FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S') AND {AppSchemaFilter}
+              AND NOT (n.nspname = 'messaging' AND c.relname = 'dispatch_queue')
+              AND (has_table_privilege('docrelay_scheduler', c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+                   OR has_any_column_privilege('docrelay_scheduler', c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))
+            UNION ALL
+            SELECT 'role docrelay_scheduler has USAGE on schema ' || n.nspname
+            FROM pg_namespace n
+            WHERE {AppSchemaFilter} AND n.nspname <> 'messaging' AND has_schema_privilege('docrelay_scheduler', n.oid, 'USAGE, CREATE')
+            """, connection, transaction);
+        return await ExistsRoleAsync(connection, transaction, DatabaseRoles.Scheduler) ? await ReadStringsAsync(command) : [];
+    }
+
+    private static async Task<HashSet<QueuePolicy>> QueuePoliciesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string schema)
+    {
+        await using var command = new NpgsqlCommand("""
+            SELECT p.polname, p.polpermissive, p.polcmd::text,
+                   array_to_string(ARRAY(SELECT CASE WHEN r = 0 THEN 'public' ELSE r::regrole::text END FROM unnest(p.polroles) r ORDER BY 1), ','),
+                   pg_get_expr(p.polqual, p.polrelid), pg_get_expr(p.polwithcheck, p.polrelid)
+            FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = $1 AND c.relname = 'dispatch_queue'
+            """, connection, transaction);
+        command.Parameters.Add(new NpgsqlParameter { Value = schema });
+        var result = new HashSet<QueuePolicy>();
+        await using var reader = await command.ExecuteReaderAsync(Ct);
+        while (await reader.ReadAsync(Ct))
+        {
+            // Deparse names the table's schema; normalize it so the canonical copy compares equal.
+            string? Normalize(int i) => reader.IsDBNull(i) ? null : reader.GetString(i).Replace(schema + ".", "", StringComparison.Ordinal);
+            result.Add(new QueuePolicy(reader.GetString(0), reader.GetBoolean(1), reader.GetString(2), reader.GetString(3), Normalize(4), Normalize(5)));
+        }
+
+        return result;
+    }
+
+    private static async Task<List<string>> CompareColumnGrantsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        string role, IReadOnlyDictionary<string, string[]> expected)
+    {
+        await using var command = new NpgsqlCommand("""
+            SELECT privilege_type, array_agg(column_name::text ORDER BY column_name)
+            FROM information_schema.column_privileges
+            WHERE table_schema = 'messaging' AND table_name = 'dispatch_queue' AND grantee = $1
+            GROUP BY privilege_type
+            """, connection, transaction);
+        command.Parameters.Add(new NpgsqlParameter { Value = role });
+        var actual = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        await using (var reader = await command.ExecuteReaderAsync(Ct))
+        {
+            while (await reader.ReadAsync(Ct))
+            {
+                actual[reader.GetString(0)] = reader.GetFieldValue<string[]>(1);
+            }
+        }
+
+        var violations = new List<string>();
+        foreach (var privilege in expected.Keys.Union(actual.Keys))
+        {
+            var want = expected.TryGetValue(privilege, out var w) ? w.Order(StringComparer.Ordinal).ToArray() : [];
+            var have = actual.TryGetValue(privilege, out var h) ? h.Order(StringComparer.Ordinal).ToArray() : [];
+            if (!want.SequenceEqual(have))
+            {
+                violations.Add($"messaging.dispatch_queue: {role} {privilege} columns are [{string.Join(",", have)}], expected [{string.Join(",", want)}]");
+            }
+        }
+
+        return violations;
+    }
+
+    private static async Task<bool> ExistsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string qualified)
+    {
+        await using var command = new NpgsqlCommand("SELECT to_regclass($1) IS NOT NULL", connection, transaction);
+        command.Parameters.Add(new NpgsqlParameter { Value = qualified });
+        return await command.ExecuteScalarAsync(Ct) is true;
+    }
+
+    private static async Task<bool> ExistsRoleAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string role)
+    {
+        await using var command = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)", connection, transaction);
+        command.Parameters.Add(new NpgsqlParameter { Value = role });
+        return await command.ExecuteScalarAsync(Ct) is true;
     }
 
     private static async Task<List<string>> ReadStringsAsync(NpgsqlCommand command)

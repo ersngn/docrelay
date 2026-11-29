@@ -1018,11 +1018,13 @@ CREATE TABLE messaging.jobs (
   payload jsonb NOT NULL DEFAULT '{}'::jsonb,
   status varchar(48) NOT NULL DEFAULT 'queued',
   last_error_code varchar(80),
+  attempt_fence integer NOT NULL DEFAULT 0, -- ADR-016 §2a: scheduler attempt fence, monotonic; not the concurrency version
   version bigint NOT NULL DEFAULT 1,
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (id),
   UNIQUE (workspace_id,id),
   CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'dead', 'cancelled')),
+  CHECK (attempt_fence >= 0),
   CHECK (version>0),
   UNIQUE(workspace_id,idempotency_key)
 );

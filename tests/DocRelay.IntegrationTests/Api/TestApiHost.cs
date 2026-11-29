@@ -2,6 +2,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using DocRelay.Api;
 using DocRelay.BuildingBlocks.Application.Idempotency;
+using DocRelay.BuildingBlocks.Application.Transactions;
 using DocRelay.BuildingBlocks.Endpoints.Security;
 using DocRelay.IntegrationTests.Idempotency;
 using Microsoft.AspNetCore.Authentication;
@@ -46,6 +47,10 @@ internal sealed class TestApiHost : IAsyncDisposable
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             [$"{CsrfOptions.SectionName}:AllowedOrigins:0"] = PortalOrigin,
+            // Shipped composition needs a runtime connection string; data sources connect lazily and this host never
+            // opens one (the in-memory probe uses a unit-of-work double). Port 1 is unreachable by design.
+            [$"ConnectionStrings:{BuildingBlocks.Infrastructure.Persistence.PersistenceServiceCollectionExtensions.RuntimeConnectionStringName}"] =
+                "Host=127.0.0.1;Port=1;Database=unreachable;Username=docrelay_app;Timeout=1",
         });
 
         ApiHost.ConfigureServices(builder);
@@ -54,6 +59,8 @@ internal sealed class TestApiHost : IAsyncDisposable
         builder.Services.AddAuthentication(TestAuthenticationHandler.SchemeName)
             .AddScheme<AuthenticationSchemeOptions, TestAuthenticationHandler>(TestAuthenticationHandler.SchemeName, null);
         builder.Services.AddPipelineProbe();
+        // The in-memory probe has no database: a unit-of-work double replaces the PostgreSQL one.
+        builder.Services.Replace(ServiceDescriptor.Scoped<ITenantUnitOfWork, TestTenantUnitOfWork>());
         if (withIdempotencyDouble)
         {
             builder.Services.Replace(ServiceDescriptor.Singleton<IIdempotencyStore>(new InMemoryIdempotencyStore(TimeProvider.System)));

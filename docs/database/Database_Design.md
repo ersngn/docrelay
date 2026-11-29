@@ -1546,6 +1546,7 @@ Tenant-scoped background job payload
 | `payload` | `jsonb='{}'::jsonb` | Reference-only parameters |
 | `status` | `@job_status='queued'` | Durable business state |
 | `last_error_code` | `varchar(80)?` | Redacted failure |
+| `attempt_fence` | `integer=0` | Highest started/finalized scheduler attempt (monotonic; ADR-016 §2a). Separate from `version` |
 | `version` | `bigint=1` | Concurrency |
 | `created_at` | `timestamptz=now()` | Oluşturma zamanı (UTC) |
 

@@ -11,4 +11,7 @@ public static class DatabaseRoles
 
     /// <summary>LOGIN role used by API and Worker; no ownership, no DDL, NOSUPERUSER, NOBYPASSRLS.</summary>
     public const string Runtime = "docrelay_app";
+
+    /// <summary>LOGIN role used only by the Worker to claim global queue metadata (ADR-016); no tenant table privileges.</summary>
+    public const string Scheduler = "docrelay_scheduler";
 }

@@ -468,8 +468,10 @@ public sealed class ApiPipelineTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Without_the_durable_store_idempotent_writes_fail_closed()
+    public async Task Without_an_active_postgres_unit_of_work_idempotent_writes_fail_closed()
     {
+        // The shipped API host now uses the durable store (ADR-014 A3 switch). Here the PostgreSQL unit of work is
+        // never active (the in-memory probe uses a double), so the durable store reports Unavailable: 503, no effect.
         await using var production = await TestApiHost.StartAsync(withIdempotencyDouble: false);
         using var client = await production.CreateBrowserClientAsync();
 

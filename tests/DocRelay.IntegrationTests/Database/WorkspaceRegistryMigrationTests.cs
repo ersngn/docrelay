@@ -32,6 +32,14 @@ public sealed class WorkspaceRegistryMigrationTests(PostgresFixture db)
             await AssertRegistryAsync(database, present: true);
             Assert.Equal(0L, await AdminCountAsync(database, "SELECT count(*) FROM workspace.workspaces"));
 
+            // Messaging (F04) references the registry with ON DELETE RESTRICT FKs, so it is rolled back first,
+            // in reverse migration order.
+            await using (var messaging = Module(migrator, "Messaging"))
+            {
+                await messaging.GetService<IMigrator>().MigrateAsync(Migration.InitialDatabase, cancellationToken: Ct);
+                Assert.Empty(await messaging.Database.GetAppliedMigrationsAsync(Ct));
+            }
+
             await using (var context = Workspaces(migrator))
             {
                 var initial = context.Database.GetMigrations().First();
@@ -43,9 +51,9 @@ public sealed class WorkspaceRegistryMigrationTests(PostgresFixture db)
             Assert.Equal(1L, await AdminCountAsync(database,
                 $"SELECT count(*) FROM pg_namespace n WHERE n.nspname = 'workspace' AND has_schema_privilege('{DatabaseRoles.Runtime}', n.oid, 'USAGE')"));
 
+            await MigrationRunner.MigrateAllAsync(migrator, NullLogger.Instance, Ct);
             await using (var context = Workspaces(migrator))
             {
-                await context.Database.MigrateAsync(Ct);
                 Assert.Empty(await context.Database.GetPendingMigrationsAsync(Ct));
             }
 
@@ -65,8 +73,10 @@ public sealed class WorkspaceRegistryMigrationTests(PostgresFixture db)
         }
     }
 
-    private static WorkspacesDbContext Workspaces(string connectionString) =>
-        (WorkspacesDbContext)MigrationRunner.Modules.Single(m => m.Module == "Workspaces").CreateContext(connectionString);
+    private static WorkspacesDbContext Workspaces(string connectionString) => (WorkspacesDbContext)Module(connectionString, "Workspaces");
+
+    private static DbContext Module(string connectionString, string module) =>
+        MigrationRunner.Modules.Single(m => m.Module == module).CreateContext(connectionString);
 
     private async Task AssertRegistryAsync(string database, bool present)
     {

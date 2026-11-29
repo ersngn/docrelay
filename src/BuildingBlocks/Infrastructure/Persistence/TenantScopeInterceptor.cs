@@ -17,7 +17,7 @@ namespace DocRelay.BuildingBlocks.Infrastructure.Persistence;
 /// </list>
 /// The workspace id is sent as a bind parameter, never interpolated.
 /// </summary>
-public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope) : DbTransactionInterceptor, IDbCommandInterceptor
+public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<bool>? unitOfWorkActive = null) : DbTransactionInterceptor, IDbCommandInterceptor
 {
     private const string SetScopeSql = "SELECT set_config('" + TenantSql.WorkspaceSetting + "', $1, true)";
 
@@ -30,6 +30,7 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope) : DbT
         DbConnection connection, TransactionStartingEventData eventData, InterceptionResult<DbTransaction> result)
     {
         RequireScope();
+        RejectWhileUnitOfWorkActive();
         return result;
     }
 
@@ -38,6 +39,7 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope) : DbT
         CancellationToken cancellationToken = default)
     {
         RequireScope();
+        RejectWhileUnitOfWorkActive();
         return ValueTask.FromResult(result);
     }
 
@@ -134,6 +136,16 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope) : DbT
     }
 
     // ---- helpers ------------------------------------------------------------------------------
+
+    // While the scope's tenant unit of work is active, contexts must join it (ExecuteInTenantTransactionAsync)
+    // rather than start an independent transaction on another connection (ADR-014 F04 amendment A2; review L2).
+    private void RejectWhileUnitOfWorkActive()
+    {
+        if (unitOfWorkActive?.Invoke() == true)
+        {
+            throw new InvalidOperationException("A tenant unit of work is active: join it instead of starting an independent transaction.");
+        }
+    }
 
     private Guid RequireScope() =>
         _workspaceScope.WorkspaceId is { } id && id != Guid.Empty
