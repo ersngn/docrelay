@@ -210,13 +210,14 @@ F01 → F02 → F03 (amended scope) → GATE-ADR015 → W00 → F04-T04 → F04 
 - **F03 completion:** the completion entry is added only on owner instruction, and only with the
   "test double only" wording.
 
-## F04 amendment: transaction / unit-of-work behavior (Proposed, revision 2, owner decision 2, 2026-11-29)
-Status: **Proposed**, approved in principle by the owner on 2026-11-29. Revision 2 adds:
-- worker command boundaries (A5);
-- the lease-verification exception to the I/O rule (A2);
-- tests U16–U19.
-
-It is not Accepted, and the production pipeline does not change until this revision is reviewed. It amends decision 1
+## F04 amendment: transaction / unit-of-work behavior (Accepted 2026-11-29, revision 3)
+Status: **Accepted** by the owner on 2026-11-29. It was conditionally approved; the corrections are
+incorporated in ADR-016 revision 3: the dedicated `attempt_fence`, and fenced `FinalizeDeadJob` under the
+same lease re-verification rule as `CompleteJob`.
+- **Revision 2** added worker command boundaries (A5), the lease-verification exception to the I/O rule
+  (A2) and tests U16–U19.
+- **Revision 3:** `ILeaseVerifier` may also run inside `StartJobCommand` and `FinalizeDeadJobCommand`
+  while they hold the job row lock (ADR-016 §4). It amends decision 1
 (fixed order) and decision 4 (idempotency). It implements ADR-014's binding F04-T04 requirement and the
 ADR-015 §6 `TenantUnitOfWork`.
 
@@ -251,8 +252,9 @@ Registered centrally in `AddDocRelayCqrs()`; modules cannot add or reorder behav
   *start (commit) → external call → complete (commit)* (ADR-016 §4–§5). An architecture guardrail forbids
   `HttpClient` / provider adapter dependencies in command handlers.
   - **The one permitted call inside a unit of work** is `ILeaseVerifier`: a read-only, single-row query
-    on the **scheduler** data source, inside `CompleteJobCommand`, while the job row lock is held (ADR-016
-    §4 step 6). It is bounded by `statement_timeout`, and a failure rolls back the completion.
+    on the **scheduler** data source, inside `StartJobCommand`, `CompleteJobCommand` and
+    `FinalizeDeadJobCommand`, while the job row lock is held (ADR-016 §4). It is bounded by
+    `statement_timeout`, and a failure rolls back the command.
 - **Rollback rules:** every exception and every failure `Result` rolls back the **whole** mutation:
   reservation, business effect, outbox / job / pointer rows and receipt. **A failing `CompleteAsync` throws,
   which rolls back the business effect.** There is no partial commit.
