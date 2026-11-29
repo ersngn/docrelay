@@ -1,7 +1,12 @@
 # ADR-016 — Global dispatch queue, the `docrelay_scheduler` role and worker authorization (F04)
 
-- **Status:** Proposed, for owner approval before the privileged scheduler path is implemented (F04,
-  owner decision 1, 2026-11-29).
+- **Status:** Proposed, revision 2. Approved in principle by the owner on 2026-11-29: the role, the
+  composite FK, the unit of work and the H05 separation.
+  - Revision 2 resolves three review items:
+    - scheduler terminal transitions under RLS (§3);
+    - worker orchestration and transaction boundaries (§5);
+    - lease fencing, exhausted jobs, crash recovery and at-least-once semantics (§4, §8).
+  - Not Accepted. The privileged scheduler path is not implemented until this revision is reviewed.
 - **Date:** 2026-11-29
 - **Owner:** product/engineering owner. A security review is required before the first production
   environment (ADR-013 deferred decisions).
@@ -64,7 +69,7 @@ These are the columns from Database Design §08 (no payload, no PII):
 | `id` | `uuid` PK, app UUIDv7, `CHECK (COALESCE(uuid_extract_version(id), 0) = 7)` | |
 | `workspace_hint_id` | `uuid NOT NULL` | Tenant pointer; a hint, never authority on its own |
 | `job_id` | `uuid NOT NULL` | Opaque tenant job id |
-| `status` | `varchar(48) NOT NULL DEFAULT 'queued'`, `CHECK (status IN ('queued','running','succeeded','failed','dead','cancelled'))` | `job_status` (Database Design §09) |
+| `status` | `varchar(48) NOT NULL DEFAULT 'queued'`; see the status CHECK below | A subset of `job_status` (Database Design §09) |
 | `available_at` | `timestamptz NOT NULL DEFAULT now()` | Due time |
 | `lease_until` | `timestamptz NULL` | |
 | `lease_token` | `uuid NULL` | Fencing token |
@@ -76,6 +81,12 @@ These are the columns from Database Design §08 (no payload, no PII):
 - `UNIQUE (workspace_hint_id, job_id)` (Database Design §08).
 - `CHECK (attempt_count >= 0 AND max_attempts > 0)`.
 - `CHECK (status <> 'running' OR (lease_token IS NOT NULL AND lease_until IS NOT NULL))`.
+- `CHECK (status = 'running' OR (lease_token IS NULL AND lease_until IS NULL))`: queued and terminal rows
+  carry no lease.
+- `CHECK (status <> 'queued' OR attempt_count < max_attempts)`: a queued row always has an attempt left,
+  so only an expired `running` row can be exhausted.
+- `CHECK (status IN ('queued','running','succeeded','dead','cancelled'))`. The queue never uses `failed`:
+  a retry goes back to `queued`.
 - **Composite binding FK** (owner requirement): `FOREIGN KEY (workspace_hint_id, job_id) REFERENCES messaging.jobs (workspace_id, id) ON DELETE RESTRICT`.
   - `messaging.jobs` has `UNIQUE (workspace_id, id)`.
   - Referential-integrity checks bypass RLS by design. So the database itself guarantees that **every
@@ -88,11 +99,27 @@ These are the columns from Database Design §08 (no payload, no PII):
 ### 3. Exact policies and grants (no `TO PUBLIC`, no OR-combination surprises)
 Table settings: ENABLE + FORCE RLS. `scope` = `NULLIF(current_setting('app.workspace_id', true), '')::uuid`.
 
+**Revision 2: terminal transitions.**
+- **The problem:** an UPDATE that reads columns (in WHERE or RETURNING) is also checked against the role's
+  SELECT policies. Revision 1's SELECT policy hid terminal rows, which could make legitimate transitions
+  into `succeeded` / `dead` / `cancelled` fail (for example, a RETURNING on completion).
+- **The fix:** the scheduler gets **metadata-only SELECT on every queue row, whatever its status**. UPDATE
+  stays limited to `queued` / `running` rows, with explicit WITH CHECK targets.
+- **Claim SQL** still selects only eligible statuses (§4). Widening SELECT exposes no tenant payload: the
+  table holds only ids, status, times and counters, and the scheduler still has no privilege on any other
+  relation.
+
 | Policy (PERMISSIVE) | Command | Roles | USING | WITH CHECK |
 |---|---|---|---|---|
 | `dispatch_enqueue` | INSERT | `docrelay_app` | n/a | `workspace_hint_id = scope AND status = 'queued' AND lease_token IS NULL AND lease_until IS NULL AND attempt_count = 0` |
-| `dispatch_claim_select` | SELECT | `docrelay_scheduler` | `status IN ('queued','running')` | n/a |
-| `dispatch_claim_update` | UPDATE | `docrelay_scheduler` | `status IN ('queued','running')` | `status IN ('queued','running','succeeded','failed','dead','cancelled')` |
+| `dispatch_scheduler_select` | SELECT | `docrelay_scheduler` | `status IN ('queued','running','succeeded','dead','cancelled')`, i.e. every row the status CHECK allows | n/a |
+| `dispatch_scheduler_update` | UPDATE | `docrelay_scheduler` | `status IN ('queued','running')` | `status IN ('queued','running','succeeded','dead','cancelled') AND attempt_count <= max_attempts` |
+
+- **Lease and status consistency** is enforced by the table CHECKs in §2 for every role. The policy
+  WITH CHECK adds the role-specific target set.
+- **The SELECT predicate is not `USING (true)`.** It is the status domain, written out so the catalog can pin
+  it exactly. It is the reviewed exception that lets the scheduler see all rows of this one metadata-only
+  table (§6).
 
 **Why these policies can't combine badly:** every policy names exactly one role. For each role and
 command, exactly one policy applies, so OR-combination cannot widen access.
@@ -114,88 +141,150 @@ command, exactly one policy applies, so OR-combination cannot widen access.
 - **Pointer purging** is unresolved under **D-05**: no DELETE grant and no purge job. Terminal rows stay
   out of the claim indexes.
 
-### 4. Claim, fencing, renewal and completion (scheduler connection, parameterized)
-1. **Claim:**
+### 4. Claim, fencing, renewal, completion and recovery (scheduler connection; every statement parameterized)
+**Fences.** A worker's attempt is identified by two values:
+- **Lease token `T`** (queue, scheduler side): replaced on every claim.
+- **Attempt number `N`** = the claim's new `attempt_count` (tenant side). `StartJob` writes `N` as the job's
+  `version` fence: `UPDATE messaging.jobs SET status = 'running', version = $N WHERE id = $job AND status IN ('queued','running') AND version < $N`.
+  The `version` is monotonic, and a later attempt always has a larger `N`.
+
+1. **Eligible claim** (never returns exhausted rows):
    ```sql
    UPDATE messaging.dispatch_queue
    SET status = 'running', lease_token = $token, lease_until = now() + $lease, attempt_count = attempt_count + 1
    WHERE id IN (
      SELECT id FROM messaging.dispatch_queue
-     WHERE (status = 'queued' AND available_at <= now())
-        OR (status = 'running' AND lease_until < now())
+     WHERE attempt_count < max_attempts
+       AND ((status = 'queued' AND available_at <= now()) OR (status = 'running' AND lease_until < now()))
      ORDER BY available_at, id
      LIMIT $batch
      FOR UPDATE SKIP LOCKED)
-   RETURNING id, workspace_hint_id, job_id, attempt_count, max_attempts;
+   RETURNING id, workspace_hint_id, job_id, attempt_count;
    ```
-   **Exhausted rows are claimed too, never skipped.** A claim that returns
-   `attempt_count > max_attempts` goes to **dead-letter finalization** (step 5), not execution. This
-   matters because the tenant job row must also reach `dead`, and only a scoped tenant transaction can
-   write it. A sweep that marked only the pointer would leave the job inconsistent. Finalization is
-   cheap, so exhausted rows cannot starve eligible ones.
-2. **Renewal:** long jobs heartbeat every `lease / 3` with
-   `UPDATE … SET lease_until = now() + $lease WHERE id = $id AND lease_token = $token AND status = 'running'`.
-   If that affects 0 rows, the lease was lost: the worker stops and does not commit tenant work.
-3. **Completion:**
+2. **Bounded exhausted claim**, a separate statement each cycle with its own small quota
+   (`$finalize_batch`, default 10, configurable):
+   ```sql
+   UPDATE messaging.dispatch_queue
+   SET lease_token = $token, lease_until = now() + $lease
+   WHERE id IN (
+     SELECT id FROM messaging.dispatch_queue
+     WHERE status = 'running' AND lease_until < now() AND attempt_count >= max_attempts
+     ORDER BY lease_until, id
+     LIMIT $finalize_batch
+     FOR UPDATE SKIP LOCKED)
+   RETURNING id, workspace_hint_id, job_id, attempt_count;
+   ```
+   - These rows go only to **dead-letter finalization**, step 7; they are never executed.
+   - **Why poison jobs can't starve eligible work:**
+     - the eligible claim never sees exhausted rows (the candidate predicate excludes them);
+     - finalization is bounded per cycle and uses `SKIP LOCKED`;
+     - finalization loads no payload, so it cannot itself be poisoned by payload content.
+3. **Renewal:** long jobs heartbeat every `lease / 3`:
+   ```sql
+   UPDATE … SET lease_until = now() + $lease
+   WHERE id = $id AND lease_token = $token AND status = 'running';
+   ```
+   If that affects 0 rows, the lease was lost. The worker abandons the attempt and runs `CompleteJob` for
+   nothing.
+4. **Lease verification** (`ILeaseVerifier`, scheduler connection, read-only):
+   ```sql
+   SELECT 1 FROM messaging.dispatch_queue
+   WHERE id = $id AND workspace_hint_id = $hint AND job_id = $job
+     AND status = 'running' AND lease_token = $token AND lease_until > now() + $margin;
+   ```
+   `$margin` defaults to `lease / 3`.
+5. **Queue completion:**
    ```sql
    UPDATE … SET status = $terminal, lease_token = NULL, lease_until = NULL
    WHERE id = $id AND lease_token = $token AND status = 'running';
    ```
-   Here `$terminal` is `succeeded`, `dead` or `cancelled`.
-4. **Retry:**
-   ```sql
-   UPDATE … SET status = 'queued', available_at = now() + $backoff, lease_token = NULL, lease_until = NULL
-   WHERE id = $id AND lease_token = $token AND status = 'running';
-   ```
-   Backoff is full jitter, `random(0, min(cap, base · 2^(attempt−1)))`, with base 2 s and cap 15 min,
-   both configurable.
-5. **Dead-letter finalization:** in the tenant scope (§5), set `messaging.jobs.status = 'dead'` and
-   `last_error_code` to a **redacted stable code** (`attempts_exhausted`, `handler_failed`,
-   `payload_invalid`, `timeout`, `scope_mismatch`). Then complete the pointer as `dead`.
+   `$terminal` is `succeeded`, `dead` or `cancelled`. Retry is
+   `SET status = 'queued', available_at = now() + $backoff, lease_token = NULL, lease_until = NULL`, with
+   the same fence.
+   - **Backoff:** full jitter, `random(0, min(cap, base · 2^(N−1)))`, with base 2 s and cap 15 min, both
+     configurable.
+   - **Retry is allowed only when `N < max_attempts`.** Otherwise the worker finalizes as dead.
+6. **Completion fencing: closing the "re-claim before the new version increment" race.**
+   - **The race:** worker A holds attempt N, and its lease expires. Worker B re-claims with N+1 but has not yet
+     run `StartJob`. A's tenant `version` is still N, so the version fence alone would accept A's late
+     completion.
+   - **The rule:** `CompleteJob` (§5) therefore enforces both fences, in this order, inside its tenant
+     transaction:
+     1. `SELECT … FROM messaging.jobs WHERE id = $job AND version = $N AND status = 'running' FOR UPDATE`.
+        This takes the **job row lock**; zero rows means a newer attempt has started → reject.
+     2. Apply the database effect (inbox + effect, or the result of an external call).
+     3. **Re-verify the lease** (step 4) **while holding the job row lock.** If the token was replaced or the
+        lease is within `$margin` of expiry → reject and roll back the whole transaction.
+     4. Set the job `status = 'succeeded'` and commit. Then complete the pointer (step 5).
+   - **Why both fences are needed:**
+     - A re-claim requires `lease_until < now()`. With a margin of `lease / 3`, the lease cannot expire
+       between the successful re-verification and the commit, short of a stall longer than the margin.
+       A stall after the lease check is still caught, because B's `StartJob` blocks on A's row lock.
+     - If A committed first, B's `StartJob` sees a terminal job and reconciles (step 8).
+     - If B started first, A's `version = $N` check fails.
+   - **Accepted narrow risk:** a commit delayed by more than `$margin` after lease verification (an extreme
+     database or process stall). Then A and B both executed. For DB-only effects, the inbox and
+     unique keys deduplicate. For external effects, this is the at-least-once case in §8. It is documented,
+     not claimed impossible.
+7. **Dead-letter finalization** (from step 2, or a permanent failure):
+   - `FinalizeDeadJob` runs in the tenant scope: `UPDATE messaging.jobs SET status = 'dead', last_error_code = $code WHERE id = $job AND status IN ('queued','running')`.
+   - `$code` is a **redacted stable code**: `attempts_exhausted`, `handler_failed`, `payload_invalid`,
+     `timeout`, `scope_mismatch`, `outcome_unknown`.
+   - Then the pointer is completed as `dead`.
    - No exception text, stack trace, payload, PII or token is ever written to queue metadata,
      `last_error_code` or logs.
-   - The tenant job keeps its reference-only payload (Database Design §08) for H05 operators.
+8. **Crash recovery and reconciliation.** If the tenant job committed terminal but the queue completion
+   failed (crash, network, lease loss after commit), the pointer stays `running` until the lease expires.
+   Then it is re-claimed, and `StartJob` finds the job already terminal (`succeeded`, `dead` or
+   `cancelled`). It returns `AlreadyTerminal(status)` **without** bumping the version or running any
+   effect. The orchestrator completes the pointer with that same terminal status. The business effect
+   is never repeated.
 
-**Tenant-side fencing:**
-- **Start:** the job is started in its own scoped transaction:
-  ```sql
-  UPDATE messaging.jobs SET status = 'running', version = version + 1
-  WHERE id = $job AND status IN ('queued','running')
-  RETURNING version;
-  ```
-  The returned `version` is this attempt's fence.
-- **Completion:** completing the job (and its business effect) requires `WHERE id = $job AND version = $fence`.
-- **Result:** a stale worker whose lease expired and was re-claimed finds `version` advanced. Its
-  completion affects 0 rows and its transaction rolls back. This holds even if its queue completion
-  would also have failed.
-- **No external call** (email, storage, provider) ever runs inside a database transaction. The pattern is:
-  start (commit), external call, complete (commit).
-
-### 5. Worker authorization before entering a workspace scope
+### 5. Worker orchestration, authorization and transaction boundaries
 Workers do not bypass the ADR-013 / ADR-014 rule that **only `AuthorizationBehavior` enters a scope after
 an authorizer allowed it**.
-- **The actor:** `ActorAudience.System` (new value; Database Design `actor_type = 'system'`). Subject is
-  `worker:<job_type>`, and it is constructed only by the Worker host.
-- **The request:** job execution is `ExecuteJobCommand(ClaimedPointer)`, dispatched through the normal
-  pipeline. `ClaimedPointer` carries `pointerId`, `workspaceHintId`, `jobId` and `leaseToken`, and is
-  created only from a scheduler claim result.
-- **`WorkerJobAuthorizer`** allows only when **all** of these hold. Otherwise it returns
-  `Deny(NotFound)`, and the worker dead-letters the pointer with `scope_mismatch`.
-  1. The actor is the System worker actor.
-  2. **The lease is still held,** re-read on the scheduler connection: `status = 'running' AND lease_token = $token AND lease_until > now()`
-     for that `pointerId`, returning the same `workspace_hint_id` and `job_id`.
-  3. The decision is then `AllowWorkspace(workspaceHintId)`. The hint is **database-verified provenance**:
-     - only `docrelay_app` can insert a pointer, and only with `workspace_hint_id = scope`, the scope
-       that `AuthorizationBehavior` entered for the producing request;
-     - the composite FK proves the job belongs to that workspace.
-- **The handler, once in scope,** loads the job under RLS. If it is missing (which should be impossible),
-  that is `scope_mismatch`, and the handler fences on `version`.
+
+**Layers:**
+
+| Layer | Transaction | Responsibility |
+|---|---|---|
+| `JobOrchestrator` (Worker host, hosted service) | **None.** It never opens a tenant unit of work | Claims (scheduler connection), renewal, lease verification, calling commands, external provider calls, backoff decisions, queue completion |
+| `StartJobCommand(ClaimedPointer)` | Its own short tenant unit of work | Fence the job (`version = N`) or report `AlreadyTerminal`; return a **reference-only job descriptor** (type, resource id, payload references; no secrets) |
+| *External step*, if the job type has one | **No database transaction** | Provider call by an `IJobExecutor` running in the orchestrator. It receives only the descriptor and an idempotency key `job:{jobId}`, which is stable across attempts |
+| `CompleteJobCommand(ClaimedPointer, N, Outcome)` | Its own short tenant unit of work | §4 step 6: job row lock, effect (inbox + consumer effect for events; recording the external outcome), lease re-verification, mark terminal |
+| `FinalizeDeadJobCommand(ClaimedPointer, code)` | Its own short tenant unit of work | §4 step 7 |
+
+- **One DI scope per command.** Each command runs in a **new DI scope**, so each has its own
+  `WorkspaceScope`, entered exactly once by `AuthorizationBehavior`, and its own unit of work. The
+  orchestrator never holds a tenant transaction across commands or across an external call.
+- **The System actor:**
+  - `ActorAudience.System` (Database Design `actor_type = 'system'`) is created **only** by
+    `WorkerActorFactory` in the Worker host, which registers `ICurrentActor` for its own scopes.
+  - The API host never registers it, and `HttpCurrentActor` cannot produce it: `ActorClaims.ParseAudience`
+    has no mapping for `system`.
+  - **Guardrail tests:** `ActorAudience.System` is referenced only in the Worker host and the worker
+    authorizer; the API host's `ICurrentActor` is never `System`.
+- **`WorkerJobAuthorizer`** (for Start / Complete / FinalizeDead) allows only when:
+  1. the actor is the System worker actor; and
+  2. `ILeaseVerifier` confirms that pointer, hint, job and token hold a live lease (§4 step 4).
+
+  It then returns `AllowWorkspace(workspaceHintId)`. The hint is **database-verified provenance**:
+  - only `docrelay_app` can insert a pointer, and only with `workspace_hint_id = scope`;
+  - the composite FK proves the job belongs to that workspace.
+
+  Otherwise it returns `Deny(NotFound)`, and the orchestrator finalizes or retries.
+- **DB-only jobs** have no external step: `Start` → `Complete`. Integration-event delivery to an in-process
+  consumer is one of these, and the inbox row plus the consumer's effect commit with the job completion.
 
 ### 6. Catalog invariants: the reviewed exception (ADR-015 §9 extension)
 `messaging.dispatch_queue` is added to ADR-015 §9 rule 3's list of **non-tenant tables**, pinned to:
 1. ENABLE + FORCE RLS.
-2. **Exactly** the three policies above: name, command, `polroles` (one role each), and the exact
-   USING / WITH CHECK deparse. No `TO PUBLIC`, and no other policy.
+2. **Exactly** the three policies in §3 (`dispatch_enqueue`, `dispatch_scheduler_select`,
+   `dispatch_scheduler_update`): name, command, `polroles` (one role each), and the exact USING / WITH CHECK
+   deparse. No `TO PUBLIC`, and no other policy.
+   - The scheduler SELECT over the full status domain is the **only** reviewed all-rows predicate in
+     the database.
+   - It is allowed because the table holds metadata only, and §6.5 pins the scheduler to this table.
 3. **Exactly** the column grants in §3 (`column_privileges`, `role_table_grants`), with no table-level grants.
 4. **The FKs:** the composite `(workspace_hint_id, job_id)` FK to `messaging.jobs (workspace_id, id)` and the
    registry FK, **both `ON DELETE RESTRICT`** (`confdeltype = 'r'`).
@@ -214,7 +303,7 @@ The existing rules keep catching `TO PUBLIC` reachability and PUBLIC grants (W00
 | Q2 | Scheduler: SELECT or any DML on `messaging.jobs`, `outbox_messages`, `inbox_messages`, `idempotency_requests`, `workspace.workspaces` → permission denied |
 | Q3 | Scheduler: INSERT or DELETE on `dispatch_queue` → permission denied. UPDATE of `workspace_hint_id` or `job_id` → permission denied |
 | Q4 | Scheduler with `app.workspace_id` set: sees the same rows as without it (no tenant policy applies) |
-| Q5 | Scheduler: `succeeded` / `dead` / `cancelled` pointers are invisible and not updatable |
+| Q5 | Scheduler: `succeeded` / `dead` / `cancelled` pointers are **visible as metadata**, but an UPDATE of them affects 0 rows; the claim statements never return them |
 | Q6 | Runtime with scope WA: enqueueing a pointer for WA's job succeeds. With `workspace_hint_id = WB` → WITH CHECK violation |
 | Q7 | Runtime with scope WA: a pointer `(WA, job of WB)` → composite FK violation (cross-tenant reference) |
 | Q8 | Runtime: a pointer for a non-existent job, or an unknown workspace → FK violation |
@@ -223,10 +312,41 @@ The existing rules keep catching `TO PUBLIC` reachability and PUBLIC grants (W00
 | Q11 | **Concurrent claims:** two scheduler connections get disjoint rows (`SKIP LOCKED`); attempt counts increment |
 | Q12 | **Lease expiry:** re-claim gets a new token; the stale completion affects 0 rows; the tenant-side stale completion with the old `version` affects 0 rows and rolls back its effect |
 | Q13 | **Renewal:** renewing with the right token extends the lease; a lost lease affects 0 rows and the worker aborts without committing |
-| Q14 | **Exhausted:** `attempt_count > max_attempts` after a claim goes to finalization: tenant job `dead` with a redacted code, pointer `dead`. Exhausted rows ahead of eligible ones do not starve them |
+| Q14 | **Exhausted:** an expired `running` pointer with `attempt_count >= max_attempts` is returned **only** by the bounded exhausted claim, never by the eligible claim. Finalization sets the tenant job to `dead` with `attempts_exhausted`, then the pointer to `dead` |
 | Q15 | **Connection isolation:** the scheduler data source refuses runtime credentials and vice versa; a preset `app.workspace_id` is refused at open; the two data sources never share a backend (`pg_backend_pid` sets are disjoint) |
 | Q16 | **Catalog:** the §6 exception passes; negative fixtures (a `TO PUBLIC` queue policy, an extra scheduler grant, a missing composite FK, `ON DELETE CASCADE`) each fail |
 | Q17 | **Redaction:** a poison job that throws with sensitive-looking text produces only a stable `last_error_code`; logs contain no payload or exception text |
+| Q18 | **Terminal completion with real scheduler credentials:** `running → succeeded`, `→ dead` and `→ cancelled` each succeed with the right token, both with and without `RETURNING`; a wrong token affects 0 rows |
+| Q19 | **Retry with real scheduler credentials:** `running → queued` with a later `available_at` and cleared lease succeeds; `queued` with an attempt count at the cap is rejected by the CHECK; a retry at `N = max_attempts` is refused, and the dead path is taken |
+| Q20 | **Re-claim before version increment (the race):** A starts with N; its lease expires; B re-claims with N+1 but does not start; A's `CompleteJob` is **rejected** by lease re-verification and rolls back with no effect. B's later `StartJob` and `CompleteJob` succeed once |
+| Q21 | **Started newer attempt:** B starts with N+1 before A completes; A's `CompleteJob` fails the version fence and rolls back with no effect |
+| Q22 | **A commits first:** A completes while its lease is valid; B's re-claim then sees `AlreadyTerminal` in `StartJob`; no second effect; the pointer is reconciled to `succeeded` |
+| Q23 | **Crash window:** the tenant job commits `succeeded` and the queue completion is skipped (fault injection); after lease expiry, the re-claim reconciles the pointer with **no** repeated effect (inbox count and effect count unchanged) |
+| Q24 | **Starvation:** 50 exhausted expired pointers plus 1 eligible pointer; one cycle claims the eligible one; finalization processes at most `$finalize_batch` and never loads a payload; all exhausted pointers end `dead`, and their jobs `dead` with `attempts_exhausted` |
+| Q25 | **Lease margin:** a lease inside the margin fails verification, and the completion is refused and rolled back |
+| Q26 | **System actor:** the API host's actor resolution never yields `System`; a request crafted with a `docrelay:aud=system` claim is anonymous to the pipeline; `WorkerJobAuthorizer` denies non-System actors |
+| Q27 | **Transaction boundaries:** the orchestrator's external step runs with **no** open tenant transaction on any runtime connection (`pg_stat_activity` / `xact_start` probe); Start and Complete run in two different transactions (`txid_current` differs) and two different DI scopes |
+
+### 8. Delivery semantics: at-least-once, never exactly-once
+- **Integration events and DB-only jobs are at-least-once.** Duplicates are absorbed by the inbox
+  `UNIQUE (workspace_id, consumer, message_id)` and by domain unique keys, so they produce **no second
+  business effect**. This is the F04 criterion "Duplicate event ikinci business effect üretmez".
+- **External provider effects** (email, storage, payment) are **at-least-once with deduplication where the
+  provider supports it.**
+  - Every external call carries the stable idempotency key `job:{jobId}`.
+  - **DocRelay does not claim exactly-once external delivery.**
+- **Ambiguous outcomes** (timeout, connection reset after send, an unknown provider status). Each job type
+  must declare one `ExternalOutcomePolicy`:
+  - `RetryWithProviderIdempotency`: the provider deduplicates on the key, so retry normally.
+  - `ReconcileBeforeRetry`: before re-executing, query the provider for the key's outcome, then record
+    it. Retry only if the provider says "not received".
+  - `DeadLetterOnAmbiguous`: no dedup and no reconcile API. Finalize as `dead` with `outcome_unknown` for
+    operator reconciliation (H05). **Never resend blindly.**
+- **No default policy.** A job type without a declared policy fails closed: registration throws at
+  startup. F04 ships only DB-only job types. Provider job types (I01-T04, N01, exports) declare their
+  policy when they are introduced.
+- **No external call runs inside a tenant unit of work or holds a job row lock** (§5; ADR-014 F04
+  amendment A2).
 
 ## Consequences
 - Cross-tenant work discovery is possible without any role that can read tenant data.

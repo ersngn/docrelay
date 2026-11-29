@@ -210,8 +210,13 @@ F01 → F02 → F03 (amended scope) → GATE-ADR015 → W00 → F04-T04 → F04 
 - **F03 completion:** the completion entry is added only on owner instruction, and only with the
   "test double only" wording.
 
-## F04 amendment: transaction / unit-of-work behavior (Proposed, owner decision 2, 2026-11-29)
-Status: **Proposed**, for owner approval before the production CQRS pipeline changes. It amends decision 1
+## F04 amendment: transaction / unit-of-work behavior (Proposed, revision 2, owner decision 2, 2026-11-29)
+Status: **Proposed**, approved in principle by the owner on 2026-11-29. Revision 2 adds:
+- worker command boundaries (A5);
+- the lease-verification exception to the I/O rule (A2);
+- tests U16–U19.
+
+It is not Accepted, and the production pipeline does not change until this revision is reviewed. It amends decision 1
 (fixed order) and decision 4 (idempotency). It implements ADR-014's binding F04-T04 requirement and the
 ADR-015 §6 `TenantUnitOfWork`.
 
@@ -243,8 +248,11 @@ Registered centrally in `AddDocRelayCqrs()`; modules cannot add or reorder behav
 
 - **No external I/O inside a unit of work.** Command handlers must not call providers (email, storage,
   payment, HTTP). External effects are scheduled as outbox events or jobs and run by workers as
-  *start (commit) → external call → complete (commit)* (ADR-016 §4). An architecture guardrail forbids
+  *start (commit) → external call → complete (commit)* (ADR-016 §4–§5). An architecture guardrail forbids
   `HttpClient` / provider adapter dependencies in command handlers.
+  - **The one permitted call inside a unit of work** is `ILeaseVerifier`: a read-only, single-row query
+    on the **scheduler** data source, inside `CompleteJobCommand`, while the job row lock is held (ADR-016
+    §4 step 6). It is bounded by `statement_timeout`, and a failure rolls back the completion.
 - **Rollback rules:** every exception and every failure `Result` rolls back the **whole** mutation:
   reservation, business effect, outbox / job / pointer rows and receipt. **A failing `CompleteAsync` throws,
   which rolls back the business effect.** There is no partial commit.
@@ -279,6 +287,20 @@ Registered centrally in `AddDocRelayCqrs()`; modules cannot add or reorder behav
   PostgreSQL. The switch is a separate, reviewed commit in the F04 PR, and the 503 regression test is
   updated to assert the durable path.
 
+### A5. Worker commands (ADR-016 §5)
+- **The orchestrator never opens a tenant transaction.** The non-transactional `JobOrchestrator` (Worker
+  host) runs **separate** short commands, each in a **new DI scope** through the full pipeline:
+  - `StartJobCommand`;
+  - `CompleteJobCommand`;
+  - `FinalizeDeadJobCommand`.
+- **Each command** has its own unit of work and its own single `WorkspaceScope.Enter()` by
+  `AuthorizationBehavior`, after `WorkerJobAuthorizer` allowed it (System actor plus a live lease).
+- **External provider calls run only in the orchestrator,** between `Start` and `Complete`, with no
+  database transaction open.
+- **The System actor** comes only from the Worker host's `WorkerActorFactory`. It is never derived from
+  client input, and never available in the API host.
+- **`AuthorizationBehavior` remains the single `Enter()` call site.**
+
 ### A4. Mandatory PostgreSQL tests (transaction boundary)
 | # | Test |
 |---|---|
@@ -297,6 +319,10 @@ Registered centrally in `AddDocRelayCqrs()`; modules cannot add or reorder behav
 | U13 | Queries are unchanged: a query handler's own scoped transaction still works, with no unit of work opened |
 | U14 | Without the durable store, or without a unit of work, an idempotent command → 503, with no effect |
 | U15 | Guardrails: no raw ADO on the unit-of-work connection; no external-I/O dependency in command handlers; `AuthorizationBehavior` remains the single `Enter()` call site |
+| U16 | Worker: `StartJob` and `CompleteJob` run in different DI scopes and different transactions (`txid_current`); each went through authorization, and a non-System actor is denied |
+| U17 | Worker: during a job's external step, no runtime connection has an open transaction for that worker (`pg_stat_activity.xact_start` is NULL); a fake provider asserts that no ambient unit of work exists |
+| U18 | Worker: `CompleteJob` with a replaced lease token, or with a newer started attempt, rolls back the inbox row and the consumer effect (ADR-016 Q20/Q21) |
+| U19 | Worker: lease verification fails, or times out, inside `CompleteJob` → the whole completion rolls back; the pointer is retried or finalized, never completed `succeeded` |
 
 ## Consequences
 - Every request needs an authorizer or an explicit `IPublicRequest` marker, and the workspace scope is entered
