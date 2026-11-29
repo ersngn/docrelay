@@ -12,19 +12,20 @@ may only be called after application-level authorization; RLS does not replace a
 authorization.** Its W01 onboarding/bootstrap-authorization design is a mandatory dependency, and its
 deferred decisions table names an owner for every open item.
 
-ADR-014 records F03's API pipeline. Its technical decisions are **Accepted** by the owner
-(2026-11-29): D-08 is resolved as a custom dispatcher, with FluentValidation confined to Infrastructure.
-It also covers RFC 9457 Problem Details with TR/EN resources, 401/403 without redirects, CSRF,
-If-Match/ETag, an idempotency **port** that fails closed with 503 until a durable store exists, signed
-cursors, and the openapi-typescript and oasdiff contract tooling. Its amended F03 acceptance scope, with
-idempotency 409 verified on the test double only and durable idempotency as F04-T04, is **Proposed**.
+ADR-014 records F03's API pipeline. It is **Accepted** by the owner (2026-11-29). It covers:
+- D-08, resolved as a custom dispatcher, with FluentValidation confined to Infrastructure;
+- RFC 9457 Problem Details with TR/EN resources, and 401/403 without redirects;
+- CSRF, If-Match/ETag and signed cursors;
+- an idempotency **port** that fails closed with 503 until F04-T04;
+- openapi-typescript and oasdiff contract tooling;
+- the amended F03 scope: the idempotency contract is verified with a test double only.
 
-ADR-015 (**Proposed**, owner gate `GATE-ADR015`) is the mandatory workspace-bootstrap authorization
-design required by ADR-013. It adds:
-- the schema-only registry prerequisite **W00**, which breaks the F04 ↔ W01 dependency cycle;
-- the control-plane role and self-scoped membership directory;
-- the bootstrap command, which runs under the registry policy with a server-generated UUIDv7;
-- control-plane delivery of pre-workspace Identity email, with no synthetic workspaces.
-
-The plan is tracked in `docs/backlog/dependency_amendments.csv` and validated by
-`scripts/check_dependency_plan.py`.
+ADR-015 (**Proposed**, revision 3, for final acceptance as gate `GATE-ADR015`) is the mandatory
+workspace-bootstrap design required by ADR-013. It covers:
+- the registry prerequisite **W00**;
+- the `docrelay_control` and `docrelay_mailer` roles, with exact policies and grants;
+- the complete `CreateWorkspace` replay flow on `workspace.creation_requests`;
+- cross-module transaction ownership;
+- moving trial provisioning to B01, with a fail-closed entitlement port (ENT-00);
+- control-plane delivery of Identity email;
+- validated amendment tracking in `docs/backlog/amendment_progress.json`.

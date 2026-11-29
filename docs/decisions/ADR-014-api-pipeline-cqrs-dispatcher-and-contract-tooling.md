@@ -1,12 +1,13 @@
 # ADR-014 — F03 API pipeline: CQRS dispatcher (D-08), validation, HTTP contract primitives and contract tooling
 
-- **Status:**
-  - **Technical decisions §1–§5: Accepted** by the owner on 2026-11-29 (review of PR #7). This covers the
-    custom dispatcher and FluentValidation adapter, the fixed behavior order, RFC 9457 Problem Details
-    and fail-closed authorization, CSRF, ETag, cursors and the OpenAPI tooling, and port-only
-    idempotency with a fail-closed 503 in production. D-08 is closed.
-  - **Amended F03 acceptance scope and dependency plan** (section "Amended F03 acceptance scope"):
-    **Proposed**, pending owner approval together with ADR-015.
+- **Status:** Accepted (owner, 2026-11-29):
+  - **Technical decisions §1–§5:** the custom dispatcher and FluentValidation adapter, the fixed behavior
+    order, RFC 9457 Problem Details and fail-closed authorization, CSRF, ETag, cursors and the OpenAPI
+    tooling, and port-only idempotency with a fail-closed 503 in production. D-08 is closed.
+  - **The amended F03 acceptance scope:** idempotency contract semantics are verified with a test double
+    only, and **F04-T04** is the durable PostgreSQL implementation.
+  - **The dependency plan** this ADR refers to is governed by ADR-015, which is still **Proposed**
+    pending final acceptance.
 - **Date:** 2026-11-29
 - **Owner:** product/engineering owner
 - **Story:** F03 — API pipeline ve sözleşme (F03-T01..T03)
@@ -148,7 +149,7 @@
   checked against the documented 179 operations. The contract stays contract-first (API Specification §8);
   no runtime OpenAPI generator package is added.
 
-## Amended F03 acceptance scope (Proposed)
+## Amended F03 acceptance scope (Accepted 2026-11-29)
 **Criterion 3, "Aynı idempotency anahtarı farklı payload ile 409"** (same key with a different payload →
 409; API-08), is amended. For F03 it reads:
 
@@ -192,22 +193,22 @@
 - **Bootstrap exception:** `CreateWorkspace` idempotency is keyed per user before the workspace exists
   (ADR-015 §4, Option B).
 
-### Acyclic dependency plan
-The full design is in ADR-015. The plan is validated by `scripts/check_dependency_plan.py`, which runs
-in CI.
+### Acyclic dependency plan (governed by ADR-015)
+- **Where it lives:**
+  - The plan is defined in ADR-015 and tracked in `docs/backlog/dependency_amendments.csv`.
+  - Non-baseline approvals and completions are recorded in `docs/backlog/amendment_progress.json`.
+  - `scripts/check_dependency_plan.py` validates all of this in CI, including approvals that point at an
+    Accepted ADR and merged completion evidence.
+- **Order:**
 ```
-F01 → F02 → F03 (this PR, amended scope)
-GATE-ADR015 (owner approves ADR-015)
-  → W00 registry schema (F02 + gate; no onboarding/API)
-  → F04 (+ F04-T04 durable idempotency)       ← also F03
-  → F05 → I01 (+ I01-T04 control-plane identity email) → I02 → W01 (+ W00, gate) → N01
+F01 → F02 → F03 (amended scope) → GATE-ADR015 → W00 → F04-T04 → F04 → F05
+    → I01-T04 → I01 → I02 → W01 (no subscription) → … → ENT-00 → W03 / K01 → B01 (trials)
 ```
-- **Holding F04:** `progress.json` keeps F04 in `blocked` until W00 is merged. `backlog.py next` (left
-  unchanged) therefore selects F05, not F04, after F03 merges.
-- **Tracking W00, F04-T04 and I01-T04:** like MKT-01, the owner selects them explicitly; they are not
-  in `stories.csv`.
-- **F03 completion:** F03 gets a completion entry only after the owner approves this amended scope and
-  ADR-015, and only with the "test double only" wording.
+- **Holding F04:** `progress.json` keeps F04 in `blocked` until W00 is **verifiably** complete in
+  `amendment_progress.json`, with evidence, a merged commit and an approved gate. `backlog.py next`
+  (unchanged) therefore selects F05, not F04, after F03 merges.
+- **F03 completion:** the completion entry is added only on owner instruction, and only with the
+  "test double only" wording.
 
 ## Consequences
 - Every request needs an authorizer or an explicit `IPublicRequest` marker, and the workspace scope is entered

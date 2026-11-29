@@ -1,32 +1,53 @@
 #!/usr/bin/env python3
-"""Validate the amended dependency plan (ADR-015) without editing the immutable baseline backlog.
+"""Validate the amended dependency plan, approvals and completions (ADR-015 §11).
 
-Reads docs/backlog/stories.csv (baseline) and docs/backlog/dependency_amendments.csv, then checks:
-  1. The baseline plus the implicit "messaging needs the workspace registry, owned by W01" edge is cyclic
-     (the problem ADR-015 solves).
-  2. The amended graph (baseline + new items + added dependencies) is acyclic.
-  3. Every registry-dependent item reaches W00, and every bootstrap-related item reaches GATE-ADR015.
-  4. F04 stays held in progress.json until W00 is completed, so `backlog.py next` cannot select it early.
-  5. The F03 scope amendment exists and points durable idempotency at F04-T04.
+The immutable baseline (docs/backlog/stories.csv, progress.json) is read, never edited. Amendments live in
+docs/backlog/dependency_amendments.csv and their approvals/completions in amendment_progress.json.
+
+Checks:
+  1. Premise: the baseline plus each implicit edge is cyclic (messaging needs the registry W01 creates;
+     W01 creating trials needs B01).
+  2. The amended graph is acyclic and enforces the ordering rules (W00, ENT-00, GATE-ADR015, W01 !-> B01,
+     every plan-gated story -> ENT-00; plan-gated operations derived from the API Specification).
+  3. amendment_progress.json: gates are approved only with an Accepted ADR; completed items have evidence
+     under docs/evidence, a merged commit reachable from the default branch, and complete prerequisites.
+  4. progress.json never records a baseline story complete before its amendment prerequisites, and F04
+     stays blocked until W00 is verifiably complete.
+  5. The owner-approved F03 scope amendment points durable idempotency at F04-T04.
 Read-only; no network. Exit 1 on any failure.
 """
 from __future__ import annotations
 
 import csv
 import json
+import os
+import re
+import subprocess
 import sys
 from pathlib import Path
+from typing import Callable
 
 ROOT = Path(__file__).resolve().parents[1]
 BACKLOG = ROOT / "docs/backlog"
+EVIDENCE = ROOT / "docs/evidence"
+API_SPEC = ROOT / "docs/api/API_Specification.md"
 
 REGISTRY_DEPENDENT = ["F04", "F04-T04", "W01", "N01"]
 GATED_BY_ADR015 = ["W00", "W01", "I01-T04"]
+W00_MUST_NOT_REACH = ["F04", "I01", "I02", "W01"]
+HELD_UNTIL_W00 = "F04"
+DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+SHA = re.compile(r"^[0-9a-f]{7,40}$")
+ACCEPTED = re.compile(r"^- \*\*Status:\*\*\s*Accepted", re.MULTILINE)
 
 
 def read_csv(name: str) -> list[dict[str, str]]:
     with (BACKLOG / name).open(encoding="utf-8-sig", newline="") as f:
         return list(csv.DictReader(f))
+
+
+def read_json(name: str) -> dict:
+    return json.loads((BACKLOG / name).read_text(encoding="utf-8"))
 
 
 def split(value: str) -> list[str]:
@@ -37,20 +58,36 @@ def baseline_graph() -> dict[str, set[str]]:
     return {r["id"]: set(split(r["deps"])) for r in read_csv("stories.csv")}
 
 
+def plan_gated_stories() -> set[str]:
+    """Stories owning an operation whose documented errors include QUOTA_EXCEEDED or PLAN_RESTRICTED."""
+    spec = API_SPEC.read_text(encoding="utf-8")
+    gated = {
+        m.group(1)
+        for m in re.finditer(r"#### (\w+) — \w+ `[^`]+`(.*?)(?=\n#### |\n## |\Z)", spec, re.S)
+        if "QUOTA_EXCEEDED" in m.group(2) or "PLAN_RESTRICTED" in m.group(2)
+    }
+    return {r["id"] for r in read_csv("stories.csv") if gated & set(split(r["operations"]))}
+
+
+def amendment_items(amendments: list[dict[str, str]], *kinds: str) -> dict[str, dict[str, str]]:
+    return {a["id"]: a for a in amendments if a["kind"] in kinds}
+
+
 def amended_graph(baseline: dict[str, set[str]], amendments: list[dict[str, str]]) -> dict[str, set[str]]:
     graph = {k: set(v) for k, v in baseline.items()}
     for a in amendments:
         kind, deps = a["kind"], set(split(a["depends_on"]))
         if kind in ("new_item", "owner_gate"):
             if a["id"] in graph:
-                raise ValueError(f"{a['id']} already exists in the baseline")
+                raise ValueError(f"{a['id']} already exists")
             graph[a["id"]] = deps
             if a["target"]:
                 graph[a["target"]].add(a["id"])  # a task blocks its parent story's completion
         elif kind == "added_dependency":
             graph[a["target"]] |= deps
         elif kind == "scope_amendment":
-            continue
+            if a["target"] not in graph:
+                raise ValueError(f"scope amendment for unknown item {a['target']}")
         else:
             raise ValueError(f"unknown amendment kind {kind!r}")
     unknown = {d for deps in graph.values() for d in deps} - graph.keys()
@@ -110,18 +147,25 @@ def topological(graph: dict[str, set[str]], focus: list[str]) -> list[str]:
     return order
 
 
-def check(baseline: dict[str, set[str]], amendments: list[dict[str, str]], progress: dict) -> list[str]:
-    errors: list[str] = []
+def git_is_merged(commit: str) -> bool:
+    ref = os.environ.get("DEFAULT_BRANCH_REF", "origin/main")
+    result = subprocess.run(
+        ["git", "-C", str(ROOT), "merge-base", "--is-ancestor", commit, ref],
+        capture_output=True, check=False)
+    return result.returncode == 0
 
-    implied = {k: set(v) for k, v in baseline.items()}
-    implied["F04"].add("W01")  # messaging tables need the registry that W01 creates in the baseline
-    if find_cycle(implied) is None:
-        errors.append("expected the baseline + implicit registry edge to be cyclic; the premise changed")
+
+def check_graph(baseline, amendments, gated_stories) -> tuple[list[str], dict[str, set[str]] | None]:
+    errors: list[str] = []
+    for edge, label in ((("F04", "W01"), "messaging -> registry owned by W01"), (("W01", "B01"), "W01 creating trials via B01")):
+        implied = {k: set(v) for k, v in baseline.items()}
+        implied[edge[0]].add(edge[1])
+        if find_cycle(implied) is None:
+            errors.append(f"expected the baseline + implicit edge ({label}) to be cyclic; the premise changed")
 
     graph = amended_graph(baseline, amendments)
     if cycle := find_cycle(graph):
-        errors.append("amended plan has a cycle: " + " -> ".join(cycle))
-        return errors
+        return errors + ["amended plan has a cycle: " + " -> ".join(cycle)], None
 
     for item in REGISTRY_DEPENDENT:
         if not reaches(graph, item, "W00"):
@@ -129,34 +173,119 @@ def check(baseline: dict[str, set[str]], amendments: list[dict[str, str]], progr
     for item in GATED_BY_ADR015:
         if not reaches(graph, item, "GATE-ADR015"):
             errors.append(f"{item} must depend (transitively) on GATE-ADR015")
-    if reaches(graph, "W00", "W01") or any(reaches(graph, "W00", s) for s in ("I01", "I02", "F04")):
-        errors.append("W00 must not depend on F04, I01, I02 or W01")
+    for item in W00_MUST_NOT_REACH:
+        if reaches(graph, "W00", item):
+            errors.append(f"W00 must not depend on {item}")
+    if reaches(graph, "W01", "B01"):
+        errors.append("W01 must not depend on B01 (trial provisioning belongs to B01)")
+    for story in sorted(gated_stories):
+        if not reaches(graph, story, "ENT-00"):
+            errors.append(f"plan-gated story {story} must depend (transitively) on ENT-00")
+    return errors, graph
 
-    completed = progress.get("completed", {})
-    if "W00" not in completed and "F04" not in progress.get("blocked", {}) and "F04" not in completed:
-        errors.append("F04 must stay in progress.json 'blocked' until W00 is completed")
 
-    scope = [a for a in amendments if a["kind"] == "scope_amendment" and a["target"] == "F03"]
-    if not scope or "F04-T04" not in scope[0]["notes"]:
-        errors.append("F03 scope amendment must point durable idempotency at F04-T04")
+def check_progress(graph, amendments, progress, amendment_progress, is_merged: Callable[[str], bool]) -> list[str]:
+    errors: list[str] = []
+    gates = amendment_items(amendments, "owner_gate")
+    items = amendment_items(amendments, "new_item")
+    baseline_done = set(progress.get("completed", {}))
+
+    if amendment_progress.get("schemaVersion") != 1:
+        errors.append("amendment_progress.json schemaVersion must be 1")
+    extra = set(amendment_progress) - {"schemaVersion", "_note", "approvedGates", "completed"}
+    if extra:
+        errors.append(f"amendment_progress.json has unknown keys {sorted(extra)}")
+    approved = amendment_progress.get("approvedGates", {})
+    completed = amendment_progress.get("completed", {})
+
+    valid_gates: set[str] = set()
+    for gate, record in approved.items():
+        if gate not in gates:
+            errors.append(f"approved gate {gate} is not an owner_gate in dependency_amendments.csv")
+            continue
+        missing = [k for k in ("decision", "approvedOn", "approvedBy", "record") if not record.get(k)]
+        if missing:
+            errors.append(f"gate {gate} approval lacks {missing}")
+            continue
+        if not DATE.match(record["approvedOn"]):
+            errors.append(f"gate {gate} approvedOn must be YYYY-MM-DD")
+            continue
+        decision = (ROOT / record["decision"]).resolve()
+        if record["decision"] != gates[gate]["decision"] or not decision.is_file():
+            errors.append(f"gate {gate} must cite its decision file {gates[gate]['decision']}")
+            continue
+        if not ACCEPTED.search(decision.read_text(encoding="utf-8")):
+            errors.append(f"gate {gate} cites {record['decision']}, whose Status is not Accepted")
+            continue
+        valid_gates.add(gate)
+
+    def complete(node: str, verified: set[str]) -> bool:
+        return node in baseline_done or node in valid_gates or node in verified
+
+    verified: set[str] = set()
+    for item in sorted(completed, key=lambda i: len(topological(graph, [i])) if i in graph else 0):
+        record = completed[item]
+        if item not in items:
+            errors.append(f"completed {item} is not a new_item in dependency_amendments.csv")
+            continue
+        evidence = (ROOT / str(record.get("evidence", ""))).resolve()
+        if not record.get("evidence") or not evidence.is_relative_to(EVIDENCE) or not evidence.is_file():
+            errors.append(f"completed {item} needs an evidence file under docs/evidence")
+            continue
+        commit = str(record.get("mergedCommit", ""))
+        if not SHA.match(commit) or not is_merged(commit):
+            errors.append(f"completed {item} needs a mergedCommit reachable from the default branch")
+            continue
+        if not record.get("pr"):
+            errors.append(f"completed {item} needs the merged PR reference")
+            continue
+        missing = [d for d in sorted(graph[item]) if not complete(d, verified)]
+        if missing:
+            errors.append(f"completed {item} has incomplete prerequisites {missing}")
+            continue
+        verified.add(item)
+
+    amendment_nodes = set(items) | set(gates)
+    for story in sorted(baseline_done):
+        if story in graph:
+            missing = [d for d in sorted(graph[story]) if d in amendment_nodes and not complete(d, verified)]
+            if missing:
+                errors.append(f"progress.json records {story} complete before amendment prerequisites {missing}")
+
+    if "W00" not in verified and HELD_UNTIL_W00 not in progress.get("blocked", {}):
+        errors.append(f"{HELD_UNTIL_W00} must stay in progress.json 'blocked' until W00 is verifiably complete")
     return errors
+
+
+def check_scope(amendments) -> list[str]:
+    scope = [a for a in amendments if a["kind"] == "scope_amendment" and a["target"] == "F03"]
+    if not scope or "F04-T04" not in scope[0]["notes"] or scope[0]["status"] != "Approved":
+        return ["F03 scope amendment must be owner-approved and point durable idempotency at F04-T04"]
+    return []
+
+
+def check(baseline, amendments, progress, amendment_progress, gated_stories=None, is_merged=git_is_merged) -> list[str]:
+    gated_stories = plan_gated_stories() if gated_stories is None else gated_stories
+    errors, graph = check_graph(baseline, amendments, gated_stories)
+    if graph is None:
+        return errors
+    return errors + check_progress(graph, amendments, progress, amendment_progress, is_merged) + check_scope(amendments)
 
 
 def main() -> int:
     baseline = baseline_graph()
     amendments = read_csv("dependency_amendments.csv")
-    progress = json.loads((BACKLOG / "progress.json").read_text(encoding="utf-8"))
     try:
-        errors = check(baseline, amendments, progress)
-    except (KeyError, ValueError) as error:
+        errors = check(baseline, amendments, read_json("progress.json"), read_json("amendment_progress.json"))
+    except (KeyError, ValueError, OSError) as error:
         errors = [str(error)]
     if errors:
         for error in errors:
             print("DEPENDENCY PLAN INVALID: " + error, file=sys.stderr)
         return 1
     graph = amended_graph(baseline, amendments)
-    chain = topological(graph, ["N01"])
-    print("OK: amended plan is acyclic. Order to N01: " + " -> ".join(chain))
+    print("OK: amended plan is acyclic; approvals and completions verified.")
+    print("Order to K01: " + " -> ".join(topological(graph, ["K01"])))
     return 0
 
 
