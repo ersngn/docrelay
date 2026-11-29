@@ -47,6 +47,10 @@ internal sealed class TestApiHost : IAsyncDisposable
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             [$"{CsrfOptions.SectionName}:AllowedOrigins:0"] = PortalOrigin,
+            // Shipped composition needs a runtime connection string; data sources connect lazily and this host never
+            // opens one (the in-memory probe uses a unit-of-work double). Port 1 is unreachable by design.
+            [$"ConnectionStrings:{BuildingBlocks.Infrastructure.Persistence.PersistenceServiceCollectionExtensions.RuntimeConnectionStringName}"] =
+                "Host=127.0.0.1;Port=1;Database=unreachable;Username=docrelay_app;Timeout=1",
         });
 
         ApiHost.ConfigureServices(builder);

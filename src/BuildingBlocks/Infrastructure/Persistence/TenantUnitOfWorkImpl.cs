@@ -14,7 +14,7 @@ namespace DocRelay.BuildingBlocks.Infrastructure.Persistence;
 /// <see cref="TenantScopeInterceptor"/> applies <c>app.workspace_id</c> on adoption (ADR-013 decision 4). Only this
 /// type commits or rolls back; contexts never begin their own transaction while it is active.
 /// </summary>
-public sealed class TenantUnitOfWork(RuntimeDataSource dataSource, IWorkspaceScope workspaceScope) : ITenantUnitOfWork, IAsyncDisposable
+public sealed class TenantUnitOfWork(IServiceProvider services, IWorkspaceScope workspaceScope) : ITenantUnitOfWork, IAsyncDisposable
 {
     private NpgsqlConnection? _connection;
     private NpgsqlTransaction? _transaction;
@@ -36,6 +36,9 @@ public sealed class TenantUnitOfWork(RuntimeDataSource dataSource, IWorkspaceSco
             throw new InvalidOperationException("A tenant unit of work requires a verified workspace scope (fail closed).");
         }
 
+        // Resolved on first use: constructing the unit of work (or a store depending on it) never touches configuration.
+        var dataSource = (RuntimeDataSource)(services.GetService(typeof(RuntimeDataSource))
+            ?? throw new InvalidOperationException("No runtime data source is registered."));
         _connection = await dataSource.DataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         try
         {

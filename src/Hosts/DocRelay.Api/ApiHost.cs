@@ -22,9 +22,10 @@ public static class ApiHost
         }
 
         builder.Services.AddDocRelayCqrs();
-        // Outbox and messaging context. Idempotent writes stay fail-closed (503) until the durable store is
-        // switched on after its PostgreSQL verification (ADR-014 F04 amendment A3).
-        builder.Services.AddDocRelayMessaging(builder.Configuration, durableIdempotency: false);
+        // Outbox, messaging context and the durable PostgreSQL idempotency store (ADR-014 F04 amendment A3: switched on
+        // after U1-U19 and the transactional store contract suite passed on PostgreSQL). Idempotent writes still fail
+        // closed (503) when no tenant unit of work is active.
+        builder.Services.AddDocRelayMessaging(builder.Configuration, durableIdempotency: true);
         builder.Services.AddDocRelayApi(builder.Configuration);
         builder.Services.AddHealthChecks();
     }
