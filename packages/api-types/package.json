@@ -1,0 +1,21 @@
+{
+  "name": "@docrelay/api-types",
+  "version": "0.1.0",
+  "private": true,
+  "description": "TypeScript types generated from docs/api/openapi.yaml (ADR-014 §5). Do not edit src/schema.d.ts by hand.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/schema.d.ts"
+    }
+  },
+  "scripts": {
+    "generate": "openapi-typescript ../../docs/api/openapi.yaml --output src/schema.d.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "devDependencies": {
+    "openapi-typescript": "7.13.0",
+    "typescript": "6.0.3"
+  }
+}

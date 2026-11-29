@@ -37,10 +37,28 @@ public sealed partial class PersistenceGuardrailTests
         Assert.True(offenders.Count == 0, "set_config('app.workspace_id', …) outside TenantScopeInterceptor: " + string.Join(", ", offenders));
     }
 
+    /// <summary>
+    /// ADR-013 decision 3 / ADR-014 decision 1: the workspace scope is entered only by the pipeline's
+    /// AuthorizationBehavior, right after an authorizer verified the caller for that exact workspace.
+    /// </summary>
+    [Fact]
+    public void Only_the_authorization_behavior_enters_a_workspace_scope()
+    {
+        var offenders = SourceFiles()
+            .Where(f => ScopeEnter().IsMatch(File.ReadAllText(f)))
+            .Select(f => Path.GetRelativePath(_root, f).Replace('\\', '/'))
+            .Where(f => !f.EndsWith("BuildingBlocks/Application/Security/Authorization.cs", StringComparison.Ordinal)
+                && !f.EndsWith("BuildingBlocks/Application/Tenancy/WorkspaceScope.cs", StringComparison.Ordinal))
+            .ToList();
+
+        Assert.True(offenders.Count == 0, "WorkspaceScope.Enter(…) outside AuthorizationBehavior: " + string.Join(", ", offenders));
+    }
+
     [Fact]
     public void Guardrail_scanner_sees_production_sources()
     {
         Assert.Contains(SourceFiles(), f => f.EndsWith("TenantScopeInterceptor.cs", StringComparison.Ordinal));
+        Assert.Contains(SourceFiles(), f => f.EndsWith("Authorization.cs", StringComparison.Ordinal) && ScopeEnter().IsMatch(File.ReadAllText(f)));
     }
 
     private IEnumerable<string> SourceFiles()
@@ -50,6 +68,10 @@ public sealed partial class PersistenceGuardrailTests
             .Where(f => !f.Contains($"{separator}bin{separator}", StringComparison.Ordinal)
                 && !f.Contains($"{separator}obj{separator}", StringComparison.Ordinal));
     }
+
+    // Matches ".Enter(" (any receiver) — WorkspaceScope is the only type with an Enter method in src/.
+    [GeneratedRegex(@"\.Enter\s*\(")]
+    private static partial Regex ScopeEnter();
 
     // Matches set_config('app.workspace_id' and the TenantSql.WorkspaceSetting constant used in a set_config call.
     [GeneratedRegex(@"set_config\s*\(\s*'(?:app\.workspace_id|""\s*\+\s*TenantSql\.WorkspaceSetting)", RegexOptions.IgnoreCase)]

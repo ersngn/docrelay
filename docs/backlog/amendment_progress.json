@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "_note": "Completion and approval record for items in dependency_amendments.csv that are not in stories.csv (ADR-015 §11). approvedGates is written only by the owner. Validated by scripts/check_dependency_plan.py.",
+  "approvedGates": {
+    "GATE-ADR015": {
+      "decision": "docs/decisions/ADR-015-workspace-bootstrap-authorization-and-registry-prerequisite.md",
+      "approvedOn": "2026-11-29",
+      "approvedBy": "product/engineering owner",
+      "record": "PR #7 final ADR-015 review: \"After these changes, ADR-015 is approved for acceptance\" (revision 5 applied); recorded on the owner's instruction"
+    }
+  },
+  "completed": {}
+}

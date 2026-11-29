@@ -29,6 +29,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Full history: check_dependency_plan.py verifies merged completion commits against origin/main.
+          fetch-depth: 0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -38,6 +40,29 @@ jobs:
         run: python3 -m unittest discover -s scripts/tests -p 'test_*.py'
       - name: Backlog static validation
         run: python3 scripts/backlog.py validate
+      - name: Amended dependency plan is acyclic (ADR-015)
+        run: python3 scripts/check_dependency_plan.py
+      - name: Problem resources match error catalog (ADR-014)
+        run: python3 scripts/generate_problem_resources.py --check
+
+  contract:
+    name: OpenAPI breaking-change check (oasdiff)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # oasdiff is version- and SHA-256-pinned inside the script (ADR-014 §5).
+      - name: oasdiff breaking (contract vs base)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          OASDIFF_FORMAT: githubactions
+        run: |
+          base="${BASE_SHA}"
+          if [ -z "${base}" ] || [ "${base}" = "0000000000000000000000000000000000000000" ]; then base="origin/main"; fi
+          scripts/check_openapi_breaking.sh "${base}"
 
   backend:
     name: .NET build, unit, architecture and integration tests

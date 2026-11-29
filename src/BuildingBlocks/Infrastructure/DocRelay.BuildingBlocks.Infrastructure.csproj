@@ -7,6 +7,8 @@
     <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
     <PackageReference Include="Npgsql" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
+    <!-- Validation adapter (ADR-014 decision 2); Application stays free of FluentValidation. -->
+    <PackageReference Include="FluentValidation" />
   </ItemGroup>
 
   <ItemGroup>

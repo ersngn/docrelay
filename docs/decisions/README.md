@@ -11,3 +11,24 @@ mandatory RLS with the EF filter and write guards, and disabled provider retries
 may only be called after application-level authorization; RLS does not replace authentication or
 authorization.** Its W01 onboarding/bootstrap-authorization design is a mandatory dependency, and its
 deferred decisions table names an owner for every open item.
+
+ADR-014 records F03's API pipeline. It is **Accepted** by the owner (2026-11-29). It covers:
+- D-08, resolved as a custom dispatcher, with FluentValidation confined to Infrastructure;
+- RFC 9457 Problem Details with TR/EN resources, and 401/403 without redirects;
+- CSRF, If-Match/ETag and signed cursors;
+- an idempotency **port** that fails closed with 503 until F04-T04;
+- openapi-typescript and oasdiff contract tooling;
+- the amended F03 scope: the idempotency contract is verified with a test double only.
+
+ADR-015 (**Accepted** by the owner 2026-11-29, revision 5; gate `GATE-ADR015` recorded in
+`docs/backlog/amendment_progress.json`; its 40 PostgreSQL tests are pending for W00, I01-T04 and W01) is the mandatory
+workspace-bootstrap design required by ADR-013. It covers:
+- the registry prerequisite **W00**;
+- the `docrelay_control` and `docrelay_mailer` roles, with exact policies and grants. On the registry and
+  memberships only, `tenant_scope` is restricted to `docrelay_app`, so PERMISSIVE OR-combination cannot
+  give the control role tenant-scoped rows. This is a narrow amendment to ADR-013's catalog rule;
+- the complete `CreateWorkspace` replay flow on `workspace.creation_requests`;
+- cross-module transaction ownership;
+- moving trial provisioning to B01, with a fail-closed entitlement port (ENT-00);
+- control-plane delivery of Identity email;
+- validated amendment tracking in `docs/backlog/amendment_progress.json`.

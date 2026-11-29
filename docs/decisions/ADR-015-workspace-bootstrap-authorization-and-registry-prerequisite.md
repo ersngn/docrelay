@@ -1,0 +1,607 @@
+# ADR-015 — Workspace bootstrap authorization, registry prerequisite (W00) and control-plane access
+
+- **Status:** **Accepted** by the owner on 2026-11-29 (final review of PR #7: "After these changes,
+  ADR-015 is approved for acceptance"). Recorded as gate `GATE-ADR015` in
+  `docs/backlog/amendment_progress.json`. This is the **mandatory W01 design** required by ADR-013 (owner
+  condition 5).
+  - The decisions are accepted. **Nothing is implemented by F03.**
+  - The 40 PostgreSQL tests in §10 remain **pending** for W00, I01-T04 and W01.
+- **Revision history:**
+  - **Revision 3:** the W01/B01 split, ENT-00, the replay flow, amendment tracking, exact grants.
+  - **Revision 4:** RLS policy-combination correction (`tenant_scope TO docrelay_app` on the registry and
+    memberships), separate mailer policies, 38 PostgreSQL tests.
+  - **Revision 5:**
+    - I01-T04 owns the reusable email-sender abstraction and a provider-neutral integration; no vendor is
+      chosen.
+    - Corrected claim SQL: the attempt cap is in the candidate SELECT, plus a bounded dead-letter sweep.
+    - Mailer tests 39–40.
+- **Owner:** product/engineering owner. A security review is required before the first production
+  environment (ADR-013 deferred decisions).
+- **Impacted specs:**
+  - ADR-013 decision 3 and its deferred table; ADR-014 §4; ADR-012 §2 (Contracts).
+  - Database Design §02, §08 (`workspace.*`, `messaging.*`, `identity.*`, `billing.subscriptions`).
+  - API Specification: `CreateWorkspace`, `ListWorkspaces`, `Register`, `InviteMember`,
+    `CreateCollectionDraft`.
+  - Backlog: F04, I01, W01, W03, K01, B01, N01, plus the new W00, ENT-00, F04-T04 and I01-T04.
+
+## Context: two hidden cycles
+Baseline edges (`stories.csv`, "X ← Y" means X depends on Y):
+```
+F04 ← F03 · I01 ← F04 · I02 ← I01 · W01 ← I02 · B01 ← W01
+```
+1. **Messaging needs the registry.** Every `messaging.*` tenant table has a registry FK to
+   `workspace.workspaces`, which the baseline creates in W01. That makes F04 → W01 → I02 → I01 → F04 a
+   cycle. W00 fixes it (§1).
+2. **The trial at workspace creation.** Revision 2 had W01 create the trial subscription through Billing,
+   but B01 depends on W01, so that was another cycle. W01 now creates **no** subscription. B01 provisions
+   trials, and before B01 every plan-gated operation fails closed (§7).
+
+`scripts/check_dependency_plan.py` reproduces both cycles and validates the amended plan, the approvals
+and the completion records (§11).
+
+## Decisions
+
+### 1. W00: schema-first registry prerequisite (approved in principle)
+- **W00 contains, and is limited to:**
+  - `workspace.workspaces` exactly as Database Design §08 defines it, with `CHECK (id <> '00000000-0000-0000-0000-000000000000')`;
+  - its migration in the Workspaces module, with explicit snake_case mapping;
+  - `AddRegistryTableSecurity` (ENABLE + FORCE RLS, `tenant_scope` on `id`), with the policy
+    **`TO docrelay_app`**, not `TO PUBLIC` (§3). The helper gets an explicit role argument, used only for
+    the two shared tables. Every other tenant table keeps ADR-013's `TO PUBLIC` form unchanged;
+  - the runtime grant **SELECT only**;
+  - an EF registry entity with a named filter `Id == scope`;
+  - the registry FK helper, plus a catalog test that every `workspace_id` table has
+    `FOREIGN KEY (workspace_id) REFERENCES workspace.workspaces(id)`.
+- **W00 must not contain** memberships, settings, onboarding, the control-plane role, any API, any seed
+  row, or any "system" or synthetic workspace.
+- **Tests:**
+  - catalog invariants pass;
+  - the runtime role cannot INSERT, UPDATE or DELETE;
+  - without a scope, a read returns no rows;
+  - with scope A, only row A is visible;
+  - a probe FK rejects an unknown workspace;
+  - the policy's `polroles` is exactly `{docrelay_app}`.
+
+  Registry rows for tests are seeded only through the test container's administrator connection (test
+  fixtures only). With `tenant_scope TO docrelay_app` and FORCE RLS, no other role, including the
+  migrator owner, can read or write registry rows.
+- **Depends on:** F02 and `GATE-ADR015`.
+
+### 2. Database roles and the `app.user_id` context
+| Role | Introduced by | Attributes | Used by | May access |
+|---|---|---|---|---|
+| `docrelay_app` (existing) | F02 | ADR-013 decision 1 | API/Worker tenant work | tenant tables under `tenant_scope` only |
+| `docrelay_control` | I01 | LOGIN, NOSUPERUSER, NOBYPASSRLS, NOCREATEROLE, NOCREATEDB, NOINHERIT, no memberships, owns nothing, no TEMP or CREATE | API control-plane commands and queries | identity tables (I01), `identity.outbound_messages` (insert / own status), `workspace.creation_requests`, directory columns (§3) |
+| `docrelay_mailer` | I01-T04 | same attributes | Worker control-plane email relay only | `identity.outbound_messages` delivery columns only (§3) |
+
+- **Separate connections:** each role has its own connection string and its own data source, with the
+  same login assertions as `RuntimeDataSource` (session_user = current_user = role, no elevated
+  attributes, no ownership). The control data source also asserts that **neither** `app.workspace_id`
+  nor `app.user_id` is preset. Two roles never share a connection.
+- **The context setting:** `app.user_id` is set transaction-locally, only by `ControlPlaneScopeInterceptor`,
+  with a bind parameter, at the start of every control-plane transaction. It follows the same rules as
+  `TenantScopeInterceptor`: every command must run inside a transaction that set it, and a guardrail test
+  restricts the call site.
+  - **Its value:** `ControlPlaneScope.Enter(userId)`, the single call site, receives either the verified
+    session subject, or the user record a control-plane command has just created or looked up server-side
+    (registration, resend, password reset). It never receives a client-supplied id.
+- **`app.user_id` is context, not an authentication boundary.** SQL injection or a stolen control
+  credential could set it to any user. That would expose that user's directory entries, creation requests
+  and outbound status, but **no** tenant data and no email payloads. Mitigations:
+  - parameterized SQL only, enforced by the single setter guardrail;
+  - separate credentials per role;
+  - column-level grants;
+  - no DELETE except where listed;
+  - audit of control-plane commands.
+
+  Authentication and authorization stay in the application, exactly as ADR-013 decision 3 requires for
+  `app.workspace_id`.
+
+### 3. Exact policies and grants
+**Notation:**
+- `scope` = `NULLIF(current_setting('app.workspace_id', true), '')::uuid`
+- `uid` = `NULLIF(current_setting('app.user_id', true), '')::uuid`
+
+Every table below has ENABLE + FORCE RLS. All policies are PERMISSIVE. No policy uses `USING (true)`.
+`PUBLIC` has no grants anywhere.
+
+#### Why `tenant_scope` is role-restricted on two tables
+- **The flaw (owner review):** PostgreSQL combines every PERMISSIVE policy that applies to the current
+  role, for the command being run, with OR. A `tenant_scope … TO PUBLIC` policy applies to *every* role,
+  including `docrelay_control`. If a control connection set `app.workspace_id` (through SQL injection, a
+  bug, or a stolen credential), `tenant_scope` would match. The control role would then see the whole
+  workspace row and all memberships of that workspace, bypassing `membership_self` and
+  `workspace_member_directory`. Column grants would still limit columns, but not rows.
+- **Why application behavior is not enough:** "the interceptor never sets it" is application behavior,
+  not a database boundary.
+- **Correction:** on `workspace.workspaces` and `workspace.memberships`, the only tables where a non-tenant
+  role holds privileges, `tenant_scope` is created **`TO docrelay_app`**. The control role is then
+  subject **only** to its own user-scoped SELECT policies, whatever settings it sets.
+- **Every other tenant table is unchanged:** ADR-013 `tenant_scope … TO PUBLIC`. This is safe because
+  no role other than `docrelay_app` holds any privilege on them, which the catalog test asserts (§9
+  rule 4). Without a privilege, the policy is never reached.
+
+| Table | Policy | Command | Roles | USING | WITH CHECK |
+|---|---|---|---|---|---|
+| `workspace.workspaces` | `tenant_scope` (W00) | ALL | `docrelay_app` | `id = scope` | `id = scope` |
+| | `workspace_member_directory` (W01) | SELECT | `docrelay_control` | `EXISTS (SELECT 1 FROM workspace.memberships m WHERE m.workspace_id = workspaces.id AND m.user_id = uid AND m.status = 'active')` | n/a |
+| `workspace.memberships` | `tenant_scope` (W01) | ALL | `docrelay_app` | `workspace_id = scope` | `workspace_id = scope` |
+| | `membership_self` (W01) | SELECT | `docrelay_control` | `user_id = uid` | n/a |
+| `workspace.creation_requests` (W01) | `creation_request_self_select` | SELECT | `docrelay_control` | `user_id = uid` | n/a |
+| | `creation_request_self_insert` | INSERT | `docrelay_control` | n/a | `user_id = uid AND status = 'pending'` |
+| | `creation_request_self_update` | UPDATE | `docrelay_control` | `user_id = uid` | `user_id = uid AND status IN ('pending','completed','failed')` |
+| `identity.outbound_messages` (I01-T04) | `outbound_self_insert` | INSERT | `docrelay_control` | n/a | `user_id = uid AND status = 'queued' AND attempt_count = 0` |
+| | `outbound_self_select` | SELECT | `docrelay_control` | `user_id = uid` | n/a |
+| | `outbound_mailer_select` | SELECT | `docrelay_mailer` | `status IN ('queued','sending') AND expires_at > now()` | n/a |
+| | `outbound_mailer_update` | UPDATE | `docrelay_mailer` | `status IN ('queued','sending') AND expires_at > now()` | `status IN ('queued','sending','sent','dead')` |
+
+**Notes on the policies:**
+- **The directory subquery** on `workspace.memberships` runs with the invoking role's own policies, so for
+  `docrelay_control` it sees only `membership_self` rows. There is no policy recursion: the membership
+  policies do not reference the registry.
+- **UPDATE also needs SELECT visibility.** UPDATE statements with a WHERE clause read rows under the
+  role's SELECT policies as well, so each UPDATE policy is paired with a SELECT policy that has the same
+  USING.
+- **Mailer completion statements have no RETURNING.** A row updated to `sent` or `dead` intentionally
+  falls outside `outbound_mailer_select`.
+
+**Grants** (column-level where shown; nothing else):
+
+| Role | Object | Privileges |
+|---|---|---|
+| `docrelay_app` | `workspace.workspaces` | SELECT (W00); INSERT (W01); UPDATE (name, locale, time_zone, billing_country, country_verified_at, currency, version, updated_at) (W02) |
+| `docrelay_app` | `workspace.memberships` | SELECT, INSERT, UPDATE (role, status, can_download, version, updated_at) |
+| `docrelay_control` | `workspace.workspaces` | SELECT (id, name, slug, status, locale) |
+| `docrelay_control` | `workspace.memberships` | SELECT (workspace_id, user_id, role, status) |
+| `docrelay_control` | `workspace.creation_requests` | SELECT (all); INSERT (id, user_id, idempotency_key, request_hash, created_workspace_id, status, lease_token, lease_until, expires_at); UPDATE (status, status_code, lease_token, lease_until, completed_at) |
+| `docrelay_control` | `identity.outbound_messages` | INSERT (id, user_id, kind, recipient_email, locale, payload, key_version, status, attempt_count, max_attempts, available_at, expires_at); SELECT (id, user_id, kind, status, created_at) |
+| `docrelay_mailer` | `identity.outbound_messages` | SELECT (id, kind, recipient_email, locale, payload, key_version, status, attempt_count, max_attempts, available_at, lease_until, lease_token, expires_at); UPDATE (status, attempt_count, available_at, lease_until, lease_token, last_error_code, sent_at) |
+
+- `docrelay_app` has **no** privilege on `creation_requests`, `outbound_messages` or any `identity.*`
+  table.
+- `docrelay_control` and `docrelay_mailer` have **no** privilege on any other table, and no DELETE,
+  TRUNCATE, REFERENCES or TRIGGER anywhere.
+- Purging expired rows belongs to the retention story, through a reviewed job role.
+- **No role** has BYPASSRLS, and no new role does either (ADR-013 attributes).
+
+**Constraints:**
+- `workspace.creation_requests`:
+  - `UNIQUE (user_id, idempotency_key)` and `UNIQUE (created_workspace_id)`;
+  - `CHECK (status IN ('pending','completed','failed'))`;
+  - FK `user_id → identity.users(id)`.
+  - `created_workspace_id` has **no** registry FK, because the row exists before the workspace does. It
+    is deliberately not named `workspace_id`, because it is not a tenant key (§9).
+- `identity.outbound_messages`:
+  - FK `user_id → identity.users(id)`;
+  - `CHECK (kind IN ('email_verification','password_reset','email_change'))`;
+  - `CHECK (status IN ('queued','sending','sent','dead'))`;
+  - `CHECK (attempt_count >= 0 AND max_attempts > 0 AND attempt_count <= max_attempts)`;
+  - `CHECK (status <> 'sending' OR (lease_token IS NOT NULL AND lease_until IS NOT NULL))`;
+  - `CHECK (status <> 'queued' OR attempt_count < max_attempts)`.
+  - There is no `workspace_id` column.
+
+#### Mailer lease protocol (`docrelay_mailer`; every statement is parameterized)
+**Invariant (CHECK):** `status <> 'queued' OR attempt_count < max_attempts`. A queued message always has an
+attempt left. Only a `sending` row whose lease expired on its last attempt can be exhausted, so only those
+rows need a dead-letter sweep.
+
+1. **Dead-letter sweep**, which runs first in each relay cycle and is bounded:
+   ```sql
+   UPDATE identity.outbound_messages
+   SET status = 'dead', lease_token = NULL, lease_until = NULL, last_error_code = 'attempts_exhausted'
+   WHERE id IN (
+     SELECT id FROM identity.outbound_messages
+     WHERE status = 'sending' AND lease_until < now() AND attempt_count >= max_attempts
+     ORDER BY lease_until, id
+     LIMIT $sweep_batch
+     FOR UPDATE SKIP LOCKED);
+   ```
+2. **Claim.** The attempt cap is part of the **candidate SELECT**, so an exhausted row is never a candidate
+   and can never occupy the `LIMIT 1` slot ahead of an eligible message:
+   ```sql
+   UPDATE identity.outbound_messages
+   SET status = 'sending', lease_token = $token, lease_until = now() + $lease,
+       attempt_count = attempt_count + 1
+   WHERE id = (
+     SELECT id FROM identity.outbound_messages
+     WHERE attempt_count < max_attempts
+       AND ((status = 'queued' AND available_at <= now())
+         OR (status = 'sending' AND lease_until < now()))
+     ORDER BY available_at, id
+     LIMIT 1
+     FOR UPDATE SKIP LOCKED)
+   RETURNING id, kind, recipient_email, locale, payload, key_version, attempt_count;
+   ```
+   - The returned row is `sending` and unexpired, so `outbound_mailer_select` can see it.
+   - **No starvation:**
+     - exhausted rows are excluded by the candidate predicate, not filtered after locking;
+     - the sweep is bounded and uses `SKIP LOCKED`, so it never blocks claims;
+     - partial indexes `(available_at, id) WHERE status = 'queued'` and
+       `(lease_until, id) WHERE status = 'sending'` keep both scans selective.
+3. **Completion:**
+   ```sql
+   UPDATE … SET status = 'sent', sent_at = now(), lease_token = NULL, lease_until = NULL
+   WHERE id = $id AND lease_token = $token AND status = 'sending';
+   ```
+   - One affected row means it is fenced and done.
+   - Zero rows means the lease was lost (re-claimed or swept) or the message expired. The worker records
+     this and does not resend.
+   - There is no RETURNING, because the completed row is intentionally invisible afterwards.
+4. **Retry** (a transient failure with an attempt left):
+   ```sql
+   UPDATE … SET status = 'queued', available_at = now() + $backoff, lease_token = NULL, lease_until = NULL,
+               last_error_code = $code
+   WHERE id = $id AND lease_token = $token AND status = 'sending' AND attempt_count < max_attempts;
+   ```
+5. **Dead letter on the worker's own lease** (a permanent failure, or a transient failure on the last
+   attempt):
+   ```sql
+   UPDATE … SET status = 'dead', lease_token = NULL, lease_until = NULL, last_error_code = $code
+   WHERE id = $id AND lease_token = $token AND status = 'sending';
+   ```
+6. **Expiry:** once `expires_at <= now()`, a row is invisible to the mailer and cannot be updated by it,
+   so an expired verification token can never be sent. The retention story purges such rows.
+
+### 4. Membership authorization (unchanged in substance)
+- A workspace authorizer calls `IMembershipDirectory`. It runs as `docrelay_control` with `uid` = the
+  verified session subject, and reads only `membership_self` and directory rows.
+- The authorizer returns `AllowWorkspace(selector)` only for an active membership with the required role
+  or assignment. Otherwise it returns `Deny(NotFound)`.
+- `AuthorizationBehavior` remains the single `Enter()` call site.
+- Handlers re-read their own membership under `tenant_scope` when they need locks (W04).
+
+### 5. Workspace creation: complete idempotent flow
+`CreateWorkspaceCommand` implements `IWorkspaceBootstrapRequest`. It is **not** an `IIdempotentCommand`:
+the generic, workspace-scoped `IdempotencyBehavior` does not apply, and the request has its own flow:
+
+| Phase | Component | DbContext | Role / connection | Transaction | Policies in effect |
+|---|---|---|---|---|---|
+| A. Reserve or resolve | `WorkspaceBootstrapAuthorizer` (Workspaces.Infrastructure, behind `IRequestAuthorizer`) | `WorkspaceControlDbContext` (`ModuleDbContext`, **not** a `TenantDbContext`; maps only `creation_requests` and the directory columns; no migrations) | `docrelay_control`, control data source | own control-plane transaction: `uid` = verified actor; commit before phase B | `creation_request_self_*`, `membership_self`, `workspace_member_directory` |
+| B. Create | `CreateWorkspaceHandler` | `WorkspacesDbContext` (`TenantDbContext`), plus the F04 `TenantUnitOfWork` for the outbox | `docrelay_app`, `RuntimeDataSource` | one `ExecuteInTenantTransactionAsync`; `app.workspace_id` = the reserved id | `tenant_scope` WITH CHECK on registry, memberships, settings and outbox |
+| C. Mark complete | the handler's completion step | `WorkspaceControlDbContext` | `docrelay_control` | a short control-plane transaction | `creation_request_self_update` |
+
+**Phase A, step by step** (the authorizer runs first in the pipeline, after authentication):
+1. Require an authenticated business actor whose email is verified, the registration policy and the
+   per-user rate limit. Otherwise deny (401 / 403 / 429).
+2. Compute `request_hash = IdempotencyFingerprint(operation, "workspaces", canonical body)`.
+3. `SELECT … FROM workspace.creation_requests WHERE user_id = uid AND idempotency_key = $key FOR UPDATE`.
+   This needs UPDATE rights, which the update policy gives. The lock serializes concurrent requests with
+   the same key.
+   - **No row:** insert a row in which `created_workspace_id` is a **new server-generated UUIDv7**, plus
+     `status = 'pending'`, a fresh `lease_token` and `lease_until = now() + lease`. On a unique violation
+     from a concurrent request, roll back and restart step 3 once.
+   - **`request_hash` differs:** deny 409 `IDEMPOTENCY_CONFLICT`.
+   - **`status = 'completed'`, or the directory shows the actor is an active owner of
+     `created_workspace_id`:** this is a replay. Return `AllowWorkspace(created_workspace_id)`, because
+     ownership was just verified through `membership_self`. The handler only reads and returns the
+     current `WorkspaceView` (201, with the same Location).
+   - **`pending` with a live lease held by another request:** deny 409 `OPERATION_IN_PROGRESS`.
+   - **`pending` with an expired lease** (the first attempt crashed or rolled back): take over the lease
+     with a new `lease_token`. Then continue as a new creation with the **same** `created_workspace_id`.
+4. Commit the control-plane transaction. Return `AllowWorkspaceBootstrap(created_workspace_id, lease_token)`.
+   - Only an authorizer for an `IWorkspaceBootstrapRequest` may return this decision; a guardrail test
+     restricts the call site.
+   - `AuthorizationBehavior` checks the request type, then calls `Enter(created_workspace_id)`. That is
+     the scope's **only** `Enter`, so the no-switch rule holds.
+5. The outcome is passed to the handler through a scoped `WorkspaceBootstrapState`, written only by the
+   authorizer. It holds either "replay" or "create", plus the lease token. The handler never re-derives
+   it from the request.
+
+This authorizer is the only one that writes, and only to the caller's own `creation_requests` row. That
+is deliberate: the reservation must exist before a scope can be chosen.
+
+**Phase B.** One tenant transaction, all rows written through the Workspaces module's own context or the
+F04 outbox (§6):
+- the registry row with `id = scope`;
+- the owner membership, with `user_id` = the verified actor and `role = 'owner'`;
+- `workspace.settings` defaults;
+- outbox events `WorkspaceCreated` (with the owner user id) and `AuditRequested(workspace.created)`.
+
+Any failure rolls everything back. If the registry PK already exists (a lost race after a lease
+takeover), the transaction rolls back and the request is re-resolved through phase A as a replay. Two
+workspaces can never be created for one key.
+
+**Phase C.** The step sets `status = 'completed'` and `status_code = 201`, but only
+`WHERE lease_token = $token`. If phase C is lost, step 3's directory check still resolves the next retry
+as a replay, so correctness does not depend on phase C.
+
+**Properties:**
+- **UUIDv7 is kept:** the id is generated once, in phase A, and persisted for replays.
+- **Verified actor identity:** `uid` and the owner come from the session, never from the body.
+- **Atomic creation:** phase B is a single transaction.
+- **Concurrency-safe:** `UNIQUE (user_id, idempotency_key)`, `FOR UPDATE`, the lease token, and the
+  registry PK as the final arbiter.
+- **No-switch:** exactly one `Enter` per DI scope.
+- **No exception to the F02 tenant guard:** every tenant command runs in `WorkspacesDbContext` through
+  `TenantScopeInterceptor`. Phase A never touches a tenant context and never sets `app.workspace_id`.
+- **The replay window** is 24 h (`expires_at`). Beyond it, the user's existing workspaces are still
+  visible in the directory; a new key creates a new workspace, by design.
+
+### 6. Cross-module transaction ownership
+- **Atomic in W01:** registry, owner membership and settings are all in the **Workspaces** module, so a
+  single `WorkspacesDbContext` writes them atomically.
+- **Outbox:** the outbox is the technical `messaging` schema from F04. F04 must provide `TenantUnitOfWork`:
+  - it opens **one** connection from `RuntimeDataSource` and **one** transaction;
+  - it attaches each participating context with `SetDbConnection` + `UseTransactionAsync`, and the
+    interceptor sets `app.workspace_id` on adoption (ADR-013 decision 4);
+  - it lets `MessagingDbContext` (BuildingBlocks.Infrastructure) append outbox rows in the same
+    transaction.
+
+  This is not cross-module DbContext access: messaging is a building block, not a module.
+  - **Feasibility:** the F02 `TenantScopeInterceptor` already handles adopted transactions
+    (`TransactionUsed`), and `EfTenantLayerTests` exercises `UseTransactionAsync`.
+  - **Not yet tested:** two contexts sharing **one** physical connection. F04's acceptance therefore
+    adds a PostgreSQL test with two contexts on one connection and transaction, proving that:
+    - the scope is set once and applied on adoption;
+    - a rollback removes the rows of both contexts;
+    - a context cannot adopt a transaction without a scope;
+    - the connection returns to the pool clean, which the pool-reuse suite checks.
+- **Audit:** audit records are **not** written by W01 through `AuditDbContext`. W01 emits
+  `AuditRequested`, and the Audit module (U01) consumes it through the inbox, deduplicated, and writes its
+  own rows. The audit intent is therefore atomic and durable with the creation, and the audit row follows
+  at least once.
+- **Billing:** see §7.
+- **The general rule** for later stories: a module writes only through its own DbContext. Another module
+  joins a transaction only through a Contracts port implemented in that module's Infrastructure, attached
+  to the same `TenantUnitOfWork`, or through outbox events. No module references another module's
+  DbContext or entities. The architecture tests (ADR-012) continue to enforce this.
+
+### 7. Billing separation and fail-closed entitlements
+- **W01 creates no subscription or trial.** B01 owns trial provisioning ("14 gün trial seeded price ile
+  oluşur", 14-day trial with a seeded price). B01:
+  - consumes `WorkspaceCreated` (through the inbox, idempotent per workspace);
+  - runs a reconciliation job that provisions trials for workspaces created before B01 was deployed,
+    using a seeded immutable trial price and counting existing members as seats;
+  - removes the cycle, because W01 never depends on B01. The validator enforces this.
+- **ENT-00, the fail-closed entitlement port** (new prerequisite; depends on F03):
+  - `IEntitlementQuery` and `EntitlementDecision` in `Billing.Contracts`. These are dependency-free
+    types; ADR-012 §2 is clarified so that plain interfaces count as Contracts.
+  - Until B01 replaces it, Billing.Infrastructure registers the **default** `NoEntitlementQuery`, which
+    answers `None` for every workspace and dimension.
+  - Every plan-gated command checks the port inside its transaction. `None` → 409 `PLAN_RESTRICTED`,
+    with no side effect.
+  - Plan-gated means the API Specification lists `QUOTA_EXCEEDED` or `PLAN_RESTRICTED` for the
+    operation: `InviteMember`, `AcceptInvitation`, `CreateCollectionDraft`, `SendCollection`,
+    `ReopenCollection`, `CreateBatch`, `RetryBatchItems`, `InitializeUpload`, `CreateCheckout`.
+  - The validator derives the list from the specification and requires every owning story to depend on
+    ENT-00.
+  - **Not gated:** workspace creation, settings, contacts and templates. The owner membership is not
+    gated either; B01 counts it as seat 1.
+
+### 8. Pre-workspace Identity email (I01-T04, approved in principle)
+- **Table:** `identity.outbound_messages`, with grants and policies as in §3 and no `workspace_id`.
+  - Columns: `id` UUIDv7, `user_id`, `kind`, `recipient_email`, `locale`, `payload` (bytea, Data
+    Protection-encrypted; it holds the short-lived token material, never stored raw), `key_version`,
+    `status` (`queued`, `sending`, `sent`, `dead`; retries go back to `queued`), `attempt_count`, `max_attempts`,
+    `available_at`, `lease_until`, `lease_token`, `last_error_code`, `sent_at`, `expires_at`,
+    `created_at`.
+- **Writes:** the row is written in the **same control-plane transaction** as the `identity.users` or
+  `identity.user_tokens` change. The response stays enumeration-safe.
+- **Relay:** the Worker relays through F04's fenced-lease, backoff and DLQ primitives. F04 builds these
+  source-agnostic; here they run on the `docrelay_mailer` data source, using the lease protocol in §3.
+- **Email sending is owned by I01-T04, not N01** (revision 5). I01-T04 builds the **initial reusable
+  email-sender abstraction**: an `IEmailSender` port plus `EmailMessage` / `SendOutcome` types in
+  BuildingBlocks.Infrastructure, and its testable provider integration:
+  - **A provider-neutral transport:** an SMTP submission adapter with implicit TLS or STARTTLS on 465 /
+    587, configured from settings and a secret store, with a timeout and a bounded message size. It has
+    three distinct outcomes: `Accepted`, `TransientFailure` and `PermanentFailure`. An ambiguous timeout
+    counts as transient, and the lease and attempt cap bound resends.
+  - **The adapter contract test suite** (`EmailSenderContractTests`) runs against a disposable local SMTP
+    test server in Testcontainers. Every future adapter must pass it.
+  - **No vendor is chosen here.** The SMTP library (the BCL client or a reviewed package) and the test
+    SMTP image are dependency choices for I01-T04's own review, under the ADR-012 rule against silent
+    dependencies. The production provider account and sender domain (SPF/DKIM/DMARC) are an owner and
+    deployment decision with D-01.
+  - **Fail-closed default:** until a provider is configured, the Worker registers `DisabledEmailSender`.
+    Messages stay `queued` and nothing is sent or logged.
+  - **N01 reuses and extends** the same port, for tenant notifications, sender identity, suppression and
+    bounce webhooks. N01 already depends on I01-T04 through W01 → I02 → I01, so there is no new edge and no
+    cycle. The validator asserts N01 → I01-T04 and that I01-T04 never depends on N01.
+- **No synthetic workspace.** Audit records use `workspace_id` NULL (SAD §12).
+
+### 9. Catalog invariants: the narrowly scoped ADR-013 amendment
+ADR-013 decision 2 requires that every RLS table has exactly one policy, `tenant_scope`, PERMISSIVE,
+FOR ALL, TO PUBLIC. This ADR amends that rule for **exactly** the tables below, and nothing else. W00,
+W01 and I01-T04 extend `CatalogInvariantTests` accordingly.
+
+1. **Tenant tables (unchanged):** exactly `tenant_scope`, PERMISSIVE, ALL, `TO PUBLIC`, with ADR-013's
+   canonical deparse.
+2. **The shared tables** `workspace.workspaces` and `workspace.memberships`: exactly two policies.
+   - `tenant_scope`: PERMISSIVE, ALL, `polroles = {docrelay_app}`, the canonical expression.
+   - The table's one control policy from §3: PERMISSIVE, SELECT, `polroles = {docrelay_control}`, with the
+     exact deparse.
+   - `TO PUBLIC` on these tables **fails** the test.
+3. **The listed non-tenant tables** `workspace.creation_requests` and `identity.outbound_messages`:
+   exactly the policy set in §3 (name, command, roles, USING and WITH CHECK deparse).
+4. **Role-reachability rule** (this rule catches the class of bug fixed in revision 4):
+   - For every role R other than the owner, and every table where R holds any privilege, each policy
+     that applies to R (`polroles` contains R or PUBLIC) must be on the §3 allowlist for R.
+   - In particular, no `TO PUBLIC` policy may exist on a table where a non-tenant role (`docrelay_control`,
+     `docrelay_mailer`) holds a privilege.
+   - Grants are compared with `information_schema.role_table_grants` and `column_privileges` against §3
+     exactly.
+5. **General rules:** no `USING (true)`; no RESTRICTIVE policies unless listed; no policy on an unlisted
+   table; no role with BYPASSRLS, SUPERUSER or CREATEROLE among DocRelay roles; PUBLIC has no privileges.
+6. **Negative fixtures** prove that each rule fires. Among them:
+   - a probe table with `tenant_scope TO PUBLIC` **plus** a control-role grant must fail rule 4;
+   - a mailer policy that combines SELECT and UPDATE in one `FOR ALL` must fail rule 3.
+
+ADR-013's F02 suites (`CatalogInvariantTests`, `TenantIsolationTests`, `FailClosedTests`,
+`ConnectionPoolReuseTests`, `RoleDriftTests`) stay unchanged and must keep passing. Their probe schema
+keeps `TO PUBLIC`.
+
+### 10. Required PostgreSQL security tests (mandatory acceptance; all 40 PENDING)
+**Status:** all 40 tests are **pending**. They are acceptance requirements of their owning stories (table
+below) and are not implemented or run by F03. An owning item cannot be recorded as complete unless its
+evidence cites each test it owns.
+
+**How they run:**
+- On real PostgreSQL (Testcontainers), connecting with the **real role credentials** that
+  `bootstrap-roles.sql` creates (`docrelay_app`, `docrelay_control`, `docrelay_mailer`). There is no
+  superuser and no `SET ROLE`.
+- With synthetic users A and B and workspaces WA and WB, where A is an active member of WA only and B of
+  WB only.
+- **Settings are set directly with `set_config`** in raw SQL, bypassing the interceptors, to simulate SQL
+  injection or a stolen credential.
+- Each item is a separate named test.
+- **Ownership:** each test belongs to the first item that can run it, because the control and mailer
+  roles only exist after I01:
+
+  | Item | Tests |
+  |---|---|
+  | **W00** | 5 (registry part), 11, 12, 14 (registry part) |
+  | **I01-T04** | 20–28 and 39–40 |
+  | **W01** | 1–19 and 29–38, including the membership parts of 5 and 14 |
+
+- **Enforcement:** an item's completion evidence must cite each owned test as `§10.N`.
+  `scripts/check_dependency_plan.py` rejects a completion record whose evidence does not.
+
+**W00 / W01: the control role cannot use `app.workspace_id`**
+1. As `docrelay_control` with `app.workspace_id = WB` and `app.user_id = A`:
+   - registry SELECT returns only WA;
+   - membership SELECT returns only A's rows;
+   - no WB row appears.
+2. As `docrelay_control` with `app.workspace_id = WB` and no `app.user_id`: registry and membership
+   SELECT return 0 rows.
+3. As `docrelay_control`:
+   - INSERT, UPDATE or DELETE on the registry or memberships → permission denied, with or without
+     `app.workspace_id`;
+   - reading a non-directory column (`billing_country`, `can_download`) → permission denied.
+4. As `docrelay_control` with `app.workspace_id = WA`, for each tenant table (contacts, collections,
+   messaging and the rest, as created): permission denied, because the role holds no grant.
+5. `pg_policies` shows `tenant_scope` on registry and memberships with roles exactly `{docrelay_app}`.
+
+**User-scoped discovery**
+6. As control with `uid = A`: the directory lists WA only.
+7. After A's membership is set to `suspended` or `removed` (by `docrelay_app` in WA's scope), WA
+   disappears from A's directory.
+8. As control with `uid = B`: A's memberships and WA are invisible.
+9. As control with no `uid`: 0 rows.
+10. As control with `uid = A`: the directory subquery cannot reveal WB's existence (`count(*)` is 1).
+
+**Normal tenant runtime behavior (F02 preserved)**
+11. As `docrelay_app` with scope WA: only WA's registry row and WA's memberships are visible; INSERT
+    with `workspace_id = WB` fails WITH CHECK.
+12. As `docrelay_app` without a scope: 0 rows.
+13. As `docrelay_app` with `app.user_id = A` and no scope: 0 rows. The control policies do not apply to
+    the runtime role.
+14. The pooled connection reuse sequence (A → B → no scope) is repeated on the registry and memberships,
+    following `ConnectionPoolReuseTests`.
+
+**`creation_requests` (W01)**
+15. As control with `uid = A`:
+    - B's rows are invisible;
+    - an UPDATE of B's row affects 0 rows;
+    - an INSERT with `user_id = B` fails WITH CHECK;
+    - an INSERT with `status = 'completed'` fails WITH CHECK.
+16. As control with `uid = A` and `app.workspace_id = WB`: the same results as test 15 (no effect).
+17. Updating `user_id`, `idempotency_key`, `request_hash` or `created_workspace_id` → permission denied.
+    DELETE → permission denied.
+18. As `docrelay_app` and as `docrelay_mailer`: any access → permission denied.
+19. Concurrent same (user, key) inserts → one row. The same key for A and B → independent rows. A
+    duplicate `created_workspace_id` → rejected.
+
+**`outbound_messages` and the mailer (I01-T04)**
+20. **Claim:** two concurrent mailer connections running the claim statement get **different** rows
+    (`SKIP LOCKED`). Each claimed row has `status = 'sending'`, its own `lease_token`, and
+    `attempt_count` incremented.
+21. **Completion:** with the right token it affects 1 row, and the row becomes invisible to the mailer.
+    With a stale token it affects 0 rows. Completing an already `sent` row affects 0 rows.
+22. **Lease expiry:** after `lease_until` passes, a second mailer can re-claim the row with a new token,
+    and the first worker's completion then affects 0 rows (fencing).
+23. **Message expiry:** a row with `expires_at <= now()` cannot be claimed, selected or updated. A row
+    expiring during `sending` can no longer be completed.
+24. **Retry and dead letter:**
+    - A retry with the right token moves the row back to `queued`, with a later `available_at`.
+    - A retry or dead-letter update with a **stale** token affects 0 rows.
+    - On the last attempt, the retry statement affects 0 rows and the fenced dead-letter update succeeds.
+    - A queued row with `attempt_count = max_attempts` is rejected by the CHECK constraint.
+    - `dead` and `sent` rows are invisible.
+25. **Denied columns and commands:**
+    - UPDATE of `payload`, `recipient_email`, `user_id`, `kind` or `expires_at` → permission denied;
+    - INSERT and DELETE → permission denied;
+    - SELECT of `user_id` or `created_at` → permission denied (not granted to the mailer);
+    - any access to `identity.users` or any `workspace.*` / tenant table → permission denied.
+26. **Settings have no effect:** a mailer that sets `app.user_id` or `app.workspace_id` sees the same
+    rows as without them.
+27. **Control role on outbound messages:**
+    - with `uid = A`, it inserts only for A;
+    - it cannot SELECT `payload`;
+    - it cannot see B's rows, even with `app.workspace_id` set;
+    - it cannot UPDATE.
+28. `docrelay_app` → permission denied. No raw token or payload appears in logs (a log-capture
+    assertion).
+
+**Mailer exhaustion and starvation (I01-T04, revision 5)**
+
+39. **Exhausted rows never win the claim slot.** Setup: 50 `sending` rows with expired leases and
+    `attempt_count = max_attempts`, ordered ahead of one eligible `queued` row.
+    - A single claim returns the eligible row.
+    - No exhausted row is ever returned by the claim.
+40. **The dead-letter sweep.**
+    - It moves expired, exhausted rows to `dead` in batches of at most `$sweep_batch`.
+    - It skips rows locked by a concurrent claim (`SKIP LOCKED`).
+    - It never touches a row whose lease is still live, or that still has an attempt left.
+    - Afterwards, the original worker's completion with its stale token affects 0 rows.
+
+**Bootstrap flow and guardrails (W01)**
+29. Replay with the same key and payload → the same workspace and 201. A different payload → 409.
+30. 16 parallel same-key requests → one workspace.
+31. A crash between phases B and C is still replayed correctly.
+32. A lease takeover after a rollback reuses the same id and creates one workspace.
+33. A cannot replay B's key or become owner of B's reserved id.
+34. A non-member gets 404 for the new workspace, and it is absent from their directory.
+35. There is no second `Enter`.
+36. No subscription row is written.
+37. Plan-gated calls → 409 `PLAN_RESTRICTED` until B01.
+38. **Guardrails:** a single setter for `app.user_id`; a single call site for `AllowWorkspaceBootstrap`;
+    control and mailer contexts map no `ITenantRow` entity; the control and mailer data sources refuse a
+    preset `app.workspace_id` or `app.user_id` at connection open (defense in depth; tests 1–2 prove the
+    database holds without it).
+
+### 11. Tracking, approvals and completion evidence for non-baseline items
+- **The record:** `docs/backlog/amendment_progress.json` (schemaVersion 1) is the completion record for
+  items that are **not** in `stories.csv`. `backlog.py` and `progress.json` are unchanged and keep
+  rejecting unknown ids. It holds:
+  - `approvedGates`: gate id → `{decision, approvedOn, approvedBy, record}`. It is written **only by the
+    owner**; Claude never self-approves. `decision` must point at an ADR whose Status line says Accepted.
+  - `completed`: item id → `{evidence, mergedCommit, pr}`.
+    - `evidence` must be a file under `docs/evidence/`.
+    - `mergedCommit` must be an ancestor of `origin/main`. CI fetches full history.
+    - The item's amended dependencies must all be complete: baseline ids in `progress.json`, amendment
+      ids in this file, gates approved.
+- **What `scripts/check_dependency_plan.py` verifies:**
+  - the acyclic graph, and both premise cycles;
+  - W00 and ENT-00 ordering;
+  - W01 never depending on B01;
+  - every plan-gated story depending on ENT-00;
+  - gate approvals pointing at an Accepted ADR;
+  - completion evidence and merged commits;
+  - that `progress.json` does not record F04, W01, I01, K01 or W03 as complete before their amendment
+    prerequisites are complete;
+  - the **F04 hold**: F04 stays in `progress.json` `blocked` until W00 is verifiably complete in
+    `amendment_progress.json`.
+
+## Implementation sequence
+1. F03 (PR #7, amended scope) is merged after owner review.
+2. The owner accepts this ADR and records `GATE-ADR015`.
+3. W00.
+4. ENT-00. It is small and can follow W00 in either order.
+5. F04 together with F04-T04, including `TenantUnitOfWork` and source-agnostic relay primitives. The owner
+   removes the F04 hold after W00 is recorded.
+6. F05.
+7. I01 together with I01-T04: `docrelay_control`, `docrelay_mailer`, `identity.outbound_messages`.
+8. I02.
+9. W01: memberships, settings, `creation_requests`, the directory policies and the bootstrap flow; no
+   subscription.
+10. N01, W02, W03, C01, T01, U01. W03 is gated by ENT-00; U01 consumes `AuditRequested`.
+11. B01: trials from `WorkspaceCreated`, plus reconciliation; it replaces `NoEntitlementQuery`.
+12. K01 and later stories.
+
+## Consequences
+- The amended graph is acyclic, and its approvals and completions are machine-checked in CI.
+- Workspaces exist before billing does, and every plan-gated action fails closed until B01.
+- **Database Design amendments requested with this acceptance:**
+  - `workspace.creation_requests` and `identity.outbound_messages`;
+  - the role-specific policies listed in §3;
+  - the `docrelay_control` and `docrelay_mailer` roles.
