@@ -42,6 +42,12 @@ REQUIRED_SECURITY_TESTS = {
     "I01-T04": list(range(20, 29)) + [39, 40],
     "W01": list(range(1, 20)) + list(range(29, 39)),
 }
+# Requirements carried forward after W00 merged (ADR-015 implementation notes): the owning item's completion
+# evidence must contain these phrases.
+REQUIRED_EVIDENCE_PHRASES = {
+    "W01": ["§10.11 WITH CHECK"],
+    "F04": ["ON DELETE RESTRICT"],
+}
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 SHA = re.compile(r"^[0-9a-f]{7,40}$")
 ACCEPTED = re.compile(r"^- \*\*Status:\*\*\s*(?:\*\*)?Accepted\b", re.MULTILINE)
@@ -161,6 +167,11 @@ def missing_security_tests(item: str, evidence: Path) -> list[int]:
     return [n for n in required if not re.search(rf"§10\.{n}(?!\d)", text)]
 
 
+def missing_evidence_phrases(item: str, evidence: Path) -> list[str]:
+    text = evidence.read_text(encoding="utf-8") if evidence.is_file() else ""
+    return [phrase for phrase in REQUIRED_EVIDENCE_PHRASES.get(item, []) if phrase not in text]
+
+
 def git_is_merged(commit: str) -> bool:
     ref = os.environ.get("DEFAULT_BRANCH_REF", "origin/main")
     result = subprocess.run(
@@ -267,9 +278,13 @@ def check_progress(graph, amendments, progress, amendment_progress, is_merged: C
         verified.add(item)
 
     for story, record in sorted(progress.get("completed", {}).items()):
-        if story in REQUIRED_SECURITY_TESTS and isinstance(record, dict) and record.get("evidence"):
-            if absent := missing_security_tests(story, (ROOT / record["evidence"]).resolve()):
-                errors.append(f"progress.json {story} evidence does not cite ADR-015 security tests {absent}")
+        if not (isinstance(record, dict) and record.get("evidence")):
+            continue
+        evidence = (ROOT / record["evidence"]).resolve()
+        if story in REQUIRED_SECURITY_TESTS and (absent := missing_security_tests(story, evidence)):
+            errors.append(f"progress.json {story} evidence does not cite ADR-015 security tests {absent}")
+        if missing := missing_evidence_phrases(story, evidence):
+            errors.append(f"progress.json {story} evidence lacks required statements {missing}")
 
     amendment_nodes = set(items) | set(gates)
     for story in sorted(baseline_done):

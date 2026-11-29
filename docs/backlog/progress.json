@@ -12,8 +12,6 @@
       "scope": "Owner-approved amended scope (ADR-014): idempotency 409 contract verified only against the in-memory test double and IdempotencyStoreContractTests; durable PostgreSQL idempotency is NOT complete and remains F04-T04. Production idempotent writes fail closed with 503."
     }
   },
-  "blocked": {
-    "F04": "Held until W00 (workspace registry prerequisite, ADR-015 accepted) is merged and its completion evidence is verified in docs/backlog/amendment_progress.json by scripts/check_dependency_plan.py. Owner removes this entry after that."
-  },
+  "blocked": {},
   "ownerApprovedGates": []
 }

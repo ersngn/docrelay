@@ -9,5 +9,14 @@
       "record": "PR #7 final ADR-015 review: \"After these changes, ADR-015 is approved for acceptance\" (revision 5 applied); recorded on the owner's instruction"
     }
   },
-  "completed": {}
+  "completed": {
+    "W00": {
+      "evidence": "docs/evidence/W00.md",
+      "mergedCommit": "0385eae7ada5d661800cfaf9cd7ea49fe17363e4",
+      "pr": "#8",
+      "mergedOn": "2026-11-29",
+      "securityTests": "ADR-015 §10.5, §10.11 (privilege-denial half), §10.12, §10.14 — registry parts",
+      "deferred": "ADR-015 §10.11 INSERT/WITH CHECK half (runtime INSERT is granted only in W01) is a mandatory W01 acceptance requirement"
+    }
+  }
 }

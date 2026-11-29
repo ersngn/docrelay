@@ -1,4 +1,4 @@
--- DocRelay v0.1 | PostgreSQL 16+ reference DDL | EMPTY DB ONLY
+-- DocRelay v0.1 | PostgreSQL 17+ reference DDL (W00 UUIDv7 CHECK uses uuid_extract_version) | EMPTY DB ONLY
 -- Identity framework tables intentionally excluded: use Identity EF migrations.
 -- Run as migration owner; no runtime grants included. Do not deploy unreviewed.
 BEGIN;

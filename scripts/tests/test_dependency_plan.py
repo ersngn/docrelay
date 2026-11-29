@@ -200,6 +200,16 @@ class DependencyPlanTests(unittest.TestCase):
         self.assertTrue(plan.ACCEPTED.search("- **Status:** Accepted (owner)"))
         self.assertFalse(plan.ACCEPTED.search("- **Status:** Proposed; will be Accepted later"))
 
+    def test_carried_forward_requirements_are_enforced_on_completion_evidence(self):
+        w01_tests = " ".join(f"§10.{n}" for n in plan.REQUIRED_SECURITY_TESTS["W01"])
+        without = {"completed": {"F01": {}, "F02": {}, "W01": {"evidence": self.evidence_file(w01_tests)},
+                                 "F04": {"evidence": self.evidence_file("registry FK checked")}},
+                   "blocked": {"F04": "hold"}}
+        errors = plan.check(self.baseline, self.amendments, without, self.empty, self.gated, merged)
+        self.assertTrue(any("W01 evidence lacks required statements ['§10.11 WITH CHECK']" in e for e in errors), errors)
+        self.assertTrue(any("F04 evidence lacks required statements ['ON DELETE RESTRICT']" in e for e in errors), errors)
+        self.assertEqual([], plan.missing_evidence_phrases("W01", Path(self.evidence_file(w01_tests + " §10.11 WITH CHECK"))))
+
     # ---------- scope ----------
 
     def test_f03_scope_amendment_must_be_approved_and_point_to_f04_t04(self):
