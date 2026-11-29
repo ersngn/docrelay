@@ -38,11 +38,11 @@ pnpm --filter @docrelay/ui test:visual        # visual/axe/overflow; needs build
 
 ## Visual baselines (Linux, CI-generated)
 - **Environment:** baselines and comparisons both run in the CI job `ui-components`. It uses the pinned image `mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc…f525579`. The job asserts that the container's Playwright equals the locked `@playwright/test` 1.65.1.
-- **Normal CI never updates baselines** (`--update-snapshots=none`). A missing or changed image fails the job, and the actual renders are uploaded as the `ui-visual-review` artifact.
+- **Normal CI never updates baselines** (`--update-snapshots=none`). A missing or changed image fails the job. A failure-only step then re-renders every story into a scratch directory outside the repository (`UI_VISUAL_CANDIDATES_DIR`), and the renders, diffs and report are uploaded as the `ui-visual-review` artifact.
 - **Adding or changing a baseline:**
   1. Push the branch and let `ui-components` fail.
   2. Download `ui-visual-review`.
-  3. Inspect every `*-actual.png` (and `*-diff.png`).
+  3. Inspect every candidate render in `ui-visual-candidates/` (and any `*-diff.png` in `test-results/`).
   4. Copy only the approved renders to `tests/fixtures/synthetic/ui-visual/<name>.png`.
   5. Commit them with the review noted in the PR.
 - Never weaken thresholds (`maxDiffPixelRatio` 0.002) or accessibility rules to get a green build.

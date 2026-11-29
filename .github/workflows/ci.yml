@@ -183,12 +183,18 @@ jobs:
         run: pnpm --filter @docrelay/ui test:stories
       - name: Visual, axe and overflow regression (320/390/768/1440, light/dark, TR/EN)
         run: pnpm --filter @docrelay/ui test:visual
+      - name: Render review candidates (failure only; outside the repository, never committed)
+        if: failure()
+        env:
+          UI_VISUAL_CANDIDATES_DIR: ${{ runner.temp }}/ui-visual-candidates
+        run: pnpm --filter @docrelay/ui exec playwright test --config visual/playwright.config.ts --update-snapshots=all --reporter=list || true
       - name: Upload renders for baseline review on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ui-visual-review
           path: |
+            ${{ runner.temp }}/ui-visual-candidates
             packages/ui/test-results
             packages/ui/playwright-report
           retention-days: 14

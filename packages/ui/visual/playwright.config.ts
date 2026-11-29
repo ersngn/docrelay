@@ -12,7 +12,11 @@ export default defineConfig({
   retries: 0,
   reporter: process.env.CI ? [["list"], ["html", { open: "never", outputFolder: "../playwright-report" }]] : [["list"]],
   outputDir: "../test-results",
-  snapshotPathTemplate: "{testDir}/../../../tests/fixtures/synthetic/ui-visual/{arg}{ext}",
+  // UI_VISUAL_CANDIDATES_DIR (CI failure path only) redirects renders to a scratch directory outside
+  // the repository for human review; committed baselines are never written by CI.
+  snapshotPathTemplate: process.env.UI_VISUAL_CANDIDATES_DIR
+    ? `${process.env.UI_VISUAL_CANDIDATES_DIR}/{arg}{ext}`
+    : "{testDir}/../../../tests/fixtures/synthetic/ui-visual/{arg}{ext}",
   expect: { toHaveScreenshot: { maxDiffPixelRatio: 0.002, animations: "disabled", caret: "hide" } },
   use: { baseURL: "http://127.0.0.1:6106", trace: "retain-on-failure" },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"], deviceScaleFactor: 1 } }],
