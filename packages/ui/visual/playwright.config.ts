@@ -17,7 +17,7 @@ export default defineConfig({
   use: { baseURL: "http://127.0.0.1:6106", trace: "retain-on-failure" },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"], deviceScaleFactor: 1 } }],
   webServer: {
-    command: "node visual/serve-static.mjs storybook-static 6106",
+    command: "node serve-static.mjs ../storybook-static 6106",
     url: "http://127.0.0.1:6106/index.json",
     reuseExistingServer: false,
     timeout: 30_000,
