@@ -193,7 +193,7 @@ owner approves it, as an ADR or an ADR-013 amendment.**
 | Readiness endpoint `/health/ready` (DB + migration compatibility) | Deployment-readiness story (SAD §14) | Liveness exists (ADR-012) |
 | Snake_case naming strategy; DB-level UUIDv7 policy | First business-entity story (W01) | Explicit mapping until then |
 | Duplicate-id existence disclosure through an id-only primary key | Revisit if any key becomes guessable | Negligible with UUIDv7 |
-| Bootstrap requires PostgreSQL 16+ (`REVOKE … GRANTED BY`) | D-01 provider choice | Local and test image is 17.8 |
+| Bootstrap requires PostgreSQL 16+ (`REVOKE … GRANTED BY`); **raised to ≥ 17 by W00** (`uuid_extract_version`, ADR-015 implementation notes) | D-01 provider choice | Local and test image is 17.8 |
 
 ## Consequences
 - Isolation holds at the database even when EF filters are bypassed (`IgnoreQueryFilters`, `FromSql`,

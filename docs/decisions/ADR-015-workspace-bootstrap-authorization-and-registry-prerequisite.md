@@ -482,6 +482,11 @@ evidence cites each test it owns.
 **Normal tenant runtime behavior (F02 preserved)**
 11. As `docrelay_app` with scope WA: only WA's registry row and WA's memberships are visible; INSERT
     with `workspace_id = WB` fails WITH CHECK.
+    - **W00 (merged, PR #8)** covered the visibility half and the privilege denial: with SELECT only, a
+      registry INSERT fails with 42501.
+    - **The INSERT / WITH CHECK half is a mandatory W01 acceptance requirement.** W01 grants runtime INSERT
+      on the registry and memberships. Its evidence must cite this test as `§10.11 WITH CHECK`, which the
+      validator enforces.
 12. As `docrelay_app` without a scope: 0 rows.
 13. As `docrelay_app` with `app.user_id = A` and no scope: 0 rows. The control policies do not apply to
     the runtime role.
@@ -597,6 +602,22 @@ evidence cites each test it owns.
 10. N01, W02, W03, C01, T01, U01. W03 is gated by ENT-00; U01 consumes `AuditRequested`.
 11. B01: trials from `WorkspaceCreated`, plus reconciliation; it replaces `NoEntitlementQuery`.
 12. K01 and later stories.
+
+## Implementation notes (post-merge records)
+- **W00 merged:** PR #8, merge commit `0385eae7ada5d661800cfaf9cd7ea49fe17363e4`, 2026-11-29. Evidence is in
+  `docs/evidence/W00.md`, and completion is recorded in `docs/backlog/amendment_progress.json`, verified by
+  `scripts/check_dependency_plan.py`.
+- **PostgreSQL compatibility floor: ≥ 17.** The registry's UUIDv7 CHECK uses `uuid_extract_version()`,
+  available from PostgreSQL 17.
+  - This raises the earlier "16+" floor (ADR-013, bootstrap `REVOKE … GRANTED BY`; reference DDL header).
+  - D-01 must choose 17 or 18; 16 is no longer supported.
+  - The local and test image stays `postgres:17.8-alpine`.
+- **F04 requirement:** the registry-FK catalog check added in W00 asserts the FK's column and target. F04
+  must extend it to also require **`ON DELETE RESTRICT`** (`pg_constraint.confdeltype = 'r'`) for every
+  `messaging.*` registry FK, with a negative fixture. F04's completion evidence must state this, which the
+  validator enforces.
+- **F04 hold released:** `blocked.F04` was removed from `progress.json` only after W00's completion
+  verified. It becomes effective on `main` only once the administrative PR that removes it merges.
 
 ## Consequences
 - The amended graph is acyclic, and its approvals and completions are machine-checked in CI.

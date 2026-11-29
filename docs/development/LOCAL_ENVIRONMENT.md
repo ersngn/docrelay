@@ -19,6 +19,8 @@ docker compose -f infra/docker/compose.yaml --env-file infra/docker/local.env up
 docker compose -f infra/docker/compose.yaml --env-file infra/docker/local.env ps
 ```
 - The image is `postgres:17.8-alpine`, published on `127.0.0.1:${DOCRELAY_PG_PORT:-5432}` only.
+- **Minimum PostgreSQL version: 17.** The workspace registry's UUIDv7 CHECK uses `uuid_extract_version()`
+  (W00, ADR-015 implementation notes). Migrations fail on PostgreSQL 16.
 - Compose refuses to start if `DOCRELAY_PG_ADMIN_PASSWORD` is empty (fail closed).
 - The container user is a **bootstrap superuser used only to create roles** (next step).
   Application code, the Migrator and tests never connect as this user.
