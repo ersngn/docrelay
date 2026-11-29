@@ -6,13 +6,16 @@
 |Graphify|Python CLI + skill|After F01|Dependency graph from code; can be heavy|
 |Caveman|plugin/CLI/router|Deferred|Potential token savings; risk to tool/prompt routing|
 |Claude-Mem|plugin + worker|Opt-in|Session context only; never source of truth|
-|Impeccable|skill/plugin/CLI|Frontend QA|UI/UX detector and critique|
+|Impeccable|skill (vendored, manual only)|Frontend QA|Critique/audit guides; no engine, hooks or CLI (owner decision, F05 preflight)|
 |Taste Skill|skill|Marketing|Landing page design, optional|
 |Humanizer|plugin|Marketing|Website/help center copy editing|
 |Understand Anything|plugin + graph|On demand|Architecture reverse-engineering/diff impact|
 |Security Audit|skill|Security milestones|Structured security audit in sandbox|
 |Agentation|React dev dependency + optional MCP|Frontend QA|Annotate and relay visual feedback|
-|Figma|remote MCP plugin|Core design|Source design context and variables|
+|Figma|remote MCP plugin|Core design|Source design context and variables; official plugin is the single registration|
+|shadcn MCP|stdio MCP (pinned devDependency)|Frontend|Registry browsing; components adapted to dr-* tokens|
+|Playwright MCP|stdio MCP (pinned devDependency)|Frontend QA|Local headless browser on dev origins only|
+|Storybook + addon-a11y|dev tooling|Frontend|Component development; axe gate; see docs/development/FRONTEND_TOOLING.md|
 |Anytype|stdio MCP|Local optional|Knowledge management and ADR drafts|
 |UI UX Pro Max|plugin/skill|Frontend|Heuristics and layout guidance|
 

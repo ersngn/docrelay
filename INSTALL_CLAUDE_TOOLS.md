@@ -35,14 +35,7 @@ Inside Claude Code:
 /plugin install ui-ux-pro-max@ui-ux-pro-max-skill
 ```
 
-Inside the **terminal** for Impeccable CLI (review options/hooks before agreeing):
-
-```bash
-npx impeccable install
-npx impeccable detect src/Web
-```
-
-Use real frontend path (`src/Web` is an example) or local URL after it exists. Alternative Claude plugin installation: `/plugin marketplace add pbakaus/impeccable` then select Impeccable from `/plugin`; don't install both paths blindly.
+**Impeccable (owner decision, F05 tooling preflight):** do **not** run `npx impeccable install`, the CLI, or the plugin, because they add SessionStart, PostToolUse and Stop hooks and a native-binary download. A reviewed, manual-only skill copy (v4.12.0, without the engine) is committed at `.claude/skills/impeccable/`; invoke it with `/impeccable audit <target>`. Frontend component and browser-test tooling (Storybook, shadcn MCP, Playwright MCP) is documented in `docs/development/FRONTEND_TOOLING.md`.
 
 ## 3. Security audits
 

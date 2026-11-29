@@ -15,7 +15,7 @@
     "storybook": "storybook dev --port 6006 --host 127.0.0.1 --no-open",
     "build-storybook": "storybook build --output-dir storybook-static --disable-telemetry",
     "test:stories": "vitest run --project storybook",
-    "test:visual": "playwright test --config visual/playwright.config.ts"
+    "test:visual": "playwright test --config visual/playwright.config.ts --update-snapshots=none"
   },
   "dependencies": {
     "clsx": "2.1.1",

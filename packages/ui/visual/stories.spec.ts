@@ -40,7 +40,8 @@ test("every story renders, passes axe and matches its baseline at all approved w
           });
           expect(violations, `${story.id} ${theme} ${locale} ${width}px`).toEqual([]);
 
-          await expect(page).toHaveScreenshot(`${story.id}--${theme}-${locale}-${width}.png`, { fullPage: true });
+          // Soft: one run records every missing/changed image (for review), then the test still fails.
+          await expect.soft(page).toHaveScreenshot(`${story.id}--${theme}-${locale}-${width}.png`, { fullPage: true });
         }
       }
     }
