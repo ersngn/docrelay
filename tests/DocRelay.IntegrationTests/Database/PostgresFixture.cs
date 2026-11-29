@@ -74,6 +74,10 @@ public sealed class PostgresFixture : IAsyncLifetime
         return collection.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
     }
 
+    /// <summary>The same server and credentials on another database (scratch databases in migration tests).</summary>
+    public static string ForDatabase(string connectionString, string? database) =>
+        database is null ? connectionString : new NpgsqlConnectionStringBuilder(connectionString) { Database = database }.ConnectionString;
+
     public string WithCredentials(string user, string secret)
     {
         var builder = new NpgsqlConnectionStringBuilder(AdminConnectionString) { Username = user };
@@ -84,12 +88,12 @@ public sealed class PostgresFixture : IAsyncLifetime
     public static string RandomSecret() => Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
 
     /// <summary>Runs infra/db/bootstrap-roles.sql as administrator; null passwords leave them unchanged.</summary>
-    public async Task RunBootstrapAsync(string? migratorPassword = null, string? appPassword = null)
+    public async Task RunBootstrapAsync(string? migratorPassword = null, string? appPassword = null, string? database = null)
     {
         migratorPassword ??= "";
         appPassword ??= "";
         var script = await File.ReadAllTextAsync(Path.Combine(RepositoryRoot(), "infra", "db", "bootstrap-roles.sql"));
-        await using var connection = new NpgsqlConnection(AdminConnectionString);
+        await using var connection = new NpgsqlConnection(ForDatabase(AdminConnectionString, database));
         await connection.OpenAsync();
         await using (var set = new NpgsqlCommand(
             "SELECT set_config('docrelay.migrator_password', $1, false), set_config('docrelay.app_password', $2, false)", connection))

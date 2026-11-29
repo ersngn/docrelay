@@ -4,7 +4,18 @@ using static DocRelay.IntegrationTests.Database.TenantTestHelpers;
 
 namespace DocRelay.IntegrationTests.Database;
 
+/// <summary>
+/// Test classes that take locks on <c>workspace.workspaces</c> (ALTER POLICY, FK creation) run sequentially with
+/// each other, and in parallel with everything else.
+/// </summary>
+[CollectionDefinition(Name)]
+public sealed class RegistryDdlCollection
+{
+    public const string Name = "Workspace registry DDL (sequential within the collection)";
+}
+
 /// <summary>Runs <see cref="CatalogInvariants"/> on the real database and proves each rule detects violations.</summary>
+[Collection(RegistryDdlCollection.Name)]
 public sealed class CatalogInvariantTests(PostgresFixture db)
 {
     [Fact]
@@ -57,11 +68,40 @@ public sealed class CatalogInvariantTests(PostgresFixture db)
             // 7. FK between workspace tables without workspace_id
             $"CREATE TABLE {bad}.parent_ok (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, UNIQUE (workspace_id, id));",
             Good("parent_ok"),
+            TenantSql.AddWorkspaceRegistryForeignKey(bad, "parent_ok"),
             $"CREATE TABLE {bad}.child_single_fk (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, parent_id uuid REFERENCES {bad}.parent_ok (id), UNIQUE (workspace_id, id));",
             Good("child_single_fk"),
             // 8. runtime-accessible table without workspace_id and without RLS (unreviewed global table)
             $"CREATE TABLE {bad}.global_unreviewed (id uuid PRIMARY KEY);",
-            $"GRANT USAGE ON SCHEMA {bad} TO docrelay_app; GRANT SELECT ON {bad}.global_unreviewed TO docrelay_app;"),
+            $"GRANT USAGE ON SCHEMA {bad} TO docrelay_app; GRANT SELECT ON {bad}.global_unreviewed TO docrelay_app;",
+            // 9. (W00) shared registry policy widened back to TO PUBLIC
+            "ALTER POLICY tenant_scope ON workspace.workspaces TO PUBLIC;",
+            // 10. (W00) canonical tenant table without the product-registry FK
+            $"CREATE TABLE {bad}.no_registry_fk (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, UNIQUE (workspace_id, id));",
+            Good("no_registry_fk"),
+            // 11. (W00 / ADR-015 §9 rule 4) another DocRelay role can reach a TO PUBLIC policy
+            $"CREATE TABLE {bad}.reachable (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, UNIQUE (workspace_id, id));",
+            Good("reachable"),
+            TenantSql.AddWorkspaceRegistryForeignKey(bad, "reachable"),
+            "CREATE ROLE docrelay_probe_reach NOLOGIN;",
+            $"GRANT SELECT ON {bad}.reachable TO docrelay_probe_reach;",
+            // 12. (review) column-level grant only, to a role outside the docrelay_ prefix
+            $"CREATE TABLE {bad}.column_reach (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, UNIQUE (workspace_id, id));",
+            Good("column_reach"),
+            TenantSql.AddWorkspaceRegistryForeignKey(bad, "column_reach"),
+            "CREATE ROLE probe_column_reader NOLOGIN;",
+            $"GRANT SELECT (id) ON {bad}.column_reach TO probe_column_reader;",
+            // 13. (review) PUBLIC table and column privileges
+            $"CREATE TABLE {bad}.public_grant (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, UNIQUE (workspace_id, id));",
+            Good("public_grant"),
+            TenantSql.AddWorkspaceRegistryForeignKey(bad, "public_grant"),
+            $"GRANT SELECT ON {bad}.public_grant TO PUBLIC;",
+            $"CREATE TABLE {bad}.public_column (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, UNIQUE (workspace_id, id));",
+            Good("public_column"),
+            TenantSql.AddWorkspaceRegistryForeignKey(bad, "public_column"),
+            $"GRANT SELECT (id) ON {bad}.public_column TO PUBLIC;",
+            // 14. (review) TRUNCATE for a non-owner role
+            $"GRANT TRUNCATE ON {bad}.parent_ok TO docrelay_probe_reach;"),
             connection, transaction))
         {
             await setup.ExecuteNonQueryAsync(Ct);
@@ -83,7 +123,24 @@ public sealed class CatalogInvariantTests(PostgresFixture db)
         Expect("no_unique", "workspace_id must be NOT NULL");
         Expect("child_single_fk", "must include workspace_id on both sides");
         Expect("global_unreviewed", "RLS must be ENABLED and FORCED");
-        Assert.DoesNotContain(violations, v => v.StartsWith($"{bad}.parent_ok:", StringComparison.Ordinal));
+        Assert.Contains(violations, v => v.StartsWith("workspace.workspaces: policy tenant_scope is not the canonical", StringComparison.Ordinal));
+        Expect("no_registry_fk", "missing FOREIGN KEY (workspace_id) REFERENCES workspace.workspaces (id)");
+        Expect("reachable", "TO PUBLIC policy tenant_scope is reachable by role docrelay_probe_reach");
+        Expect("column_reach", "TO PUBLIC policy tenant_scope is reachable by role probe_column_reader");
+        Expect("public_grant", "PUBLIC holds a privilege");
+        Expect("public_column", "PUBLIC holds a column privilege");
+        Expect("parent_ok", "role docrelay_probe_reach holds TRUNCATE");
+        Assert.Equal([$"{bad}.parent_ok: role docrelay_probe_reach holds TRUNCATE"],
+            violations.Where(v => v.StartsWith($"{bad}.parent_ok:", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void Test_only_schemas_are_never_created_by_migrations()
+    {
+        var migrationSchemas = DocRelay.Migrator.MigrationRunner.Modules.Select(m => m.Schema).ToHashSet(StringComparer.Ordinal);
+
+        Assert.DoesNotContain(CatalogInvariants.TestOnlySchemas, migrationSchemas.Contains);
+        Assert.Equal([ProbeSchema.Schema], CatalogInvariants.TestOnlySchemas);
     }
 
     [Fact]

@@ -54,6 +54,44 @@ public static partial class TenantSql
     public static string EnableRegistryRowLevelSecurity(string schema, string table) =>
         EnableRowLevelSecurity(schema, table, "id");
 
+    /// <summary>
+    /// The product workspace registry and memberships (ADR-015 §3), where a non-tenant role (the control
+    /// plane) will also hold privileges. PERMISSIVE policies combine with OR, so <c>tenant_scope</c> on these
+    /// tables applies <b>only</b> to the runtime role, never <c>TO PUBLIC</c>. No other table may use this form.
+    /// </summary>
+    public static IReadOnlySet<string> RuntimeOnlyPolicyTables { get; } =
+        new HashSet<string>(StringComparer.Ordinal) { "workspace.workspaces", "workspace.memberships" };
+
+    /// <summary>
+    /// Registry RLS for <c>workspace.workspaces</c>: <c>tenant_scope</c> on <c>id</c>, restricted to
+    /// <see cref="DatabaseRoles.Runtime"/> (ADR-015 §1/§3).
+    /// </summary>
+    public static string EnableRuntimeOnlyRegistryRowLevelSecurity(string schema, string table)
+    {
+        if (!RuntimeOnlyPolicyTables.Contains($"{schema}.{table}"))
+        {
+            throw new ArgumentException($"{schema}.{table} is not an approved runtime-only policy table (ADR-015 §3).", nameof(table));
+        }
+
+        return EnableRowLevelSecurity(schema, table, "id", DatabaseRoles.Runtime);
+    }
+
+    /// <summary>The product workspace registry every tenant table references (ADR-015 §1).</summary>
+    public const string RegistrySchema = "workspace";
+
+    public const string RegistryTable = "workspaces";
+
+    /// <summary>
+    /// <c>FOREIGN KEY (workspace_id) REFERENCES workspace.workspaces (id) ON DELETE RESTRICT</c>, required on
+    /// every tenant table (Database Design §08 "registry FK workspace_id"; catalog-tested).
+    /// </summary>
+    public static string AddWorkspaceRegistryForeignKey(string schema, string table, string workspaceColumn = WorkspaceIdColumn)
+    {
+        var constraint = Identifier(TruncateIdentifier($"fk_{table}_workspace"));
+        return $"ALTER TABLE {Qualified(schema, table)} ADD CONSTRAINT {constraint} FOREIGN KEY ({Identifier(workspaceColumn)}) " +
+            $"REFERENCES {Qualified(RegistrySchema, RegistryTable)} (\"id\") ON DELETE RESTRICT;";
+    }
+
     public static string GrantRuntimeAccess(string schema, string table, RuntimePrivileges privileges)
     {
         if ((privileges & RuntimePrivileges.ReadWrite) == RuntimePrivileges.None)
@@ -87,16 +125,19 @@ public static partial class TenantSql
 
     private static string Qualified(string schema, string table) => $"{Identifier(schema)}.{Identifier(table)}";
 
-    private static string EnableRowLevelSecurity(string schema, string table, string column)
+    private static string EnableRowLevelSecurity(string schema, string table, string column, string? role = null)
     {
         var t = Qualified(schema, table);
         var c = Identifier(column);
+        var to = role is null ? "" : $" TO {Identifier(role)}";
         return $"""
             ALTER TABLE {t} ENABLE ROW LEVEL SECURITY;
             ALTER TABLE {t} FORCE ROW LEVEL SECURITY;
-            CREATE POLICY {Identifier(PolicyName)} ON {t} USING ({c} = {CurrentWorkspaceExpression}) WITH CHECK ({c} = {CurrentWorkspaceExpression});
+            CREATE POLICY {Identifier(PolicyName)} ON {t}{to} USING ({c} = {CurrentWorkspaceExpression}) WITH CHECK ({c} = {CurrentWorkspaceExpression});
             """;
     }
+
+    private static string TruncateIdentifier(string name) => name.Length <= 63 ? name : name[..63];
 
     // DocRelay objects never live in, or grant on, these schemas.
     private static readonly HashSet<string> ReservedNames = new(StringComparer.Ordinal) { "public", "information_schema" };
