@@ -32,3 +32,17 @@ workspace-bootstrap design required by ADR-013. It covers:
 - moving trial provisioning to B01, with a fail-closed entitlement port (ENT-00);
 - control-plane delivery of Identity email;
 - validated amendment tracking in `docs/backlog/amendment_progress.json`.
+
+ADR-016 (**Proposed**, F04, for owner approval before implementation) defines the global
+`messaging.dispatch_queue` and the dedicated `docrelay_scheduler` role. It covers:
+- exact role attributes, column grants and single-role policies, with no `TO PUBLIC`;
+- the runtime role enqueuing pointers only for its own scope;
+- a composite `(workspace_hint_id, job_id)` FK to `messaging.jobs (workspace_id, id)`, `ON DELETE RESTRICT`;
+- separate scheduler and runtime connections;
+- fenced claim, renewal and completion with the job `version` as tenant-side fence;
+- worker authorization through the normal pipeline before a scope is entered;
+- the reviewed catalog exception, and 17 real-role PostgreSQL tests.
+
+ADR-014's **F04 amendment** (Proposed) adds `TransactionBehavior` (authorization → validation →
+transaction/unit of work → idempotency → handler) for scoped commands. It defines the transactional
+semantics of the durable idempotency store and 15 transaction-boundary tests.

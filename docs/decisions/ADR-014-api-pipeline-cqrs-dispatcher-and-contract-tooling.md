@@ -210,6 +210,94 @@ F01 → F02 → F03 (amended scope) → GATE-ADR015 → W00 → F04-T04 → F04 
 - **F03 completion:** the completion entry is added only on owner instruction, and only with the
   "test double only" wording.
 
+## F04 amendment: transaction / unit-of-work behavior (Proposed, owner decision 2, 2026-11-29)
+Status: **Proposed**, for owner approval before the production CQRS pipeline changes. It amends decision 1
+(fixed order) and decision 4 (idempotency). It implements ADR-014's binding F04-T04 requirement and the
+ADR-015 §6 `TenantUnitOfWork`.
+
+### A1. Fixed behavior order (amended)
+Registered centrally in `AddDocRelayCqrs()`; modules cannot add or reorder behaviors:
+
+`AuthorizationBehavior` → `ValidationBehavior` → **`TransactionBehavior`** → `IdempotencyBehavior` → handler
+
+- **Eligible requests:** a **command** (`ICommand<T>`) whose authorization **entered a workspace scope**.
+  `TransactionBehavior` opens the `ITenantUnitOfWork` **before** `ReserveAsync`. The transaction stays
+  active through the handler, outbox writes and `CompleteAsync`, and commits once at the end.
+- **Not eligible:**
+  - **Queries:** they keep F02 behavior, with the handler's own scoped read transaction through
+    `ExecuteInTenantTransactionAsync`. Nothing changes for them.
+  - Public requests and commands that entered no scope (control-plane commands use their own data source,
+    ADR-015).
+- **Fail closed:** an `IIdempotentCommand` without an active unit of work → 503 `SERVICE_UNAVAILABLE`, and
+  no effect.
+
+### A2. Transaction ownership (one physical connection, one transaction)
+| Concern | Owner | Mechanism |
+|---|---|---|
+| Port `ITenantUnitOfWork` (`BeginAsync`, `CommitAsync`, `RollbackAsync`, `IsActive`) | BuildingBlocks.Application | No EF / Npgsql types (ADR-012) |
+| Implementation `TenantUnitOfWork` (scoped, one per DI scope) | BuildingBlocks.Infrastructure | Opens **one** `NpgsqlConnection` from `RuntimeDataSource` and **one** transaction. Owns commit and rollback. Never nests. |
+| Context sharing | `TenantUnitOfWork.EnlistAsync(TenantDbContext)` | `Database.SetDbConnection(conn, contextOwnsConnection: false)` + `UseTransactionAsync(tx)`. `TenantScopeInterceptor.TransactionUsed` then sets `app.workspace_id` on the shared transaction (ADR-013 decision 4, unchanged). |
+| Module work inside a unit of work | `ExecuteInTenantTransactionAsync` | When a unit of work is active in the DI scope, it **enlists** the context, runs the work and calls `SaveChanges`, **without** committing. Otherwise it behaves exactly as in F02. Independent nested transactions are still rejected. |
+| Outbox, jobs, pointers, idempotency rows | `MessagingDbContext` (BuildingBlocks.Infrastructure) enlisted in the same unit of work | No module accesses another module's DbContext. Messaging is a building block (ADR-015 §6). |
+| Raw ADO on the unit-of-work connection | Forbidden | A guardrail test checks this. All statements go through enlisted DbContexts, so the interceptor always applies. |
+
+- **No external I/O inside a unit of work.** Command handlers must not call providers (email, storage,
+  payment, HTTP). External effects are scheduled as outbox events or jobs and run by workers as
+  *start (commit) → external call → complete (commit)* (ADR-016 §4). An architecture guardrail forbids
+  `HttpClient` / provider adapter dependencies in command handlers.
+- **Rollback rules:** every exception and every failure `Result` rolls back the **whole** mutation:
+  reservation, business effect, outbox / job / pointer rows and receipt. **A failing `CompleteAsync` throws,
+  which rolls back the business effect.** There is no partial commit.
+
+### A3. Durable idempotency semantics (`PostgresIdempotencyStore`, F04-T04)
+- **Reserve**, inside the unit of work:
+  ```sql
+  INSERT INTO messaging.idempotency_requests (...) VALUES (...)
+  ON CONFLICT (workspace_id, actor_scope_hash, operation, idempotency_key)
+  DO UPDATE SET request_hash = EXCLUDED.request_hash, resource_id = NULL, status_code = NULL,
+                expires_at = EXCLUDED.expires_at, created_at = now()
+  WHERE messaging.idempotency_requests.expires_at <= now()
+  RETURNING id;
+  ```
+  A returned row means the key is **reserved**, either new or reusing an expired entry. Otherwise the live
+  row is read:
+  - a different `request_hash` → **Conflict** (409 `IDEMPOTENCY_CONFLICT`);
+  - a receipt is present → **Replay**.
+- **Concurrency comes from the unique constraint,** not an application lock. A concurrent request with the
+  same key blocks on the uncommitted unique entry until the owner commits (it then sees **Replay** or
+  **Conflict**) or rolls back (it then **reserves**). The block is bounded by `SET LOCAL lock_timeout`
+  (configurable, default 5 s). A timeout becomes 409 `OPERATION_IN_PROGRESS`, and the waiter's whole
+  transaction rolls back.
+- **Complete:** an `UPDATE … SET resource_id, status_code` in the same transaction, before commit.
+- **Abandon:** a no-op; rollback removes the reservation.
+- **Replays are re-authorized,** because authorization runs before the unit of work. A replay runs the
+  handler's read-only `ReplayAsync` inside the unit of work, with **no second business effect**.
+- **The contract suite** gains a transactional variant that the PostgreSQL store must pass: same, different
+  and expired payloads; isolation by workspace, actor, operation and key; block-then-replay; block-then-reserve
+  after a rollback; lock timeout → in progress. The in-memory double keeps the non-transactional suite.
+- **Production switch:** `UnavailableIdempotencyStore` stays registered until A4's tests pass on
+  PostgreSQL. The switch is a separate, reviewed commit in the F04 PR, and the 503 regression test is
+  updated to assert the durable path.
+
+### A4. Mandatory PostgreSQL tests (transaction boundary)
+| # | Test |
+|---|---|
+| U1 | Two contexts (a module test context plus `MessagingDbContext`) share **one** backend (`pg_backend_pid`) and **one** transaction (`txid_current`); the scope is set on adoption |
+| U2 | A rollback removes the rows of both contexts, including outbox, job, pointer and reservation |
+| U3 | A context cannot adopt a unit-of-work transaction without a scope; an independent nested transaction is rejected |
+| U4 | After commit or rollback, the connection returns to the pool clean: no `app.workspace_id`, no open transaction (pool-reuse suite) |
+| U5 | 32 concurrent same-key requests on 32 connections → exactly **one** business effect; the others replay or get 409 in progress |
+| U6 | Same key, different payload → 409 `IDEMPOTENCY_CONFLICT`, and no effect |
+| U7 | A replay after commit returns the same resource, with no second effect; a replay by an unauthorized actor → 404, with no receipt disclosed |
+| U8 | Handler throws after its writes → everything rolls back; a retry with the same key reserves and runs once |
+| U9 | A failure `Result` → rollback; the corrected retry reserves |
+| U10 | Fault injection: `CompleteAsync` throws → the business effect and reservation are rolled back |
+| U11 | Fault injection: the connection is killed mid-transaction (`pg_terminate_backend`) to simulate a crash → no partial rows; a retry runs once |
+| U12 | An expired key is reused → it reserves again (domain unique keys still prevent duplicates) |
+| U13 | Queries are unchanged: a query handler's own scoped transaction still works, with no unit of work opened |
+| U14 | Without the durable store, or without a unit of work, an idempotent command → 503, with no effect |
+| U15 | Guardrails: no raw ADO on the unit-of-work connection; no external-I/O dependency in command handlers; `AuthorizationBehavior` remains the single `Enter()` call site |
+
 ## Consequences
 - Every request needs an authorizer or an explicit `IPublicRequest` marker, and the workspace scope is entered
   in one audited place.
