@@ -74,6 +74,19 @@ BEGIN
       EXECUTE format('REVOKE %I FROM %I GRANTED BY %I CASCADE', membership.granted_role, restricted, membership.grantor);
     END LOOP;
 
+    -- Nor may any other role be a member of a restricted role (it could act as it, e.g. set app.workspace_id
+    -- under its grants): revoke in that direction too (ADR-016 §1 "none, in either direction").
+    FOR membership IN
+      SELECT u.rolname AS member_role, gr.rolname AS grantor
+      FROM pg_catalog.pg_auth_members m
+      JOIN pg_catalog.pg_roles g  ON g.oid  = m.roleid
+      JOIN pg_catalog.pg_roles u  ON u.oid  = m.member
+      JOIN pg_catalog.pg_roles gr ON gr.oid = m.grantor
+      WHERE g.rolname = restricted
+    LOOP
+      EXECUTE format('REVOKE %I FROM %I GRANTED BY %I CASCADE', restricted, membership.member_role, membership.grantor);
+    END LOOP;
+
     -- Database: exactly CONNECT.
     EXECUTE format('REVOKE ALL ON DATABASE %I FROM %I', current_database(), restricted);
     EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), restricted);
@@ -102,9 +115,10 @@ BEGIN
        OR EXISTS (SELECT 1 FROM pg_catalog.pg_class c WHERE c.relowner = restricted::regrole) THEN
       RAISE EXCEPTION '% owns schemas or relations; reassign them to docrelay_migrator deliberately (not done automatically).', restricted;
     END IF;
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles u ON u.oid = m.member
-               WHERE u.rolname = restricted) THEN
-      RAISE EXCEPTION '% still has role memberships; revoke them before continuing.', restricted;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m
+               JOIN pg_catalog.pg_roles u ON u.oid = m.member JOIN pg_catalog.pg_roles g ON g.oid = m.roleid
+               WHERE u.rolname = restricted OR g.rolname = restricted) THEN
+      RAISE EXCEPTION '% still has role memberships (in either direction); revoke them before continuing.', restricted;
     END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_default_acl d, LATERAL aclexplode(d.defaclacl) a
                WHERE a.grantee = restricted::regrole) THEN

@@ -118,4 +118,39 @@ public sealed class RoleDriftTests(PostgresFixture db)
             // best-effort cleanup
         }
     }
+
+    /// <summary>F04 review L5: a role that is a member of a restricted role is detected and repaired.</summary>
+    [Fact]
+    public async Task Reverse_membership_of_restricted_roles_is_refused_then_repaired_by_bootstrap()
+    {
+        var holder = $"drift_holder_{Guid.NewGuid():N}";
+        await AdminAsync($"CREATE ROLE {holder} NOLOGIN; GRANT {DatabaseRoles.Scheduler} TO {holder}; GRANT {DatabaseRoles.Runtime} TO {holder};");
+        try
+        {
+            await using (var scheduler = BuildingBlocks.Infrastructure.Jobs.SchedulerDataSource.Create(db.SchedulerConnectionString))
+            {
+                await ThrowsWithMessageAsync(async () => await scheduler.DataSource.OpenConnectionAsync(Ct), "refusing to open scheduler connections");
+            }
+
+            await using (var runtime = db.CreateRuntimeServices())
+            {
+                await ThrowsWithMessageAsync(
+                    async () => await runtime.GetRequiredService<RuntimeDataSource>().DataSource.OpenConnectionAsync(Ct), "refusing to open tenant connections");
+            }
+
+            await db.RunBootstrapAsync();
+
+            await using var connection = new NpgsqlConnection(db.AdminConnectionString);
+            await connection.OpenAsync(Ct);
+            await using var check = new NpgsqlCommand($"""
+                SELECT count(*) FROM pg_auth_members m
+                WHERE m.roleid IN ('{DatabaseRoles.Scheduler}'::regrole, '{DatabaseRoles.Runtime}'::regrole)
+                """, connection);
+            Assert.Equal(0L, await CountAsync(check));
+        }
+        finally
+        {
+            await AdminAsync($"DROP ROLE IF EXISTS {holder};");
+        }
+    }
 }

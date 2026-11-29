@@ -28,10 +28,12 @@ docker compose -f infra/docker/compose.yaml --env-file infra/docker/local.env ps
   Add `-v` to delete the local data volume.
 
 ### Database roles (once per database)
-`infra/db/bootstrap-roles.sql` creates two LOGIN roles (ADR-013):
+`infra/db/bootstrap-roles.sql` creates three LOGIN roles (ADR-013, ADR-016):
 - `docrelay_migrator` owns schemas and tables and is used only by the Migrator.
 - `docrelay_app` is the API/Worker runtime role. It owns nothing, cannot run DDL and has no
   BYPASSRLS. It gets explicit DML grants per table.
+- `docrelay_scheduler` is the Worker's queue-claim role (F04). Same restrictions as `docrelay_app`; its only
+  privileges are column grants on `messaging.dispatch_queue`, so it never sees tenant data.
 
 Run the script first without passwords, then set each password interactively with `\password`. It
 prompts without echoing and sends only a SCRAM hash, so the plaintext never appears in `ps`, shell
@@ -40,7 +42,8 @@ history, server logs or error messages:
 docker compose -f infra/docker/compose.yaml --env-file infra/docker/local.env exec -T postgres \
   psql -v ON_ERROR_STOP=1 -U docrelay_admin -d docrelay -f - < infra/db/bootstrap-roles.sql
 docker compose -f infra/docker/compose.yaml --env-file infra/docker/local.env exec postgres \
-  psql -U docrelay_admin -d docrelay -c '\password docrelay_migrator' -c '\password docrelay_app'
+  psql -U docrelay_admin -d docrelay -c '\password docrelay_migrator' -c '\password docrelay_app' \
+  -c '\password docrelay_scheduler'
 ```
 Automation (IaC) can instead pass a pre-hashed SCRAM verifier through the `docrelay.*_password`
 session settings described in the script header.
@@ -95,6 +98,15 @@ and object-owner credentials.
 ```sh
 dotnet user-secrets --project src/Hosts/DocRelay.Api set ConnectionStrings:DocRelayRuntime \
   'Host=127.0.0.1;Port=5432;Database=docrelay;Username=docrelay_app;Password=<app-password>'
+```
+
+### Scheduler connection (Worker only, F04)
+The Worker also needs `ConnectionStrings:DocRelayScheduler` for `docrelay_scheduler`, a separate credential
+and pool. The scheduler data source refuses any other role, as well as preset `app.workspace_id` or
+`app.user_id` settings. Without it the Worker runs no jobs (fail closed) and logs only the error type.
+```sh
+dotnet user-secrets --project src/Hosts/DocRelay.Worker set ConnectionStrings:DocRelayScheduler \
+  'Host=127.0.0.1;Port=5432;Database=docrelay;Username=docrelay_scheduler;Password=<scheduler-password>'
 ```
 
 ### Integration tests

@@ -52,6 +52,8 @@ public sealed class PostgresIdempotencyStore(MessagingDbContext messaging, Tenan
                     WHERE messaging.idempotency_requests.expires_at <= now()
                     RETURNING id AS "Value"
                     """).ToListAsync(ct).ConfigureAwait(false);
+                // The bound applies only to the reservation wait, never to the handler's own locks (M3).
+                await messaging.Database.ExecuteSqlRawAsync("SET LOCAL lock_timeout = DEFAULT", ct).ConfigureAwait(false);
                 if (reserved.Count == 1)
                 {
                     return new IdempotencyReservation(IdempotencyReservationStatus.Reserved, reserved[0]);

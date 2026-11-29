@@ -14,7 +14,7 @@ public sealed class SchedulerDataSource : IAsyncDisposable, IDisposable
     internal const string RoleCheckSql = """
         SELECT session_user = $1 AND current_user = session_user
            AND NOT r.rolsuper AND NOT r.rolbypassrls AND NOT r.rolcreaterole AND NOT r.rolcreatedb
-           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid)
+           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid OR m.roleid = r.oid)
            AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_database d WHERE d.datname = current_database() AND d.datdba = r.oid)
            AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace n WHERE n.nspowner = r.oid)
            AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c WHERE c.relowner = r.oid)
@@ -79,7 +79,12 @@ public sealed class JobRuntimeOptions
 {
     public TimeSpan Lease { get; set; } = TimeSpan.FromMinutes(2);
 
+    /// <summary>Pointers claimed per claim statement. The orchestrator claims one at a time (M1: a slow job must not
+    /// burn the lease of other tenants' pointers waiting in the same batch).</summary>
     public int ClaimBatch { get; set; } = 20;
+
+    /// <summary>Upper bound of jobs one orchestrator cycle processes.</summary>
+    public int MaxJobsPerCycle { get; set; } = 20;
 
     public int FinalizeBatch { get; set; } = 10;
 
@@ -102,6 +107,9 @@ public sealed class DispatchQueueClient(SchedulerDataSource dataSource, JobRunti
     private const string Returning = "RETURNING q.id, q.workspace_hint_id, q.job_id, q.lease_token, q.attempt_count, q.max_attempts";
 
     public Task<IReadOnlyList<ClaimedPointer>> ClaimEligibleAsync(CancellationToken cancellationToken) =>
+        ClaimEligibleAsync(options.ClaimBatch, cancellationToken);
+
+    public Task<IReadOnlyList<ClaimedPointer>> ClaimEligibleAsync(int batch, CancellationToken cancellationToken) =>
         ClaimAsync($"""
             WITH candidates AS (
               SELECT id FROM messaging.dispatch_queue
@@ -114,7 +122,7 @@ public sealed class DispatchQueueClient(SchedulerDataSource dataSource, JobRunti
             SET status = 'running', lease_token = gen_random_uuid(), lease_until = now() + $1, attempt_count = q.attempt_count + 1
             FROM candidates c WHERE q.id = c.id
             {Returning}
-            """, options.ClaimBatch, cancellationToken);
+            """, batch, cancellationToken);
 
     /// <summary>Bounded, separate claim of exhausted expired pointers; they go only to finalization (ADR-016 §4.2).</summary>
     public Task<IReadOnlyList<ClaimedPointer>> ClaimExhaustedAsync(CancellationToken cancellationToken) =>
@@ -165,7 +173,7 @@ public sealed class DispatchQueueClient(SchedulerDataSource dataSource, JobRunti
         await using var command = new NpgsqlCommand("""
             SELECT EXISTS (SELECT 1 FROM messaging.dispatch_queue
               WHERE id = $1 AND workspace_hint_id = $2 AND job_id = $3
-                AND status = 'running' AND lease_token = $4 AND lease_until > now() + $5)
+                AND status = 'running' AND lease_token = $4 AND attempt_count = $6 AND lease_until > now() + $5)
             """, connection);
         command.CommandTimeout = 5;
         command.Parameters.Add(new NpgsqlParameter { Value = pointer.PointerId });
@@ -173,6 +181,7 @@ public sealed class DispatchQueueClient(SchedulerDataSource dataSource, JobRunti
         command.Parameters.Add(new NpgsqlParameter { Value = pointer.JobId });
         command.Parameters.Add(new NpgsqlParameter { Value = pointer.LeaseToken });
         command.Parameters.Add(new NpgsqlParameter { Value = options.LeaseMargin });
+        command.Parameters.Add(new NpgsqlParameter { Value = pointer.Attempt });
         return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
     }
 

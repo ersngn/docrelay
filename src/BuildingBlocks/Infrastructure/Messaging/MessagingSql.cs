@@ -43,7 +43,7 @@ public static class MessagingSql
               CONSTRAINT "uq_dispatch_queue_pointer" UNIQUE ("workspace_hint_id", "job_id"),
               CONSTRAINT "ck_dispatch_queue_id_uuidv7" CHECK (COALESCE(uuid_extract_version("id"), 0) = 7),
               CONSTRAINT "ck_dispatch_queue_status" CHECK ("status" IN ('queued', 'running', 'succeeded', 'dead', 'cancelled')),
-              CONSTRAINT "ck_dispatch_queue_attempts" CHECK ("attempt_count" >= 0 AND "max_attempts" > 0),
+              CONSTRAINT "ck_dispatch_queue_attempts" CHECK ("attempt_count" >= 0 AND "max_attempts" BETWEEN 1 AND 20),
               CONSTRAINT "ck_dispatch_queue_running_lease" CHECK ("status" <> 'running' OR ("lease_token" IS NOT NULL AND "lease_until" IS NOT NULL)),
               CONSTRAINT "ck_dispatch_queue_lease_only_running" CHECK ("status" = 'running' OR ("lease_token" IS NULL AND "lease_until" IS NULL)),
               CONSTRAINT "ck_dispatch_queue_queued_attempt_left" CHECK ("status" <> 'queued' OR "attempt_count" < "max_attempts"),

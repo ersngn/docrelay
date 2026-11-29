@@ -616,6 +616,10 @@ evidence cites each test it owns.
   must extend it to also require **`ON DELETE RESTRICT`** (`pg_constraint.confdeltype = 'r'`) for every
   `messaging.*` registry FK, with a negative fixture. F04's completion evidence must state this, which the
   validator enforces.
+- **Claim SQL note for I01-T04 (found in F04):** implement the mailer dead-letter sweep, and any other
+  `LIMIT … FOR UPDATE SKIP LOCKED` claim, as a **locking CTE** (`WITH c AS (SELECT … LIMIT n FOR UPDATE SKIP LOCKED) UPDATE … FROM c`).
+  The `WHERE id IN (SELECT … LIMIT n FOR UPDATE SKIP LOCKED)` form can be planned so that it claims more
+  than `n` rows. F04's test Q24 caught exactly that (ADR-016 §4.2).
 - **F04 hold released:** `blocked.F04` was removed from `progress.json` only after W00's completion
   verified. It becomes effective on `main` only once the administrative PR that removes it merges.
 

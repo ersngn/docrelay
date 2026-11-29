@@ -17,6 +17,7 @@ namespace DocRelay.BuildingBlocks.Infrastructure.Persistence;
 public sealed class TenantUnitOfWork(IServiceProvider services, IWorkspaceScope workspaceScope) : ITenantUnitOfWork, IAsyncDisposable
 {
     private NpgsqlConnection? _connection;
+    private RuntimeDataSource? _dataSource;
     private NpgsqlTransaction? _transaction;
     private readonly List<DbContext> _enlisted = [];
 
@@ -39,6 +40,7 @@ public sealed class TenantUnitOfWork(IServiceProvider services, IWorkspaceScope 
         // Resolved on first use: constructing the unit of work (or a store depending on it) never touches configuration.
         var dataSource = (RuntimeDataSource)(services.GetService(typeof(RuntimeDataSource))
             ?? throw new InvalidOperationException("No runtime data source is registered."));
+        _dataSource = dataSource;
         _connection = await dataSource.DataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -120,8 +122,13 @@ public sealed class TenantUnitOfWork(IServiceProvider services, IWorkspaceScope 
     {
         foreach (var context in _enlisted)
         {
-            // Detach the shared transaction so no context keeps a reference to it after the unit of work ends.
+            // Detach the shared transaction and give the context a fresh, unopened connection of its own, so a later
+            // query in the same DI scope never touches the disposed shared connection (review L1).
             await context.Database.UseTransactionAsync(null).ConfigureAwait(false);
+            if (_dataSource is not null)
+            {
+                context.Database.SetDbConnection(_dataSource.DataSource.CreateConnection(), contextOwnsConnection: true);
+            }
         }
 
         _enlisted.Clear();

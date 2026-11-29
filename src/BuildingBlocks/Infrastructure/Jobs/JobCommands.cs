@@ -115,9 +115,12 @@ public sealed class StartJobHandler(MessagingDbContext messaging, ILeaseVerifier
                 return new StartJobOutcome(StartJobResult.Superseded, status, null);
             }
 
-            if (job.AttemptFence == pointer.Attempt && status == JobStatus.Running)
+            if (job.AttemptFence == pointer.Attempt)
             {
-                return new StartJobOutcome(StartJobResult.AlreadyStarted, status, descriptor); // same claim repeated
+                // Same claim repeated: still running → AlreadyStarted; already concluded as a retry → Superseded (L4).
+                return status == JobStatus.Running
+                    ? new StartJobOutcome(StartJobResult.AlreadyStarted, status, descriptor)
+                    : new StartJobOutcome(StartJobResult.Superseded, status, null);
             }
 
             if (!await leases.IsHeldAsync(pointer, ct).ConfigureAwait(false))

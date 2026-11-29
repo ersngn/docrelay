@@ -33,6 +33,11 @@ internal sealed class Faults
 
     public bool PoisonConsumer { get; set; }
 
+    public TimeSpan ConsumerDelay { get; set; }
+
+    /// <summary>When set, the CreateParent handler locks this probe parent row (FOR UPDATE) after its writes.</summary>
+    public Guid? LockParent { get; set; }
+
     public Func<NpgsqlConnection>? Admin { get; set; }
 }
 
@@ -55,6 +60,11 @@ internal sealed class CreateParentHandler(ProbeDbContext probe, IOutbox outbox, 
         {
             probe.Parents.Add(new ProbeParent { Id = id, WorkspaceId = command.WorkspaceSelector, Name = command.Name });
             await probe.SaveChangesAsync(ct);
+            if (faults.LockParent is { } locked)
+            {
+                _ = await probe.Database.SqlQuery<Guid>($"SELECT id AS \"Value\" FROM tenancy_probe.parents WHERE id = {locked} FOR UPDATE").ToListAsync(ct);
+            }
+
             if (faults.KillConnection)
             {
                 var pid = await probe.Database.SqlQuery<int>($"SELECT pg_backend_pid() AS \"Value\"").SingleAsync(ct);
@@ -93,6 +103,11 @@ internal sealed class ParentCreatedConsumer(ProbeDbContext probe, Faults faults)
             throw new InvalidOperationException("sensitive-looking text: user@example.test token=abc123");
         }
 
+        if (faults.ConsumerDelay > TimeSpan.Zero)
+        {
+            await Task.Delay(faults.ConsumerDelay, cancellationToken);
+        }
+
         await probe.ExecuteInTenantTransactionAsync(async ct =>
         {
             probe.Children.Add(new ProbeChild { Id = Guid.CreateVersion7(), WorkspaceId = context.WorkspaceId, ParentId = payload.ParentId, Label = "consumer" });
@@ -125,11 +140,19 @@ internal sealed class ScriptedLeases : BuildingBlocks.Application.Jobs.ILeaseVer
     /// <summary>Call numbers (1-based) that report a lost lease.</summary>
     public HashSet<int> LoseOnCall { get; } = [];
 
+    /// <summary>Call numbers (1-based) that throw (a failing scheduler connection).</summary>
+    public HashSet<int> ThrowOnCall { get; } = [];
+
     public int Calls => _calls;
 
     public async Task<bool> IsHeldAsync(BuildingBlocks.Application.Jobs.ClaimedPointer pointer, CancellationToken cancellationToken)
     {
         var call = Interlocked.Increment(ref _calls);
+        if (ThrowOnCall.Contains(call))
+        {
+            throw new InvalidOperationException("simulated scheduler failure");
+        }
+
         return !LoseOnCall.Contains(call) && await Inner!.IsHeldAsync(pointer, cancellationToken);
     }
 }

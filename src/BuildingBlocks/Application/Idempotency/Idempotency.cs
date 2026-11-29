@@ -221,10 +221,9 @@ public sealed class IdempotencyBehavior<TRequest, TResult>(
                 return new Error(ErrorCodes.ServiceUnavailable);
         }
 
-        // If the handler throws, the outcome is unknown: it may have committed first. Releasing the key could run
-        // the side effect twice, so the reservation stays in progress until it expires (fail safe). The durable
-        // store must reserve inside the handler's tenant transaction, so a rollback also removes the
-        // reservation (ADR-014 §4, F04-T04).
+        // If the handler throws, nothing here releases the key. With the durable store the reservation lives in
+        // the same tenant unit of work as the effect, so TransactionBehavior's rollback removes both together
+        // (ADR-014 F04 amendment A2/A3); no effect can be committed without its receipt.
         var result = await next(cancellationToken).ConfigureAwait(false);
 
         if (result.IsSuccess)
