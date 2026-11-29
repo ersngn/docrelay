@@ -6,8 +6,8 @@
     tooling, and port-only idempotency with a fail-closed 503 in production. D-08 is closed.
   - **The amended F03 acceptance scope:** idempotency contract semantics are verified with a test double
     only, and **F04-T04** is the durable PostgreSQL implementation.
-  - **The dependency plan** this ADR refers to is governed by ADR-015, which is still **Proposed**
-    pending final acceptance.
+  - **The dependency plan** this ADR refers to is governed by ADR-015 (**Accepted** 2026-11-29, gate
+    `GATE-ADR015`).
 - **Date:** 2026-11-29
 - **Owner:** product/engineering owner
 - **Story:** F03 — API pipeline ve sözleşme (F03-T01..T03)

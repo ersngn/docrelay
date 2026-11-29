@@ -39,12 +39,12 @@ HELD_UNTIL_W00 = "F04"
 # ADR-015 §10: completion evidence must cite each security test the item owns as "§10.N".
 REQUIRED_SECURITY_TESTS = {
     "W00": [5, 11, 12, 14],
-    "I01-T04": list(range(20, 29)),
+    "I01-T04": list(range(20, 29)) + [39, 40],
     "W01": list(range(1, 20)) + list(range(29, 39)),
 }
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 SHA = re.compile(r"^[0-9a-f]{7,40}$")
-ACCEPTED = re.compile(r"^- \*\*Status:\*\*\s*Accepted", re.MULTILINE)
+ACCEPTED = re.compile(r"^- \*\*Status:\*\*\s*(?:\*\*)?Accepted\b", re.MULTILINE)
 
 
 def read_csv(name: str) -> list[dict[str, str]]:
@@ -190,6 +190,10 @@ def check_graph(baseline, amendments, gated_stories) -> tuple[list[str], dict[st
     for item in W00_MUST_NOT_REACH:
         if reaches(graph, "W00", item):
             errors.append(f"W00 must not depend on {item}")
+    if not reaches(graph, "N01", "I01-T04"):
+        errors.append("N01 must depend (transitively) on I01-T04, which owns the email-sender abstraction")
+    if reaches(graph, "I01-T04", "N01"):
+        errors.append("I01-T04 must not depend on N01 (ADR-015 revision 5)")
     if reaches(graph, "W01", "B01"):
         errors.append("W01 must not depend on B01 (trial provisioning belongs to B01)")
     for story in sorted(gated_stories):

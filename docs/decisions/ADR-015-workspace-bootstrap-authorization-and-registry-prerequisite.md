@@ -1,31 +1,20 @@
 # ADR-015 — Workspace bootstrap authorization, registry prerequisite (W00) and control-plane access
 
-- **Status:** Proposed, for final owner acceptance (revision 4, security correction). This is the
-  **mandatory W01 design** required by ADR-013 (owner condition 5).
-  - Acceptance is recorded by the owner as gate `GATE-ADR015` in `docs/backlog/amendment_progress.json`
-    (§11). The status line here then changes to "Accepted".
-  - Nothing in this ADR is implemented by F03.
-- **Owner-approved so far (2026-11-29):**
-  - the dependency graph and the W00 / ENT-00 sequencing;
-  - the F03 scope amendment;
-  - the table designs (`workspace.creation_requests`, `identity.outbound_messages`);
-  - narrow role-specific discovery policies.
-- **Revision 4** fixes a policy-combination flaw found in owner review (§3 "Why tenant_scope is
-  role-restricted on two tables"):
-  - `tenant_scope` on the registry and memberships is restricted to `docrelay_app`;
-  - the `docrelay_mailer` SELECT and UPDATE policies are split into valid, separate policies;
-  - mandatory PostgreSQL tests with real role credentials are added (§10).
-- **Owner approvals in principle (2026-11-29, PR #7 review):**
-  - W00 as a separate registry prerequisite;
-  - Option B `workspace.creation_requests`;
-  - the `identity.outbound_messages` design;
-  - narrow, role-specific SELECT policies for discovery.
-
-  Revision 3 resolves the four issues raised before acceptance:
-  - the W01/B01 cycle (§7);
-  - the replay flow (§5);
-  - completion tracking (§11);
-  - exact RLS and grants (§3, §9, §10).
+- **Status:** **Accepted** by the owner on 2026-11-29 (final review of PR #7: "After these changes,
+  ADR-015 is approved for acceptance"). Recorded as gate `GATE-ADR015` in
+  `docs/backlog/amendment_progress.json`. This is the **mandatory W01 design** required by ADR-013 (owner
+  condition 5).
+  - The decisions are accepted. **Nothing is implemented by F03.**
+  - The 40 PostgreSQL tests in §10 remain **pending** for W00, I01-T04 and W01.
+- **Revision history:**
+  - **Revision 3:** the W01/B01 split, ENT-00, the replay flow, amendment tracking, exact grants.
+  - **Revision 4:** RLS policy-combination correction (`tenant_scope TO docrelay_app` on the registry and
+    memberships), separate mailer policies, 38 PostgreSQL tests.
+  - **Revision 5:**
+    - I01-T04 owns the reusable email-sender abstraction and a provider-neutral integration; no vendor is
+      chosen.
+    - Corrected claim SQL: the attempt cap is in the candidate SELECT, plus a bounded dead-letter sweep.
+    - Mailer tests 39–40.
 - **Owner:** product/engineering owner. A security review is required before the first production
   environment (ADR-013 deferred decisions).
 - **Impacted specs:**
@@ -187,40 +176,71 @@ Every table below has ENABLE + FORCE RLS. All policies are PERMISSIVE. No policy
   - `CHECK (kind IN ('email_verification','password_reset','email_change'))`;
   - `CHECK (status IN ('queued','sending','sent','dead'))`;
   - `CHECK (attempt_count >= 0 AND max_attempts > 0 AND attempt_count <= max_attempts)`;
-  - `CHECK (status <> 'sending' OR (lease_token IS NOT NULL AND lease_until IS NOT NULL))`.
+  - `CHECK (status <> 'sending' OR (lease_token IS NOT NULL AND lease_until IS NOT NULL))`;
+  - `CHECK (status <> 'queued' OR attempt_count < max_attempts)`.
   - There is no `workspace_id` column.
 
 #### Mailer lease protocol (`docrelay_mailer`; every statement is parameterized)
-- **Claim:**
-  ```sql
-  UPDATE identity.outbound_messages
-  SET status = 'sending', lease_token = $token, lease_until = now() + $lease,
-      attempt_count = attempt_count + 1
-  WHERE id = (
-    SELECT id FROM identity.outbound_messages
-    WHERE (status = 'queued' AND available_at <= now())
-       OR (status = 'sending' AND lease_until < now())
-    ORDER BY available_at, id
-    LIMIT 1
-    FOR UPDATE SKIP LOCKED)
-  AND attempt_count < max_attempts
-  RETURNING id, kind, recipient_email, locale, payload, key_version, attempt_count;
-  ```
-  The returned row is still `sending` and unexpired, so it is visible under `outbound_mailer_select`.
-- **Completion:**
-  ```sql
-  UPDATE … SET status = 'sent', sent_at = now(), lease_token = NULL, lease_until = NULL
-  WHERE id = $id AND lease_token = $token AND status = 'sending';
-  ```
-  - One affected row means it is fenced and done.
-  - Zero rows means the lease was lost or the message expired. The worker records this; it does not
-    resend.
-- **Retry:** `SET status = 'queued', available_at = now() + backoff, lease_token = NULL, lease_until = NULL, last_error_code = $code`
-  with the same fence.
-- **Dead letter:** `SET status = 'dead'` with the same fence, when `attempt_count = max_attempts` or the
-  provider rejects permanently.
-- **Expiry:** once `expires_at <= now()`, a row is invisible to and not updatable by the mailer, so an
-  expired verification token can never be sent.
+**Invariant (CHECK):** `status <> 'queued' OR attempt_count < max_attempts`. A queued message always has an
+attempt left. Only a `sending` row whose lease expired on its last attempt can be exhausted, so only those
+rows need a dead-letter sweep.
+
+1. **Dead-letter sweep**, which runs first in each relay cycle and is bounded:
+   ```sql
+   UPDATE identity.outbound_messages
+   SET status = 'dead', lease_token = NULL, lease_until = NULL, last_error_code = 'attempts_exhausted'
+   WHERE id IN (
+     SELECT id FROM identity.outbound_messages
+     WHERE status = 'sending' AND lease_until < now() AND attempt_count >= max_attempts
+     ORDER BY lease_until, id
+     LIMIT $sweep_batch
+     FOR UPDATE SKIP LOCKED);
+   ```
+2. **Claim.** The attempt cap is part of the **candidate SELECT**, so an exhausted row is never a candidate
+   and can never occupy the `LIMIT 1` slot ahead of an eligible message:
+   ```sql
+   UPDATE identity.outbound_messages
+   SET status = 'sending', lease_token = $token, lease_until = now() + $lease,
+       attempt_count = attempt_count + 1
+   WHERE id = (
+     SELECT id FROM identity.outbound_messages
+     WHERE attempt_count < max_attempts
+       AND ((status = 'queued' AND available_at <= now())
+         OR (status = 'sending' AND lease_until < now()))
+     ORDER BY available_at, id
+     LIMIT 1
+     FOR UPDATE SKIP LOCKED)
+   RETURNING id, kind, recipient_email, locale, payload, key_version, attempt_count;
+   ```
+   - The returned row is `sending` and unexpired, so `outbound_mailer_select` can see it.
+   - **No starvation:**
+     - exhausted rows are excluded by the candidate predicate, not filtered after locking;
+     - the sweep is bounded and uses `SKIP LOCKED`, so it never blocks claims;
+     - partial indexes `(available_at, id) WHERE status = 'queued'` and
+       `(lease_until, id) WHERE status = 'sending'` keep both scans selective.
+3. **Completion:**
+   ```sql
+   UPDATE … SET status = 'sent', sent_at = now(), lease_token = NULL, lease_until = NULL
+   WHERE id = $id AND lease_token = $token AND status = 'sending';
+   ```
+   - One affected row means it is fenced and done.
+   - Zero rows means the lease was lost (re-claimed or swept) or the message expired. The worker records
+     this and does not resend.
+   - There is no RETURNING, because the completed row is intentionally invisible afterwards.
+4. **Retry** (a transient failure with an attempt left):
+   ```sql
+   UPDATE … SET status = 'queued', available_at = now() + $backoff, lease_token = NULL, lease_until = NULL,
+               last_error_code = $code
+   WHERE id = $id AND lease_token = $token AND status = 'sending' AND attempt_count < max_attempts;
+   ```
+5. **Dead letter on the worker's own lease** (a permanent failure, or a transient failure on the last
+   attempt):
+   ```sql
+   UPDATE … SET status = 'dead', lease_token = NULL, lease_until = NULL, last_error_code = $code
+   WHERE id = $id AND lease_token = $token AND status = 'sending';
+   ```
+6. **Expiry:** once `expires_at <= now()`, a row is invisible to the mailer and cannot be updated by it,
+   so an expired verification token can never be sent. The retention story purges such rows.
 
 ### 4. Membership authorization (unchanged in substance)
 - A workspace authorizer calls `IMembershipDirectory`. It runs as `docrelay_control` with `uid` = the
@@ -358,8 +378,25 @@ as a replay, so correctness does not depend on phase C.
 - **Writes:** the row is written in the **same control-plane transaction** as the `identity.users` or
   `identity.user_tokens` change. The response stays enumeration-safe.
 - **Relay:** the Worker relays through F04's fenced-lease, backoff and DLQ primitives. F04 builds these
-  source-agnostic; here they run on the `docrelay_mailer` data source, using the lease protocol in §3. The worker sends through the
-  N01 provider adapter with a separate sender identity.
+  source-agnostic; here they run on the `docrelay_mailer` data source, using the lease protocol in §3.
+- **Email sending is owned by I01-T04, not N01** (revision 5). I01-T04 builds the **initial reusable
+  email-sender abstraction**: an `IEmailSender` port plus `EmailMessage` / `SendOutcome` types in
+  BuildingBlocks.Infrastructure, and its testable provider integration:
+  - **A provider-neutral transport:** an SMTP submission adapter with implicit TLS or STARTTLS on 465 /
+    587, configured from settings and a secret store, with a timeout and a bounded message size. It has
+    three distinct outcomes: `Accepted`, `TransientFailure` and `PermanentFailure`. An ambiguous timeout
+    counts as transient, and the lease and attempt cap bound resends.
+  - **The adapter contract test suite** (`EmailSenderContractTests`) runs against a disposable local SMTP
+    test server in Testcontainers. Every future adapter must pass it.
+  - **No vendor is chosen here.** The SMTP library (the BCL client or a reviewed package) and the test
+    SMTP image are dependency choices for I01-T04's own review, under the ADR-012 rule against silent
+    dependencies. The production provider account and sender domain (SPF/DKIM/DMARC) are an owner and
+    deployment decision with D-01.
+  - **Fail-closed default:** until a provider is configured, the Worker registers `DisabledEmailSender`.
+    Messages stay `queued` and nothing is sent or logged.
+  - **N01 reuses and extends** the same port, for tenant notifications, sender identity, suppression and
+    bounce webhooks. N01 already depends on I01-T04 through W01 → I02 → I01, so there is no new edge and no
+    cycle. The validator asserts N01 → I01-T04 and that I01-T04 never depends on N01.
 - **No synthetic workspace.** Audit records use `workspace_id` NULL (SAD §12).
 
 ### 9. Catalog invariants: the narrowly scoped ADR-013 amendment
@@ -393,7 +430,11 @@ ADR-013's F02 suites (`CatalogInvariantTests`, `TenantIsolationTests`, `FailClos
 `ConnectionPoolReuseTests`, `RoleDriftTests`) stay unchanged and must keep passing. Their probe schema
 keeps `TO PUBLIC`.
 
-### 10. Required PostgreSQL security tests (mandatory acceptance)
+### 10. Required PostgreSQL security tests (mandatory acceptance; all 40 PENDING)
+**Status:** all 40 tests are **pending**. They are acceptance requirements of their owning stories (table
+below) and are not implemented or run by F03. An owning item cannot be recorded as complete unless its
+evidence cites each test it owns.
+
 **How they run:**
 - On real PostgreSQL (Testcontainers), connecting with the **real role credentials** that
   `bootstrap-roles.sql` creates (`docrelay_app`, `docrelay_control`, `docrelay_mailer`). There is no
@@ -409,7 +450,7 @@ keeps `TO PUBLIC`.
   | Item | Tests |
   |---|---|
   | **W00** | 5 (registry part), 11, 12, 14 (registry part) |
-  | **I01-T04** | 20–28 |
+  | **I01-T04** | 20–28 and 39–40 |
   | **W01** | 1–19 and 29–38, including the membership parts of 5 and 14 |
 
 - **Enforcement:** an item's completion evidence must cite each owned test as `§10.N`.
@@ -470,9 +511,12 @@ keeps `TO PUBLIC`.
     and the first worker's completion then affects 0 rows (fencing).
 23. **Message expiry:** a row with `expires_at <= now()` cannot be claimed, selected or updated. A row
     expiring during `sending` can no longer be completed.
-24. **Retry and dead letter:** a retry with the right token moves the row back to `queued`, with a
-    later `available_at`. At `attempt_count = max_attempts`, the claim skips the row and the fenced
-    update to `dead` succeeds. `dead` and `sent` rows are invisible.
+24. **Retry and dead letter:**
+    - A retry with the right token moves the row back to `queued`, with a later `available_at`.
+    - A retry or dead-letter update with a **stale** token affects 0 rows.
+    - On the last attempt, the retry statement affects 0 rows and the fenced dead-letter update succeeds.
+    - A queued row with `attempt_count = max_attempts` is rejected by the CHECK constraint.
+    - `dead` and `sent` rows are invisible.
 25. **Denied columns and commands:**
     - UPDATE of `payload`, `recipient_email`, `user_id`, `kind` or `expires_at` → permission denied;
     - INSERT and DELETE → permission denied;
@@ -487,6 +531,18 @@ keeps `TO PUBLIC`.
     - it cannot UPDATE.
 28. `docrelay_app` → permission denied. No raw token or payload appears in logs (a log-capture
     assertion).
+
+**Mailer exhaustion and starvation (I01-T04, revision 5)**
+
+39. **Exhausted rows never win the claim slot.** Setup: 50 `sending` rows with expired leases and
+    `attempt_count = max_attempts`, ordered ahead of one eligible `queued` row.
+    - A single claim returns the eligible row.
+    - No exhausted row is ever returned by the claim.
+40. **The dead-letter sweep.**
+    - It moves expired, exhausted rows to `dead` in batches of at most `$sweep_batch`.
+    - It skips rows locked by a concurrent claim (`SKIP LOCKED`).
+    - It never touches a row whose lease is still live, or that still has an attempt left.
+    - Afterwards, the original worker's completion with its stale token affects 0 rows.
 
 **Bootstrap flow and guardrails (W01)**
 29. Replay with the same key and payload → the same workspace and 201. A different payload → 409.

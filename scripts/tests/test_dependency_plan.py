@@ -8,7 +8,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import check_dependency_plan as plan  # noqa: E402
 
 ACCEPTED_ADR = "docs/decisions/ADR-013-tenant-persistence-roles-and-rls.md"  # Status: Accepted
-PROPOSED_ADR = "docs/decisions/ADR-015-workspace-bootstrap-authorization-and-registry-prerequisite.md"
 EVIDENCE_DIR = Path(__file__).resolve().parents[2] / "docs/evidence"
 
 
@@ -110,10 +109,17 @@ class DependencyPlanTests(unittest.TestCase):
     # ---------- approvals ----------
 
     def test_gate_approval_requires_an_accepted_adr(self):
+        handle = tempfile.NamedTemporaryFile("w", suffix=".md", dir=EVIDENCE_DIR.parent / "decisions",
+                                             delete=False, encoding="utf-8")
+        handle.write("# ADR-999 fixture\n\n- **Status:** Proposed\n")
+        handle.close()
+        self.addCleanup(Path(handle.name).unlink, missing_ok=True)
+        proposed = str(Path(handle.name).relative_to(EVIDENCE_DIR.parents[1]))
+        amendments = [dict(a, decision=proposed) if a["id"] == "GATE-ADR015" else a for a in self.amendments]
         record = {"schemaVersion": 1, "approvedGates": {"GATE-ADR015": {
-            "decision": PROPOSED_ADR, "approvedOn": "2026-11-30", "approvedBy": "owner", "record": "PR #8"}},
+            "decision": proposed, "approvedOn": "2026-11-30", "approvedBy": "owner", "record": "PR #8"}},
             "completed": {}}
-        errors = self.run_check(amendment_progress=record)
+        errors = self.run_check(amendments, amendment_progress=record)
         self.assertTrue(any("Status is not Accepted" in e for e in errors), errors)
 
     def test_gate_approval_must_cite_the_gate_decision_and_be_complete(self):
@@ -179,9 +185,20 @@ class DependencyPlanTests(unittest.TestCase):
         errors = plan.check(self.baseline, self.amendments, progress, self.empty, self.gated, merged)
         self.assertTrue(any("progress.json W01 evidence does not cite" in e for e in errors), errors)
 
-    def test_security_test_ownership_covers_all_38_tests(self):
+    def test_security_test_ownership_covers_all_40_tests(self):
         owned = [n for tests in plan.REQUIRED_SECURITY_TESTS.values() for n in tests]
-        self.assertEqual(set(range(1, 39)), set(owned))
+        self.assertEqual(set(range(1, 41)), set(owned))
+        self.assertTrue({20, 24, 39, 40} <= set(plan.REQUIRED_SECURITY_TESTS["I01-T04"]))
+
+    def test_i01_t04_must_not_depend_on_n01(self):
+        amendments = [dict(a, depends_on="F04;GATE-ADR015;N01") if a["id"] == "I01-T04" else a for a in self.amendments]
+        errors = self.run_check(amendments=amendments)
+        self.assertTrue(any("cycle" in e or "must not depend on N01" in e for e in errors), errors)
+
+    def test_accepted_status_pattern_allows_bold(self):
+        self.assertTrue(plan.ACCEPTED.search("- **Status:** **Accepted** by the owner"))
+        self.assertTrue(plan.ACCEPTED.search("- **Status:** Accepted (owner)"))
+        self.assertFalse(plan.ACCEPTED.search("- **Status:** Proposed; will be Accepted later"))
 
     # ---------- scope ----------
 

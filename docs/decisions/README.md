@@ -20,7 +20,8 @@ ADR-014 records F03's API pipeline. It is **Accepted** by the owner (2026-11-29)
 - openapi-typescript and oasdiff contract tooling;
 - the amended F03 scope: the idempotency contract is verified with a test double only.
 
-ADR-015 (**Proposed**, revision 4, for final acceptance as gate `GATE-ADR015`) is the mandatory
+ADR-015 (**Accepted** by the owner 2026-11-29, revision 5; gate `GATE-ADR015` recorded in
+`docs/backlog/amendment_progress.json`; its 40 PostgreSQL tests are pending for W00, I01-T04 and W01) is the mandatory
 workspace-bootstrap design required by ADR-013. It covers:
 - the registry prerequisite **W00**;
 - the `docrelay_control` and `docrelay_mailer` roles, with exact policies and grants. On the registry and
