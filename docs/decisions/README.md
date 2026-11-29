@@ -20,10 +20,12 @@ ADR-014 records F03's API pipeline. It is **Accepted** by the owner (2026-11-29)
 - openapi-typescript and oasdiff contract tooling;
 - the amended F03 scope: the idempotency contract is verified with a test double only.
 
-ADR-015 (**Proposed**, revision 3, for final acceptance as gate `GATE-ADR015`) is the mandatory
+ADR-015 (**Proposed**, revision 4, for final acceptance as gate `GATE-ADR015`) is the mandatory
 workspace-bootstrap design required by ADR-013. It covers:
 - the registry prerequisite **W00**;
-- the `docrelay_control` and `docrelay_mailer` roles, with exact policies and grants;
+- the `docrelay_control` and `docrelay_mailer` roles, with exact policies and grants. On the registry and
+  memberships only, `tenant_scope` is restricted to `docrelay_app`, so PERMISSIVE OR-combination cannot
+  give the control role tenant-scoped rows. This is a narrow amendment to ADR-013's catalog rule;
 - the complete `CreateWorkspace` replay flow on `workspace.creation_requests`;
 - cross-module transaction ownership;
 - moving trial provisioning to B01, with a fail-closed entitlement port (ENT-00);

@@ -36,6 +36,12 @@ REGISTRY_DEPENDENT = ["F04", "F04-T04", "W01", "N01"]
 GATED_BY_ADR015 = ["W00", "W01", "I01-T04"]
 W00_MUST_NOT_REACH = ["F04", "I01", "I02", "W01"]
 HELD_UNTIL_W00 = "F04"
+# ADR-015 §10: completion evidence must cite each security test the item owns as "§10.N".
+REQUIRED_SECURITY_TESTS = {
+    "W00": [5, 11, 12, 14],
+    "I01-T04": list(range(20, 29)),
+    "W01": list(range(1, 20)) + list(range(29, 39)),
+}
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 SHA = re.compile(r"^[0-9a-f]{7,40}$")
 ACCEPTED = re.compile(r"^- \*\*Status:\*\*\s*Accepted", re.MULTILINE)
@@ -147,6 +153,14 @@ def topological(graph: dict[str, set[str]], focus: list[str]) -> list[str]:
     return order
 
 
+def missing_security_tests(item: str, evidence: Path) -> list[int]:
+    required = REQUIRED_SECURITY_TESTS.get(item, [])
+    if not required:
+        return []
+    text = evidence.read_text(encoding="utf-8") if evidence.is_file() else ""
+    return [n for n in required if not re.search(rf"§10\.{n}(?!\d)", text)]
+
+
 def git_is_merged(commit: str) -> bool:
     ref = os.environ.get("DEFAULT_BRANCH_REF", "origin/main")
     result = subprocess.run(
@@ -243,7 +257,15 @@ def check_progress(graph, amendments, progress, amendment_progress, is_merged: C
         if missing:
             errors.append(f"completed {item} has incomplete prerequisites {missing}")
             continue
+        if absent := missing_security_tests(item, evidence):
+            errors.append(f"completed {item} evidence does not cite ADR-015 security tests {absent}")
+            continue
         verified.add(item)
+
+    for story, record in sorted(progress.get("completed", {}).items()):
+        if story in REQUIRED_SECURITY_TESTS and isinstance(record, dict) and record.get("evidence"):
+            if absent := missing_security_tests(story, (ROOT / record["evidence"]).resolve()):
+                errors.append(f"progress.json {story} evidence does not cite ADR-015 security tests {absent}")
 
     amendment_nodes = set(items) | set(gates)
     for story in sorted(baseline_done):

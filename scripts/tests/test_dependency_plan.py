@@ -1,5 +1,6 @@
 import copy
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -8,7 +9,7 @@ import check_dependency_plan as plan  # noqa: E402
 
 ACCEPTED_ADR = "docs/decisions/ADR-013-tenant-persistence-roles-and-rls.md"  # Status: Accepted
 PROPOSED_ADR = "docs/decisions/ADR-015-workspace-bootstrap-authorization-and-registry-prerequisite.md"
-EXISTING_EVIDENCE = "docs/evidence/F02.md"
+EVIDENCE_DIR = Path(__file__).resolve().parents[2] / "docs/evidence"
 
 
 def merged(_commit):
@@ -26,6 +27,16 @@ class DependencyPlanTests(unittest.TestCase):
         self.gated = plan.plan_gated_stories()
         self.progress = {"completed": {"F01": {}, "F02": {}}, "blocked": {"F04": "waits for W00"}}
         self.empty = {"schemaVersion": 1, "approvedGates": {}, "completed": {}}
+        self.w00_evidence = self.evidence_file("§10.5 §10.11 §10.12 §10.14")
+
+    def evidence_file(self, text):
+        """Temporary evidence under docs/evidence (required location); removed after the test."""
+        handle = tempfile.NamedTemporaryFile("w", suffix=".md", dir=EVIDENCE_DIR, delete=False, encoding="utf-8")
+        handle.write(text)
+        handle.close()
+        path = Path(handle.name)
+        self.addCleanup(path.unlink, missing_ok=True)
+        return str(path.relative_to(EVIDENCE_DIR.parents[1]))
 
     def run_check(self, amendments=None, progress=None, amendment_progress=None, is_merged=merged):
         return plan.check(self.baseline, amendments or self.amendments, progress or self.progress,
@@ -43,7 +54,7 @@ class DependencyPlanTests(unittest.TestCase):
         return amendments, record
 
     def w00_done(self, record, **overrides):
-        entry = {"evidence": EXISTING_EVIDENCE, "mergedCommit": "abcdef1", "pr": "#9"} | overrides
+        entry = {"evidence": self.w00_evidence, "mergedCommit": "abcdef1", "pr": "#9"} | overrides
         record = copy.deepcopy(record)
         record["completed"]["W00"] = entry
         return record
@@ -152,6 +163,25 @@ class DependencyPlanTests(unittest.TestCase):
         progress = {"completed": {"F01": {}, "F02": {}, "F03": {}, "F04": {}}, "blocked": {}}
         errors = self.run_check(progress=progress)
         self.assertTrue(any("records F04 complete before amendment prerequisites" in e for e in errors), errors)
+
+    def test_completion_evidence_must_cite_owned_security_tests(self):
+        amendments, record = self.with_accepted_gate()
+        partial = self.w00_done(record, evidence=self.evidence_file("§10.5 §10.11 §10.12"))
+        errors = self.run_check(amendments, amendment_progress=partial)
+        self.assertTrue(any("security tests [14]" in e for e in errors), errors)
+        # "§10.1" must not be satisfied by "§10.12" and similar prefixes.
+        self.assertEqual([1], plan.missing_security_tests("W01", Path(self.evidence_file(
+            " ".join(f"§10.{n}" for n in plan.REQUIRED_SECURITY_TESTS["W01"] if n != 1) + " §10.12"))))
+
+    def test_baseline_w01_completion_must_cite_its_security_tests(self):
+        progress = {"completed": {"F01": {}, "F02": {}, "W01": {"evidence": self.evidence_file("§10.29")}},
+                    "blocked": {"F04": "hold"}}
+        errors = plan.check(self.baseline, self.amendments, progress, self.empty, self.gated, merged)
+        self.assertTrue(any("progress.json W01 evidence does not cite" in e for e in errors), errors)
+
+    def test_security_test_ownership_covers_all_38_tests(self):
+        owned = [n for tests in plan.REQUIRED_SECURITY_TESTS.values() for n in tests]
+        self.assertEqual(set(range(1, 39)), set(owned))
 
     # ---------- scope ----------
 
