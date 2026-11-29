@@ -9,7 +9,20 @@
     },
     "F03": {
       "evidence": "docs/evidence/F03.md",
-      "scope": "Owner-approved amended scope (ADR-014): idempotency 409 contract verified only against the in-memory test double and IdempotencyStoreContractTests; durable PostgreSQL idempotency is NOT complete and remains F04-T04. Production idempotent writes fail closed with 503."
+      "scope": "Owner-approved amended scope (ADR-014): idempotency 409 contract verified only against the in-memory test double and IdempotencyStoreContractTests; durable PostgreSQL idempotency is NOT complete and remains F04-T04. Production idempotent writes fail closed with 503.",
+      "laterNote": "Historical clarification (not a scope change): at F03 completion, production idempotent writes were fail-closed (503, store unavailable). Since F04 (PR #10, merge 88de633) the durable PostgreSQL store (F04-T04) is the approved production implementation."
+    },
+    "F04": {
+      "evidence": "docs/evidence/F04.md",
+      "criteria": [
+        "Transaction rollback outbox bırakmaz — F04_1_rollback_leaves_no_outbox_job_pointer_reservation_or_business_row",
+        "Duplicate event ikinci business effect üretmez — F04_2_event_is_delivered_once_and_a_redelivery_produces_no_second_effect",
+        "Worker crash sonrası lease süresi dolunca iş devam eder — F04_3_Q12_crashed_worker_lease_expires_and_another_worker_completes_once",
+        "Poison job redacted DLQ'ya gider — F04_4_Q17_poison_job_is_dead_lettered_with_only_a_redacted_code"
+      ],
+      "registryForeignKeys": "Every tenant messaging table references workspace.workspaces(id) ON DELETE RESTRICT; dispatch_queue's composite (workspace_hint_id, job_id) and registry FKs are ON DELETE RESTRICT; catalog-invariant verified with negative fixtures",
+      "mergedCommit": "88de63312fb1a497d641438dff81b39ec9e836c0",
+      "pr": "#10"
     }
   },
   "blocked": {},

@@ -408,6 +408,17 @@ The existing rules keep catching `TO PUBLIC` reachability and PUBLIC grants (W00
 - **No external call runs inside a tenant unit of work or holds a job row lock** (§5; ADR-014 F04
   amendment A2).
 
+## Implementation notes (post-merge)
+- **Implemented by F04:** PR #10, merge commit `88de633`, 2026-11-29. Evidence is in `docs/evidence/F04.md`.
+- **Outstanding items, with owners:**
+
+| Item | Owner | Status |
+|---|---|---|
+| Retention and purge of terminal `dispatch_queue` pointers, published outbox rows and dead-lettered jobs (no DELETE grant, no purge job yet) | **D-05** (counsel + ops), implemented by the retention story | Open |
+| Provisioning and rotation of the `docrelay_scheduler` credential (`ConnectionStrings:DocRelayScheduler`) per environment | **D-01** (cloud/region; IaC), with the first deployment environment | Open |
+| System actor authorization restrictions: every Worker scope carries `ActorAudience.System`, so each future Worker-side module authorizer must reject it unless that is intended | **Each story that registers a Worker-side authorizer**, starting with I01-T04 and N01; checked in that story's security review | Open |
+| Per-tenant fairness caps and throughput tuning of the one-claim-at-a-time orchestrator (SAD §09) | **D-09** (engineering + finance), via load testing before launch | Open |
+
 ## Consequences
 - Cross-tenant work discovery is possible without any role that can read tenant data.
 - **Workers enter a workspace only through the normal authorization pipeline,** based on:
