@@ -1,6 +1,6 @@
 import { createRequire } from "node:module";
 
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 import { DOCRELAY_WIDTHS } from "../.storybook/viewports";
 
@@ -10,6 +10,32 @@ const AXE = require.resolve("axe-core/axe.min.js");
 type IndexEntry = { id: string; type: string; tags?: string[] };
 
 const THEMES = ["light", "dark"] as const;
+const WCAG_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
+
+/**
+ * Runs axe on the story root. Storybook's a11y addon also runs axe in the same window, and axe
+ * refuses concurrent runs, so this waits for that run to finish and retries (never skips).
+ */
+async function runAxe(page: Page): Promise<string[]> {
+  if (!(await page.evaluate(() => "axe" in window))) {
+    await page.addScriptTag({ path: AXE });
+  }
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const outcome = await page.evaluate(async (tags) => {
+      try {
+        // @ts-expect-error axe is provided by the addon or injected above
+        const result = await window.axe.run("#storybook-root", { runOnly: { type: "tag", values: tags } });
+        return { violations: result.violations.map((v: { id: string; nodes: unknown[] }) => `${v.id} (${v.nodes.length})`) };
+      } catch (error) {
+        return { busy: String(error).includes("already running"), error: String(error) };
+      }
+    }, WCAG_TAGS);
+    if ("violations" in outcome) return outcome.violations as string[];
+    if (!outcome.busy) throw new Error(outcome.error);
+    await page.waitForTimeout(100);
+  }
+  throw new Error("axe stayed busy for 5 s");
+}
 const LOCALES = ["tr", "en"] as const;
 
 test("every story renders, passes axe and matches its baseline at all approved widths", async ({ page, request }) => {
@@ -32,12 +58,7 @@ test("every story renders, passes axe and matches its baseline at all approved w
           const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
           expect(overflow, `${story.id} ${theme} ${locale} ${width}px overflow`).toBeLessThanOrEqual(0);
 
-          await page.addScriptTag({ path: AXE });
-          const violations = await page.evaluate(async () => {
-            // @ts-expect-error axe is injected above
-            const result = await window.axe.run("#storybook-root", { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] } });
-            return result.violations.map((v: { id: string; nodes: unknown[] }) => `${v.id} (${v.nodes.length})`);
-          });
+          const violations = await runAxe(page);
           expect(violations, `${story.id} ${theme} ${locale} ${width}px`).toEqual([]);
 
           // Soft: one run records every missing/changed image (for review), then the test still fails.
