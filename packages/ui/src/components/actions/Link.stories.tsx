@@ -86,3 +86,19 @@ export const CallerRelCannotDropNoopener: Story = {
     await expect(canvas.getByRole("link", { name: /Harici/ })).toHaveAttribute("target", "_blank");
   },
 };
+
+export const AsChildChildTargetBlankKeepsSafety: Story = {
+  tags: ["no-visual"],
+  render: () => (
+    <Link asChild>
+      <a href="https://c.example.invalid" target="_blank" rel="nofollow">
+        Dış
+      </a>
+    </Link>
+  ),
+  play: async ({ canvasElement }) => {
+    const link = within(canvasElement).getByRole("link", { name: "Dış" });
+    await expect(link).toHaveAttribute("target", "_blank");
+    await expect((link.getAttribute("rel") ?? "").split(" ").sort()).toEqual(["nofollow", "noopener", "noreferrer"]);
+  },
+};

@@ -17,14 +17,14 @@ The shared React component library for the Business, Recipient and Admin surface
 ## Components (one export each)
 | Import | Exports | Notes |
 |---|---|---|
-| `@docrelay/ui/button` | `Button`, `buttonVariants` | `intent` primary/secondary/ghost/danger · `size` sm/md/lg · `loading` (keeps label, focus and intent; aria-busy/aria-disabled) · `iconStart`/`iconEnd` · `asChild` |
+| `@docrelay/ui/button` | `Button`, `buttonVariants` | `intent` primary/secondary/ghost/danger · `size` sm/md/lg · `loading` (keeps label, focus and intent; aria-busy/aria-disabled) · `iconStart`/`iconEnd` · `asChild` (styles one child such as a link and forwards its events; the types reject `loading`, `disabled`, icons and `type` with `asChild`) |
 | `@docrelay/ui/icon-button` | `IconButton` | required `label` (name + tooltip) · `icon` · `pressed` → aria-pressed · `intent` · `size` · `tooltip` |
-| `@docrelay/ui/link` | `Link` | `variant` inline/standalone · `external` + required `newTabLabel` · `asChild` (Next.js Link) |
+| `@docrelay/ui/link` | `Link` | `variant` inline/standalone · `external` + required `newTabLabel` · `asChild` (Next.js Link; not combinable with `external`). Any new-tab link, including a slotted child with its own `target="_blank"`, always keeps `rel` with `noopener noreferrer` |
 | `@docrelay/ui/field` | `Field`, `FieldLabel`, `FieldHint`, `useFieldDescription` | render prop gets `id`, `aria-describedby` (error first, then hint), `aria-invalid`, `aria-required` |
 | `@docrelay/ui/text-field` | `TextField` | `label` `hint` `error` `required` `readOnly` `disabled` · `size` md/lg + input attributes |
 | `@docrelay/ui/textarea` | `Textarea` | same as TextField; min height 96 px |
 | `@docrelay/ui/select` | `Select` | `options`, `placeholder`, controlled/uncontrolled; single choice (no search or multi, see PR) |
-| `@docrelay/ui/checkbox` | `Checkbox` | `checked` boolean or `"indeterminate"` (aria-checked="mixed") · `hint` `error` `required` |
+| `@docrelay/ui/checkbox` | `Checkbox` | `checked` / `defaultChecked`: boolean or `"indeterminate"` (aria-checked="mixed"; controlled and uncontrolled) · `hint` `error` `required` |
 | `@docrelay/ui/radio-group` | `RadioGroup` | `legend` · `options` (with `description`, `disabled`) · `orientation` · `hint` `error` |
 | `@docrelay/ui/switch` | `Switch` | immediate settings · `label` `description` |
 | `@docrelay/ui/tabs` | `Tabs`, `TabList` (required `label`), `Tab`, `TabPanel` | only the tab list scrolls on narrow screens |

@@ -1,6 +1,6 @@
 import { cva, type VariantProps } from "class-variance-authority";
 import { Slot } from "radix-ui";
-import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { forwardRef, type ButtonHTMLAttributes, type HTMLAttributes, type ReactElement, type ReactNode } from "react";
 
 import { cn } from "../../lib/cn";
 import { focusRing, mobileHitArea, transition } from "../../lib/styles";
@@ -39,32 +39,54 @@ export const buttonVariants = cva(
 
 const disabledLook = "cursor-not-allowed border-transparent bg-dr-disabled-bg text-dr-disabled-text hover:bg-dr-disabled-bg active:bg-dr-disabled-bg";
 
-export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement>, VariantProps<typeof buttonVariants> {
-  /**
-   * Keeps the label visible, shows a spinner and blocks activation while keeping focus
-   * (aria-disabled instead of disabled, so keyboard users are not thrown off the control).
-   */
-  loading?: boolean;
-  iconStart?: ReactNode;
-  iconEnd?: ReactNode;
-  /** Renders the single child (e.g. a Next.js <Link>) with button styling. */
-  asChild?: boolean;
-}
+type ButtonStyleProps = VariantProps<typeof buttonVariants>;
 
-export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
-  { intent, size, loading = false, disabled, iconStart, iconEnd, asChild = false, className, children, type, onClick, ...props },
-  ref,
-) {
-  // Loading keeps the intent colours (it is still the same action); only disabled switches tokens.
-  const classes = cn(buttonVariants({ intent, size }), disabled && disabledLook, loading && "cursor-progress", className);
+/** A real <button> with the full state model. */
+export type ButtonElementProps = ButtonHTMLAttributes<HTMLButtonElement> &
+  ButtonStyleProps & {
+    asChild?: false;
+    /**
+     * Keeps the label visible, shows a spinner and blocks activation while keeping focus
+     * (aria-disabled instead of disabled, so keyboard users are not thrown off the control).
+     */
+    loading?: boolean;
+    iconStart?: ReactNode;
+    iconEnd?: ReactNode;
+  };
 
-  if (asChild) {
+/**
+ * Button styling on a single child element, typically a link (`<Button asChild><Link …/></Button>`).
+ * Events and attributes are forwarded to the child. Loading, disabled, icons and `type` are rejected
+ * by the types: an <a> has no honest disabled or busy state, so use a real Button for those.
+ */
+export type ButtonSlotProps = Omit<HTMLAttributes<HTMLElement>, "children"> &
+  ButtonStyleProps & {
+    asChild: true;
+    children: ReactElement;
+    loading?: never;
+    disabled?: never;
+    iconStart?: never;
+    iconEnd?: never;
+    type?: never;
+  };
+
+export type ButtonProps = ButtonElementProps | ButtonSlotProps;
+
+export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(props, ref) {
+  if (props.asChild) {
+    const { asChild, intent, size, className, children, ...slotProps } = props;
+    void asChild;
     return (
-      <Slot.Root ref={ref} className={classes} {...props}>
+      <Slot.Root ref={ref} className={cn(buttonVariants({ intent, size }), className)} {...slotProps}>
         {children}
       </Slot.Root>
     );
   }
+
+  const { asChild, intent, size, loading = false, disabled, iconStart, iconEnd, className, children, type, onClick, ...buttonProps } = props;
+  void asChild;
+  // Loading keeps the intent colours (it is still the same action); only disabled switches tokens.
+  const classes = cn(buttonVariants({ intent, size }), disabled && disabledLook, loading && "cursor-progress", className);
 
   return (
     <button
@@ -81,7 +103,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
         }
         onClick?.(event);
       }}
-      {...props}
+      {...buttonProps}
     >
       {loading ? <Spinner size="sm" decorative /> : iconStart}
       <span>{children}</span>

@@ -1,5 +1,5 @@
 import { Slot } from "radix-ui";
-import { forwardRef, type AnchorHTMLAttributes } from "react";
+import { Children, cloneElement, forwardRef, type AnchorHTMLAttributes, type ReactElement } from "react";
 
 import { cn } from "../../lib/cn";
 import { focusRing, mobileHitArea } from "../../lib/styles";
@@ -48,9 +48,14 @@ export const Link = forwardRef<HTMLAnchorElement, LinkProps>(function Link(
   const newTab = external || target === "_blank";
   const safety = { target: external ? "_blank" : target, rel: safeRel(rel, newTab) };
   if (asChild) {
+    // The slotted child's own props win over the wrapper's, so its target/rel decide; a child that
+    // opens a new tab still gets noopener + noreferrer merged into its rel.
+    const child = Children.only(children) as ReactElement<AnchorHTMLAttributes<HTMLAnchorElement>>;
+    const childTarget = child.props.target ?? safety.target;
+    const childRel = safeRel(child.props.rel ?? rel, childTarget === "_blank");
     return (
       <Slot.Root ref={ref} className={classes} {...props} {...safety}>
-        {children}
+        {cloneElement(child, { rel: childRel })}
       </Slot.Root>
     );
   }

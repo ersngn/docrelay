@@ -130,3 +130,28 @@ export const AsChildLink: Story = {
     await expect(link).not.toHaveAttribute("type");
   },
 };
+
+const slottedClick = fn();
+
+export const AsChildKeepsClickAndKeyboard: Story = {
+  tags: ["no-visual"],
+  render: () => (
+    <Button asChild intent="secondary" onClick={slottedClick}>
+      <a href="#collections">Koleksiyonlar</a>
+    </Button>
+  ),
+  play: async ({ canvasElement }) => {
+    slottedClick.mockClear();
+    // Keep the test page in place: hash navigation would reload the test iframe.
+    const stay = (event: Event) => event.preventDefault();
+    canvasElement.addEventListener("click", stay);
+    const link = within(canvasElement).getByRole("link", { name: "Koleksiyonlar" });
+    await userEvent.tab();
+    await expect(link).toHaveFocus();
+    await expect(parseFloat(getComputedStyle(link).outlineWidth)).toBeGreaterThanOrEqual(2);
+    await userEvent.keyboard("{Enter}");
+    await userEvent.click(link);
+    await expect(slottedClick).toHaveBeenCalledTimes(2);
+    canvasElement.removeEventListener("click", stay);
+  },
+};

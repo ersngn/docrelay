@@ -73,3 +73,20 @@ export const ErrorAssociation: Story = {
     await expect(box).toHaveAccessibleDescription("Devam etmek için onay verin. Bu onay zorunludur.");
   },
 };
+
+export const UncontrolledIndeterminate: Story = {
+  tags: ["no-visual"],
+  args: { label: "Tümünü seç", defaultChecked: "indeterminate" },
+  play: async ({ canvasElement }) => {
+    const box = within(canvasElement).getByRole("checkbox", { name: "Tümünü seç" });
+    const shown = () => [...box.querySelectorAll("svg[data-icon]")].filter((s) => getComputedStyle(s).display !== "none").map((s) => s.getAttribute("data-icon"));
+    await expect(box).toHaveAttribute("aria-checked", "mixed");
+    await expect(shown()).toEqual(["minus"]);
+    await userEvent.click(box);
+    await expect(box).toHaveAttribute("aria-checked", "true");
+    await expect(shown()).toEqual(["check"]);
+    await userEvent.click(box);
+    await expect(box).toHaveAttribute("aria-checked", "false");
+    await expect(shown()).toEqual([]);
+  },
+};
