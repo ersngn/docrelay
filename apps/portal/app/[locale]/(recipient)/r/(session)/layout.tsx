@@ -7,7 +7,7 @@ import type { Locale } from "../../../../../lib/i18n/locales.ts";
 import { shellCopy } from "../../../../../lib/i18n/shell-copy.ts";
 
 /*
- * Recipient session area (token-free routes after the exchange). Uses only the recipient grant
+ * Recipient session area: every token-free route under /r (the `(session)` group), e.g. /r/request. Uses only the recipient grant
  * (recipientCookie), never a business session. The organisation name appears only after the grant is
  * verified. Never cached.
  */

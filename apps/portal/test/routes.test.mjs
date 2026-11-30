@@ -59,6 +59,7 @@ test("business workspace routes fail closed without verified identity and show n
   assert.match(visible, /<main\b/);
   assert.doesNotMatch(visible, /<nav\b/, "no navigation is rendered for a denied request");
   assert.doesNotMatch(visible, new RegExp(WS), "the workspace id is not echoed into the page");
+  assert.doesNotMatch(html, new RegExp(`=\\s*"[^"]*${WS}`), "no attribute value carries the workspace id");
 });
 
 test("malformed or traversal workspace ids are 404 before any lookup", async () => {
@@ -75,6 +76,8 @@ test("recipient bootstrap route never puts the token into links, forms or naviga
   const html = await res.text();
   const visible = markup(html);
   assert.ok(!hrefs(html).some((h) => h.includes(TOKEN)), "no href carries the token");
+  // Raw HTML, scripts included: no attribute (href, src, action, data-*, …) carries the token.
+  assert.doesNotMatch(html, new RegExp(`=\\s*"[^"]*${TOKEN}`), "no attribute value carries the token");
   assert.doesNotMatch(visible, new RegExp(TOKEN), "the token is not rendered");
   assert.doesNotMatch(visible, /<nav\b/);
 });

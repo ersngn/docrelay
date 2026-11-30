@@ -128,3 +128,35 @@ test("navigation visibility follows the UX role column (presentation only, not a
   assert.deepEqual(keys("viewer"), everyone);
   for (const item of businessNavigation("owner")) assert.match(item.path, /^\/[a-z/-]+$/, "relative, static path segment");
 });
+
+// Security review hardening: port values are validated, never trusted by status alone.
+test("malformed ops values deny: string mfa, non-array permissions, missing fields", async () => {
+  const port = (value: unknown): OpsSessionPort => ({ currentOperator: async () => ({ status: "ok", value }) as PortResult<never> });
+  for (const value of [{ mfa: "false", permissions: ["ops.session"] }, { mfa: 1, permissions: ["ops.session"] }, { mfa: true, permissions: "ops.session" }, { mfa: true }, null]) {
+    assert.equal((await decideOpsAccess(port(value))).kind, "denied", JSON.stringify(value));
+  }
+});
+
+test("a per-page ops permission still requires the base ops.session permission", async () => {
+  const port = (permissions: string[]): OpsSessionPort => ({ currentOperator: async () => ok({ permissions, mfa: true }) });
+  assert.deepEqual(await decideOpsAccess(port(["ops.jobs.read"]), "ops.jobs.read"), { kind: "denied", reason: "forbidden" });
+  assert.deepEqual(await decideOpsAccess(port(["ops.session", "ops.jobs.read"]), "ops.jobs.read"), { kind: "allowed" });
+});
+
+test("malformed membership values deny and allowed results carry only id, name and role", async () => {
+  const port = (value: unknown): BusinessIdentityPort => ({
+    currentSession: async () => ok({ userId: "u1" }),
+    workspaceMembership: async () => ({ status: "ok", value }) as PortResult<never>,
+  });
+  for (const value of [{ workspaceId: WS_A, name: "X", role: "superuser" }, { workspaceId: WS_A, role: "owner" }, { name: "X", role: "owner" }, "owner", null]) {
+    assert.equal((await decideWorkspaceAccess(port(value), WS_A)).kind, "denied", JSON.stringify(value));
+  }
+  const extra = { workspaceId: WS_A, name: "Örnek", role: "admin", billingCountry: "TR", internalNote: "secret" };
+  assert.deepEqual(await decideWorkspaceAccess(port(extra), WS_A), { kind: "allowed", workspace: { workspaceId: WS_A, name: "Örnek", role: "admin" } });
+});
+
+test("malformed recipient grants deny and allowed grants carry only the organisation name", async () => {
+  const port = (value: unknown): RecipientAccessPort => ({ currentGrant: async () => ({ status: "ok", value }) as PortResult<never> });
+  for (const value of [{}, { organizationName: 42 }, null]) assert.equal((await decideRecipientAccess(port(value))).kind, "denied");
+  assert.deepEqual(await decideRecipientAccess(port({ organizationName: "Örnek", collectionTitle: "Hassas başlık" })), { kind: "allowed", grant: { organizationName: "Örnek" } });
+});

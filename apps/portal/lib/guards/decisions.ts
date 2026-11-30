@@ -4,6 +4,7 @@ import type {
   OpsSessionPort,
   PortResult,
   RecipientAccessPort,
+  MembershipRole,
   RecipientGrant,
   WorkspaceMembership,
 } from "./types.ts";
@@ -13,10 +14,13 @@ import type {
  * anything that cannot be verified, including a throwing port, is `unavailable`. The route
  * `workspaceId` is only a selector (SAD §07): it must be a UUID (OpenAPI WorkspaceId) and the
  * membership answer must be for exactly that workspace. Cross-tenant and non-member requests are
- * indistinguishable (`not-found`).
+ * indistinguishable (`not-found`). Port values are validated, never trusted by status alone, and only
+ * the fields a shell needs are passed on (a port that returns a whole API object leaks nothing).
  */
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const ROLES: readonly MembershipRole[] = ["owner", "admin", "member", "viewer"];
+const BASE_OPS_PERMISSION = "ops.session";
 const deny = (reason: Denied["reason"]): Denied => ({ kind: "denied", reason });
 
 async function settle<T>(call: () => Promise<PortResult<T>>): Promise<PortResult<T>> {
@@ -41,22 +45,29 @@ export async function decideWorkspaceAccess(
   const membership = await settle(() => port.workspaceMembership(workspaceId));
   if (membership.status === "unavailable") return deny("unavailable");
   if (membership.status === "none") return deny("not-found");
-  if (membership.value.workspaceId.toLowerCase() !== workspaceId.toLowerCase()) return deny("not-found");
-  return { kind: "allowed", workspace: membership.value };
+  const m = membership.value as Partial<WorkspaceMembership> | null;
+  if (!m || typeof m.workspaceId !== "string" || typeof m.name !== "string" || !ROLES.includes(m.role as MembershipRole)) return deny("unavailable");
+  if (m.workspaceId.toLowerCase() !== workspaceId.toLowerCase()) return deny("not-found");
+  return { kind: "allowed", workspace: { workspaceId: m.workspaceId, name: m.name, role: m.role as MembershipRole } };
 }
 
 export async function decideRecipientAccess(port: RecipientAccessPort): Promise<{ kind: "allowed"; grant: RecipientGrant } | Denied> {
   const grant = await settle(() => port.currentGrant());
   if (grant.status === "unavailable") return deny("unavailable");
   if (grant.status === "none") return deny("expired");
-  return { kind: "allowed", grant: grant.value };
+  const g = grant.value as Partial<RecipientGrant> | null;
+  if (!g || typeof g.organizationName !== "string") return deny("unavailable");
+  return { kind: "allowed", grant: { organizationName: g.organizationName } };
 }
 
-/** Every ops route needs a platform session with MFA and `ops.session`; pages may require more. */
-export async function decideOpsAccess(port: OpsSessionPort, required: string = "ops.session"): Promise<{ kind: "allowed" } | Denied> {
+/** Every ops route needs a platform session with MFA (exactly `true`) and `ops.session`; a page permission is required in addition. */
+export async function decideOpsAccess(port: OpsSessionPort, required?: string): Promise<{ kind: "allowed" } | Denied> {
   const operator = await settle(() => port.currentOperator());
   if (operator.status === "unavailable") return deny("unavailable");
   if (operator.status === "none") return deny("unauthenticated");
-  if (!operator.value.mfa || !operator.value.permissions.includes(required)) return deny("forbidden");
+  const o = operator.value as Partial<{ mfa: unknown; permissions: unknown }> | null;
+  if (!o || !Array.isArray(o.permissions)) return deny("unavailable");
+  const needed = required ? [BASE_OPS_PERMISSION, required] : [BASE_OPS_PERMISSION];
+  if (o.mfa !== true || !needed.every((p) => (o.permissions as unknown[]).includes(p))) return deny("forbidden");
   return { kind: "allowed" };
 }

@@ -12,7 +12,18 @@ import { shellCopy } from "../lib/i18n/shell-copy.ts";
  * and no identifiers: only a generic, localized message (UX §09). `not-found` never reaches this
  * component; it becomes an indistinguishable 404.
  */
-export function AccessState({ locale, surface, reason }: { locale: Locale; surface: "business" | "recipient" | "ops"; reason: Exclude<DenialReason, "not-found"> }) {
+export function AccessState({
+  locale,
+  surface,
+  reason,
+  embedded = false,
+}: {
+  locale: Locale;
+  surface: "business" | "recipient" | "ops";
+  reason: Exclude<DenialReason, "not-found">;
+  /** Page-level denial inside an existing frame: only the state panel, no second banner or main. */
+  embedded?: boolean;
+}) {
   const copy = shellCopy(locale);
   const { title, body } = copy.denied[surface][reason];
   const state =
@@ -22,6 +33,7 @@ export function AccessState({ locale, surface, reason }: { locale: Locale; surfa
       <EmptyState variant="no-access" title={title} description={body} headingLevel={1} />
     );
 
+  if (embedded) return <div data-access-state={reason}>{state}</div>;
   if (surface === "recipient") {
     return (
       <RecipientShell skipLinkLabel={copy.skip} productLabel={copy.recipientProduct} footer={copy.recipientFooter}>
