@@ -18,7 +18,11 @@
     "test:visual": "playwright test --config visual/playwright.config.ts --update-snapshots=none"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "5.3.0",
+    "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
+    "lucide-react": "1.84.0",
+    "radix-ui": "1.8.1",
     "tailwind-merge": "3.7.1"
   },
   "peerDependencies": {
@@ -27,7 +31,6 @@
   },
   "devDependencies": {
     "@docrelay/design-tokens": "workspace:*",
-    "@fontsource-variable/inter": "5.3.0",
     "@playwright/test": "1.65.1",
     "@storybook/addon-a11y": "10.6.9",
     "@storybook/addon-vitest": "10.6.9",
