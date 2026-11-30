@@ -1,4 +1,6 @@
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 
 import { expect, test, type Page } from "@playwright/test";
 
@@ -7,10 +9,26 @@ import { DOCRELAY_WIDTHS } from "../.storybook/viewports";
 const require = createRequire(import.meta.url);
 const AXE = require.resolve("axe-core/axe.min.js");
 
-type IndexEntry = { id: string; type: string; tags?: string[] };
-
 const THEMES = ["light", "dark"] as const;
+const LOCALES = ["tr", "en"] as const;
 const WCAG_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
+
+type IndexEntry = { id: string; type: string; title: string; name: string; tags?: string[] };
+
+/**
+ * Story list from the built Storybook's index.json, read at collection time so every
+ * story × theme × locale × width becomes its own independently reported, bounded test.
+ */
+function loadStories(): IndexEntry[] {
+  const indexPath = fileURLToPath(new URL("../storybook-static/index.json", import.meta.url));
+  if (!existsSync(indexPath)) {
+    throw new Error("storybook-static/index.json is missing: run `pnpm --filter @docrelay/ui build-storybook` first.");
+  }
+  const index = JSON.parse(readFileSync(indexPath, "utf8")) as { entries: Record<string, IndexEntry> };
+  const stories = Object.values(index.entries).filter((e) => e.type === "story" && !e.tags?.includes("no-visual"));
+  if (stories.length === 0) throw new Error("The Storybook index contains no stories.");
+  return stories;
+}
 
 /**
  * Runs axe on the story root. Storybook's a11y addon also runs axe in the same window, and axe
@@ -36,46 +54,53 @@ async function runAxe(page: Page): Promise<string[]> {
   }
   throw new Error("axe stayed busy for 5 s");
 }
-const LOCALES = ["tr", "en"] as const;
 
-test("every story renders, passes axe and matches its baseline at all approved widths", async ({ page, request }) => {
-  const index = (await (await request.get("/index.json")).json()) as { entries: Record<string, IndexEntry> };
-  const stories = Object.values(index.entries).filter((e) => e.type === "story" && !e.tags?.includes("no-visual"));
-  expect(stories.length).toBeGreaterThan(0);
+async function openStory(page: Page, id: string, theme: string, locale: string, width: number) {
+  await page.setViewportSize({ width, height: width < 768 ? 844 : 900 });
+  await page.goto(`/iframe.html?id=${id}&viewMode=story&globals=theme:${theme};locale:${locale}`);
+  await page.locator("#storybook-root > *").first().waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+  await expect(page.locator("html")).toHaveAttribute("lang", locale);
+}
 
-  for (const story of stories) {
+for (const story of loadStories()) {
+  test.describe(`${story.title} / ${story.name}`, () => {
     for (const theme of THEMES) {
       for (const locale of LOCALES) {
         for (const width of DOCRELAY_WIDTHS) {
-          await page.setViewportSize({ width, height: width < 768 ? 844 : 900 });
-          await page.goto(`/iframe.html?id=${story.id}&viewMode=story&globals=theme:${theme};locale:${locale}`);
-          await page.locator("#storybook-root > *").first().waitFor();
-          await page.evaluate(() => document.fonts.ready);
-          await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-          await expect(page.locator("html")).toHaveAttribute("lang", locale);
+          test(`${theme} ${locale} ${width}px: renders, no overflow, axe clean, matches baseline`, async ({ page }) => {
+            await openStory(page, story.id, theme, locale, width);
 
-          // No horizontal overflow at any approved width (F05: 320px mobile overflow).
-          const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-          expect(overflow, `${story.id} ${theme} ${locale} ${width}px overflow`).toBeLessThanOrEqual(0);
+            // No horizontal overflow at any approved width (F05: 320px mobile overflow).
+            const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+            expect(overflow, "horizontal overflow (px)").toBeLessThanOrEqual(0);
 
-          const violations = await runAxe(page);
-          expect(violations, `${story.id} ${theme} ${locale} ${width}px`).toEqual([]);
+            expect(await runAxe(page), "axe violations").toEqual([]);
 
-          // Soft: one run records every missing/changed image (for review), then the test still fails.
-          await expect.soft(page).toHaveScreenshot(`${story.id}--${theme}-${locale}-${width}.png`, { fullPage: true });
+            await expect(page).toHaveScreenshot(`${story.id}--${theme}-${locale}-${width}.png`, { fullPage: true });
+          });
         }
       }
     }
-  }
-});
+  });
+}
 
-test("keyboard focus is visible on the focus sample", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/iframe.html?id=foundations-tokens--default&viewMode=story&globals=theme:light;locale:en");
-  await page.locator("#storybook-root > *").first().waitFor();
-  await page.keyboard.press("Tab");
-  const focused = page.getByRole("button", { name: "Focus sample" });
-  await expect(focused).toBeFocused();
-  const outline = await focused.evaluate((el) => getComputedStyle(el).outlineStyle);
-  expect(outline).not.toBe("none");
+test.describe("keyboard focus", () => {
+  for (const theme of THEMES) {
+    for (const locale of LOCALES) {
+      test(`${theme} ${locale}: focus sample shows a visible focus indicator`, async ({ page }) => {
+        await openStory(page, "foundations-tokens--default", theme, locale, 390);
+        await page.keyboard.press("Tab");
+        const focused = page.getByRole("button");
+        await expect(focused).toBeFocused();
+        const style = await focused.evaluate((el) => {
+          const s = getComputedStyle(el);
+          return { outline: s.outlineStyle, width: parseFloat(s.outlineWidth) };
+        });
+        expect(style.outline).not.toBe("none");
+        expect(style.width).toBeGreaterThanOrEqual(2);
+      });
+    }
+  }
 });
