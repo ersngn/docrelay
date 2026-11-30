@@ -1,0 +1,22 @@
+{
+  "$schema": "https://ui.shadcn.com/schema.json",
+  "style": "new-york",
+  "rsc": true,
+  "tsx": true,
+  "tailwind": {
+    "config": "",
+    "css": "src/styles.css",
+    "baseColor": "neutral",
+    "cssVariables": true,
+    "prefix": ""
+  },
+  "iconLibrary": "lucide",
+  "aliases": {
+    "components": "@docrelay/ui/components",
+    "ui": "@docrelay/ui/components/ui",
+    "utils": "@docrelay/ui/lib/cn",
+    "lib": "@docrelay/ui/lib",
+    "hooks": "@docrelay/ui/hooks"
+  },
+  "registries": {}
+}

@@ -1,0 +1,18 @@
+/*
+ * DocRelay component library stylesheet. The ONLY design-token source is @docrelay/design-tokens
+ * (Relay Blue #2459D9, Inter, semantic light/dark). Do not add shadcn's default variables
+ * (--background, --primary, --ring, ...) here: components copied from shadcn/ui are adapted to the
+ * dr-* utilities instead. test/token-guard.test.mjs enforces this.
+ */
+@import "tailwindcss";
+@import "@docrelay/design-tokens/theme.css";
+
+@source "./";
+
+@layer base {
+  body {
+    background: var(--dr-canvas);
+    color: var(--dr-text);
+    font-family: var(--dr-font);
+  }
+}
