@@ -148,7 +148,7 @@ for (const story of MATRIX) {
               const s = getComputedStyle(el);
               const clips = s.overflowX === "hidden" || s.overflowX === "clip" || s.textOverflow === "ellipsis";
               // Visually hidden text (sr-only, Radix VisuallyHidden: 1 px boxes) is clipped on purpose.
-              const hidden = el.getBoundingClientRect().width <= 1 || el.closest(".sr-only");
+              const hidden = el.getBoundingClientRect().width <= 1 || el.closest(".sr-only:not([data-force-visible])");
               return clips && !hidden && el.textContent?.trim() && el.scrollWidth > el.clientWidth + 1;
             })
             .map((el) => `${el.tagName.toLowerCase()} "${el.textContent!.trim().slice(0, 30)}"`),

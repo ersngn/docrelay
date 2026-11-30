@@ -59,3 +59,19 @@ export const FirstTabStopMovesFocusToMain: Story = {
     await waitFor(() => expect(canvas.getByRole("main")).toHaveFocus());
   },
 };
+
+export const LiteralPercentInTargetStillMovesFocus: Story = {
+  tags: ["no-visual"],
+  render: () => (
+    <div>
+      <SkipLink href="#rapor-100%">Rapora geç</SkipLink>
+      <section id="rapor-100%" tabIndex={-1} aria-label="Rapor" />
+    </div>
+  ),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    canvas.getByRole("link", { name: "Rapora geç" }).focus();
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(canvas.getByRole("region", { name: "Rapor" })).toHaveFocus());
+  },
+};

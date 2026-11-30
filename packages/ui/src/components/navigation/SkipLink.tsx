@@ -22,7 +22,14 @@ export function SkipLink({ className, onClick, href, ...props }: SkipLinkProps) 
   const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
     onClick?.(event);
     if (event.defaultPrevented) return;
-    const target = document.getElementById(decodeURIComponent(href.slice(1)));
+    const fragment = href.slice(1);
+    let id = fragment;
+    try {
+      id = decodeURIComponent(fragment);
+    } catch {
+      // A literal "%" is not a valid escape; use the raw fragment.
+    }
+    const target = document.getElementById(id) ?? document.getElementById(fragment);
     if (!target) return;
     event.preventDefault();
     if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");

@@ -63,3 +63,26 @@ export const ExternalOpensSafely: Story = {
     await expect(link).toHaveAttribute("rel", "noopener noreferrer");
   },
 };
+
+export const CallerRelCannotDropNoopener: Story = {
+  tags: ["no-visual"],
+  render: () => (
+    <div>
+      <Link href="https://a.example.invalid" external newTabLabel="(yeni sekme)" rel="nofollow">
+        Harici
+      </Link>
+      <Link href="https://b.example.invalid" target="_blank">
+        Hedefli
+      </Link>
+    </div>
+  ),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    for (const name of [/Harici/, /Hedefli/]) {
+      const rel = canvas.getByRole("link", { name }).getAttribute("rel") ?? "";
+      await expect(rel.split(" ")).toEqual(expect.arrayContaining(["noopener", "noreferrer"]));
+    }
+    await expect(canvas.getByRole("link", { name: /Harici/ }).getAttribute("rel")).toContain("nofollow");
+    await expect(canvas.getByRole("link", { name: /Harici/ })).toHaveAttribute("target", "_blank");
+  },
+};

@@ -11,22 +11,32 @@ import { focusRing, mobileHitArea } from "../../lib/styles";
  */
 type LinkBaseProps = AnchorHTMLAttributes<HTMLAnchorElement> & {
   variant?: "inline" | "standalone";
-  asChild?: boolean;
 };
 
 export type LinkProps = LinkBaseProps &
   (
-    | { external?: false; newTabLabel?: undefined }
+    | { external?: false; newTabLabel?: undefined; asChild?: boolean }
     | {
-        /** Opens in a new tab with rel="noopener noreferrer". */
+        /** Opens in a new tab; rel always includes "noopener noreferrer". */
         external: true;
         /** Localized, screen-reader-only notice, e.g. "(opens in a new tab)". */
         newTabLabel: string;
+        /** Not supported with `external` (the new-tab notice cannot be added to a slotted child). */
+        asChild?: false;
       }
   );
 
+/** Any new-tab link keeps noopener + noreferrer, whatever rel the caller adds. */
+function safeRel(rel: string | undefined, newTab: boolean): string | undefined {
+  if (!newTab) return rel;
+  const tokens = new Set((rel ?? "").split(/\s+/).filter(Boolean));
+  tokens.add("noopener");
+  tokens.add("noreferrer");
+  return [...tokens].join(" ");
+}
+
 export const Link = forwardRef<HTMLAnchorElement, LinkProps>(function Link(
-  { variant = "inline", asChild = false, external, newTabLabel, className, children, ...props },
+  { variant = "inline", asChild = false, external, newTabLabel, className, children, target, rel, ...props },
   ref,
 ) {
   const classes = cn(
@@ -35,9 +45,11 @@ export const Link = forwardRef<HTMLAnchorElement, LinkProps>(function Link(
     variant === "standalone" && cn("inline-flex items-center type-body font-medium", mobileHitArea),
     className,
   );
+  const newTab = external || target === "_blank";
+  const safety = { target: external ? "_blank" : target, rel: safeRel(rel, newTab) };
   if (asChild) {
     return (
-      <Slot.Root ref={ref} className={classes} {...props}>
+      <Slot.Root ref={ref} className={classes} {...props} {...safety}>
         {children}
       </Slot.Root>
     );
@@ -47,8 +59,8 @@ export const Link = forwardRef<HTMLAnchorElement, LinkProps>(function Link(
       ref={ref}
       className={classes}
       data-link-variant={variant}
-      {...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
       {...props}
+      {...safety}
     >
       {children}
       {external && <span className="sr-only"> {newTabLabel}</span>}
