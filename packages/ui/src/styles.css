@@ -9,6 +9,18 @@
 
 @source "./";
 
+/*
+ * Approved type scale (UI_Design_System.md §03) as utilities over the --dr-type-* shorthands in
+ * tokens.css (rem sizes, so text scales to 200%). No new values are defined here.
+ */
+@utility type-display { font: var(--dr-type-display); }
+@utility type-page { font: var(--dr-type-page); }
+@utility type-section { font: var(--dr-type-section); }
+@utility type-body-lg { font: var(--dr-type-body-lg); }
+@utility type-body { font: var(--dr-type-body); }
+@utility type-caption { font: var(--dr-type-caption); }
+@utility type-label { font: var(--dr-type-label); }
+
 @layer base {
   body {
     background: var(--dr-canvas);

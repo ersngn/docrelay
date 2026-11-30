@@ -6,7 +6,35 @@
   "type": "module",
   "exports": {
     "./styles.css": "./src/styles.css",
-    "./lib/cn": "./src/lib/cn.ts"
+    "./fonts.css": "./src/fonts.css",
+    "./lib/cn": "./src/lib/cn.ts",
+    "./status": "./src/status/statuses.ts",
+    "./button": "./src/components/actions/Button.tsx",
+    "./icon-button": "./src/components/actions/IconButton.tsx",
+    "./link": "./src/components/actions/Link.tsx",
+    "./field": "./src/components/forms/Field.tsx",
+    "./text-field": "./src/components/forms/TextField.tsx",
+    "./textarea": "./src/components/forms/Textarea.tsx",
+    "./select": "./src/components/forms/Select.tsx",
+    "./checkbox": "./src/components/forms/Checkbox.tsx",
+    "./radio-group": "./src/components/forms/RadioGroup.tsx",
+    "./switch": "./src/components/forms/Switch.tsx",
+    "./tabs": "./src/components/navigation/Tabs.tsx",
+    "./breadcrumb": "./src/components/navigation/Breadcrumb.tsx",
+    "./skip-link": "./src/components/navigation/SkipLink.tsx",
+    "./dialog": "./src/components/overlays/Dialog.tsx",
+    "./drawer": "./src/components/overlays/Drawer.tsx",
+    "./toast": "./src/components/feedback/Toast.tsx",
+    "./banner": "./src/components/feedback/Banner.tsx",
+    "./inline-error": "./src/components/feedback/InlineError.tsx",
+    "./skeleton": "./src/components/states/Skeleton.tsx",
+    "./spinner": "./src/components/states/Spinner.tsx",
+    "./loading-state": "./src/components/states/LoadingState.tsx",
+    "./empty-state": "./src/components/states/EmptyState.tsx",
+    "./error-state": "./src/components/states/ErrorState.tsx",
+    "./badge": "./src/components/status/Badge.tsx",
+    "./status-badge": "./src/components/status/StatusBadge.tsx",
+    "./typography": "./src/components/typography/Typography.tsx"
   },
   "scripts": {
     "lint": "eslint .",
@@ -18,7 +46,12 @@
     "test:visual": "playwright test --config visual/playwright.config.ts --update-snapshots=none"
   },
   "dependencies": {
+    "@docrelay/api-types": "workspace:*",
+    "@fontsource-variable/inter": "5.3.0",
+    "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
+    "lucide-react": "1.84.0",
+    "radix-ui": "1.8.1",
     "tailwind-merge": "3.7.1"
   },
   "peerDependencies": {
@@ -27,7 +60,6 @@
   },
   "devDependencies": {
     "@docrelay/design-tokens": "workspace:*",
-    "@fontsource-variable/inter": "5.3.0",
     "@playwright/test": "1.65.1",
     "@storybook/addon-a11y": "10.6.9",
     "@storybook/addon-vitest": "10.6.9",

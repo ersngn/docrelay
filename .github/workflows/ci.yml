@@ -2,9 +2,21 @@ name: CI
 
 on:
   pull_request:
+    # ready_for_review: a draft that becomes ready re-runs everything, including the full visual matrix.
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      visual_mode:
+        description: "compare = normal CI. candidates = only render the UI visual matrix for human baseline review (never committed by CI)."
+        type: choice
+        options: [compare, candidates]
+        default: compare
+      visual_grep:
+        description: "candidates only: optional Playwright --grep, e.g. 'Forms/(RadioGroup|Switch)'. Empty = whole matrix."
+        type: string
+        default: ""
 
 # Least privilege: CI only reads the repository. No secrets are used by any job.
 permissions:
@@ -23,6 +35,7 @@ env:
 jobs:
   hygiene:
     name: Repository hygiene and backlog scripts
+    if: github.event_name != 'workflow_dispatch' || inputs.visual_mode != 'candidates'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -47,6 +60,7 @@ jobs:
 
   contract:
     name: OpenAPI breaking-change check (oasdiff)
+    if: github.event_name != 'workflow_dispatch' || inputs.visual_mode != 'candidates'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -66,6 +80,7 @@ jobs:
 
   backend:
     name: .NET build, unit, architecture and integration tests
+    if: github.event_name != 'workflow_dispatch' || inputs.visual_mode != 'candidates'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -84,6 +99,7 @@ jobs:
 
   frontend:
     name: Frontend lint, typecheck, build and tests
+    if: github.event_name != 'workflow_dispatch' || inputs.visual_mode != 'candidates'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -104,6 +120,7 @@ jobs:
     # Browser smoke tests for the static marketing preview (MKT-01). Isolated from backend and
     # database jobs: no services, no secrets, synthetic form input only.
     name: Marketing browser E2E (Playwright Chromium)
+    if: github.event_name != 'workflow_dispatch' || inputs.visual_mode != 'candidates'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -150,13 +167,22 @@ jobs:
           if-no-files-found: ignore
 
   ui-components:
-    # @docrelay/ui component tooling (F05 preflight): Storybook build, story tests with axe
-    # (addon-a11y, failing gate) and Playwright visual/axe/overflow regression. Runs inside the
-    # pinned Playwright image so baselines and comparisons use the same OS, fonts and Chromium.
-    # Baselines are never updated here (--update-snapshots=none): a missing or changed image fails
-    # the job and its actual render is uploaded for human review (docs/development/FRONTEND_TOOLING.md).
+    # @docrelay/ui component tooling: Storybook build, story tests with axe and keyboard play
+    # functions (every event), a fast baseline-manifest preflight, and the Playwright visual matrix
+    # (320/390/768/1440 x light/dark x TR/EN with axe, overflow, hit-area, 200 % text and
+    # reduced-motion checks). Runs in the pinned Playwright image so baselines and comparisons use
+    # the same OS, fonts and Chromium. CI never writes baselines (docs/development/FRONTEND_TOOLING.md).
+    #
+    # Two tiers:
+    #  - Draft PR commits: story tests and the preflight only. The full matrix is NOT run, and the job
+    #    summary says so; drafts cannot be merged.
+    #  - Ready-for-review PRs, main and manual runs: the full matrix, once, over every baseline that
+    #    exists. Missing, orphaned or malformed baselines fail the job via the preflight instead of
+    #    being rendered just to fail.
+    #  - Manual "candidates" mode (workflow_dispatch): one render pass, uploaded for human review only.
     name: UI components (Storybook a11y and visual regression)
     runs-on: ubuntu-24.04
+    # Measured: setup + story tests ~1.5 min, one full matrix pass ~11.5 min (run 46402578974).
     timeout-minutes: 25
     container:
       # mcr.microsoft.com/playwright:v1.65.1-noble (multi-arch index digest); must match @playwright/test.
@@ -164,6 +190,8 @@ jobs:
     env:
       STORYBOOK_DISABLE_TELEMETRY: "1"
       HOME: /root
+      CANDIDATES: ${{ github.event_name == 'workflow_dispatch' && inputs.visual_mode == 'candidates' }}
+      FULL_MATRIX: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -180,22 +208,57 @@ jobs:
       - name: Build Storybook (static)
         run: pnpm --filter @docrelay/ui build-storybook
       - name: Story tests in Chromium (play functions + axe, violations fail)
+        if: env.CANDIDATES != 'true'
         run: pnpm --filter @docrelay/ui test:stories
-      - name: Visual, axe and overflow regression (320/390/768/1440, light/dark, TR/EN)
+      - name: Baseline preflight (expected vs committed Linux baselines)
+        id: preflight
+        if: env.CANDIDATES != 'true'
+        continue-on-error: true
+        working-directory: packages/ui
+        run: node visual/check-baselines.ts
+      - name: Visual matrix (compare every existing baseline once)
+        if: env.CANDIDATES != 'true' && env.FULL_MATRIX == 'true'
+        env:
+          UI_VISUAL_SCOPE: existing
         run: pnpm --filter @docrelay/ui test:visual
-      - name: Render review candidates (failure only; outside the repository, never committed)
-        if: failure()
+      - name: Visual matrix not run (draft PR)
+        if: env.CANDIDATES != 'true' && env.FULL_MATRIX != 'true'
+        run: |
+          echo "::notice title=Visual matrix skipped::Draft PR: the full visual matrix did not run. Mark the PR ready for review to run it."
+          echo "### Visual matrix NOT run (draft PR)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Only story tests and the baseline preflight ran. This is not visual-regression evidence; mark the PR ready for review to run the full matrix." >> "$GITHUB_STEP_SUMMARY"
+      - name: Fail on missing, orphaned or malformed baselines
+        if: env.CANDIDATES != 'true' && steps.preflight.outcome == 'failure'
+        run: |
+          echo "::error title=Visual baselines incomplete::See the 'Baseline preflight' step. Render candidates with workflow_dispatch (visual_mode=candidates), review them and commit the approved files."
+          exit 1
+      - name: Render baseline candidates (manual; outside the repository, never committed)
+        if: env.CANDIDATES == 'true'
         env:
           UI_VISUAL_CANDIDATES_DIR: ${{ runner.temp }}/ui-visual-candidates
-        run: pnpm --filter @docrelay/ui exec playwright test --config visual/playwright.config.ts --update-snapshots=all --reporter=list || true
-      - name: Upload renders for baseline review on failure
-        if: failure()
+          VISUAL_GREP: ${{ inputs.visual_grep }}
+        working-directory: packages/ui
+        run: |
+          if [ -n "$VISUAL_GREP" ]; then
+            pnpm exec playwright test --config visual/playwright.config.ts --update-snapshots=all --grep "$VISUAL_GREP"
+          else
+            pnpm exec playwright test --config visual/playwright.config.ts --update-snapshots=all
+          fi
+      - name: Upload baseline candidates for human review
+        if: always() && env.CANDIDATES == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ui-visual-review
+          name: ui-visual-candidates
+          path: ${{ runner.temp }}/ui-visual-candidates/*.png
+          retention-days: 7
+          if-no-files-found: error
+      - name: Upload failure evidence (renders, diffs, error context only)
+        if: failure() && env.CANDIDATES != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-visual-failures
           path: |
-            ${{ runner.temp }}/ui-visual-candidates
-            packages/ui/test-results
-            packages/ui/playwright-report
-          retention-days: 14
+            packages/ui/test-results/**/*.png
+            packages/ui/test-results/**/error-context.md
+          retention-days: 7
           if-no-files-found: ignore
