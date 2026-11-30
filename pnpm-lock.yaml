@@ -66,6 +66,15 @@ importers:
       '@docrelay/design-tokens':
         specifier: workspace:*
         version: link:../../packages/design-tokens
+      '@docrelay/ui':
+        specifier: workspace:*
+        version: link:../../packages/ui
+      '@fontsource-variable/inter':
+        specifier: 5.3.0
+        version: 5.3.0
+      lucide-react:
+        specifier: 1.84.0
+        version: 1.84.0(@types/react@19.3.3)(react@19.3.1)
       next:
         specifier: 16.4.6
         version: 16.4.6(@playwright/test@1.65.1)(@types/node@26.6.11)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)

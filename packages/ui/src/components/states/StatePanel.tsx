@@ -8,8 +8,8 @@ export interface StatePanelProps {
   title: ReactNode;
   description?: ReactNode;
   action?: ReactNode;
-  /** Heading level that fits the surrounding outline (default 2). */
-  headingLevel?: 2 | 3 | 4;
+  /** Heading level that fits the surrounding outline (default 2; 1 for a full-page state). */
+  headingLevel?: 1 | 2 | 3 | 4;
   className?: string;
 }
 
