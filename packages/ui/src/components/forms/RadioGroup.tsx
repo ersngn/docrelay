@@ -86,7 +86,7 @@ export function RadioGroup({ legend, options, hint, error, required, disabled, n
                 <RadixRadioGroup.Indicator className="size-2.5 rounded-dr-full bg-dr-primary" />
               </RadixRadioGroup.Item>
               <div className="min-w-0 flex-1">
-                <label htmlFor={itemId} className="block type-body text-dr-text peer-disabled:cursor-not-allowed peer-disabled:text-dr-disabled-text [overflow-wrap:anywhere] max-tablet:py-3">
+                <label htmlFor={itemId} className={cn("block type-body [overflow-wrap:anywhere] max-tablet:flex max-tablet:min-h-11 max-tablet:items-center", option.disabled ? "cursor-not-allowed text-dr-disabled-text" : "text-dr-text")}>
                   {option.label}
                 </label>
                 {option.description && (

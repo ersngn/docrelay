@@ -53,3 +53,18 @@ export const SpaceToggles: Story = {
     await expect(args.onCheckedChange).toHaveBeenCalledTimes(2);
   },
 };
+
+export const DisabledLabelLooksDisabled: Story = {
+  tags: ["no-visual"],
+  render: () => (
+    <div>
+      <Switch label="Açık ayar" />
+      <Switch label="Kapalı ayar" disabled />
+    </div>
+  ),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const color = (text: string) => getComputedStyle(canvas.getByText(text, { selector: "label" })).color;
+    await expect(color("Kapalı ayar")).not.toBe(color("Açık ayar"));
+  },
+};

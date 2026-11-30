@@ -87,3 +87,13 @@ export const ErrorAssociation: Story = {
     await expect(within(canvasElement).getByRole("radio", { name: /E-posta/ })).toHaveAccessibleDescription("Bağlantı alıcının e-posta adresine gönderilir.");
   },
 };
+
+export const DisabledOptionLooksDisabled: Story = {
+  tags: ["no-visual"],
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const color = (text: string) => getComputedStyle(canvas.getByText(text, { selector: "label" })).color;
+    // Disabled is shown by the disabled-text token, not only by the missing pointer.
+    await expect(color("SMS")).not.toBe(color("E-posta"));
+  },
+};

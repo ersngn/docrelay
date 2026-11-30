@@ -61,7 +61,7 @@ export function Checkbox({ label, hint, error, checked, defaultChecked, onChecke
             {checked === "indeterminate" ? <Minus aria-hidden="true" className="size-3.5" strokeWidth={3} /> : <Check aria-hidden="true" className="size-3.5" strokeWidth={3} />}
           </RadixCheckbox.Indicator>
         </RadixCheckbox.Root>
-        <label htmlFor={d.id} className="min-w-0 flex-1 type-body text-dr-text peer-disabled:cursor-not-allowed peer-disabled:text-dr-disabled-text [overflow-wrap:anywhere] max-tablet:py-3">
+        <label htmlFor={d.id} className="min-w-0 flex-1 type-body text-dr-text peer-disabled:cursor-not-allowed peer-disabled:text-dr-disabled-text [overflow-wrap:anywhere] max-tablet:flex max-tablet:min-h-11 max-tablet:items-center">
           {label}
           {required && (
             <span aria-hidden="true" className="ms-0.5 text-dr-error">
