@@ -50,7 +50,7 @@ pnpm --filter @docrelay/ui test:visual        # visual/axe/overflow; needs build
   4. Copy only the approved renders to `tests/fixtures/synthetic/ui-visual/<name>.png`.
   5. Commit them with the review noted in the PR.
 - Never weaken thresholds (`maxDiffPixelRatio` 0.002) or accessibility rules to get a green build.
-- **Runtime (F05-T01):** in CI, Playwright uses all runner cores (`workers: "100%"`), and the candidate step only re-renders the failures. Before this, a full first-time baseline run (448 renders) plus the full re-render exceeded the 25-minute job timeout. If the suite grows further, shard the visual step rather than dropping matrix entries.
+- **Runtime (F05-T01):** one pass over the matrix (448 renders + component checks) takes about 12 min on the CI runner with Playwright's default workers. More workers made it slower (about 17 min). A run with missing or changed baselines also re-renders the failures (`--last-failed`), so the job timeout is 40 min. If the suite grows further, shard the visual step rather than dropping matrix entries or loosening thresholds.
 
 ## Claude Code tools for frontend work
 | Tool | Status | Scope / safeguards |

@@ -157,7 +157,7 @@ jobs:
     # the job and its actual render is uploaded for human review (docs/development/FRONTEND_TOOLING.md).
     name: UI components (Storybook a11y and visual regression)
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40 # first-time baselines render the 448-image matrix twice (compare + candidates, ~12 min each)
     container:
       # mcr.microsoft.com/playwright:v1.65.1-noble (multi-arch index digest); must match @playwright/test.
       image: mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
