@@ -31,8 +31,10 @@ function loadStories(): IndexEntry[] {
 }
 
 /**
- * Runs axe on the story root. Storybook's a11y addon also runs axe in the same window, and axe
- * refuses concurrent runs, so this waits for that run to finish and retries (never skips).
+ * Runs axe on the whole document (portalled Dialog/Drawer/Toast content lives outside the story
+ * root), excluding only Storybook's own elements, the same context as the a11y addon. Storybook's
+ * addon also runs axe in this window and axe refuses concurrent runs, so this waits and retries
+ * (never skips).
  */
 async function runAxe(page: Page): Promise<string[]> {
   if (!(await page.evaluate(() => "axe" in window))) {
@@ -42,7 +44,7 @@ async function runAxe(page: Page): Promise<string[]> {
     const outcome = await page.evaluate(async (tags) => {
       try {
         // @ts-expect-error axe is provided by the addon or injected above
-        const result = await window.axe.run("#storybook-root", { runOnly: { type: "tag", values: tags } });
+        const result = await window.axe.run({ include: [document.body], exclude: [[".sb-wrapper"], ["#storybook-docs"], ["#storybook-highlights-root"]] }, { runOnly: { type: "tag", values: tags } });
         return { violations: result.violations.map((v: { id: string; nodes: unknown[] }) => `${v.id} (${v.nodes.length})`) };
       } catch (error) {
         return { busy: String(error).includes("already running"), error: String(error) };
@@ -83,6 +85,94 @@ for (const story of loadStories()) {
         }
       }
     }
+  });
+}
+
+/** Matrix stories carry the component checks below (one per component; interaction stories are no-visual). */
+const MATRIX = loadStories().filter((s) => s.name === "Matrix");
+
+/**
+ * Interactive targets that are too small at mobile widths (UI_Design_System.md §03: hit area ≥ 44 px
+ * below tablet). The target is the control plus its associated <label for>. Inline links in running
+ * text are exempt (WCAG 2.5.8 inline exception); hidden form proxies and visually hidden skip links
+ * (not focused) are not targets.
+ */
+async function smallTargets(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const selector = "button, a[href], input, select, textarea, [role=tab], [role=switch], [role=checkbox], [role=radio], [role=combobox]";
+    const small: string[] = [];
+    for (const el of document.querySelectorAll<HTMLElement>(selector)) {
+      if (el.closest("[aria-hidden=true]") || el.getAttribute("aria-hidden") === "true") continue;
+      if (el.closest("[data-link-variant=inline]")) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 1 || r.height <= 1) continue;
+      let { left, top, right, bottom } = r;
+      const label = el.id ? document.querySelector<HTMLElement>(`label[for="${CSS.escape(el.id)}"]`) : null;
+      if (label) {
+        const l = label.getBoundingClientRect();
+        left = Math.min(left, l.left);
+        top = Math.min(top, l.top);
+        right = Math.max(right, l.right);
+        bottom = Math.max(bottom, l.bottom);
+      }
+      if (right - left < 43.5 || bottom - top < 43.5) {
+        const name = el.getAttribute("aria-label") ?? el.textContent?.trim().slice(0, 30) ?? el.tagName;
+        small.push(`${el.tagName.toLowerCase()} "${name}" ${Math.round(right - left)}x${Math.round(bottom - top)}`);
+      }
+    }
+    return small;
+  });
+}
+
+for (const story of MATRIX) {
+  test.describe(`${story.title} / component checks`, () => {
+    for (const locale of LOCALES) {
+      for (const width of [320, 390] as const) {
+        test(`${locale} ${width}px: interactive targets are at least 44x44`, async ({ page }) => {
+          await openStory(page, story.id, "light", locale, width);
+          expect(await smallTargets(page), "targets under 44x44 px").toEqual([]);
+        });
+      }
+
+      test(`${locale} 768px at 200% text: no horizontal overflow or clipped text`, async ({ page }) => {
+        await openStory(page, story.id, "light", locale, 768);
+        await page.evaluate(() => {
+          document.documentElement.style.fontSize = "200%";
+        });
+        await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        expect(overflow, "horizontal overflow (px) at 200% text").toBeLessThanOrEqual(0);
+        const clipped = await page.evaluate(() =>
+          [...document.querySelectorAll<HTMLElement>("body *")]
+            .filter((el) => {
+              const s = getComputedStyle(el);
+              const clips = s.overflowX === "hidden" || s.overflowX === "clip" || s.textOverflow === "ellipsis";
+              // Visually hidden text (sr-only, Radix VisuallyHidden: 1 px boxes) is clipped on purpose.
+              const hidden = el.getBoundingClientRect().width <= 1 || el.closest(".sr-only");
+              return clips && !hidden && el.textContent?.trim() && el.scrollWidth > el.clientWidth + 1;
+            })
+            .map((el) => `${el.tagName.toLowerCase()} "${el.textContent!.trim().slice(0, 30)}"`),
+        );
+        expect(clipped, "clipped text at 200%").toEqual([]);
+      });
+    }
+
+    test("prefers-reduced-motion: no running animations or transitions", async ({ page }) => {
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await openStory(page, story.id, "light", "tr", 390);
+      const moving = await page.evaluate(() => {
+        const running = document.getAnimations().filter((a) => a.playState === "running").length;
+        // Storybook's own preview chrome (.sb-loader etc.) is not part of the component under test.
+        const ours = [...document.querySelectorAll<HTMLElement>("body *")].filter((el) => ![...el.classList].some((c) => c.startsWith("sb-")) && !el.closest("#storybook-docs"));
+        const transitions = ours.filter((el) =>
+          getComputedStyle(el)
+            .transitionDuration.split(",")
+            .some((d) => parseFloat(d) > 0),
+        ).length;
+        return { running, transitions };
+      });
+      expect(moving).toEqual({ running: 0, transitions: 0 });
+    });
   });
 }
 

@@ -55,7 +55,8 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
   { intent, size, loading = false, disabled, iconStart, iconEnd, asChild = false, className, children, type, onClick, ...props },
   ref,
 ) {
-  const classes = cn(buttonVariants({ intent, size }), (disabled || loading) && disabledLook, loading && "cursor-progress", className);
+  // Loading keeps the intent colours (it is still the same action); only disabled switches tokens.
+  const classes = cn(buttonVariants({ intent, size }), disabled && disabledLook, loading && "cursor-progress", className);
 
   if (asChild) {
     return (

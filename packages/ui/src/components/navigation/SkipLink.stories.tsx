@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs-vite";
 import { expect, userEvent, waitFor, within } from "storybook/test";
 
 import { storyLocale } from "../../stories/support";
+import { Link } from "../actions/Link";
 import { SkipLink } from "./SkipLink";
 
 const COPY = {
@@ -16,9 +17,9 @@ function Page({ skip, nav, main, item, focused = false }: { skip: string; nav: s
         {skip}
       </SkipLink>
       <nav aria-label={nav} className="border-b border-dr-border p-4">
-        <a href="#collections" className="text-dr-link underline">
+        <Link variant="standalone" href="#collections">
           {item}
-        </a>
+        </Link>
       </nav>
       <main id="main-content" tabIndex={-1} className="p-4">
         <h1 className="type-page">{main}</h1>

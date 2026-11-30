@@ -29,7 +29,7 @@ export function Switch({ label, description, checked, defaultChecked, onCheckedC
   return (
     <div className={cn("flex items-start justify-between gap-4 max-tablet:min-h-11", className)}>
       <div className="min-w-0 flex-1">
-        <label htmlFor={switchId} className="block type-label text-dr-text [overflow-wrap:anywhere]">
+        <label htmlFor={switchId} className="block type-label text-dr-text [overflow-wrap:anywhere] max-tablet:flex max-tablet:min-h-11 max-tablet:items-center">
           {label}
         </label>
         {description && (

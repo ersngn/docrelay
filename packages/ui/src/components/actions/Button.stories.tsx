@@ -88,6 +88,24 @@ export const LoadingKeepsLabelAndFocus: Story = {
   },
 };
 
+export const LoadingKeepsIntentColours: Story = {
+  tags: ["no-visual"],
+  render: () => (
+    <div className="flex gap-2">
+      <Button>Kaydet</Button>
+      <Button loading>Kaydediliyor</Button>
+      <Button disabled>Gönderilemez</Button>
+    </div>
+  ),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const bg = (name: string) => getComputedStyle(canvas.getByRole("button", { name })).backgroundColor;
+    // A loading action is still the same action; only a disabled one switches to the disabled tokens.
+    await expect(bg("Kaydediliyor")).toBe(bg("Kaydet"));
+    await expect(bg("Gönderilemez")).not.toBe(bg("Kaydet"));
+  },
+};
+
 export const DisabledIsSkipped: Story = {
   tags: ["no-visual"],
   args: { disabled: true, children: "Gönder" },
