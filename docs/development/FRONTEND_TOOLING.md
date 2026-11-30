@@ -1,6 +1,6 @@
 # Frontend tooling (F05 preflight)
 
-This document covers the component-development and browser-test tooling for `@docrelay/ui`, and the Claude Code tools for frontend work. It sets up **tooling only**: the F05-T01..T03 components, layouts and i18n are implemented in F05 itself.
+This document covers the component-development and browser-test tooling for `@docrelay/ui`, and the Claude Code tools for frontend work. F05-T01 added the shared component library (see `packages/ui/README.md`); layouts, route guards and i18n belong to F05-T02/T03.
 
 ## Design constraints the tooling enforces
 - **One token source:** `@docrelay/design-tokens`, a drift-checked copy of `docs/design/`, provides Relay Blue `#2459D9`, Inter and the semantic light/dark tokens. `packages/ui/src/styles.css` imports `theme.css` and nothing else.
@@ -19,9 +19,13 @@ This document covers the component-development and browser-test tooling for `@do
 | `components.json` | shadcn/ui configuration: style `new-york`, RSC, `src/styles.css`. Aliases point to `@docrelay/ui/…`. `registries: {}` means no third-party registries |
 | `src/lib/cn.ts` | `cn()` (`clsx` + `tailwind-merge`); unit-tested with `dr-*` classes |
 | `src/foundations/Foundations.stories.tsx` | Tooling smoke story (tokens, Inter, focus). Not a product component |
+| `src/components/<group>/<Name>.tsx` + `.stories.tsx` | F05-T01 components, one package export per component (`@docrelay/ui/button`, …). Each has a visual `Matrix` story and `no-visual` interaction stories (keyboard, ARIA, focus) |
+| `src/status/statuses.ts` | Typed status dictionary (UI_Design_System.md §06), checked against `tokens.json` and the OpenAPI enums by `test/status.test.ts` |
+| `src/fonts.css` | Registers Inter (Latin + Latin Extended) from `@fontsource-variable/inter` under the token family name `Inter`. Apps import `@docrelay/ui/fonts.css` once |
+| `test/library.test.mjs` | Inventory contract: every approved component is exported and has a `Matrix` story |
 | `.storybook/` | Storybook 10 (`@storybook/nextjs-vite`), telemetry disabled, addons `a11y` and `vitest`, theme/locale toolbar, approved viewports |
 | `vitest.config.ts` | Runs every story in headless Chromium (Vitest browser mode, Playwright provider) |
-| `visual/` | Playwright spec against the static Storybook. It reads `storybook-static/index.json` at collection time and generates one bounded, separately reported test per story × theme × locale × width (overflow, axe, screenshot), plus keyboard-focus tests per theme and locale. `serve-static.mjs` serves the build on 127.0.0.1, with path-boundary checks covered by `test/serve-static.test.mjs` |
+| `visual/` | Playwright spec against the static Storybook. It reads `storybook-static/index.json` at collection time and generates one bounded, separately reported test per story × theme × locale × width (overflow, axe on the whole document including portals, screenshot). For every `Matrix` story it also checks ≥ 44×44 px targets at 320/390 px, no overflow or clipped text at 200 % text size, and no running animation/transition under `prefers-reduced-motion`; plus keyboard-focus tests per theme and locale. `serve-static.mjs` serves the build on 127.0.0.1, with path-boundary checks covered by `test/serve-static.test.mjs` |
 | `../../tests/fixtures/synthetic/ui-visual/` | Committed Linux baselines. This is the only image location the hygiene guard allows |
 
 ## Commands
@@ -60,6 +64,15 @@ pnpm --filter @docrelay/ui test:visual        # visual/axe/overflow; needs build
 | Agentation, Caveman, Claude-Mem, Anytype, Graphify, Understand Anything | Not installed in this task | See `INSTALL_CLAUDE_TOOLS.md` |
 
 Project `.mcp.json` servers need a one-time approval per user (`/mcp`). `claude mcp list` shows them as pending until approved.
+
+## Package / version / license matrix (F05-T01 runtime additions, owner-approved 2026-11-30)
+| Package | Version | License | Where |
+|---|---|---|---|
+| radix-ui (and its `@radix-ui/*`, `@floating-ui/*`, `aria-hidden`, `react-remove-scroll*`, `use-*` tree) | 1.8.1 | MIT | ui (runtime) |
+| class-variance-authority | 0.7.1 | Apache-2.0 | ui (runtime) |
+| lucide-react | 1.84.0 | ISC | ui (runtime) |
+| @fontsource-variable/inter | 5.3.0 | OFL-1.1 (font) / MIT | ui (runtime; moved from dev) |
+| @docrelay/api-types | workspace | private | ui (types only, status enums) |
 
 ## Package / version / license matrix (new in this preflight)
 | Package | Version | License | Where |

@@ -27,6 +27,14 @@ installs the `linux-x64`/`linux-arm64` equivalents under the same licences.
 | **CC-BY-4.0** | caniuse-lite (browser-support **data**) | Attribution to the data source is required when redistributed. Usually satisfied by a third-party notices entry. |
 | **LGPL-3.0-or-later** | @img/sharp-libvips-<platform> 1.3.5 (native libvips binary used by sharp, Next.js's optional image optimiser) | Copyleft for the library itself. When distributing it, provide the licence text and the library's corresponding source (or a written offer), keep it replaceable/relinkable, and don't forbid reverse engineering for debugging those modifications. **Review item:** decide whether production images distribute libvips (for example a self-built container) or whether image optimisation is disabled or provided by the host. |
 
+## `@docrelay/ui` runtime additions (F05-T01, 2026-11-30)
+`pnpm licenses list --prod --filter @docrelay/ui`: MIT (radix-ui 1.8.1 and its `@radix-ui/*`,
+`@floating-ui/*`, `aria-hidden`, `react-remove-scroll*`, `react-style-singleton`, `use-callback-ref`,
+`use-sidecar`, `detect-node-es`, `get-nonce` tree, clsx, tailwind-merge), Apache-2.0
+(class-variance-authority 0.7.1), ISC (lucide-react 1.84.0), 0BSD (tslib), OFL-1.1
+(@fontsource-variable/inter 5.3.0, the Inter font files served by the apps). No new copyleft licence.
+`pnpm audit --prod` on the same day: "No known vulnerabilities found".
+
 ## Fonts shipped to browsers (MKT-01)
 | Licence | Asset | Obligation |
 |---|---|---|

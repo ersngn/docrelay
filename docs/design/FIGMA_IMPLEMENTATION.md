@@ -27,3 +27,12 @@ Implementation procedure:
 7. Agentation may collect locally selected visual feedback in DEV; use only synthetic non-sensitive data.
 
 Do not assume Figma write privileges (seat/plan may restrict file editing). Read-only MCP is sufficient for implementation. Do not sync assets or screenshots with private customer information.
+
+## Verified file coverage (read-only check, 2026-11-30, F05-T01)
+Recorded as a design handoff gap; it does not change any approved design rule.
+- The file has **one page**, `33 screens · DocRelay`, holding the 33 primary screens and 3 extra Collection Builder frames.
+- The `02 Components` page and the other pages listed in `UI_Design_System.md` §08 (00 Cover … 08 Archive) do **not** exist yet.
+- There are **no** Figma variables and **no** text styles. The only components are `Button / Primary` (`2:2`) and `Button / Secondary` (`2:4`): 40 px tall, radius 8, Inter 14/20 semibold.
+- Status pills in sample screens use labels and colours outside the approved §06 dictionary (for example "In review" in amber, "Active" in green, no icon). Owner decision for F05-T01: §06 is authoritative, and the Figma pills are sample data.
+- The Figma MCP Starter plan has a tool-call limit, which was reached during this check. Plan for it in later Figma-to-code work.
+- Until a components page exists, `@docrelay/ui` is built from `UI_Design_System.md`, `tokens.json` and `UX_Screen_Spec.md`, using the Figma buttons and screens as visual references.
