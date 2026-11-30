@@ -23,7 +23,11 @@ export interface WorkspaceMembership {
 export interface BusinessIdentityPort {
   /** The caller's verified business session (businessCookie); `none` for missing or expired. */
   currentSession(): Promise<PortResult<{ userId: string }>>;
-  /** Live membership of the session user in this workspace; `none` for non-member or unknown (indistinguishable). */
+  /**
+   * Live membership of the session user in this workspace; `none` for non-member or unknown
+   * (indistinguishable). Takes no user id: the adapter resolves the user from the same verified
+   * server-side session (cookie), never from a value supplied by the browser.
+   */
   workspaceMembership(workspaceId: string): Promise<PortResult<WorkspaceMembership>>;
 }
 

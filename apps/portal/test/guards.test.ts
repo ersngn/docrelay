@@ -160,3 +160,29 @@ test("malformed recipient grants deny and allowed grants carry only the organisa
   for (const value of [{}, { organizationName: 42 }, null]) assert.equal((await decideRecipientAccess(port(value))).kind, "denied");
   assert.deepEqual(await decideRecipientAccess(port({ organizationName: "Örnek", collectionTitle: "Hassas başlık" })), { kind: "allowed", grant: { organizationName: "Örnek" } });
 });
+
+// PR #14 review: a malformed `ok` session must never reach membership authorization.
+test("malformed business sessions are unavailable and never trigger a membership lookup", async () => {
+  const malformed: unknown[] = [null, undefined, {}, { userId: "" }, { userId: "   " }, { userId: 42 }, { userId: null }, { userId: ["u1"] }, "u1", 7];
+  for (const value of malformed) {
+    const calls: string[] = [];
+    const port: BusinessIdentityPort = {
+      currentSession: async () => ({ status: "ok", value }) as PortResult<never>,
+      workspaceMembership: async (id) => {
+        calls.push(id);
+        return ok(memberOfA);
+      },
+    };
+    assert.deepEqual(await decideWorkspaceAccess(port, WS_A), { kind: "denied", reason: "unavailable" }, JSON.stringify(value) ?? "undefined");
+    assert.deepEqual(calls, [], `membership port not called for ${JSON.stringify(value) ?? "undefined"}`);
+  }
+});
+
+test("the membership lookup takes no caller-supplied user id; it relies on the server-side session only", async () => {
+  // Port contract (checked by `tsc` in the portal typecheck): workspaceMembership(workspaceId) has no
+  // user parameter. The BFF adapter resolves the user from the same verified session cookie, never
+  // from a browser-supplied userId.
+  const port: BusinessIdentityPort = { currentSession: async () => ok({ userId: "u1" }), workspaceMembership: async () => none };
+  // @ts-expect-error a user id is not part of the membership port
+  assert.deepEqual(await port.workspaceMembership(WS_A, "attacker-supplied-user"), none);
+});

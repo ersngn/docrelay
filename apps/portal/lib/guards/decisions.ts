@@ -41,6 +41,9 @@ export async function decideWorkspaceAccess(
   const session = await settle(() => port.currentSession());
   if (session.status === "unavailable") return deny("unavailable");
   if (session.status === "none") return deny("unauthenticated");
+  // A malformed `ok` session never reaches membership authorization.
+  const s = session.value as { userId?: unknown } | null | undefined;
+  if (!s || typeof s !== "object" || typeof s.userId !== "string" || s.userId.trim() === "") return deny("unavailable");
 
   const membership = await settle(() => port.workspaceMembership(workspaceId));
   if (membership.status === "unavailable") return deny("unavailable");

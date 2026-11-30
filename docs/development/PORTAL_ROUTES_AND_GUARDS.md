@@ -78,6 +78,25 @@ business `unauthenticated` state may redirect to `/{locale}/login`. If the respo
 401/403, that needs a decision on Next.js auth interrupts; today denied states render with HTTP 200
 and carry no data.
 
+## Recipient token handling: verified evidence (PR #14 review, `next start` production build)
+Measured with a synthetic 26-character token on `/tr/r/{token}`:
+
+| Where | Token present? | Detail |
+|---|---|---|
+| Visible markup (outside scripts) | **no** | 0 occurrences |
+| Any attribute (`href`, `src`, `action`, `data-*` …) | **no** | 0 occurrences; asserted in `test/routes.test.mjs` |
+| HTML response headers | **no** | `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex` |
+| Inline `<script>` RSC payload in the HTML | **yes, 2×** | Written by Next.js itself: the dynamic segment key in the router state tree (`{"n":"token","t":"d","k":"…"}`) and the canonical URL segments (`"c":["","tr","r","…"]`) |
+| RSC (client-navigation) response | **yes, 1×** | The same router segment key |
+| RSC 307 redirect `Location` header | **yes** | Next 16 redirects `RSC: 1` requests to the same path with `?_rsc`; this echoes the requested URL |
+| `next start` server log | **no** | 0 occurrences |
+| Application logs and telemetry | **no** | The portal code has no `console`, `fetch`, beacons, analytics or env reads; the page reads only `locale`, never `token` |
+| Outgoing navigation / referrer | **no** | No link carries it; `Referrer-Policy: no-referrer` |
+
+So the token is **not absent from the entire response**. Next.js embeds route params in its own router payload, which only restates the URL the browser already holds. The application never copies it into links, navigation, logs or telemetry.
+- **A02 (exchange):** POST the secret, set the scoped cookie, then replace the URL with the token-free `/r/request` (`history.replaceState` / redirect), so the token leaves the address bar and history.
+- **Tracked dependency:** reverse-proxy, CDN, APM and access logs must redact `/r/*` paths (SAD §07 "initial path scrubbed from proxy/APM").
+
 ## Known limitations
 - **Stale shell after mid-session revocation.** On client-side navigation, Next can keep a persistent
   layout's earlier render. After a revocation the old shell chrome may stay around the page's own
@@ -88,7 +107,16 @@ and carry no data.
   import them.
 - **Recipient token in proxy logs.** The token is in the GET path, so reverse-proxy and access logs
   must scrub `/r/*` (A02 / ops configuration).
-- **HTTP status of denied states.** They render with HTTP 200 (`no-store`, `noindex`).
+- **HTTP status of denied states.** They render with HTTP 200 (`no-store`, `noindex`). Experimental Next.js
+  auth interrupts (401/403) are not used without approval. The Identity integration decides between a
+  redirect to AUTH-01 and status codes.
+- **Placeholder navigation.** Business and ops navigation destinations (dashboard, collections, billing,
+  ops/workspaces …) are placeholders. Their pages arrive with their own stories; following them today
+  reaches the guarded layout and then a 404 for the missing page.
+- **Independent boundaries.** Platform permissions and recipient authorization stay separate
+  server-side boundaries. Neither is inferred from a business session, and the API remains
+  authoritative for every resource.
+- **No new dependencies.** `server-only` included; each needs a separate approval.
 
 ## Tests
 - `apps/portal/test/guards.test.ts`: decision matrix, context separation, production ports deny
