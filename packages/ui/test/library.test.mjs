@@ -37,6 +37,12 @@ export const INVENTORY = {
   "./badge": "src/components/status/Badge.tsx",
   "./status-badge": "src/components/status/StatusBadge.tsx",
   "./typography": "src/components/typography/Typography.tsx",
+  // F05-T02 shell primitives (layouts compose these; route guards live in apps/portal).
+  "./app-shell": "src/components/shell/AppShell.tsx",
+  "./side-nav": "src/components/shell/SideNav.tsx",
+  "./page-header": "src/components/shell/PageHeader.tsx",
+  "./recipient-shell": "src/components/shell/RecipientShell.tsx",
+  "./ops-shell": "src/components/shell/OpsShell.tsx",
 };
 
 for (const [subpath, file] of Object.entries(INVENTORY)) {

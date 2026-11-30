@@ -1,11 +1,13 @@
 /**
- * Authenticated business/recipient portal. Security headers are a scaffold baseline;
- * CSP, CSRF and no-store for tenant routes are delivered by F03/F05.
+ * Authenticated business/recipient/ops portal. Security headers are a scaffold baseline (CSP and CSRF
+ * arrive with the Identity/API integration). F05-T02: guarded areas are never cached.
  * @type {import('next').NextConfig}
  */
 const nextConfig = {
   poweredByHeader: false,
   reactStrictMode: true,
+  // The shared component library ships TypeScript source.
+  transpilePackages: ["@docrelay/ui"],
   async headers() {
     return [
       {
@@ -17,6 +19,12 @@ const nextConfig = {
           { key: "Referrer-Policy", value: "no-referrer" },
         ],
       },
+      // Workspace, recipient and ops areas: no shared or browser caching of authorization-dependent pages.
+      ...["w", "r", "ops"].map((area) => ({
+        source: `/:locale(tr|en)/${area}/:path*`,
+        headers: [{ key: "Cache-Control", value: "no-store" }],
+      })),
+      { source: "/:locale(tr|en)/ops", headers: [{ key: "Cache-Control", value: "no-store" }] },
     ];
   },
 };

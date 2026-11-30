@@ -1,8 +1,4 @@
-@import "tailwindcss";
-@import "@docrelay/design-tokens/theme.css";
-
-body {
-  background: var(--dr-canvas);
-  color: var(--dr-text);
-  font-family: var(--dr-font);
-}
+/* Portal stylesheet: the approved component library (Tailwind + @docrelay/design-tokens + type
+   utilities) and self-hosted Inter. No other token source. */
+@import "@docrelay/ui/styles.css";
+@import "@docrelay/ui/fonts.css";

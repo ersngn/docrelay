@@ -34,7 +34,12 @@
     "./error-state": "./src/components/states/ErrorState.tsx",
     "./badge": "./src/components/status/Badge.tsx",
     "./status-badge": "./src/components/status/StatusBadge.tsx",
-    "./typography": "./src/components/typography/Typography.tsx"
+    "./typography": "./src/components/typography/Typography.tsx",
+    "./app-shell": "./src/components/shell/AppShell.tsx",
+    "./side-nav": "./src/components/shell/SideNav.tsx",
+    "./page-header": "./src/components/shell/PageHeader.tsx",
+    "./recipient-shell": "./src/components/shell/RecipientShell.tsx",
+    "./ops-shell": "./src/components/shell/OpsShell.tsx"
   },
   "scripts": {
     "lint": "eslint .",

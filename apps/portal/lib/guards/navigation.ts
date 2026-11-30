@@ -1,0 +1,50 @@
+import type { MembershipRole } from "./types.ts";
+
+/*
+ * Business navigation model (Figma BUS-01 sidebar; roles from UX_Screen_Spec.md route headers).
+ * Hiding an item is PRESENTATION ONLY: every page still authorizes on the server, and the API stays
+ * authoritative for each resource. Paths are relative to /{locale}/w/{workspaceId}.
+ */
+export type BusinessNavKey =
+  | "dashboard"
+  | "collections"
+  | "reviews"
+  | "contacts"
+  | "templates"
+  | "automation"
+  | "activity"
+  | "exports"
+  | "team"
+  | "billing"
+  | "settings"
+  | "data"
+  | "help";
+
+export interface BusinessNavItem {
+  key: BusinessNavKey;
+  path: string;
+  /** Roles that see the item (UX spec "Rol"); omitted = every member. */
+  roles?: readonly MembershipRole[];
+}
+
+const ITEMS: readonly BusinessNavItem[] = [
+  { key: "dashboard", path: "/dashboard" },
+  { key: "collections", path: "/collections" },
+  { key: "reviews", path: "/reviews" },
+  { key: "contacts", path: "/contacts" },
+  { key: "templates", path: "/templates" },
+  { key: "automation", path: "/automation" },
+  { key: "activity", path: "/activity" },
+  { key: "exports", path: "/exports" },
+  { key: "team", path: "/team" },
+  // BUS-18: Owner; Admin views usage.
+  { key: "billing", path: "/billing", roles: ["owner", "admin"] },
+  { key: "settings", path: "/settings" },
+  // BUS-19: Owner; Admin only with a special grant (not modelled yet, so hidden).
+  { key: "data", path: "/settings/data", roles: ["owner"] },
+  { key: "help", path: "/help" },
+];
+
+export function businessNavigation(role: MembershipRole): BusinessNavItem[] {
+  return ITEMS.filter((item) => !item.roles || item.roles.includes(role));
+}
