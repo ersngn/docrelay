@@ -11,25 +11,44 @@ license: Apache 2.0
 > **DocRelay vendored copy, read first (owner decision, F05 tooling preflight).**
 > - **Source:** `pbakaus/impeccable`, tag `skill-v4.12.0` (commit `fa1bee0b9ca2e54e3b9c06179a771e16ff224588`), path `plugin/skills/impeccable/`. Every file is blob-hash verified. The upstream `LICENSE` and `NOTICE.md` (Apache-2.0) are kept alongside.
 > - **Manual invocation only.** This skill runs only when the owner or a developer types `/impeccable …`; `disable-model-invocation` is set.
-> - **No native engine.** The upstream `scripts/` directory (the `impeccable` launcher, which downloads and runs a native binary) is deliberately **not** vendored. Never download, install or run the Impeccable engine or CLI, and never use `npx impeccable`. Commands that need `scripts/impeccable` (`context`, `shot`, `detect`, `live`, `pin`, `foundations`) are unavailable here. Use the reference guides manually, and use the repository's Storybook and Playwright tooling to render and screenshot.
+> - **No native engine.** The upstream `scripts/` directory (the `impeccable` launcher, which downloads and runs a native binary) is deliberately **not** vendored. Never download, install or run the Impeccable engine or CLI, and never use `npx impeccable`. The Setup and command sections below were rewritten for the manual-only path. Where a `reference/*.md` file mentions `scripts/impeccable <verb>`, use the **DocRelay equivalents** table in Setup instead.
 > - **No hooks.** `/impeccable hooks …` is not approved. Do not add SessionStart, PostToolUse or Stop hooks or background processes.
 > - **Advisory only.** Findings must not override the approved Figma file, `docs/design/tokens.json`, Relay Blue `#2459D9`, Inter, or `docs/design/UI_Design_System.md`. Propose deviations in the PR; never apply them silently.
-> - **Changes to this copy:** only this notice block and the `disable-model-invocation` line differ from upstream.
+> - **Changes to this copy:** this notice, the `disable-model-invocation` line, the Verify principle, the Setup section, and the Routing, Pin, Hooks, Doctor and Foundations notes differ from upstream (upstream blob of this file: `skill-v4.12.0:plugin/skills/impeccable/SKILL.md`). `reference/*.md` is unmodified.
 
 This skill gives you the tools and permission to make design that earns the name out-of-distribution craft. Work as an award-winning design director would: production-grade code, a clear POV, a deep grasp of what the client and its users need, and exceptional craft.
 
 Core principles:
 - Finish the job. No hedging, no shortcuts: the deliverable is complete, except assets the user must provide.
 - Scale ambition to the surface's mode (see Modes). Persuade and Experience get full commitment: bold, distinct work with a point of view. On Operate and Read, ambition shows as precision and restraint, and patterns the visitor already knows earn their place.
-- Verify by looking at the rendered result at the sizes it ships at (web: `"${CLAUDE_SKILL_DIR}/scripts/impeccable" shot <page>`), and batch the checks: fix what one look shows before looking again.
+- Verify by looking at the rendered result at the sizes it ships at (DocRelay: the Storybook stories and Playwright renders at 320/390/768/1440 px, light/dark, TR/EN; see Setup), and batch the checks: fix what one look shows before looking again.
 
 ## Setup
 
-1. Run `"${CLAUDE_SKILL_DIR}/scripts/impeccable" context` once per session, where `${CLAUDE_SKILL_DIR}` is the directory that contains this SKILL.md (the skill folder, not a plugin root two levels above it); keep cwd at the user's project. Every `"${CLAUDE_SKILL_DIR}/scripts/impeccable" <verb>` command in this skill and its references resolves against that base directory. In reference files, replace the skill-base-dir placeholder with this directory before running commands; it is not a shell variable. On a Windows shell without `sh`, call `& "${CLAUDE_SKILL_DIR}/scripts/impeccable.cmd"` instead. The launcher runs a self-contained binary that ships next to it or is downloaded once on first run; no Node or other runtime is required. Pass a named source file or route as `--target <path>`. It loads PRODUCT.md and DESIGN.md (long ones as a map: read the sections your task needs), the matching surface brief, and native-platform guidance when applicable; follow its directives and do not rerun it.
+1. **Load DocRelay design context manually** (no launcher). DocRelay has no PRODUCT.md or DESIGN.md. These repository documents serve that role and are authoritative; read the sections your task needs:
+   - `CLAUDE.md` (product invariants, TR/EN, design constraints) and `.claude/rules/marketing.md` for marketing surfaces;
+   - `docs/design/UI_Design_System.md`, `docs/design/tokens.json` (Relay Blue `#2459D9`, Inter, semantic light/dark tokens) and `docs/design/UX_Screen_Spec.md` (screen IDs AUTH/BUS/REC/ADM);
+   - `docs/design/FIGMA_IMPLEMENTATION.md`, with frames read through the official Figma MCP when it is authenticated;
+   - `docs/development/FRONTEND_TOOLING.md` (Storybook, token guard, visual baselines).
+
+   Mode: portal surfaces (Business, Recipient, Admin) are **Operate**; `apps/marketing` is **Persuade**.
+
+   **DocRelay equivalents** for every `scripts/impeccable <verb>` mentioned here or in `reference/*.md`:
+
+   | Upstream verb | Use instead |
+   |---|---|
+   | `context` | This step: read the documents above |
+   | `shot <page>` / visual verification | `pnpm --filter @docrelay/ui storybook` (local, 127.0.0.1) or `build-storybook` then `test:visual`. Review renders in `packages/ui/test-results` or the CI `ui-visual-review` artifact. Use the Playwright MCP on local dev origins after the owner has approved it. For marketing: `pnpm --filter @docrelay/marketing test:e2e` |
+   | `detect` / anti-pattern scan | `pnpm --filter @docrelay/ui test` (token guard), `test:stories` (axe on every story), then a manual review against `reference/craft-floor.md` and the audit/critique references |
+   | `first-viewport`, `motion-capture`, `component-review` | The same Storybook and Playwright renders, plus a manual review against the cited reference's checklist |
+   | `audit-storage`, `critique-storage`, `surface-brief`, `design-compact`, `signals`, `ignores` | Not used: report findings in the conversation or PR. Nothing is persisted to Impeccable files |
+   | Any other verb (`live*`, `generate*`, `build-phase`, `comp-*`, `concept-seed`, `embed-prompt`, `font-fetch`, `generate-image`, `serve-question`, `detect-csp`, `pin`, `hooks`, `foundations`, `doctor`) | **Unavailable** in DocRelay (engine, network fetch or hooks). Say so and offer the manual review instead. Fonts come only from the approved tokens (Inter) |
+
+   Never write PRODUCT.md, DESIGN.md, surface briefs or Impeccable config files. `init`, `document` and `extract` produce a **proposal in the conversation or PR** only; design-system changes go through the approved docs, Figma and an ADR or design change.
 2. Load the request's playbook: its Commands-table reference for an explicit/implied sub-command, or [reference/new-work.md](reference/new-work.md) for a new surface, a replacement visual world, or a build from an approved comp. Some playbooks come in parts; read the part this request needs in the same step: [reference/new-work-world.md](reference/new-work-world.md) when a visual world is created or replaced (a redesign, a new look, or no established world), [reference/new-work-comp.md](reference/new-work-comp.md) for a build from an approved comp or on a comp-led build path, and [reference/critique-rubric.md](reference/critique-rubric.md) for a critique whose Assessment A runs in this context (a native platform, or no sub-agent tool); a delegated Assessment A gets the rubric's path in its prompt instead. Inspect target and incumbent visual truth before editing. When the app cannot run, start with committed visual-regression goldens or screenshot fixtures; verify target and freshness against current tokens, CSS, components, or assets, resolve conflicts, and compare theme/variant captures.
 3. After resolving analysis and direction, read [reference/craft-floor.md](reference/craft-floor.md) immediately before any UI edit, including small refinements. It carries the quality floor, the absolute bans, and the reflexes no detector catches. Do not load it for planning-only work.
 
-**Launcher unavailable:** On the first refusal or failure, don’t retry; send a separate message **before the next tool call**: “Context loading did not run; I’ll read the existing project context directly.” Then read existing PRODUCT.md and DESIGN.md without inventing missing context, follow applicable steps 2–3, including reading [reference/craft-floor.md](reference/craft-floor.md) immediately before any UI edit, and continue through permitted tools. This applies to planning and editing; launcher failure alone does not block either.
+**No launcher in this repository:** never attempt to run, locate, download or install it, and do not report a "failure". Setup step 1 is the complete context load.
 
 ## How to design
 
@@ -83,17 +102,11 @@ Routing:
 - **No argument:** read [routing.md](reference/routing.md) and present its context-aware menu; never auto-run a command.
 - **Explicit or clearly implied request to run a command:** load its reference (native variant on native platforms) and follow it. Ask once if two commands fit.
 - **Workflow or command-selection question:** read [Workflow questions](reference/routing.md#workflow-questions).
-- **Otherwise:** treat the request as general design work. Missing PRODUCT.md routes a new surface or replacement world through init, then new-work; a narrow refinement of existing code proceeds on the incumbent implementation as `impeccable context` directs, offering init afterward rather than blocking on it.
+- **Otherwise:** treat the request as general design work. Missing PRODUCT.md routes a new surface or replacement world through init, then new-work; a narrow refinement of existing code proceeds on the incumbent implementation as the DocRelay design documents direct (Setup step 1). In DocRelay, missing PRODUCT.md never routes to init: the repository documents are the product context.
 - `teach` aliases `init`. `craft` is a deprecated alias for ordinary new-work and adds nothing. `shape` owns task discovery, then enters new-work only for visual-world and surface-concept decisions.
 
-After init writes PRODUCT.md, resume without rerunning `impeccable context`; init loads the native platform reference itself when the platform it recorded is `ios`, `android`, or `adaptive`.
+`live` and `generate` need the browser engine and are unavailable in DocRelay; propose variants as code or Storybook stories instead.
 
-**Pin / Unpin:** `"${CLAUDE_SKILL_DIR}/scripts/impeccable" pin <pin|unpin> <command>` creates or removes a standalone `/<command>` shortcut. Report the script's result concisely; relay stderr verbatim on error.
-
-**Hooks:** `/impeccable hooks <on|off|status|ignore-rule|ignore-file|ignore-value|reset>` manages the design detector hook for this project (auto-runs the detector after UI file edits and surfaces findings). Load [reference/hooks.md](reference/hooks.md) when the user invokes it with any argument.
-
-**Doctor:** `/impeccable doctor` reports and repairs drift between this project's Impeccable artifacts (PRODUCT.md, DESIGN.md and its sidecar, config, surface briefs, the hook) and what this version reads. Load [reference/doctor.md](reference/doctor.md) when the user invokes it, or when they ask what is out of date, stale, or needs refreshing. A `CONTEXT_STALE` directive in Setup's output is the cheap subset of the same report; act on it there per its own instructions rather than running doctor unasked.
-
-**Foundations:** `/impeccable foundations` runs `"${CLAUDE_SKILL_DIR}/scripts/impeccable" foundations` and walks the user through the product-foundations roadmap (secrets, 404 page, icons, CI and more); `/impeccable foundations <id>` fixes that one item. Load [reference/foundations.md](reference/foundations.md) when the user invokes it.
+**Pin / Unpin, Hooks, Doctor, Foundations:** unavailable in DocRelay. They need the native engine, or they install hooks that the owner has not approved. Do not load `reference/hooks.md`, `reference/doctor.md` or `reference/foundations.md` to act on them; tell the user they are disabled by owner decision.
 
 **Never repair drift as a side effect of a design task.** A `CONTEXT_STALE` finding is reported, not acted on, unless the user asks. The one exception is a finding marked `auto`, which the next write to that file performs anyway.
