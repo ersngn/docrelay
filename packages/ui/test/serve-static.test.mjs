@@ -12,6 +12,9 @@ let base;
 let root;
 let server;
 let port;
+let escapeRoot;
+let escapeServer;
+let escapePort;
 
 before(async () => {
   base = mkdtempSync(join(tmpdir(), "docrelay-serve-static-"));
@@ -25,6 +28,18 @@ before(async () => {
   writeFileSync(join(base, "storybook-static-private", "secret.txt"), "synthetic-secret");
   writeFileSync(join(base, "outside.txt"), "synthetic-outside");
   symlinkSync(join(base, "outside.txt"), join(root, "link-out.txt"));
+  // Directory indexes: a normal nested index, and a nested index.html symlink escaping the root.
+  mkdirSync(join(root, "docs"));
+  writeFileSync(join(root, "docs", "index.html"), "<p>docs</p>");
+  mkdirSync(join(root, "escape-dir"));
+  symlinkSync(join(base, "outside.txt"), join(root, "escape-dir", "index.html"));
+  // A second root whose own index.html is a symlink escaping it.
+  escapeRoot = join(base, "escape-root");
+  mkdirSync(escapeRoot);
+  symlinkSync(join(base, "outside.txt"), join(escapeRoot, "index.html"));
+  escapeServer = createStaticServer(escapeRoot);
+  await new Promise((done) => escapeServer.listen(0, "127.0.0.1", done));
+  escapePort = escapeServer.address().port;
   server = createStaticServer(root);
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   port = server.address().port;
@@ -32,13 +47,14 @@ before(async () => {
 
 after(() => {
   server.close();
+  escapeServer.close();
   rmSync(base, { recursive: true, force: true });
 });
 
 /** Sends the raw path unchanged (fetch/URL would normalise it before sending). */
-function get(path) {
+function get(path, { method = "GET", to = port } = {}) {
   return new Promise((done, fail) => {
-    const req = request({ host: "127.0.0.1", port, path, method: "GET" }, (res) => {
+    const req = request({ host: "127.0.0.1", port: to, path, method }, (res) => {
       let body = "";
       res.on("data", (c) => (body += c));
       res.on("end", () => done({ status: res.statusCode, body }));
@@ -73,6 +89,31 @@ test("refuses encoded traversal to a parent file and symlinks that leave the roo
   for (const [path, status] of [["/%2e%2e%2foutside.txt", 403], ["/%2e%2e/outside.txt", 404], ["/link-out.txt", 403]]) {
     const res = await get(path);
     assert.equal(res.status, status, path);
+    assert.doesNotMatch(res.body, /synthetic-outside/, path);
+  }
+});
+
+test("serves directory indexes and supports HEAD", async () => {
+  assert.deepEqual(await get("/docs/"), { status: 200, body: "<p>docs</p>" });
+  assert.deepEqual(await get("/docs"), { status: 200, body: "<p>docs</p>" });
+  const head = await get("/index.json", { method: "HEAD" });
+  assert.equal(head.status, 200);
+  assert.equal(head.body, "");
+  assert.equal((await get("/index.json", { method: "POST" })).status, 405);
+});
+
+test("refuses a nested directory whose index.html symlink escapes the root", async () => {
+  for (const path of ["/escape-dir/", "/escape-dir", "/escape-dir/index.html"]) {
+    const res = await get(path);
+    assert.equal(res.status, 403, path);
+    assert.doesNotMatch(res.body, /synthetic-outside/, path);
+  }
+});
+
+test("refuses a root index.html symlink that escapes the root", async () => {
+  for (const path of ["/", "/index.html"]) {
+    const res = await get(path, { to: escapePort });
+    assert.equal(res.status, 403, path);
     assert.doesNotMatch(res.body, /synthetic-outside/, path);
   }
 });

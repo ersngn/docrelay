@@ -45,8 +45,10 @@ export async function resolveRequest(root, requestUrl) {
     file = await realpath(file); // a symlink must not lead outside the root either
     if (!isInside(realRoot, file)) return { status: 403 };
     if ((await stat(file)).isDirectory()) {
-      file = join(file, "index.html");
-      await stat(file);
+      // The directory index is resolved and boundary-checked too: an index.html symlink must not escape.
+      file = await realpath(join(file, "index.html"));
+      if (!isInside(realRoot, file)) return { status: 403 };
+      if (!(await stat(file)).isFile()) return { status: 404 };
     }
   } catch {
     return { status: 404 };
