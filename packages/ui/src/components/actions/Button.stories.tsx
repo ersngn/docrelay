@@ -1,0 +1,114 @@
+import type { Meta, StoryObj } from "@storybook/nextjs-vite";
+import { Plus } from "lucide-react";
+import { expect, fn, userEvent, within } from "storybook/test";
+
+import { MatrixPage, MatrixSection, storyLocale } from "../../stories/support";
+import { Button } from "./Button";
+
+const COPY = {
+  tr: { title: "Düğme", intents: "Amaç", sizes: "Boyut", states: "Durum", primary: "Koleksiyon oluştur", secondary: "Taslağı kaydet", ghost: "Vazgeç", danger: "Kalıcı olarak sil", loading: "Kaydediliyor", disabled: "Gönderilemez", icon: "Gereksinim ekle" },
+  en: { title: "Button", intents: "Intent", sizes: "Size", states: "State", primary: "Create collection", secondary: "Save draft", ghost: "Cancel", danger: "Delete permanently", loading: "Saving", disabled: "Cannot send", icon: "Add requirement" },
+} as const;
+
+const meta = {
+  title: "Actions/Button",
+  component: Button,
+  args: { onClick: fn(), children: "Button" },
+} satisfies Meta<typeof Button>;
+
+export default meta;
+type Story = StoryObj<typeof meta>;
+
+export const Matrix: Story = {
+  parameters: { layout: "fullscreen" },
+  render: (_args, { globals }) => {
+    const t = COPY[storyLocale(globals)];
+    return (
+      <MatrixPage title={t.title}>
+        <MatrixSection title={t.intents}>
+          <Button intent="primary">{t.primary}</Button>
+          <Button intent="secondary">{t.secondary}</Button>
+          <Button intent="ghost">{t.ghost}</Button>
+          <Button intent="danger">{t.danger}</Button>
+        </MatrixSection>
+        <MatrixSection title={t.sizes}>
+          <Button size="sm">{t.primary}</Button>
+          <Button size="md">{t.primary}</Button>
+          <Button size="lg">{t.primary}</Button>
+          <Button size="md" intent="secondary" iconStart={<Plus aria-hidden="true" />}>
+            {t.icon}
+          </Button>
+        </MatrixSection>
+        <MatrixSection title={t.states}>
+          <Button loading>{t.loading}</Button>
+          <Button intent="secondary" loading>
+            {t.loading}
+          </Button>
+          <Button disabled>{t.disabled}</Button>
+          <Button intent="secondary" disabled>
+            {t.disabled}
+          </Button>
+        </MatrixSection>
+      </MatrixPage>
+    );
+  },
+};
+
+export const Keyboard: Story = {
+  tags: ["no-visual"],
+  args: { children: "Kaydet" },
+  play: async ({ args, canvasElement }) => {
+    const button = within(canvasElement).getByRole("button", { name: "Kaydet" });
+    await userEvent.tab();
+    await expect(button).toHaveFocus();
+    const style = getComputedStyle(button);
+    await expect(style.outlineStyle).not.toBe("none");
+    await expect(parseFloat(style.outlineWidth)).toBeGreaterThanOrEqual(2);
+    await expect(parseFloat(style.outlineOffset)).toBeGreaterThanOrEqual(2);
+    await userEvent.keyboard("{Enter}");
+    await userEvent.keyboard(" ");
+    await expect(args.onClick).toHaveBeenCalledTimes(2);
+    await expect(button).toHaveAttribute("type", "button");
+  },
+};
+
+export const LoadingKeepsLabelAndFocus: Story = {
+  tags: ["no-visual"],
+  args: { loading: true, children: "Kaydediliyor" },
+  play: async ({ args, canvasElement }) => {
+    const button = within(canvasElement).getByRole("button", { name: "Kaydediliyor" });
+    await expect(button).toBeVisible();
+    await expect(button).toHaveAttribute("aria-busy", "true");
+    await expect(button).toHaveAttribute("aria-disabled", "true");
+    await userEvent.tab();
+    await expect(button).toHaveFocus();
+    await userEvent.click(button);
+    await userEvent.keyboard("{Enter}");
+    await expect(args.onClick).not.toHaveBeenCalled();
+  },
+};
+
+export const DisabledIsSkipped: Story = {
+  tags: ["no-visual"],
+  args: { disabled: true, children: "Gönder" },
+  play: async ({ args, canvasElement }) => {
+    const button = within(canvasElement).getByRole("button", { name: "Gönder" });
+    await expect(button).toBeDisabled();
+    await userEvent.click(button);
+    await expect(args.onClick).not.toHaveBeenCalled();
+  },
+};
+
+export const AsChildLink: Story = {
+  tags: ["no-visual"],
+  render: () => (
+    <Button asChild intent="secondary">
+      <a href="#collections">Koleksiyonlar</a>
+    </Button>
+  ),
+  play: async ({ canvasElement }) => {
+    const link = within(canvasElement).getByRole("link", { name: "Koleksiyonlar" });
+    await expect(link).toHaveAttribute("href", "#collections");
+    await expect(link).not.toHaveAttribute("type");
+  },
+};

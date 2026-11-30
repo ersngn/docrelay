@@ -1,4 +1,4 @@
-import "@fontsource-variable/inter";
+import "../src/fonts.css";
 import "../src/styles.css";
 
 import type { Decorator, Preview } from "@storybook/nextjs-vite";
