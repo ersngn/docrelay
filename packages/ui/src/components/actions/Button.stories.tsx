@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/nextjs-vite";
 import { Plus } from "lucide-react";
-import { expect, fn, userEvent, within } from "storybook/test";
+import { expect, fn, userEvent, waitFor, within } from "storybook/test";
 
 import { MatrixPage, MatrixSection, storyLocale } from "../../stories/support";
 import { Button } from "./Button";
@@ -153,5 +153,69 @@ export const AsChildKeepsClickAndKeyboard: Story = {
     await userEvent.click(link);
     await expect(slottedClick).toHaveBeenCalledTimes(2);
     canvasElement.removeEventListener("click", stay);
+  },
+};
+
+const REASON = "Gönderim için en az bir alıcı gerekli.";
+const unavailableClick = fn();
+
+export const DisabledReasonIsFocusableAndExplained: Story = {
+  tags: ["no-visual"],
+  render: () => (
+    <Button disabled disabledReason={REASON} onClick={unavailableClick}>
+      Gönder
+    </Button>
+  ),
+  play: async ({ canvasElement }) => {
+    unavailableClick.mockClear();
+    const button = within(canvasElement).getByRole("button", { name: "Gönder" });
+    // Opt-in focusable mode: aria-disabled, not native disabled.
+    await expect(button).not.toBeDisabled();
+    await expect(button).toHaveAttribute("aria-disabled", "true");
+    await expect(button).not.toHaveAttribute("aria-busy");
+    await expect(button).toHaveAccessibleDescription(REASON);
+    await userEvent.tab();
+    await expect(button).toHaveFocus();
+    await expect(parseFloat(getComputedStyle(button).outlineWidth)).toBeGreaterThanOrEqual(2);
+    // The same explanation is visible to sighted keyboard and pointer users.
+    await waitFor(() => expect(within(document.body).getByRole("tooltip")).toHaveTextContent(REASON));
+    await userEvent.keyboard("{Enter}");
+    await userEvent.keyboard(" ");
+    await userEvent.click(button);
+    await expect(unavailableClick).not.toHaveBeenCalled();
+  },
+};
+
+const submitted = fn((event: { preventDefault: () => void }) => event.preventDefault());
+
+export const DisabledReasonBlocksFormSubmission: Story = {
+  tags: ["no-visual"],
+  render: () => (
+    <form onSubmit={submitted} aria-label="Talep">
+      <label htmlFor="recipient">Alıcı</label>
+      <input id="recipient" name="recipient" />
+      <Button type="submit" disabled disabledReason={REASON}>
+        Gönder
+      </Button>
+    </form>
+  ),
+  play: async ({ canvasElement }) => {
+    submitted.mockClear();
+    const canvas = within(canvasElement);
+    await userEvent.click(canvas.getByRole("button", { name: "Gönder" }));
+    // Implicit submission (Enter in a field) clicks the default button; it must not submit either.
+    await userEvent.click(canvas.getByLabelText("Alıcı"));
+    await userEvent.keyboard("ornek{Enter}");
+    await expect(submitted).not.toHaveBeenCalled();
+  },
+};
+
+export const PlainDisabledStaysNative: Story = {
+  tags: ["no-visual"],
+  render: () => <Button disabled>Gönder</Button>,
+  play: async ({ canvasElement }) => {
+    const button = within(canvasElement).getByRole("button", { name: "Gönder" });
+    await expect(button).toBeDisabled();
+    await expect(button).not.toHaveAttribute("aria-describedby");
   },
 };

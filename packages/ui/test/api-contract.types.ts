@@ -5,18 +5,29 @@
 import { createElement } from "react";
 
 import type { ButtonProps } from "../src/components/actions/Button.tsx";
+import type { IconButtonProps } from "../src/components/actions/IconButton.tsx";
 import type { LinkProps } from "../src/components/actions/Link.tsx";
 
 const anchor = createElement("a", { href: "#collections" }, "Koleksiyonlar");
 
 // Supported.
-export const supported: (ButtonProps | LinkProps)[] = [
+export const supported: (ButtonProps | LinkProps | IconButtonProps)[] = [
   { loading: true } satisfies ButtonProps,
   { disabled: true, onClick: () => {} } satisfies ButtonProps,
   { asChild: true, intent: "secondary", onClick: () => {}, children: anchor } satisfies ButtonProps,
   { href: "https://status.example.invalid", external: true, newTabLabel: "(yeni sekme)" } satisfies LinkProps,
   { asChild: true, children: anchor } satisfies LinkProps,
+  { disabled: true, disabledReason: "Alıcı gerekli." } satisfies ButtonProps,
+  { label: "Düzenle", icon: createElement("svg"), disabled: true, disabledReason: "Yalnızca taslakta." } satisfies IconButtonProps,
 ];
+
+// A reason only makes sense for an unavailable action, and never on a slotted link.
+// @ts-expect-error disabledReason requires disabled
+export const reasonWithoutDisabled: ButtonProps = { disabledReason: "Alıcı gerekli." };
+// @ts-expect-error disabledReason is not supported with asChild
+export const slotReason: ButtonProps = { asChild: true, disabledReason: "Alıcı gerekli.", children: anchor };
+// @ts-expect-error IconButton disabledReason requires disabled
+export const iconReasonWithoutDisabled: IconButtonProps = { label: "Düzenle", icon: createElement("svg"), disabledReason: "Yalnızca taslakta." };
 
 // A slotted link cannot be loading or disabled (no busy/disabled semantics exist for <a>).
 // @ts-expect-error loading is not supported with asChild

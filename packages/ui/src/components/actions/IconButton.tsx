@@ -1,11 +1,11 @@
 "use client";
 
 import { cva, type VariantProps } from "class-variance-authority";
-import { Tooltip } from "radix-ui";
-import { cloneElement, forwardRef, isValidElement, type ButtonHTMLAttributes, type ReactElement, type SVGProps } from "react";
+import { cloneElement, forwardRef, isValidElement, useId, type ButtonHTMLAttributes, type ReactElement, type SVGProps } from "react";
 
 import { cn } from "../../lib/cn";
 import { focusRing, transition } from "../../lib/styles";
+import { ActionTooltip, describedBy, ReasonText, type UnavailableProps } from "./unavailable";
 
 /*
  * IconButton — UI_Design_System.md §04: 32/40/48 px, 44 px mobile hit area, tooltip + accessible
@@ -31,57 +31,69 @@ const iconButtonVariants = cva(
   },
 );
 
-export interface IconButtonProps
-  extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children" | "aria-label" | "aria-pressed">,
-    VariantProps<typeof iconButtonVariants> {
-  /** Accessible name; also shown as the tooltip. */
-  label: string;
-  /** A Lucide (or other SVG) icon element; rendered aria-hidden. */
-  icon: ReactElement<SVGProps<SVGSVGElement>>;
-  /** Toggle state; omit for a plain action. */
-  pressed?: boolean;
-  /** Set false only where the label is already visible next to the button. */
-  tooltip?: boolean;
-}
+export type IconButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children" | "aria-label" | "aria-pressed" | "disabled"> &
+  VariantProps<typeof iconButtonVariants> &
+  UnavailableProps & {
+    /** Accessible name (the action); also shown as the tooltip. */
+    label: string;
+    /** A Lucide (or other SVG) icon element; rendered aria-hidden. */
+    icon: ReactElement<SVGProps<SVGSVGElement>>;
+    /** Toggle state; omit for a plain action. */
+    pressed?: boolean;
+    /** Set false only where the label is already visible next to the button (ignored when a disabledReason is shown). */
+    tooltip?: boolean;
+  };
 
 export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(function IconButton(
-  { label, icon, pressed, tooltip = true, intent, size, className, type, disabled, ...props },
+  { label, icon, pressed, tooltip = true, intent, size, className, type, disabled, disabledReason, onClick, "aria-describedby": ariaDescribedBy, ...props },
   ref,
 ) {
+  const reasonId = useId();
+  // Opt-in focusable unavailable mode: the name stays the action, the reason is the description.
+  const unavailable = Boolean(disabled && disabledReason);
   const button = (
     <button
       ref={ref}
       type={type ?? "button"}
+      {...props}
       aria-label={label}
       aria-pressed={pressed}
-      disabled={disabled}
+      disabled={unavailable ? undefined : disabled}
+      aria-disabled={unavailable || undefined}
+      aria-describedby={describedBy(ariaDescribedBy, unavailable ? reasonId : undefined)}
       className={cn(
         iconButtonVariants({ intent, size }),
         pressed && "border-dr-primary bg-dr-info-bg text-dr-primary hover:bg-dr-info-bg",
         disabled && "cursor-not-allowed border-transparent bg-dr-disabled-bg text-dr-disabled-text hover:bg-dr-disabled-bg",
         className,
       )}
-      {...props}
+      onClick={(event) => {
+        if (unavailable) {
+          event.preventDefault();
+          return;
+        }
+        onClick?.(event);
+      }}
     >
       {isValidElement(icon) ? cloneElement(icon, { "aria-hidden": true, focusable: "false" } as SVGProps<SVGSVGElement>) : icon}
+      {unavailable && <ReasonText id={reasonId}>{disabledReason}</ReasonText>}
     </button>
   );
 
+  if (unavailable) {
+    return (
+      <ActionTooltip
+        content={
+          <>
+            <span className="block font-medium">{label}</span>
+            <span className="block">{disabledReason}</span>
+          </>
+        }
+      >
+        {button}
+      </ActionTooltip>
+    );
+  }
   if (!tooltip || disabled) return button;
-
-  return (
-    <Tooltip.Provider delayDuration={400}>
-      <Tooltip.Root>
-        <Tooltip.Trigger asChild>{button}</Tooltip.Trigger>
-        <Tooltip.Portal>
-          <Tooltip.Content
-            sideOffset={6}
-            className="z-50 max-w-64 rounded-dr-sm bg-dr-text px-2 py-1 type-caption text-dr-surface shadow-(--dr-shadow)"
-          >
-            {label}
-          </Tooltip.Content>
-        </Tooltip.Portal>
-      </Tooltip.Root>
-    </Tooltip.Provider>
-  );
+  return <ActionTooltip content={label}>{button}</ActionTooltip>;
 });

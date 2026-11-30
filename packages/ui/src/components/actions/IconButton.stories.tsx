@@ -77,3 +77,30 @@ export const ToggleUsesAriaPressed: Story = {
     await expect(button).toHaveAttribute("aria-pressed", "true");
   },
 };
+
+const ICON_REASON = "Düzenleme yalnızca taslak koleksiyonlarda yapılabilir.";
+const iconUnavailable = fn();
+
+export const DisabledReasonNameAndExplanation: Story = {
+  tags: ["no-visual"],
+  render: () => <IconButton label="Düzenle" icon={<Pencil />} disabled disabledReason={ICON_REASON} onClick={iconUnavailable} />,
+  play: async ({ canvasElement }) => {
+    iconUnavailable.mockClear();
+    const button = within(canvasElement).getByRole("button", { name: "Düzenle" });
+    await expect(button).toHaveAccessibleName("Düzenle");
+    await expect(button).toHaveAccessibleDescription(ICON_REASON);
+    await expect(button).toHaveAttribute("aria-disabled", "true");
+    await expect(button).not.toBeDisabled();
+    await userEvent.tab();
+    await expect(button).toHaveFocus();
+    await waitFor(() => {
+      const tip = within(document.body).getByRole("tooltip");
+      expect(tip).toHaveTextContent("Düzenle");
+      expect(tip).toHaveTextContent(ICON_REASON);
+    });
+    await userEvent.keyboard("{Enter}");
+    await userEvent.keyboard(" ");
+    await userEvent.click(button);
+    await expect(iconUnavailable).not.toHaveBeenCalled();
+  },
+};

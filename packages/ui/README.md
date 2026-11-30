@@ -17,8 +17,8 @@ The shared React component library for the Business, Recipient and Admin surface
 ## Components (one export each)
 | Import | Exports | Notes |
 |---|---|---|
-| `@docrelay/ui/button` | `Button`, `buttonVariants` | `intent` primary/secondary/ghost/danger · `size` sm/md/lg · `loading` (keeps label, focus and intent; aria-busy/aria-disabled) · `iconStart`/`iconEnd` · `asChild` (styles one child such as a link and forwards its events; the types reject `loading`, `disabled`, icons and `type` with `asChild`) |
-| `@docrelay/ui/icon-button` | `IconButton` | required `label` (name + tooltip) · `icon` · `pressed` → aria-pressed · `intent` · `size` · `tooltip` |
+| `@docrelay/ui/button` | `Button`, `buttonVariants` | `intent` primary/secondary/ghost/danger · `size` sm/md/lg · `loading` (keeps label, focus and intent; aria-busy/aria-disabled) · `iconStart`/`iconEnd` · `disabled` (native, skipped by Tab) or `disabled` + `disabledReason` (stays focusable via `aria-disabled`, blocks mouse/Enter/Space and form submission, reason exposed as description + tooltip) · `asChild` (styles one child such as a link and forwards its events; the types reject `loading`, `disabled`, `disabledReason`, icons and `type` with `asChild`) |
+| `@docrelay/ui/icon-button` | `IconButton` | required `label` (name + tooltip) · `icon` · `pressed` → aria-pressed · `intent` · `size` · `tooltip` · `disabled` + optional `disabledReason` (name stays the action, reason is the description; same focusable unavailable mode as Button) |
 | `@docrelay/ui/link` | `Link` | `variant` inline/standalone · `external` + required `newTabLabel` · `asChild` (Next.js Link; not combinable with `external`). Any new-tab link, including a slotted child with its own `target="_blank"`, always keeps `rel` with `noopener noreferrer` |
 | `@docrelay/ui/field` | `Field`, `FieldLabel`, `FieldHint`, `useFieldDescription` | render prop gets `id`, `aria-describedby` (error first, then hint), `aria-invalid`, `aria-required` |
 | `@docrelay/ui/text-field` | `TextField` | `label` `hint` `error` `required` `readOnly` `disabled` · `size` md/lg + input attributes |
@@ -37,7 +37,7 @@ The shared React component library for the Business, Recipient and Admin surface
 | `@docrelay/ui/inline-error` | `InlineError` | icon + text · `live` for alerts after submit |
 | `@docrelay/ui/skeleton` | `Skeleton` | `shape` text/block/circle; aria-hidden; no pulse with reduced motion |
 | `@docrelay/ui/spinner` | `Spinner` | `label` (status) or `decorative` |
-| `@docrelay/ui/loading-state` | `LoadingState` | busy status region; spinner or skeleton children |
+| `@docrelay/ui/loading-state` | `LoadingState` | one polite status (never busy); skeleton children go in a sibling `aria-busy` region. **Pattern:** put `aria-busy={loading}` on the region that receives the data and render `LoadingState` *next to* it, never inside it |
 | `@docrelay/ui/empty-state` | `EmptyState` | `variant` first-use/no-results/no-access · `action` · `headingLevel` |
 | `@docrelay/ui/error-state` | `ErrorState` | `variant` error/offline · `action` · `live` |
 | `@docrelay/ui/badge` | `Badge` | `tone` + caller text + optional icon |

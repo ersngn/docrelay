@@ -54,7 +54,7 @@ test("the typed status dictionary is exported", () => {
 });
 
 test("interactive components are client components and static ones are not", () => {
-  const client = ["actions/IconButton", "forms/Select", "forms/Checkbox", "forms/RadioGroup", "forms/Switch", "navigation/Tabs", "overlays/Dialog", "overlays/Drawer", "feedback/Toast"];
+  const client = ["actions/Button", "actions/IconButton", "forms/Select", "forms/Checkbox", "forms/RadioGroup", "forms/Switch", "navigation/Tabs", "overlays/Dialog", "overlays/Drawer", "feedback/Toast"];
   for (const name of client) {
     const text = readFileSync(join(root, `src/components/${name}.tsx`), "utf8");
     assert.match(text, /^"use client";/, `${name} starts with "use client"`);
