@@ -42,15 +42,24 @@ pnpm --filter @docrelay/ui test:visual        # visual/axe/overflow; needs build
 
 ## Visual baselines (Linux, CI-generated)
 - **Environment:** baselines and comparisons both run in the CI job `ui-components`. It uses the pinned image `mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc…f525579`. The job asserts that the container's Playwright equals the locked `@playwright/test` 1.65.1.
-- **Normal CI never updates baselines** (`--update-snapshots=none`). A missing or changed image fails the job. A failure-only step then re-renders the failed tests (`--last-failed`) into a scratch directory outside the repository (`UI_VISUAL_CANDIDATES_DIR`), and the renders, diffs and report are uploaded as the `ui-visual-review` artifact.
+- **Expected set:** `visual/matrix.ts` derives it from the built Storybook index: every story not tagged `no-visual`, at every theme, locale and width (`<story-id>--<theme>-<locale>-<width>.png`). The spec and the preflight share this module, and no count is hard-coded.
+- **Fast preflight:** `node visual/check-baselines.ts` (run from `packages/ui` after `build-storybook`). It takes seconds and starts no browser. It lists missing, orphaned and malformed baselines and incomplete stories, and exits 1 on any of them.
+- **CI tiers (`ci.yml`, `ui-components`):**
+  | Event | Story tests + axe | Preflight | Visual matrix |
+  |---|---|---|---|
+  | Draft PR commit | ✔ | ✔ (fails the job on gaps) | **not run**: the job summary says so explicitly; drafts cannot be merged |
+  | PR opened/ready for review/updated while ready, push to `main`, manual run | ✔ | ✔ | one pass over **every existing** baseline (`UI_VISUAL_SCOPE=existing`); missing ones fail via the preflight instead of being rendered just to fail |
+  | Manual `visual_mode=candidates` | n/a | n/a | one render pass into an artifact for review only; other jobs are skipped |
+- **CI never writes baselines.** On a comparison failure, only renders, diffs and `error-context.md` are uploaded (`ui-visual-failures`, 7 days). No traces, HTML report or `test-results` tree.
+- **Branch protection:** this private repository's plan has no required checks or rulesets (the API returns 403). Merging is a human gate, so confirm that the full visual matrix ran and passed on the reviewed HEAD. A draft-tier run is **not** that evidence.
 - **Adding or changing a baseline:**
-  1. Push the branch and let `ui-components` fail.
-  2. Download `ui-visual-review`.
-  3. Inspect every candidate render in `ui-visual-candidates/` (and any `*-diff.png` in `test-results/`).
-  4. Copy only the approved renders to `tests/fixtures/synthetic/ui-visual/<name>.png`.
-  5. Commit them with the review noted in the PR.
+  1. Push the branch. The preflight names the missing or orphaned files; a comparison failure uploads `ui-visual-failures`.
+  2. Render candidates once: `gh workflow run ci.yml --ref <branch> -f visual_mode=candidates [-f visual_grep='Forms/Select']`. Then download `ui-visual-candidates` (PNGs only).
+  3. Inspect every candidate.
+  4. Copy only the approved renders to `tests/fixtures/synthetic/ui-visual/`, delete orphaned files, and run the preflight locally.
+  5. Commit with the review noted in the PR.
+- **Runtime (measured, run 46402578974):** setup + story tests take about 1.5 min, and one full matrix pass about 11.5 min with Playwright's default workers. More workers were slower (16.6 min). The job timeout is 25 min. If the suite grows further, shard the visual step rather than dropping matrix entries or loosening thresholds.
 - Never weaken thresholds (`maxDiffPixelRatio` 0.002) or accessibility rules to get a green build.
-- **Runtime (F05-T01):** one pass over the matrix (448 renders + component checks) takes about 12 min on the CI runner with Playwright's default workers. More workers made it slower (about 17 min). A run with missing or changed baselines also re-renders the failures (`--last-failed`), so the job timeout is 40 min. If the suite grows further, shard the visual step rather than dropping matrix entries or loosening thresholds.
 
 ## Claude Code tools for frontend work
 | Tool | Status | Scope / safeguards |

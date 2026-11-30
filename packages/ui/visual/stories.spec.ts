@@ -4,16 +4,21 @@ import { fileURLToPath } from "node:url";
 
 import { expect, test, type Page } from "@playwright/test";
 
-import { DOCRELAY_WIDTHS } from "../.storybook/viewports";
+import { LOCALES, snapshotName, THEMES, visualStories, WIDTHS, type IndexEntry, type StorybookIndex } from "./matrix.ts";
 
 const require = createRequire(import.meta.url);
 const AXE = require.resolve("axe-core/axe.min.js");
 
-const THEMES = ["light", "dark"] as const;
-const LOCALES = ["tr", "en"] as const;
 const WCAG_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
+const BASELINE_DIR = fileURLToPath(new URL("../../../tests/fixtures/synthetic/ui-visual/", import.meta.url));
 
-type IndexEntry = { id: string; type: string; title: string; name: string; tags?: string[] };
+/**
+ * UI_VISUAL_SCOPE=existing (normal CI): generate matrix tests only for baselines that exist. Missing
+ * ones are reported, and fail the job, through the fast preflight (visual/check-baselines.ts), so a
+ * bootstrap never renders the whole matrix just to fail on absent files. Unset (local runs, candidate
+ * renders): every story × theme × locale × width.
+ */
+const ONLY_EXISTING = process.env.UI_VISUAL_SCOPE === "existing" && !process.env.UI_VISUAL_CANDIDATES_DIR;
 
 /**
  * Story list from the built Storybook's index.json, read at collection time so every
@@ -24,8 +29,7 @@ function loadStories(): IndexEntry[] {
   if (!existsSync(indexPath)) {
     throw new Error("storybook-static/index.json is missing: run `pnpm --filter @docrelay/ui build-storybook` first.");
   }
-  const index = JSON.parse(readFileSync(indexPath, "utf8")) as { entries: Record<string, IndexEntry> };
-  const stories = Object.values(index.entries).filter((e) => e.type === "story" && !e.tags?.includes("no-visual"));
+  const stories = visualStories(JSON.parse(readFileSync(indexPath, "utf8")) as StorybookIndex);
   if (stories.length === 0) throw new Error("The Storybook index contains no stories.");
   return stories;
 }
@@ -70,7 +74,9 @@ for (const story of loadStories()) {
   test.describe(`${story.title} / ${story.name}`, () => {
     for (const theme of THEMES) {
       for (const locale of LOCALES) {
-        for (const width of DOCRELAY_WIDTHS) {
+        for (const width of WIDTHS) {
+          const name = snapshotName(story.id, theme, locale, width);
+          if (ONLY_EXISTING && !existsSync(`${BASELINE_DIR}${name}`)) continue;
           test(`${theme} ${locale} ${width}px: renders, no overflow, axe clean, matches baseline`, async ({ page }) => {
             await openStory(page, story.id, theme, locale, width);
 
@@ -80,7 +86,7 @@ for (const story of loadStories()) {
 
             expect(await runAxe(page), "axe violations").toEqual([]);
 
-            await expect(page).toHaveScreenshot(`${story.id}--${theme}-${locale}-${width}.png`, { fullPage: true });
+            await expect(page).toHaveScreenshot(name, { fullPage: true });
           });
         }
       }
