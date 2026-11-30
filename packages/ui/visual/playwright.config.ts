@@ -8,6 +8,9 @@ export default defineConfig({
   testDir: ".",
   testMatch: "*.spec.ts",
   fullyParallel: true,
+  // CI: use every runner core (Playwright's default is half). 448 matrix renders plus the component
+  // checks otherwise approach the job timeout; nothing about the assertions changes.
+  workers: process.env.CI ? "100%" : undefined,
   forbidOnly: !!process.env.CI,
   retries: 0,
   reporter: process.env.CI ? [["list"], ["html", { open: "never", outputFolder: "../playwright-report" }]] : [["list"]],

@@ -42,7 +42,7 @@ pnpm --filter @docrelay/ui test:visual        # visual/axe/overflow; needs build
 
 ## Visual baselines (Linux, CI-generated)
 - **Environment:** baselines and comparisons both run in the CI job `ui-components`. It uses the pinned image `mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc…f525579`. The job asserts that the container's Playwright equals the locked `@playwright/test` 1.65.1.
-- **Normal CI never updates baselines** (`--update-snapshots=none`). A missing or changed image fails the job. A failure-only step then re-renders every story into a scratch directory outside the repository (`UI_VISUAL_CANDIDATES_DIR`), and the renders, diffs and report are uploaded as the `ui-visual-review` artifact.
+- **Normal CI never updates baselines** (`--update-snapshots=none`). A missing or changed image fails the job. A failure-only step then re-renders the failed tests (`--last-failed`) into a scratch directory outside the repository (`UI_VISUAL_CANDIDATES_DIR`), and the renders, diffs and report are uploaded as the `ui-visual-review` artifact.
 - **Adding or changing a baseline:**
   1. Push the branch and let `ui-components` fail.
   2. Download `ui-visual-review`.
@@ -50,6 +50,7 @@ pnpm --filter @docrelay/ui test:visual        # visual/axe/overflow; needs build
   4. Copy only the approved renders to `tests/fixtures/synthetic/ui-visual/<name>.png`.
   5. Commit them with the review noted in the PR.
 - Never weaken thresholds (`maxDiffPixelRatio` 0.002) or accessibility rules to get a green build.
+- **Runtime (F05-T01):** in CI, Playwright uses all runner cores (`workers: "100%"`), and the candidate step only re-renders the failures. Before this, a full first-time baseline run (448 renders) plus the full re-render exceeded the 25-minute job timeout. If the suite grows further, shard the visual step rather than dropping matrix entries.
 
 ## Claude Code tools for frontend work
 | Tool | Status | Scope / safeguards |
