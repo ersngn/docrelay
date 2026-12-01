@@ -1,0 +1,21 @@
+import type { Locale } from "../locales.ts";
+import { access } from "./access.ts";
+import { common } from "./common.ts";
+import { errors } from "./errors.ts";
+import { shell } from "./shell.ts";
+
+/*
+ * The portal's single translation catalog (resource keys, UX §09 "UI metinleri resource key ile
+ * tutulur"). Each namespace module holds TR and EN with one shared type, so a missing key is a type
+ * error and test/i18n.test.ts checks parity at runtime. Server Components use getMessages(); Client
+ * Components get only the labels they need as props (or import the small `common`/`errors`
+ * namespaces), so the full catalog is never shipped to the browser. Business-authored content is
+ * never passed through this catalog and is never translated.
+ */
+export const CATALOG = { common, shell, access, errors } as const;
+
+export type Messages = { [K in keyof typeof CATALOG]: (typeof CATALOG)[K][Locale] };
+
+export function getMessages(locale: Locale): Messages {
+  return { common: common[locale], shell: shell[locale], access: access[locale], errors: errors[locale] };
+}

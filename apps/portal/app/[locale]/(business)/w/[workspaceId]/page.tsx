@@ -5,21 +5,22 @@ import { notFound } from "next/navigation";
 
 import { AccessState } from "../../../../../components/AccessState.tsx";
 import { requireWorkspaceAccess } from "../../../../../lib/guards/server.ts";
-import type { Locale } from "../../../../../lib/i18n/locales.ts";
-import { shellCopy } from "../../../../../lib/i18n/shell-copy.ts";
+import { getMessages } from "../../../../../lib/i18n/messages/index.ts";
+import { localeParam } from "../../../../../lib/i18n/params.ts";
 
 /* Placeholder workspace home (BUS-01 Dashboard is a later story). Re-checks access: pages render in parallel with layouts and are re-rendered on navigation when the layout is not. */
 export const dynamic = "force-dynamic";
 
 export default async function WorkspaceHome({ params }: { params: Promise<{ locale: string; workspaceId: string }> }) {
-  const { locale, workspaceId } = await params;
+  const { locale: rawLocale, workspaceId } = await params;
+  const locale = localeParam(rawLocale);
   const decision = await requireWorkspaceAccess(workspaceId);
   if (decision.kind === "denied") {
     // The layout may be a persistent (soft-navigation) render; the page decides for itself.
     if (decision.reason === "not-found") notFound();
-    return <AccessState locale={locale as Locale} surface="business" reason={decision.reason} embedded />;
+    return <AccessState locale={locale} surface="business" reason={decision.reason} embedded />;
   }
-  const copy = shellCopy(locale as Locale);
+  const copy = getMessages(locale).access;
   return (
     <>
       <PageHeader title={copy.placeholder.workspaceTitle} />

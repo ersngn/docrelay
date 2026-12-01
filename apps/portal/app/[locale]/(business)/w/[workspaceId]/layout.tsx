@@ -5,7 +5,8 @@ import { AccessState } from "../../../../../components/AccessState.tsx";
 import { BusinessShell } from "../../../../../components/BusinessShell.tsx";
 import { businessNavigation } from "../../../../../lib/guards/navigation.ts";
 import { requireWorkspaceAccess } from "../../../../../lib/guards/server.ts";
-import type { Locale } from "../../../../../lib/i18n/locales.ts";
+import { getMessages } from "../../../../../lib/i18n/messages/index.ts";
+import { localeParam } from "../../../../../lib/i18n/params.ts";
 
 /*
  * Business workspace boundary. The route id is only a selector: access comes from the server-side
@@ -15,14 +16,16 @@ import type { Locale } from "../../../../../lib/i18n/locales.ts";
 export const dynamic = "force-dynamic";
 
 export default async function WorkspaceLayout({ children, params }: { children: ReactNode; params: Promise<{ locale: string; workspaceId: string }> }) {
-  const { locale, workspaceId } = await params;
+  const { locale: rawLocale, workspaceId } = await params;
+  const locale = localeParam(rawLocale);
   const decision = await requireWorkspaceAccess(workspaceId);
   if (decision.kind === "denied") {
     if (decision.reason === "not-found") notFound();
-    return <AccessState locale={locale as Locale} surface="business" reason={decision.reason} />;
+    return <AccessState locale={locale} surface="business" reason={decision.reason} />;
   }
+  const messages = getMessages(locale);
   return (
-    <BusinessShell locale={locale as Locale} workspace={decision.workspace} items={businessNavigation(decision.workspace.role)}>
+    <BusinessShell locale={locale} common={messages.common} shell={messages.shell} workspace={decision.workspace} items={businessNavigation(decision.workspace.role)}>
       {children}
     </BusinessShell>
   );

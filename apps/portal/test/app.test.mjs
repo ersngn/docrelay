@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import nextConfig from "../next.config.mjs";
 
 const built = (p) => fileURLToPath(new URL(`../.next/${p}`, import.meta.url));
-const builtHome = built("server/app/index.html");
+const builtEntry = (locale) => built(`server/app/${locale}.html`);
 
 async function catchAllHeaders() {
   const rules = await nextConfig.headers();
@@ -25,12 +25,28 @@ test("portal is never indexed and never framed", async () => {
   assert.equal(nextConfig.poweredByHeader, false);
 });
 
-test("built home page carries noindex metadata and approved tokens", () => {
-  assert.ok(existsSync(builtHome), "run `pnpm build` before `pnpm test`");
-  const html = readFileSync(builtHome, "utf8");
-  assert.match(html, /<meta name="robots" content="noindex, nofollow"\/>/);
-  assert.match(html, /<html lang="en"/);
-  assert.match(html, /DocRelay Portal/);
+test("e2e error fixture pages are only compiled when explicitly requested at build time", () => {
+  assert.ok(!nextConfig.pageExtensions.some((e) => e.includes("e2e")), "default build has no e2e page extension");
+});
+
+// Checks the build output itself (security review L2): CI's frontend job builds without the fixture
+// flag, so a fixture route in this manifest means a fixture build leaked into the normal pipeline.
+test("the built route manifest contains no e2e fixture route", () => {
+  const manifest = JSON.parse(readFileSync(built("app-path-routes-manifest.json"), "utf8"));
+  const routes = [...Object.keys(manifest), ...Object.values(manifest)];
+  assert.ok(routes.length > 0);
+  assert.deepEqual(routes.filter((r) => r.includes("e2e-fixtures")), [], "rebuild without DOCRELAY_PORTAL_E2E_FIXTURES before `pnpm test`");
+});
+
+test("built locale entry pages carry noindex metadata, lang and approved tokens", () => {
+  for (const locale of ["tr", "en"]) {
+    assert.ok(existsSync(builtEntry(locale)), "run `pnpm build` before `pnpm test`");
+    const page = readFileSync(builtEntry(locale), "utf8");
+    assert.match(page, /<meta name="robots" content="noindex, nofollow"\/>/);
+    assert.match(page, new RegExp(`<html lang="${locale}"`));
+  }
+  const html = readFileSync(builtEntry("en"), "utf8");
+  assert.match(html, /DocRelay portal/);
 
   const stylesheets = [...html.matchAll(/href="\/_next\/(static\/[^"]+\.css)"/g)].map((m) => m[1]);
   assert.ok(stylesheets.length > 0, "home page links a stylesheet");

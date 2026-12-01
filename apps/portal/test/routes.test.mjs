@@ -104,3 +104,90 @@ test("guarded pages are never indexed", async () => {
     assert.equal((await get(path)).headers.get("x-robots-tag"), "noindex, nofollow", path);
   }
 });
+
+// ------------------------------------------------------------------ F05-T03
+
+const h1 = (html) => [...markup(html).matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/g)].map((m) => decode(m[1].replace(/<[^>]+>/g, "")).trim());
+const decode = (s) => s.replace(/&#x27;|&#39;/g, "'").replace(/&amp;/g, "&").replace(/&quot;/g, '"');
+
+test("'/' negotiates the locale: preference cookie, then Accept-Language, then en (307, no-store)", async () => {
+  const cases = [
+    [{ "accept-language": "tr-TR,tr;q=0.9" }, "/tr"],
+    [{ "accept-language": "de-DE,de" }, "/en"],
+    [{ cookie: "dr_locale=en", "accept-language": "tr" }, "/en"],
+    [{ cookie: "dr_locale=xx", "accept-language": "tr" }, "/tr"],
+    [{}, "/en"],
+  ];
+  for (const [headers, location] of cases) {
+    const res = await fetch(BASE + "/?next=https://evil.example", { redirect: "manual", headers });
+    assert.equal(res.status, 307, JSON.stringify(headers));
+    assert.equal(res.headers.get("location"), location, JSON.stringify(headers));
+    assert.match(res.headers.get("cache-control") ?? "", /no-store/);
+  }
+  // A spoofed Host / X-Forwarded-Host never ends up in the redirect target.
+  const spoofed = await fetch(BASE + "/", { redirect: "manual", headers: { host: "evil.example", "x-forwarded-host": "evil.example" } });
+  assert.equal(spoofed.status, 307);
+  assert.doesNotMatch(spoofed.headers.get("location") ?? "", /evil/);
+});
+
+test("locale entry pages are localized, set <html lang> and offer the other language", async () => {
+  for (const [locale, title, switchLang] of [["tr", "DocRelay portalı", "en"], ["en", "DocRelay portal", "tr"]]) {
+    const res = await get(`/${locale}`);
+    assert.equal(res.status, 200);
+    const html = await res.text();
+    assert.match(html, new RegExp(`<html lang="${locale}"`));
+    assert.deepEqual(h1(html), [title]);
+    assert.match(markup(html), new RegExp(`<button[^>]*data-locale-switch="${switchLang}"[^>]*lang="${switchLang}"|<button[^>]*lang="${switchLang}"[^>]*data-locale-switch="${switchLang}"`));
+  }
+});
+
+test("unknown locale segments are a bilingual 404 and never redirect to a valid locale", async () => {
+  for (const path of ["/de", "/de/w/0f8fad5b-d9cb-469f-a165-70867728950e", "/xx/ops", "/w/0f8fad5b-d9cb-469f-a165-70867728950e", "/TR/ops"]) {
+    const res = await get(path);
+    assert.equal(res.status, 404, path);
+    assert.equal(res.headers.get("location"), null, path);
+    const html = await res.text();
+    const visible = markup(html);
+    assert.match(visible, /Bu sayfa bulunamadı/, path);
+    assert.match(decode(visible), /This page can't be found/, path);
+    assert.match(html, /<html lang="en"/, path);
+    assert.equal(h1(html).length, 1, `${path}: one h1`);
+  }
+});
+
+// notFound() thrown by a guard before streaming: Next.js answers 404 with an empty HTML shell and
+// renders the [locale]/not-found boundary in the browser (content asserted in e2e/errors.spec.ts).
+test("not-found inside a locale is a 404 that echoes nothing and offers no retry", async () => {
+  for (const locale of ["tr", "en"]) {
+    const res = await get(`/${locale}/w/not-a-uuid`);
+    assert.equal(res.status, 404);
+    const html = await res.text();
+    assert.doesNotMatch(markup(html), /not-a-uuid/);
+    assert.doesNotMatch(markup(html), /data-error-boundary|Try again|Tekrar dene/, "a 404 is not a retryable error");
+    assert.match(html, /noindex/);
+  }
+});
+
+test("denied pages offer a language switch without echoing route data; token pages offer none", async () => {
+  for (const path of [`/tr/w/${WS}`, `/en/r/request`, `/tr/ops`]) {
+    const html = await (await get(path)).text();
+    assert.match(markup(html), /<button[^>]*data-locale-switch=/, path);
+  }
+  const ws = await (await get(`/tr/w/${WS}`)).text();
+  assert.doesNotMatch(ws, new RegExp(`=\\s*"[^"]*${WS}`), "switch carries no workspace id");
+  const token = await (await get(`/tr/r/${TOKEN}`)).text();
+  assert.doesNotMatch(markup(token), /data-locale-switch/, "no switch on recipient token routes");
+});
+
+test("e2e error fixtures do not exist in a normal build", async () => {
+  for (const path of ["/tr/e2e-fixtures/error", "/en/e2e-fixtures/error"]) assert.equal((await get(path)).status, 404, path);
+});
+
+test("static assets are served directly (the proxy does not touch them)", async () => {
+  const html = await (await get("/en")).text();
+  const css = html.match(/href="(\/_next\/static\/[^"]+\.css)"/)?.[1];
+  assert.ok(css, "entry page links a stylesheet");
+  const res = await get(css);
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-type") ?? "", /text\/css/);
+});
