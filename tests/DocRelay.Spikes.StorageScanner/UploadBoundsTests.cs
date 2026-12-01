@@ -119,6 +119,62 @@ public sealed class UploadBoundsTests(SeaweedFsFixture storage) : IDisposable
         Assert.Equal(SpikeLimits.MaxFileBytes, head.ContentLength);
     }
 
+    /// <summary>
+    /// CR-T02-01: the exact oversized transfer against a bound PUT declaring exactly 25,000,000 bytes. The grant
+    /// is signed with the SHA-256 of the 25,000,001-byte body actually sent, so the checksum MATCHES and only the
+    /// signed Content-Length (25,000,000) can cause the rejection. A checksum-only failure would be 400 BadDigest;
+    /// a signature failure is 403.
+    /// </summary>
+    [Fact]
+    public async Task A_bound_put_declaring_25_000_000_rejects_a_25_000_001_byte_body_by_signed_length_alone()
+    {
+        var body = new byte[SpikeLimits.MaxFileBytes + 1];
+        body[^1] = 0x42;
+        var grant = Staging().CreateBoundUploadGrant(Guid.NewGuid(), SpikeLimits.MaxFileBytes, Payloads.Sha256(body), TimeSpan.FromMinutes(5)).Value!;
+        Assert.Equal(Sha256Base64(body), grant.RequiredHeaders["x-amz-checksum-sha256"]); // checksum matches the body
+
+        using var request = new HttpRequestMessage(HttpMethod.Put, grant.Url) { Content = new ByteArrayContent(body) };
+        request.Headers.TryAddWithoutValidation("x-amz-checksum-sha256", grant.RequiredHeaders["x-amz-checksum-sha256"]);
+        var (status, code) = await S3Error.SendAsync(_http, request, _ct);
+
+        Assert.Equal(HttpStatusCode.Forbidden, status); // signature (signed length), not 400 BadDigest
+        Assert.Equal("SignatureDoesNotMatch", code);
+        Assert.Equal(0, await VersionsAt(grant.Key));
+    }
+
+    /// <summary>
+    /// Positive control for the test above: the SAME 25,000,001-byte body with the SAME checksum is accepted when
+    /// the grant's signed length matches it (a store whose bound is raised by one byte, test-only). So the body and
+    /// checksum are valid, and the only difference that caused the rejection is the signed Content-Length.
+    /// </summary>
+    [Fact]
+    public async Task Control_the_same_25_000_001_byte_body_is_accepted_when_the_signed_length_matches()
+    {
+        var body = new byte[SpikeLimits.MaxFileBytes + 1];
+        body[^1] = 0x42;
+        var raised = new StagingStore(_signer, _signer, S, storage.ServiceUrl, SpikeLimits.MaxFileBytes + 1);
+        var grant = raised.CreateBoundUploadGrant(Guid.NewGuid(), body.Length, Payloads.Sha256(body), TimeSpan.FromMinutes(5)).Value!;
+
+        Assert.Equal(HttpStatusCode.OK, await PutAsync(grant, body));
+        var head = await _admin.GetObjectMetadataAsync(new GetObjectMetadataRequest { BucketName = S, Key = grant.Key.Value }, _ct);
+        Assert.Equal(SpikeLimits.MaxFileBytes + 1, head.ContentLength);
+    }
+
+    /// <summary>
+    /// The realistic variant: a grant for a genuine 25,000,000-byte declaration (checksum of the declared bytes)
+    /// receiving 25,000,001 bytes. Also rejected with 403 and nothing stored.
+    /// </summary>
+    [Fact]
+    public async Task A_bound_put_for_25_000_000_declared_bytes_rejects_one_extra_byte()
+    {
+        var declared = new byte[SpikeLimits.MaxFileBytes];
+        var grant = Staging().CreateBoundUploadGrant(Guid.NewGuid(), declared.Length, Payloads.Sha256(declared), TimeSpan.FromMinutes(5)).Value!;
+        var oversized = new byte[SpikeLimits.MaxFileBytes + 1];
+
+        Assert.Equal(HttpStatusCode.Forbidden, await PutAsync(grant, oversized));
+        Assert.Equal(0, await VersionsAt(grant.Key));
+    }
+
     [Theory]
     [InlineData(25_000_001L, FailureCode.TooLarge)]
     [InlineData(0L, FailureCode.EmptyObject)]
@@ -285,6 +341,10 @@ public sealed class UploadBoundsTests(SeaweedFsFixture storage) : IDisposable
         Assert.Equal(HttpStatusCode.Forbidden, await PostAsync(grant, payload, f => f["x-amz-signature"] = new string('0', 64)));
         Assert.Equal(HttpStatusCode.Forbidden, await PostAsync(grant, payload, f => f["key"] = SeaweedFsFixture.PrefixOf(SeaweedFsFixture.WorkspaceB) + Guid.NewGuid().ToString("N")));
         Assert.Equal(0, await VersionsAt(grant.Key));
+
+        // Positive control: the untampered grant works, so every 403 above came from the tampering.
+        Assert.Equal(HttpStatusCode.NoContent, await PostAsync(grant, payload));
+        Assert.Equal(1, await VersionsAt(grant.Key));
     }
 
     /// <summary>The bound depends on the signed policy: a policy without content-length-range accepts any size.</summary>
@@ -420,6 +480,96 @@ public sealed class UploadBoundsTests(SeaweedFsFixture storage) : IDisposable
         TestContext.Current.SendDiagnosticMessage($"PUT extra header {header}: {(int)response.StatusCode}, stored versions {stored}");
         Assert.True(AcceptedUnsignedPutHeaders.Contains(header) ? stored == 1 : stored == 0, $"{header}: status {(int)response.StatusCode}, stored {stored}");
         await AssertNotAnonymouslyReadableAsync(grant.Key);
+    }
+
+    // ================================================================= tightly conditioned POST (CR-T02-02, characterization)
+
+    private async Task<(HttpStatusCode Status, Uri? Location, ObjectKey Key)> PostWithConditionsAsync(string extraConditions, Dictionary<string, string> extraFields)
+    {
+        var key = ObjectKey.NewFor(Guid.NewGuid());
+        var policy = $$"""
+        {"expiration":"{{DateTime.UtcNow.AddMinutes(5).ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture)}}","conditions":[{"bucket":"{{S}}"},{"key":"{{key.Value}}"},["content-length-range",1,{{SpikeLimits.MaxFileBytes}}]{{extraConditions}}]}
+        """;
+        var signed = Amazon.S3.Util.S3PostUploadSignedPolicy.GetSignedPolicy(policy, SignerCredentials, "us-east-1");
+        var fields = new Dictionary<string, string>
+        {
+            ["key"] = key.Value, ["policy"] = signed.Policy, ["x-amz-algorithm"] = signed.Algorithm,
+            ["x-amz-credential"] = signed.Credential, ["x-amz-date"] = signed.Date, ["x-amz-signature"] = signed.Signature,
+        };
+        foreach (var (name, value) in extraFields)
+        {
+            fields[name] = value;
+        }
+        var (status, location) = await PostWithResponseAsync(new PostUploadGrant(key, new Uri($"{storage.ServiceUrl}/{S}"), fields, DateTimeOffset.UtcNow.AddMinutes(5)), Payloads.Clean("tight-post"));
+        return (status, location, key);
+    }
+
+    /// <summary>
+    /// CR-T02-02: a POST policy CAN pin Content-Type and the redirect target with exact-match conditions on this
+    /// candidate. A different value or a missing field is rejected (403); only the pinned values are accepted.
+    /// </summary>
+    [Theory]
+    [InlineData(",{\"Content-Type\":\"application/octet-stream\"}", "Content-Type", "application/octet-stream", HttpStatusCode.NoContent)]
+    [InlineData(",{\"Content-Type\":\"application/octet-stream\"}", "Content-Type", "text/html", HttpStatusCode.Forbidden)]
+    [InlineData(",{\"Content-Type\":\"application/octet-stream\"}", null, null, HttpStatusCode.Forbidden)]
+    [InlineData(",[\"eq\",\"$Content-Type\",\"application/octet-stream\"]", "Content-Type", "application/octet-stream", HttpStatusCode.NoContent)]
+    [InlineData(",[\"eq\",\"$Content-Type\",\"application/octet-stream\"]", "Content-Type", "text/html", HttpStatusCode.Forbidden)]
+    [InlineData(",[\"eq\",\"$Content-Type\",\"application/octet-stream\"]", null, null, HttpStatusCode.Forbidden)]
+    [InlineData(",{\"success_action_redirect\":\"https://app.invalid/done\"}", "success_action_redirect", "https://evil.example/", HttpStatusCode.Forbidden)]
+    [InlineData(",{\"success_action_redirect\":\"https://app.invalid/done\"}", "success_action_redirect", "https://app.invalid/done", HttpStatusCode.SeeOther)]
+    public async Task A_tightly_conditioned_post_policy_pins_content_type_and_redirect_target(string condition, string? field, string? value, HttpStatusCode expected)
+    {
+        var (status, location, key) = await PostWithConditionsAsync(condition, field is null ? [] : new Dictionary<string, string> { [field] = value! });
+
+        Assert.Equal(expected, status);
+        Assert.Equal(status == HttpStatusCode.Forbidden ? 0 : 1, await VersionsAt(key)); // storage side effect
+        if (status == HttpStatusCode.SeeOther)
+        {
+            Assert.Equal("app.invalid", location?.Host); // only the pinned target
+        }
+        if (status == HttpStatusCode.NoContent && field == "Content-Type")
+        {
+            var head = await _admin.GetObjectMetadataAsync(new GetObjectMetadataRequest { BucketName = S, Key = key.Value }, _ct);
+            Assert.Equal("application/octet-stream", head.Headers.ContentType); // the pinned value was stored
+        }
+    }
+
+    private const string Tagged = "<Tagging><TagSet><Tag><Key>k</Key><Value>v</Value></Tag></TagSet></Tagging>";
+
+    /// <summary>
+    /// CR-T02-02, one condition per policy (security re-review M3; observed on SeaweedFS 4.56):
+    /// <list type="bullet">
+    /// <item><c>["eq","$success_action_redirect",""]</c> WORKS: absent or empty is accepted, an attacker URL is
+    /// rejected. The open redirect of R22 can therefore be closed by the policy.</item>
+    /// <item>ANY condition on <c>tagging</c> (empty eq, object form, even an exact non-empty value) makes the policy
+    /// unusable. tagging cannot be constrained by the policy on this candidate (R22 stays open for it).</item>
+    /// </list>
+    /// </summary>
+    [Theory]
+    [InlineData("redirect-must-be-empty", null, null, HttpStatusCode.NoContent)]
+    [InlineData("redirect-must-be-empty", "success_action_redirect", "", HttpStatusCode.NoContent)]
+    [InlineData("redirect-must-be-empty", "success_action_redirect", "https://evil.example/", HttpStatusCode.Forbidden)]
+    [InlineData("tagging-eq-empty", null, null, HttpStatusCode.Forbidden)]
+    [InlineData("tagging-eq-empty", "tagging", "", HttpStatusCode.Forbidden)]
+    [InlineData("tagging-eq-empty", "tagging", Tagged, HttpStatusCode.Forbidden)]
+    [InlineData("tagging-object-empty", null, null, HttpStatusCode.Forbidden)]
+    [InlineData("tagging-object-empty", "tagging", Tagged, HttpStatusCode.Forbidden)]
+    [InlineData("tagging-eq-exact-value", "tagging", "<Tagging><TagSet></TagSet></Tagging>", HttpStatusCode.Forbidden)]
+    public async Task Single_field_conditions_redirect_can_be_forbidden_tagging_cannot_be_constrained(string condition, string? field, string? value, HttpStatusCode expected)
+    {
+        var conditions = condition switch
+        {
+            "redirect-must-be-empty" => ",[\"eq\",\"$success_action_redirect\",\"\"]",
+            "tagging-eq-empty" => ",[\"eq\",\"$tagging\",\"\"]",
+            "tagging-object-empty" => ",{\"tagging\":\"\"}",
+            _ => ",[\"eq\",\"$tagging\",\"<Tagging><TagSet></TagSet></Tagging>\"]",
+        };
+
+        var (status, location, key) = await PostWithConditionsAsync(conditions, field is null ? [] : new Dictionary<string, string> { [field] = value! });
+
+        Assert.Equal(expected, status);
+        Assert.Null(location); // never redirected
+        Assert.Equal(status == HttpStatusCode.Forbidden ? 0 : 1, await VersionsAt(key));
     }
 
     /// <summary>Unsigned headers accepted on a presigned PUT. Observed: none (all rejected with 403, as desired).</summary>

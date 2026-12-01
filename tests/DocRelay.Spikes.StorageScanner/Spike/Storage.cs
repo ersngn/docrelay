@@ -119,7 +119,9 @@ public sealed class StagingStore(IAmazonS3 signer, IAmazonS3 reader, string buck
     }
 
     /// <summary>
-    /// D01-T02 provider-enforced upload bound (R1/R2): a PUT grant that signs the exact declared
+    /// D01-T02 provider-enforced upload bound (R1/R2) and the PROPOSED PREFERRED upload grant candidate (subject to
+    /// D01-T03 provider verification and owner approval; not a production decision): a PUT grant that signs the
+    /// exact declared
     /// <c>Content-Length</c> and <c>x-amz-checksum-sha256</c>. On SeaweedFS 4.56 the provider was shown to reject
     /// any other length (including a chunked body without a length) and any other bytes; other providers must be
     /// re-tested (D01-T03). The declared size must be within 1..the store's bound (default
@@ -160,9 +162,14 @@ public sealed class StagingStore(IAmazonS3 signer, IAmazonS3 reader, string buck
     }
 
     /// <summary>
-    /// D01-T02 provider-enforced upload bound for browser forms: a SigV4 POST policy with the exact key,
-    /// <c>content-length-range</c> 1..the store's bound (default <see cref="SpikeLimits.MaxFileBytes"/>) and, if
-    /// declared, the SHA-256.
+    /// D01-T02 EXPERIMENTAL browser-form grant (characterization only; not production-approved): a SigV4 POST
+    /// policy with the exact key, <c>content-length-range</c> 1..the store's bound (default
+    /// <see cref="SpikeLimits.MaxFileBytes"/>) and, ONLY if a digest is passed, the SHA-256. Weaker than
+    /// <see cref="CreateBoundUploadGrant"/>: it bounds a RANGE, not the exact declared size, the checksum is
+    /// optional, and on SeaweedFS 4.56 unconditioned fields (Content-Type, tagging, success_action_redirect) are
+    /// accepted (R22). With extra conditions, Content-Type can be pinned and success_action_redirect can be pinned or
+    /// forced empty; any condition on tagging makes the policy unusable, so tagging cannot be constrained
+    /// (UploadBoundsTests).
     /// <paramref name="signingCredentials"/> must be the upload signer's (spike: passed explicitly).
     /// </summary>
     public Outcome<PostUploadGrant> CreatePostUploadGrant(Guid workspaceId, AWSCredentials signingCredentials, TimeSpan lifetime, string? declaredSha256Hex = null)

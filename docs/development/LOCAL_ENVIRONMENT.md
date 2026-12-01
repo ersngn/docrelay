@@ -131,6 +131,61 @@ Criteria the D01 spike should evaluate for a local emulator:
 - SeaweedFS 4.56 (Apache-2.0) and ClamAV 1.5.5 run through Testcontainers in
   `tests/DocRelay.Spikes.StorageScanner`.
 - These are local test candidates only. Nothing is added to `compose.yaml`, and D-02 stays open.
+**D01-T02 spike result:** `docs/evidence/D01-T02.md` (IAM, workspace prefixes, real-browser CORS, grant
+expiry/tampering, provider-side size enforcement).
+
+### Running the backend tests, including the D01 storage spike
+`dotnet restore` alone is **not** enough for the whole backend suite. `tests/DocRelay.Spikes.StorageScanner`
+needs Docker **and** a real Chromium driven through the repository's pinned Playwright, the same setup as
+CI's backend job (`.github/workflows/ci.yml`).
+
+| Requirement | Why | Version / source |
+|---|---|---|
+| .NET SDK and Docker | all backend tests; Testcontainers starts PostgreSQL, SeaweedFS and ClamAV | see Prerequisites; the images are pinned by digest in the fixtures |
+| Node.js and pnpm | runs `tests/DocRelay.Spikes.StorageScanner/Browser/cors-probe.mjs` | `.nvmrc` 26.13.1; pnpm 9.15.9 (`packageManager`) |
+| The `packages/ui` dependency tree | supplies the pinned `playwright` 1.65.1 package (no separate install, no new dependency) | `pnpm-lock.yaml` (frozen) |
+| Playwright's Chromium | the real browser for the CORS tests | the build that matches `playwright` 1.65.1 |
+
+```bash
+# once per checkout (or after a lockfile change), from the repository root
+pnpm install --frozen-lockfile --filter "@docrelay/ui..."
+# macOS:
+pnpm --filter @docrelay/ui exec playwright install chromium
+# Linux: run this instead; it also installs Chromium's system libraries via apt (needs sudo), as CI does
+pnpm --filter @docrelay/ui exec playwright install --with-deps chromium
+
+# focused: the D01 storage/scanner spike only (real SeaweedFS, ClamAV and Chromium)
+dotnet test --project tests/DocRelay.Spikes.StorageScanner -c Release
+
+# full backend verification, as CI runs it (GitHub Actions sets CI=true itself; locally it is set explicitly)
+CI=true dotnet restore DocRelay.slnx --locked-mode
+dotnet build DocRelay.slnx -c Release --no-restore
+dotnet test --solution DocRelay.slnx -c Release --no-build
+```
+
+**When a prerequisite is missing, the run fails; it never skips:**
+- **Docker unavailable:** Testcontainers cannot start the fixtures, so every test in a fixture-backed spike or
+  integration class fails (including that class's pure in-process tests). Classes without a fixture still run.
+- **Node not on `PATH`:** the browser tests fail when `node` cannot be started. `DOCRELAY_NODE` can point to
+  a specific Node binary.
+- **`packages/ui/node_modules/playwright` missing:** the browser tests fail with an explicit "Playwright is
+  not installed" message naming the install and Chromium commands (it shows `pnpm install --frozen-lockfile`;
+  the filtered form above is sufficient and is what CI uses).
+- **Chromium missing:** `chromium.launch` fails, the probe exits non-zero, and the browser tests fail.
+
+**Disk and machine notes:**
+- Approximate sizes observed on macOS arm64: the spike pulls two images on first use, SeaweedFS (about 1.1 GB
+  unpacked) and ClamAV (about 0.6 GB unpacked, signatures included). Playwright's Chromium plus its headless
+  shell need about 0.6 GB.
+- Several 25,000,000-byte uploads run through the emulator's volumes. Keep a few GB free.
+- Testcontainers removes its containers afterwards. Do **not** prune unrelated Docker volumes or images to
+  free space.
+- The browser tests start loopback servers on per-run free ports (`127.0.0.1` only) and nothing is exposed
+  beyond loopback.
+- Established platforms:
+  - macOS arm64 locally (Docker Desktop; native arm64 images);
+  - Linux x64 in CI (ubuntu-24.04).
+  - Both images are multi-arch.
 
 ## Ports
 | Service | Port |

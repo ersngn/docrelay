@@ -56,6 +56,12 @@ public sealed class SeaweedFsFixture : IAsyncLifetime
     /// <summary>Signs upload grants: PutObject on staging only. Cannot read unscanned objects (SAD §08).</summary>
     public StorageCredentials UploadSigner { get; } = StorageCredentials.Random("upload-signer");
 
+    /// <summary>
+    /// D01-T02 fixture-only: a SECOND upload signer with the same independent PUT rights on staging, used to show
+    /// that swapping the credential component of a signed grant fails because of the signature, not permissions.
+    /// </summary>
+    public StorageCredentials AlternateUploadSigner { get; } = StorageCredentials.Random("upload-signer-2");
+
     /// <summary>Scanner-side reader: GetObject/HeadObject on staging only, never on clean.</summary>
     public StorageCredentials ScanReader { get; } = StorageCredentials.Random("scan-reader");
 
@@ -141,7 +147,7 @@ public sealed class SeaweedFsFixture : IAsyncLifetime
         // DeleteObjectVersion), so deletes are denied per runtime principal with bucket policies. SeaweedFS only
         // honours the ARN principal form arn:aws:iam::000000000000:user/{identity}; a bare name or access key in
         // Principal is silently ignored (characterised in IamMatrixTests).
-        await admin.PutBucketPolicyAsync(new PutBucketPolicyRequest { BucketName = StagingBucket, Policy = DenyDeletes(StagingBucket, UploadSigner, ScanReader, WorkspaceAReader, WorkspaceAWriter, WorkspaceALister) });
+        await admin.PutBucketPolicyAsync(new PutBucketPolicyRequest { BucketName = StagingBucket, Policy = DenyDeletes(StagingBucket, UploadSigner, AlternateUploadSigner, ScanReader, WorkspaceAReader, WorkspaceAWriter, WorkspaceALister) });
         await admin.PutBucketPolicyAsync(new PutBucketPolicyRequest { BucketName = CleanBucket, Policy = DenyDeletes(CleanBucket, Promoter, DownloadSigner) });
 
         await admin.PutCORSConfigurationAsync(new PutCORSConfigurationRequest
@@ -211,6 +217,7 @@ public sealed class SeaweedFsFixture : IAsyncLifetime
             {
                 Identity(Admin, "Admin", "Read", "Write", "List", "Tagging"),
                 Identity(UploadSigner, $"Write:{StagingBucket}"),
+                Identity(AlternateUploadSigner, $"Write:{StagingBucket}"),
                 Identity(ScanReader, $"Read:{StagingBucket}"),
                 Identity(Promoter, $"Write:{CleanBucket}", $"Read:{CleanBucket}"),
                 Identity(DownloadSigner, $"Read:{CleanBucket}"),
