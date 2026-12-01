@@ -1,5 +1,5 @@
 # Architecture decisions
-Approved ADRs only. Use `ADR-XXX-title.md` with Status (Proposed / Accepted / Superseded), date, context, options, decision, consequences, owner and impacted specs/tests. Proposed changes do not override v0.1. API/database gaps, payment/provider, storage region, retention, legal and production release gates require owner review.
+Approved ADRs are authoritative; a **Proposed** ADR may be filed here for review but does not override any spec until accepted. Use `ADR-XXX-title.md` with Status (Proposed / Accepted / Superseded), date, context, options, decision, consequences, owner and impacted specs/tests. Proposed changes do not override v0.1. API/database gaps, payment/provider, storage region, retention, legal and production release gates require owner review.
 
 ADR-011 records the owner's Paddle-first design and free founding-interest strategy. Status is **sandbox implementation accepted, live money gated**; do not interpret it as accountant or vendor approval.
 
@@ -48,3 +48,8 @@ ADR-016 (**Accepted** by the owner 2026-11-29, revision 3) defines the global
 ADR-014's **F04 amendment** (**Accepted** 2026-11-29, revision 3) adds `TransactionBehavior` (authorization → validation →
 transaction/unit of work → idempotency → handler) for scoped commands. It defines the transactional
 semantics of the durable idempotency store and 15 transaction-boundary tests.
+
+ADR-017 (**Proposed**, 2026-12-01, D01-T03) proposes the production object storage (Amazon S3 eu-central-1,
+conditional), the checksum-bound PUT upload mechanism, an isolated ClamAV scanner and a single EU region.
+It is **not accepted**: no provider, region, DPA, transfer, dependency or spend is approved, and remote
+verification is pending (`docs/architecture/storage-provider-verification-plan.md`).
