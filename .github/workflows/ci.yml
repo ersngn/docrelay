@@ -166,6 +166,59 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  portal-e2e:
+    # Portal browser tests (F05-T03): locale negotiation/switching, error boundaries, 404s, keyboard and
+    # focus, and the axe/reflow matrix (320/390/768/1440 x light/dark x TR/EN, 44 px targets, 200 %
+    # text, reduced motion). Builds with DOCRELAY_PORTAL_E2E_FIXTURES=1, which only adds a throwing
+    # route for the error-boundary tests; guards stay the production (fail-closed) ones. No services,
+    # no secrets, synthetic ids and tokens only.
+    name: Portal browser E2E (Playwright Chromium)
+    if: github.event_name != 'workflow_dispatch' || inputs.visual_mode != 'candidates'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1 (version from packageManager)
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+      - name: Install Chromium and system dependencies (Playwright version from the lockfile)
+        run: pnpm --filter @docrelay/portal exec playwright install --with-deps chromium
+      - name: Build portal with e2e error fixtures
+        env:
+          DOCRELAY_PORTAL_E2E_FIXTURES: "1"
+        run: pnpm --filter @docrelay/portal build
+      - name: Playwright accessibility, i18n, error-boundary and keyboard tests
+        run: pnpm --filter @docrelay/portal test:e2e
+      - name: Capture review screenshots and contact sheets
+        if: success()
+        env:
+          SCREENSHOTS: "1"
+        run: pnpm --filter @docrelay/portal exec playwright test e2e/screenshots.spec.ts
+      - name: Upload review screenshots
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: portal-f05-t03-review
+          path: apps/portal/test-results/review
+          retention-days: 14
+          if-no-files-found: error
+      - name: Upload failure evidence
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: portal-e2e-failures
+          path: |
+            apps/portal/test-results/**/*.png
+            apps/portal/test-results/**/error-context.md
+          retention-days: 7
+          if-no-files-found: ignore
+
   ui-components:
     # @docrelay/ui component tooling: Storybook build, story tests with axe and keyboard play
     # functions (every event), a fast baseline-manifest preflight, and the Playwright visual matrix
