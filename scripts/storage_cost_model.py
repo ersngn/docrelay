@@ -359,14 +359,17 @@ def growth(provider: str, workspaces: int, w: dict, months: int = 12, ramp: bool
     return series
 
 
-# ------------------------------------------------------------------- security-complete layer (CR-T03-03)
-# Adds the document-specific components required by ADR-017's proposed architecture on top of the reference
-# estimate above. AWS eu-central-1, official AWS Price List API, read 2026-12-01 (publication dates in comments).
+# ------------------------------------------- expanded security architecture estimate (CR-T03-03, CR-T03-10)
+# Adds the document-specific components required by ADR-017's PROPOSED architecture on top of the reference
+# estimate above. "Expanded" means more components are priced; it does NOT mean security or cost verification
+# is complete (remote verification is NOT_TESTED, unpriced items remain). AWS eu-central-1, official AWS Price List API, read 2026-12-01 (publication dates in comments).
 # Components without an official price are listed in UNPRICED and are never added as zero.
 SECURITY = {
     # AWS KMS (awskms, 2026-11-25): $1 per customer managed key-month; $0.03 per 10,000 symmetric requests.
     "kms_key_month": 1.0, "kms_per_request": 0.03 / 10_000,
-    "kms_keys": 4,  # staging, clean, export, backup account (one key per trust boundary; proposal)
+    # staging, clean, export, backup account (one key per trust boundary; proposal). The self-managed scanner
+    # path adds a dedicated signature-mirror key (CR-T03-09): the scanner task may decrypt only that key.
+    "kms_keys": 4, "mirror_kms_keys": 1,
     # S3 Bucket Keys reduce KMS requests "by up to 99 percent" (AWS docs). The retained fraction depends on
     # object/key churn and is NOT measured: 10% is a conservative planning value (range 1-10%).
     "bucket_key_retained_fraction": 0.10,
@@ -405,9 +408,10 @@ FARGATE_EPHEMERAL = {"included_gib": 20, "per_gb_hour": 0.000132, "scanner_gib":
 UNPRICED = [
     "EventBridge delivery of AWS service events to the default bus and same-account rule delivery to SQS "
     "(AWS states management events are ingested free; GuardDuty result events are not named explicitly)",
+    "Optional KMS-signed scan proof (asymmetric key-month + Sign/Verify requests) if the owner chooses it (CR-T03-08)",
     "A squid-type FQDN proxy image for the updater would be a new dependency (approval required; compute is priced)",
     "Engineering, operations and on-call time; security review; IaC",
-    "Remote verification spike (bounded by the sandbox plan, < $5)",
+    "Remote verification spike (bounded by the sandbox plan, < $10)",
     "Customer-managed KMS key for Fargate ephemeral storage (optional; one more key-month if used)",
 ]
 
@@ -421,9 +425,10 @@ def kms_requests(q: dict, w: dict, bucket_keys: bool) -> float:
     return raw * (SECURITY["bucket_key_retained_fraction"] if bucket_keys else 1.0)
 
 
-def security_complete(workspaces: int, w: dict, scanner: str = "self_managed", encryption: str = "sse_kms_bucket_keys",
+def expanded_security_estimate(workspaces: int, w: dict, scanner: str = "self_managed", encryption: str = "sse_kms_bucket_keys",
                       d4: str = "c2", updater_egress: str = "fqdn_proxy") -> dict:
-    """Reference estimate (S3 Frankfurt) + the components required by the proposed architecture."""
+    """Reference estimate (S3 Frankfurt) + the components required by the proposed architecture (expanded
+    security architecture estimate; not a statement that verification is complete)."""
     if encryption not in ("sse_kms_bucket_keys", "sse_kms", "sse_s3"):
         raise ValueError("encryption")
     if d4 not in ("c1", "c2"):
@@ -435,7 +440,8 @@ def security_complete(workspaces: int, w: dict, scanner: str = "self_managed", e
     x: dict[str, float] = {}
     s = SECURITY
     if encryption != "sse_s3":
-        x["kms_keys"] = s["kms_keys"] * s["kms_key_month"]
+        keys = s["kms_keys"] + (s["mirror_kms_keys"] if scanner == "self_managed" else 0)
+        x["kms_keys"] = keys * s["kms_key_month"]
         x["kms_requests"] = kms_requests(q, w, encryption == "sse_kms_bucket_keys") * s["kms_per_request"]
     x["d8_scan_verify_task"] = container_hours(s["scan_verify_task"], HOURS_PER_MONTH * s["scan_verify_task"]["count"])
     x["d8_promote_export_task"] = container_hours(s["promote_export_task"], HOURS_PER_MONTH * s["promote_export_task"]["count"])
@@ -488,11 +494,11 @@ def security_complete(workspaces: int, w: dict, scanner: str = "self_managed", e
 
 def scanner_break_even(profile: str = "base", **options) -> dict:
     """Smallest workspace count at which GuardDuty (with its consumer) costs more than self-managed ClamAV
-    (with mirror, endpoints and updater egress), both security-complete; scanned in steps of 50."""
+    (with mirror, endpoints and updater egress), both on the expanded estimate; scanned in steps of 50."""
     w = PROFILES[profile]
     for n in range(50, 200_001, 50):
-        clam = security_complete(n, w, "self_managed", **options)["monthly_total"]
-        gd = security_complete(n, w, "managed", **{k: v for k, v in options.items() if k != "updater_egress"})["monthly_total"]
+        clam = expanded_security_estimate(n, w, "self_managed", **options)["monthly_total"]
+        gd = expanded_security_estimate(n, w, "managed", **{k: v for k, v in options.items() if k != "updater_egress"})["monthly_total"]
         if gd > clam:
             return {"profile": profile, "workspaces": n, "clamav": clam, "guardduty": gd}
     return {"profile": profile, "workspaces": None}

@@ -119,9 +119,9 @@ class ProviderRuleTests(unittest.TestCase):
         self.assertGreaterEqual(heavy["scanner_peak_instances"]["sad_burst"], heavy["scanner_peak_instances"]["business_peak"])
 
 
-class SecurityCompleteTests(unittest.TestCase):
-    def test_security_complete_adds_only_listed_components_on_top_of_the_reference(self):
-        r = m.security_complete(1_000, BASE)
+class ExpandedSecurityEstimateTests(unittest.TestCase):
+    def test_expanded_estimate_adds_only_listed_components_on_top_of_the_reference(self):
+        r = m.expanded_security_estimate(1_000, BASE)
         self.assertAlmostEqual(r["reference_monthly"], m.cost("aws_s3_frankfurt", 1_000, BASE)["monthly_total"])
         self.assertAlmostEqual(r["monthly_total"], r["reference_monthly"] + sum(r["added"].values()))
         self.assertAlmostEqual(r["annual_total"], r["monthly_total"] * 12)
@@ -130,16 +130,18 @@ class SecurityCompleteTests(unittest.TestCase):
     def test_kms_keys_and_requests_with_and_without_bucket_keys(self):
         q = m.derive(1_000, BASE)
         raw = q["ops"]["write"] + q["ops"]["read"] + q["clean_documents"] * (BASE["backup_copy_factor"] + 1)
-        with_keys = m.security_complete(1_000, BASE, encryption="sse_kms_bucket_keys")["added"]
-        without = m.security_complete(1_000, BASE, encryption="sse_kms")["added"]
+        with_keys = m.expanded_security_estimate(1_000, BASE, encryption="sse_kms_bucket_keys")["added"]
+        without = m.expanded_security_estimate(1_000, BASE, encryption="sse_kms")["added"]
         self.assertAlmostEqual(without["kms_requests"], raw * 0.03 / 10_000)
         self.assertAlmostEqual(with_keys["kms_requests"], raw * 0.10 * 0.03 / 10_000)
-        self.assertEqual(with_keys["kms_keys"], 4.0)
-        self.assertNotIn("kms_keys", m.security_complete(1_000, BASE, encryption="sse_s3")["added"])
+        self.assertEqual(with_keys["kms_keys"], 5.0)  # incl. the dedicated signature-mirror key
+        managed = m.expanded_security_estimate(1_000, BASE, scanner="managed", encryption="sse_kms_bucket_keys")["added"]
+        self.assertEqual(managed["kms_keys"], 4.0)  # no signature mirror on the GuardDuty path
+        self.assertNotIn("kms_keys", m.expanded_security_estimate(1_000, BASE, encryption="sse_s3")["added"])
 
     def test_d8_tasks_and_d4_variants(self):
-        c2 = m.security_complete(100, BASE, d4="c2")["added"]
-        c1 = m.security_complete(100, BASE, d4="c1")["added"]
+        c2 = m.expanded_security_estimate(100, BASE, d4="c2")["added"]
+        c1 = m.expanded_security_estimate(100, BASE, d4="c1")["added"]
         task = lambda vcpu, mem, hours: hours * (vcpu * 0.04656 + mem * 0.00511)
         self.assertAlmostEqual(c2["d8_scan_verify_task"], task(0.25, 0.5, 730))
         self.assertAlmostEqual(c2["d8_promote_export_task"], task(0.5, 1.0, 730))
@@ -148,20 +150,20 @@ class SecurityCompleteTests(unittest.TestCase):
         self.assertAlmostEqual(c1["d4c_verifier_host"], task(0.25, 0.5, 2 * 730))
 
     def test_updater_egress_options(self):
-        fw = m.security_complete(100, BASE, updater_egress="network_firewall")["added"]["updater_egress"]
+        fw = m.expanded_security_estimate(100, BASE, updater_egress="network_firewall")["added"]["updater_egress"]
         self.assertAlmostEqual(fw, 0.395 * 730 + 5 * 0.065)
-        proxy = m.security_complete(100, BASE, updater_egress="fqdn_proxy")["added"]["updater_egress"]
+        proxy = m.expanded_security_estimate(100, BASE, updater_egress="fqdn_proxy")["added"]["updater_egress"]
         self.assertAlmostEqual(proxy, 730 * (0.25 * 0.04656 + 0.5 * 0.00511))
-        self.assertEqual(m.security_complete(100, BASE, updater_egress="public_ipv4")["added"]["updater_egress"], 0.0)
+        self.assertEqual(m.expanded_security_estimate(100, BASE, updater_egress="public_ipv4")["added"]["updater_egress"], 0.0)
 
     def test_nat_gateway_option_and_ephemeral_storage(self):
-        nat = m.security_complete(100, BASE, updater_egress="nat_gateway")["added"]["updater_egress"]
+        nat = m.expanded_security_estimate(100, BASE, updater_egress="nat_gateway")["added"]["updater_egress"]
         self.assertAlmostEqual(nat, 0.052 * 730 + 5 * 0.052)
-        self.assertEqual(m.security_complete(100, BASE)["added"]["scanner_ephemeral_storage"], 0.0)
+        self.assertEqual(m.expanded_security_estimate(100, BASE)["added"]["scanner_ephemeral_storage"], 0.0)
         saved = dict(m.FARGATE_EPHEMERAL)
         try:
             m.FARGATE_EPHEMERAL["scanner_gib"] = 30
-            extra = m.security_complete(100, BASE)["added"]["scanner_ephemeral_storage"]
+            extra = m.expanded_security_estimate(100, BASE)["added"]["scanner_ephemeral_storage"]
             self.assertAlmostEqual(extra, 10 * 0.000132 * 730)
         finally:
             m.FARGATE_EPHEMERAL.update(saved)
@@ -170,14 +172,14 @@ class SecurityCompleteTests(unittest.TestCase):
         saved = dict(m.NAT_GATEWAY)
         try:
             m.NAT_GATEWAY.update(hour=None, per_gb=None)
-            r = m.security_complete(100, BASE, updater_egress="nat_gateway")
+            r = m.expanded_security_estimate(100, BASE, updater_egress="nat_gateway")
             self.assertTrue(any("NAT gateway" in u for u in r["unpriced"]))
         finally:
             m.NAT_GATEWAY.update(saved)
-        self.assertTrue(m.security_complete(100, BASE)["unpriced"])
+        self.assertTrue(m.expanded_security_estimate(100, BASE)["unpriced"])
 
     def test_guardduty_path_has_consumer_cost_and_no_scanner_infrastructure(self):
-        r = m.security_complete(1_000, BASE, scanner="managed")
+        r = m.expanded_security_estimate(1_000, BASE, scanner="managed")
         q = m.derive(1_000, BASE)
         expected = (q["staged_objects"] * 3 + 3 * 60 * 24 * 30) * 0.40 / 1_000_000 + 3 * 0.10 + 2 * 730 * 0.012
         self.assertAlmostEqual(r["added"]["guardduty_consumer"], expected)
@@ -186,7 +188,7 @@ class SecurityCompleteTests(unittest.TestCase):
         self.assertAlmostEqual(r["added"]["document_task_endpoints"], 3 * 2 * 730 * 0.012 + 5 * 0.01)
 
     def test_monitoring_includes_steady_state_log_storage(self):
-        added = m.security_complete(100, BASE)["added"]
+        added = m.expanded_security_estimate(100, BASE)["added"]
         self.assertAlmostEqual(added["monitoring"], 12 * 0.10 + 2 * 0.63 + 2 * 12 * 0.0324)
 
     def test_break_even_is_consistent_with_the_totals(self):
@@ -194,14 +196,14 @@ class SecurityCompleteTests(unittest.TestCase):
         n = be["workspaces"]
         self.assertIsNotNone(n)
         below = n - 50
-        self.assertLessEqual(m.security_complete(below, BASE, "managed")["monthly_total"],
-                             m.security_complete(below, BASE, "self_managed")["monthly_total"])
+        self.assertLessEqual(m.expanded_security_estimate(below, BASE, "managed")["monthly_total"],
+                             m.expanded_security_estimate(below, BASE, "self_managed")["monthly_total"])
         self.assertGreater(be["guardduty"], be["clamav"])
 
     def test_invalid_options_are_rejected(self):
         for kwargs in ({"encryption": "none"}, {"d4": "a"}, {"updater_egress": "open"}):
             with self.assertRaises(ValueError):
-                m.security_complete(100, BASE, **kwargs)
+                m.expanded_security_estimate(100, BASE, **kwargs)
 
 
 class ValidationTests(unittest.TestCase):

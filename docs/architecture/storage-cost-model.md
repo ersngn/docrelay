@@ -7,13 +7,13 @@ DocRelay prices, plan limits, trials, quotas and entitlements are unchanged.
 
 Reproduce: `python3 scripts/storage_cost_model.py [--json out.json]`; tests:
 `python3 -m unittest scripts/tests/test_storage_cost_model.py` (30 tests, also run by CI's script job).
-§4 is the **reference estimate**; §7 is the **security-complete estimate** for the proposed architecture.
+§4 is the **reference estimate**; §7 is the **expanded security architecture estimate** for the proposed architecture.
 
 ## 1. What is and is not included
 | Included (document infrastructure) | Excluded (listed, not silently dropped) |
 |---|---|
 | Staging, clean, quarantine, export and backup-copy storage (GB-month, provider tiers) | Whole-platform compute (API, web, worker host), PostgreSQL, email, billing fees, CDN/WAF, support: **platform context, not document cost** |
-| Write/read/list/delete requests, mapped per provider | (KMS is now in the security-complete estimate, §7: SSE-KMS with Bucket Keys is the proposed baseline) |
+| Write/read/list/delete requests, mapped per provider | (KMS is now in the expanded security architecture estimate, §7: SSE-KMS with Bucket Keys is the proposed baseline) |
 | Internet egress (downloads + export downloads) with provider tiers and allowances | NAT gateways: the design avoids them (S3 gateway endpoint; interface endpoints for ECR and Logs; scanner subnet without internet). If a NAT were used, its hourly + per-GB charges would apply ($0.052/h + $0.052/GB in Frankfurt; one option for updater egress in §7) |
 | Storage→scanner transfer where storage is not co-located with compute | Monitoring/telemetry backend, secrets manager (platform) |
 | Compute-host egress when the worker writes to a non-AWS store | Azure/R2/B2/Wasabi audit-log costs (UNKNOWN, not researched) |
@@ -76,7 +76,7 @@ the conservative choice. The difference is 7.4 %.
 - `per workspace = total / workspaces`; `per clean document = total / clean documents`.
 
 ## 4. Nine workload scenarios (reference estimate)
-These are **reference estimates**: storage and scanner core, including the isolated scanner networking. §7 adds the security-complete components.
+These are **reference estimates**: storage and scanner core, including the isolated scanner networking. §7 adds the expanded-estimate components.
 
 ### 4.1 Quantities (provider-independent)
 
@@ -199,32 +199,32 @@ Cumulative 12-month totals: fixed $1,855; ramp $1,647; 365-day $2,098.
 **Cross-check:** SAD §15 reference (100 workspaces × 50 recipients × 10 files × 3 MB, 90-day retention, no backup copy): 50,000 files and 150 GB (decimal) per month; steady-state clean data 450 GB, matching the SAD's ~450 GB; S3 FRA ≈ $152/month (reference estimate).
 
 ## 5. Financial conclusions (planning, not approval)
-- **Use the security-complete estimate (§7) for planning the proposed architecture.** At S3 Frankfurt with
-  self-managed ClamAV it is about **$168 / $205 / $569 per month** for 100 / 1,000 / 10,000 base workspaces
-  (low: $165 / $167 / $191; high: $327 / $1,351 / $10,978). The reference estimate (§4) is the
+- **Use the expanded security architecture estimate (§7) for planning the proposed architecture.** At S3 Frankfurt with
+  self-managed ClamAV it is about **$169 / $206 / $570 per month** for 100 / 1,000 / 10,000 base workspaces
+  (low: $166 / $168 / $192; high: $328 / $1,352 / $10,979). The reference estimate (§4) is the
   storage/scanner core only.
 - **Launch cost is dominated by fixed security infrastructure, not by storage.** The clamd task, signature
   updater, isolated-subnet endpoints, restricted updater egress, D8 task identities, KMS keys and monitoring
-  come to ≈$164 of ≈$168 at 100 base workspaces. Storage, requests and egress cost cents to tens of dollars at
+  come to ≈$165 of ≈$169 at 100 base workspaces. Storage, requests and egress cost cents to tens of dollars at
   ≤ 1,000 base workspaces.
 - **Scanner alternatives:**
-  - The managed GuardDuty path would cost less below the security-complete break-even: about 1,600–11,800
+  - The managed GuardDuty path would cost less below the expanded-estimate break-even: about 1,650–11,800
     base workspaces, depending on the updater egress option (§7.4), with both paths charged for their required
     networking.
   - **It is not a viable production choice today.** It needs an EventBridge-consumer ADR (the no-broker
     rule), RV-17, and verdict-handling verification.
   - The ClamAV path also depends on owner approval of the proxy image or the choice of another egress option.
 - **Lowest modelled reference cost at 1,000 and 10,000 workspaces:** Backblaze B2. It is not recommended:
-  insufficient security evidence (evaluation §4), and its security-complete costs were not modelled. Among
+  insufficient security evidence (evaluation §4), and its expanded-estimate costs were not modelled. Among
   eligible candidates, S3 and Azure references are within about 4 % of each other.
 - **Dominant cost driver at scale (excluding the fixed floor):**
-  - **S3 and Azure:** internet egress from downloads and exports (about 40 % of S3 security-complete base at
+  - **S3 and Azure:** internet egress from downloads and exports (about 40 % of S3 expanded-estimate base at
     10,000).
   - **B2:** compute-host egress.
   - **R2 and Wasabi:** compute-host egress in the base profile, storage in the high profile.
   - **Wasabi:** additionally the 90-day minimum and 1 TB floor.
 - **Encryption:** SSE-KMS with Bucket Keys (the proposed baseline, consistent with SAD §12) costs about
-  $4/month more than SSE-S3 at 1,000 base workspaces, mostly key-months. Without Bucket Keys, requests add
+  $5/month more than SSE-S3 at 1,000 base workspaces, mostly key-months (incl. the mirror key). Without Bucket Keys, requests add
   about $1 at 1,000 and $11 at 10,000 base workspaces.
 - **Switch break-even (reference only):** at base 10,000 workspaces, S3 → B2 saves ≈$227/month.
   - **Migration transfer:** ≈$300 (primary data only) to ≈$600 (including the backup copy) to leave S3.
@@ -253,9 +253,13 @@ Cumulative 12-month totals: fixed $1,855; ramp $1,647; 365-day $2,098.
 - S3 gateway endpoint (no NAT data-processing charges); keep the scanner and storage in one Region.
 - Review the model quarterly against measured usage (requests, GB-month, egress by type).
 
-## 7. Security-complete document infrastructure estimate (CR-T03-03)
+## 7. Expanded security architecture estimate (CR-T03-03)
+**Terminology (CR-T03-10):** "expanded security architecture estimate" means that more of the proposed
+architecture is **priced**. It does **not** mean that security or cost verification is complete. Remote
+verification is NOT_TESTED, and the unpriced items in §7.1 remain.
+
 This section adds every component required by ADR-017's proposed architecture to the reference estimate of §4,
-for **S3 Frankfurt only**, as separately identifiable items. It is computed by `security_complete()` in the model.
+for **S3 Frankfurt only**, as separately identifiable items. It is computed by `expanded_security_estimate()` in the model.
 Prices are from the AWS Price List API, eu-central-1, read on 2026-12-01; each price's publication date is in
 the model source.
 
@@ -263,14 +267,14 @@ the model source.
 | Category | Contents |
 |---|---|
 | 1. Reference estimate (§4) | Storage, requests, egress, audit logging, the clamd task, the signature updater, the isolated scanner networking |
-| 2. Security-complete additions (this section) | SSE-KMS keys and requests; the D8 task identities; the D4-c verifier (c1 only); restricted updater egress; signature mirror; Fargate ephemeral storage above 20 GiB; monitoring (alarms, logs); S3 Inventory reconciliation; restore-drill requests; the GuardDuty consumer (managed path only) |
+| 2. Expanded-estimate additions (this section) | SSE-KMS keys and requests; the D8 task identities; the D4-c verifier (c1 only); restricted updater egress; signature mirror; Fargate ephemeral storage above 20 GiB; monitoring (alarms, logs); S3 Inventory reconciliation; restore-drill requests; the GuardDuty consumer (managed path only) |
 | 3. Whole-platform costs (out of scope) | API/web/worker hosts for business features, PostgreSQL, email, billing fees, CDN/WAF, support, telemetry backend |
-| 4. Unknown or unpriced | EventBridge delivery of AWS service events to the default bus and same-account rule delivery to SQS (AWS states management events are ingested free; GuardDuty result events are not named explicitly); A squid-type FQDN proxy image for the updater would be a new dependency (approval required; compute is priced); Engineering, operations and on-call time; security review; IaC; Remote verification spike (bounded by the sandbox plan, < $5); Customer-managed KMS key for Fargate ephemeral storage (optional; one more key-month if used) |
+| 4. Unknown or unpriced | EventBridge delivery of AWS service events to the default bus and same-account rule delivery to SQS (AWS states management events are ingested free; GuardDuty result events are not named explicitly); A squid-type FQDN proxy image for the updater would be a new dependency (approval required; compute is priced); Engineering, operations and on-call time; security review; IaC; Remote verification spike (bounded by the sandbox plan, < $10); Customer-managed KMS key for Fargate ephemeral storage (optional; one more key-month if used) |
 
 ### 7.2 Assumptions for the additions
 | Item | Assumption | Price source |
 |---|---|---|
-| SSE-KMS (proposed baseline, consistent with SAD §12) | 4 customer-managed keys (staging, clean, export, backup; quarantine and mirror share them). One KMS request per encrypted write and per read of an encrypted object (GET, finalize HEAD with checksum mode, promotion copy source, replication source). **Bucket Keys:** 10 % of those requests retained, a conservative value inside AWS's "up to 99 percent" reduction; not measured | awskms: $1/key-month, $0.03 per 10,000 requests |
+| SSE-KMS (proposed baseline, consistent with SAD §12) | 4 customer-managed document keys (staging, clean, export, backup; quarantine shares staging), plus 1 dedicated signature-mirror key on the ClamAV path (CR-T03-09). One KMS request per encrypted write and per read of an encrypted object (GET, finalize HEAD with checksum mode, promotion copy source, replication source). **Bucket Keys:** 10 % of those requests retained, a conservative value inside AWS's "up to 99 percent" reduction; not measured | awskms: $1/key-month, $0.03 per 10,000 requests |
 | D8 identities | scan/verify task 0.25 vCPU / 0.5 GiB; promote/export task 0.5 vCPU / 1 GiB; both always on, one each; deletion task daily for 10 min | Fargate x86 |
 | D4-c | c2 (job-mediated) adds no task; c1 (verifier host) adds 2 × 0.25 vCPU / 0.5 GiB | Fargate x86 |
 | Updater egress | Proposed baseline: a self-managed FQDN proxy task (0.25 / 0.5); alternatives in §7.6 | Fargate; NAT $0.052/h + $0.052/GB; Network Firewall $0.395/endpoint-hour + $0.065/GB |
@@ -282,18 +286,18 @@ the model source.
 | Backup | **The low profile now includes a backup copy (factor 1.0)**, because production backup is required (SAD §13). 0 remains only a sensitivity (§4.5) | — |
 | GuardDuty consumer | EventBridge rule (AWS service events, assumed no charge) → SQS standard; 3 requests per result + long polling; 3 alarms; an SQS interface endpoint in 2 AZs. The D8 tasks' ECR/Logs endpoints are charged on this path too | SQS $0.40/M requests; endpoints $0.012/h |
 
-### 7.3 Nine scenarios: reference vs security-complete (USD per month)
-| Profile | WS | Reference: S3 + ClamAV | Security-complete: S3 + ClamAV (SSE-KMS+BK, D4-c c2, FQDN proxy) | Security-complete: S3 + GuardDuty (cost comparison only) | Security-complete annual (ClamAV) | per clean document (ClamAV) |
+### 7.3 Nine scenarios: reference vs expanded-estimate (USD per month)
+| Profile | WS | Reference: S3 + ClamAV | Expanded estimate: S3 + ClamAV (SSE-KMS+BK, D4-c c2, FQDN proxy) | Expanded estimate: S3 + GuardDuty (cost comparison only) | Expanded estimate annual (ClamAV) | per clean document (ClamAV) |
 |---|---:|---:|---:|---:|---:|---:|
-| low | 100 | $115.80 | $164.58 | $109.48 | $1,975 | $0.24516 |
-| low | 1,000 | $118.16 | $166.97 | $114.95 | $2,004 | $0.02487 |
-| low | 10,000 | $141.83 | $190.84 | $169.61 | $2,290 | $0.00284 |
-| base | 100 | $119.57 | $168.37 | $115.77 | $2,020 | $0.04260 |
-| base | 1,000 | $155.90 | $204.83 | $177.77 | $2,458 | $0.00518 |
-| base | 10,000 | $519.24 | $569.47 | $797.77 | $6,834 | $0.00144 |
-| high | 100 | $278.12 | $327.04 | $256.81 | $3,925 | $0.01147 |
-| high | 1,000 | $1,301.21 | $1,351.42 | $1,588.22 | $16,217 | $0.00474 |
-| high | 10,000 | $10,915.10 | $10,978.08 | $14,126.55 | $131,737 | $0.00385 |
+| low | 100 | $115.80 | $165.58 | $109.48 | $1,987 | $0.24665 |
+| low | 1,000 | $118.16 | $167.97 | $114.95 | $2,016 | $0.02502 |
+| low | 10,000 | $141.83 | $191.84 | $169.61 | $2,302 | $0.00286 |
+| base | 100 | $119.57 | $169.37 | $115.77 | $2,032 | $0.04286 |
+| base | 1,000 | $155.90 | $205.83 | $177.77 | $2,470 | $0.00521 |
+| base | 10,000 | $519.24 | $570.47 | $797.77 | $6,846 | $0.00144 |
+| high | 100 | $278.12 | $328.04 | $256.81 | $3,937 | $0.01151 |
+| high | 1,000 | $1,301.21 | $1,352.42 | $1,588.22 | $16,229 | $0.00474 |
+| high | 10,000 | $10,915.10 | $10,979.08 | $14,126.55 | $131,749 | $0.00385 |
 
 | Added component (base, 1,000 workspaces) | ClamAV path | GuardDuty path |
 |---|---:|---:|
@@ -304,44 +308,44 @@ the model source.
 | document_task_endpoints | 0.00 | 52.61 |
 | guardduty_consumer | 0.00 | 17.92 |
 | inventory_reconciliation | 0.02 | 0.02 |
-| kms_keys | 4.00 | 4.00 |
+| kms_keys | 5.00 | 4.00 |
 | kms_requests | 0.12 | 0.12 |
 | monitoring | 3.24 | 3.24 |
 | restore_drill_requests | 0.00 | 0.00 |
 | scanner_ephemeral_storage | 0.00 | 0.00 |
 | signature_mirror | 0.02 | 0.00 |
 | updater_egress | 10.36 | 0.00 |
-| **added total** | 48.93 | 109.07 |
+| **added total** | 49.93 | 109.07 |
 
-| Encryption (base) | 1,000 WS | 10,000 WS |
+| Encryption (base, ClamAV path) | 1,000 WS | 10,000 WS |
 |---|---:|---:|
 | SSE-S3 (deviation from SAD §12) | $200.71 | $564.24 |
-| SSE-KMS + Bucket Keys (proposed baseline) | $204.83 | $569.47 |
-| SSE-KMS without Bucket Keys | $205.94 | $580.59 |
+| SSE-KMS + Bucket Keys (proposed baseline) | $205.83 | $570.47 |
+| SSE-KMS without Bucket Keys | $206.94 | $581.59 |
 
 | D4 variant (base) | 100 WS | 1,000 WS |
 |---|---:|---:|
-| c2 | $168.37 | $204.83 |
-| c1 | $189.09 | $225.56 |
+| c2 | $169.37 | $205.83 |
+| c1 | $190.09 | $226.56 |
 
 | Updater egress option | Base 100 WS total | Break-even low / base / high (workspaces) |
 |---|---:|---|
-| public_ipv4 | $158.00 | 13,200 / 1,600 / 300 |
-| fqdn_proxy | $168.37 | 16,250 / 2,000 / 350 |
-| nat_gateway | $196.22 | 24,400 / 2,950 / 400 |
-| network_firewall | $446.68 | 97,600 / 11,800 / 1,150 |
+| public_ipv4 | $159.00 | 13,500 / 1,650 / 300 |
+| fqdn_proxy | $169.37 | 16,550 / 2,000 / 350 |
+| nat_gateway | $197.22 | 24,650 / 3,000 / 400 |
+| network_firewall | $447.68 | 97,900 / 11,800 / 1,150 |
 
 **Rule:** the GuardDuty column is a cost comparison only. GuardDuty is **not** a viable production choice
 while its consumer ADR, RV-17 and verdict handling are unresolved.
 
-### 7.4 ClamAV vs GuardDuty break-even (security-complete, both with their required infrastructure)
+### 7.4 ClamAV vs GuardDuty break-even (expanded-estimate, both with their required infrastructure)
 The ClamAV side includes the clamd task, updater, endpoints, mirror and restricted egress. The GuardDuty side
 includes the per-GB and per-object charges and the consumer. Both include identical D8, KMS and monitoring
 costs. **Networking is charged on both sides** (FinOps re-review): the ClamAV side has the scanner-subnet
 endpoints and updater IPv4; the GuardDuty side has the same ECR/Logs endpoints, which the D8 tasks still need,
 plus an SQS endpoint for the consumer. The table in §7.3 above gives the break-even ranges by updater option:
-- base profile: about **1,600–11,800 workspaces** (≈2,000 with the FQDN proxy baseline);
-- low profile: about 13,200–97,600;
+- base profile: about **1,650–11,800 workspaces** (≈2,000 with the FQDN proxy baseline);
+- low profile: about 13,500–97,900;
 - high profile: about 300–1,150.
 
 Unresolved inputs that move the break-even:
@@ -352,9 +356,9 @@ Unresolved inputs that move the break-even:
 
 ### 7.5 Dominant drivers after the additions
 - **At launch,** the fixed security infrastructure dominates: scanner, endpoints, updater and proxy, D8 tasks
-  and KMS keys come to ≈$164 of the ≈$168 base total at 100 workspaces.
+  and KMS keys come to ≈$165 of the ≈$169 base total at 100 workspaces.
 - **At scale,** egress still dominates (base 10,000: about 40 %).
-- **KMS** costs are small with Bucket Keys (≈$4/month for keys, cents for requests at 1,000 base).
+- **KMS** costs are small with Bucket Keys (≈$5/month for keys including the mirror key, cents for requests at 1,000 base).
 
 ### 7.6 Notes
 - SSE-S3 vs SSE-KMS and the updater egress options are compared in the tables of §7.3.

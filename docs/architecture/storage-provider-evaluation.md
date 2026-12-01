@@ -165,7 +165,7 @@ active content runs on the application origin.
 | Freshness | Our responsibility (updater + max-age readiness) | Provider | Provider |
 | Data location | Our region | Same Region (INFERRED from the regional service) | Same region (DOCUMENTED) |
 | Lock-in | None (portable) | AWS only | Azure only |
-| Cost | Reference ≈$115/month floor (1 vCPU / 4 GiB clamd task, updater, interface endpoints), then work-based; the security-complete estimate adds the restricted updater egress and mirror (cost model §7) | $0.129/GB + $0.000308/object (Frankfurt) + consumer (EventBridge rule → SQS ≈$0.40/M requests). The consumer is a queue-like component that CLAUDE.md/SAD §09 allow only with an approved ADR. **Not a viable production choice** while that ADR, RV-17 and verdict handling are unresolved | $0.15/GB + ≈$9.78/account-month |
+| Cost | Reference ≈$115/month floor (1 vCPU / 4 GiB clamd task, updater, interface endpoints), then work-based; the expanded security architecture estimate adds the restricted updater egress and mirror (cost model §7) | $0.129/GB + $0.000308/object (Frankfurt) + consumer (EventBridge rule → SQS ≈$0.40/M requests). The consumer is a queue-like component that CLAUDE.md/SAD §09 allow only with an approved ADR. **Not a viable production choice** while that ADR, RV-17 and verdict handling are unresolved | $0.15/GB + ≈$9.78/account-month |
 | Deployment | Fargate-compatible design in §10a (no tmpfs; bounded spool by configuration) | Managed | Managed |
 | Evidence | VERIFIED_LOCAL (ClamAV 1.5.5) | DOCUMENTED, NOT_TESTED | DOCUMENTED, NOT_TESTED |
 
@@ -191,6 +191,20 @@ the ordinary API host and the upload signer hold **no** staging read credential.
 | **D4-c / c2** | Scan/verify task (D8) | Synchronously: the API waits (bounded, no open transaction) on a durable `VerifyUpload` job with IDs only | Unchanged | **Preferred proposed candidate (to evaluate first)** |
 | D4-c / c1 | Separate verifier host from the same codebase | Synchronously, by internal RPC (security group allows the API only; mTLS or HMAC; session id + client version id only) | Unchanged; adds a deployable host and internal authentication (ADR amendment), ≈$21/month | Fallback if c2 latency is unacceptable |
 
+**Read paths, binding and latency (CR-T03-07; details in ADR-017 D4):**
+- **Version-specific verification:** HEAD `?versionId` needs `s3:GetObjectVersion` (INFERRED for HEAD,
+  RV-35).
+- **Current-version discovery:** HEAD without versionId needs **`s3:GetObject`** (DOCUMENTED), which also
+  permits GET of current content. The recommended discovery option grants it only to the scan/verify role;
+  "every read after pinning is version-specific" is a tested code rule (RV-36), not an IAM guarantee.
+- **Version validity:** missing, empty, `null`, non-concrete or delete-marker versions are rejected.
+- **Result binding:** results are bound to the workspace, session, declaration, candidate version and verify
+  attempt.
+- **Commit:** re-authorize, then a single locked transaction rechecks the session state.
+- **Timeouts:** they return `SERVICE_UNAVAILABLE` without consuming the idempotent retry.
+- **Latency:** SAD's p95 < 500 ms is the target, and a ≤ 10 s wait is only a timeout. RV-32 decides between
+  c2, the c1 fallback, or an owner-approved exception.
+
 **Rules common to D4-c:**
 - **No arbitrary keys or URLs:** the verifier loads key, size and SHA-256 from the upload session itself.
   The caller supplies only the session id and the client-reported version id.
@@ -201,23 +215,28 @@ the ordinary API host and the upload signer hold **no** staging read credential.
   same job.
 - **Version pinning (one rule, same as ADR-017 D4):** the client-reported version is pinned **only after**
   verification; no version is ever pinned unverified, and no listing is used. If
-  the client lost the PUT response (§5a), the verifier may HEAD the current version of that exact key and pin
-  it **only if** its size and SHA-256 match.
+  the client lost the PUT response (§5a), then **subject to the chosen discovery option**, the verifier may
+  HEAD the current version of that exact key and pin it **only if** its size and SHA-256 match.
 
-**D8 handoff (feasible design, not implemented):**
+**D8 handoff: CONDITIONAL candidate, not verified security (threat-by-threat controls in ADR-017 D8):**
 1. **Scan proof:** the scan/verify task records a durable `documents.scan_attempts` proof (`scanned_version`,
    engine and signature versions, result) under the job's attempt fence.
-2. **Tag gate:** it tags that exact version `scan=clean`. The promoter's IAM role may read or copy staging
-   **only** for versions carrying that tag (`s3:ExistingObjectTag`); the upload signer cannot set tags.
-3. **Copy of exactly the scanned bytes:** the promoter copies the **pinned version id** server-side, then
-   verifies the clean copy's SHA-256 by HEAD with checksum mode. Bytes never pass through the promoter, and the
+2. **Tag gate:** it tags that exact version **after** the fenced proof commit (`docrelay-scan=clean`,
+   `docrelay-scan-proof=<id>`). A database fence does not fence S3, so the promoter also requires the tag's
+   proof id to equal the latest database proof. IAM gates staging version reads on the tag
+   (`s3:ExistingObjectTag` is supported on `GetObjectVersion`; whether CopyObject evaluates the source tags
+   is UNKNOWN). The upload signer cannot set tags.
+3. **Copy of exactly the scanned bytes:** the promoter copies the **pinned version id** server-side and
+   verifies the clean copy's SHA-256. A deny on non-copy `PutObject` (`s3:x-amz-copy-source`) blocks
+   arbitrary uploads to clean. Bytes never pass through the promoter, and the
    source version is immutable.
 4. **Verdict forgery (R4):** a shared database role cannot stop a compromised worker from forging a verdict.
-   An optional KMS-signed proof (scan role `kms:Sign`, promoter `kms:Verify`) is proposed for D03. R4 stays
-   open.
+   **Candidates, not selected (owner decision):** (a) a KMS-signed proof (scan role `kms:Sign`, promoter
+   `kms:Verify`); (b) dedicated database permissions or a role for scan results (a role and schema change).
+   R4 stays open.
 5. **No secrets in jobs or logs:** job payloads and logs contain identifiers only, never bytes, URLs or grants.
 
-**Tested assumptions needed:** RV-22, RV-24 and RV-31..RV-33, all NOT_TESTED.
+**Tested assumptions needed:** RV-22, RV-24 and RV-31..RV-37, all NOT_TESTED.
 
 ## 8. Local scanner benchmark findings (D01-T03, VERIFIED_LOCAL; details in `docs/evidence/D01-T03.md`)
 **Scope:** local Docker on Apple M2 with **tmpfs, a pids limit and `no-new-privileges`, none of which exist on
@@ -315,9 +334,11 @@ Approval status is **Open** for every row: nothing below is closed by documentat
   | **Self-managed FQDN proxy task** (proposed baseline; the proxy image is a new dependency needing approval) | Domain allow-list | ≈10.36 extra |
   | NAT gateway | Port 443 to anywhere | ≈38 |
   | AWS Network Firewall (1 endpoint; NAT hourly charge waived when associated) | Managed domain filtering | ≈289 |
-  - It publishes signed CVD files to a private mirror: an S3 prefix, or an internal HTTP mirror.
-- **Database handoff:** a signature-sync sidecar in the clamd task reads the mirror (read-only task-role
-  permission on the mirror bucket or prefix only) and reloads clamd. Separate Fargate tasks cannot share a
+  - It publishes signed CVD files to the **dedicated signature-mirror bucket**, encrypted with the mirror KMS
+    key. Its role has only `s3:PutObject` on that bucket and `kms:GenerateDataKey` on the mirror key.
+- **Database handoff:** a signature-sync sidecar in the clamd task reads the mirror and reloads clamd. The
+  task role, shared by clamd and the sidecar, has `s3:GetObject` on the mirror prefix and `kms:Decrypt` on the
+  dedicated mirror key only. Separate Fargate tasks cannot share a
   volume without EFS, which is not proposed. The scanner never reaches the internet.
 - **Freshness:** readiness parses `VERSION` (database date). Releases stop (scans fail closed) when the
   database is older than an agreed maximum age, for example 24–48 h; the value is a D03 decision.
@@ -333,13 +354,15 @@ Approval status is **Open** for every row: nothing below is closed by documentat
 | `no-new-privileges` | No equivalent task-definition parameter (INFERRED); privileged not allowed | Not available; rely on non-root + drop ALL; recorded gap |
 | Memory 2 GiB, 1 CPU | Task-level CPU/memory (1 vCPU: 2–8 GB) | 1 vCPU / 4 GiB (ClamAV guidance); hard limit |
 | `pids-limit 64` | **No pids-limit parameter**; `ulimits` supported | `nproc` ulimit (per UID, defence in depth) + clamd `MaxThreads`; recorded gap |
+| (no AWS credentials locally) | Task role shared by **all containers** in the task; execution role used by the ECS agent only | Task role: mirror `s3:GetObject` + mirror-key `kms:Decrypt` only; execution role: ECR pull + Logs |
 | tmpfs `/tmp`, `/run/clamav`, `/var/log/clamav`, `/var/lock` (64 MiB, `noexec`) | **`tmpfs` not supported** | Bind-mount volumes on encrypted task ephemeral storage. No size or `noexec` options, so capacity is enforced by configuration (below) |
 | Loopback-published port, own Docker network | awsvpc; security groups | Inbound 3310 only from the scan/verify task's security group; no public IP |
 | Egress not blocked locally | Security groups + endpoints | Egress only to the ECR/Logs interface endpoints and the S3 gateway endpoint (policy: ECR layer bucket + signature-mirror prefix) |
 
-- **Spool enforcement:** `MaxThreads` equals the worker semaphore, which equals vCPU count; `StreamMaxLength`
-  and the scan limits bound each stream. The planned bound is `concurrency × 30 MB × k` (k = 4 until SB-03
-  measures real types), against 20 GiB of ephemeral storage. A free-space health check replaces the task when
+- **Spool enforcement (the bound is a hypothesis to be tested by SB-03/SB-05, not a filesystem quota):** `MaxThreads` equals the worker semaphore, which equals vCPU count; `StreamMaxLength`
+  and the scan limits bound each stream. The planned bound is
+  `(MaxThreads + MaxQueue) × StreamMaxLength + MaxThreads × MaxScanSize`, for example ≈380 MB, against 20 GiB
+  of ephemeral storage. This is the same hypothesis as ADR-017 D3. A free-space health check replaces the task when
   the threshold is crossed. The entrypoint wipes the spool at start, and `LeaveTemporaryFiles` is `no`.
 - **Encryption and lifetime:**
   - ephemeral storage is AES-256 with an AWS-owned key by default, or a customer-managed key set at cluster
@@ -377,7 +400,8 @@ Azure: 20 + 16 + 3 + 12 + 9 + 8 = 68. B2: 10 + 12 + 3 + 6 + 15 + 6 = 52.
 
 **Classification:**
 - **Recommended primary candidate:** Amazon S3, eu-central-1 (Frankfurt). Conditional on remote verification
-  (RV-01..RV-16) and the residency and DPA human gate.
+  (verification plan §3: tier A plus the tier-B cases of every selected mechanism) and the residency and DPA
+  human gate.
 - **Recommended fallback:**
   - *Mechanism fallback on S3:* a fully conditioned POST (B), or mediated upload (C), if the bound PUT fails
     remotely.
@@ -414,16 +438,16 @@ sequenceDiagram
     V->>DB: Claim job with fence, read session key, size, SHA-256
     V->>S: HEAD exact version with checksum mode
     V->>DB: Metadata-only result
-    API->>DB: Bounded wait, no open tx, then pin version and finalize
+    API->>DB: Bounded wait with no open tx, re-authorize, then one locked tx rechecks session and result binding, pins and finalizes
     API-->>B: 202 finalized, or an existing mismatch code, or 503 retryable
     V->>DB: Claim scan job
     V->>S: GET exact pinned version
     V->>AV: INSTREAM bytes
     AV-->>V: Verdict
     V->>DB: scan_attempts proof under attempt fence
-    V->>S: Tag exact version scan=clean, only after a clean verdict
-    P->>DB: Claim promote job, read proof
-    P->>C: CopyObject from pinned version id, tag-gated
+    V->>S: After the fenced proof commit, tag exact version with clean and proof id
+    P->>DB: Claim promote job, require latest clean proof and matching tag proof id
+    P->>C: CopyObject from pinned version id, tag-gated, copy-only destination
     P->>C: HEAD checksum mode, compare with pinned SHA-256
     P->>DB: Clean with clean version id
     B->>API: Download request, authorized and audited
@@ -438,10 +462,10 @@ flowchart LR
       DS["Download signer<br/>GetObjectVersion clean<br/>kms Decrypt clean"]
     end
     subgraph SCAN["Scan/verify task role"]
-      SR["GetObjectVersion staging<br/>PutObjectVersionTagging staging<br/>kms Decrypt staging<br/>no clean, no list"]
+      SR["GetObjectVersion staging<br/>GetObject staging only if discovery option i<br/>Put and DeleteObjectVersionTagging staging<br/>kms Decrypt staging<br/>no clean, no list"]
     end
-    subgraph AVT["clamd task"]
-      AV["No document, KMS or database permissions<br/>read-only signature mirror via sidecar"]
+    subgraph AVT["clamd task role, shared by clamd and sync sidecar"]
+      AV["GetObject on signature-mirror prefix only<br/>kms Decrypt on mirror key only<br/>no document bucket, document key or database"]
     end
     subgraph PROM["Promote/export task role"]
       PR["Copy from staging only if tag scan=clean<br/>PutObject and GetObjectVersion clean, PutObject export<br/>kms Decrypt staging and clean<br/>kms GenerateDataKey clean and export"]
@@ -449,13 +473,19 @@ flowchart LR
     subgraph DELT["Lifecycle/deletion task role"]
       LD["DeleteObjectVersion only"]
     end
+    subgraph UPT["Updater task role"]
+      UP["PutObject signature-mirror bucket<br/>kms GenerateDataKey mirror key only"]
+    end
     AD["Admin provisioning identity<br/>IaC only, MFA, not in runtime"]
+    MIRB[(signature mirror)]
     STG[(staging)]
     CLN[(clean)]
     EXP[(export)]
     US -->|PUT via grant| STG
     SR -->|HEAD and GET exact version| STG
     SR -->|INSTREAM| AV
+    UP --> MIRB
+    AV -->|GetObject via sidecar| MIRB
     PR -->|tag-gated copy| STG
     PR --> CLN
     PR --> EXP
@@ -483,10 +513,10 @@ flowchart TB
         AV["clamd task<br/>read-only root, drop ALL, non-root<br/>bind-mount spool on encrypted ephemeral storage"]
       end
       subgraph PUB["Updater subnet"]
-        UPD["Signature updater<br/>no document permissions"]
+        UPD["Signature updater<br/>PutObject mirror bucket, GenerateDataKey mirror key<br/>no document permissions"]
         PX["FQDN proxy task<br/>ClamAV CDN allow-list"]
       end
-      MIR[("Signature mirror prefix")]
+      MIR[("Signature mirror bucket<br/>SSE-KMS mirror key")]
       EP["Interface endpoints: ECR api, ECR dkr, Logs"]
       GW["S3 gateway endpoint<br/>scanner policy: ECR layer bucket and mirror only"]
     end

@@ -9,15 +9,15 @@ provider; non-S3 providers need adapter equivalents. SeaweedFS results (D01-T01/
 
 ## 1. Environment requirements
 - **Account:** a new, empty AWS account (or one dedicated to DocRelay test work) under the owner's
-  organization, with **no production data or credentials**. An AWS Budget of **$10** with alerts at $2 and $5.
+  organization, with **no production data or credentials**. An AWS Budget with alerts at $2, $5 and $10.
   It alerts only and is not a hard cap (§4).
 - **Resources (created by IaC or a reviewed script, deleted afterwards):**
-  - three buckets: `drtest-staging-*`, `drtest-clean-*`, `drtest-probe-*`;
+  - five buckets: `drtest-staging-*`, `drtest-clean-*`, `drtest-export-*`, `drtest-probe-*` and a signature-mirror bucket;
   - versioning, Block Public Access (account and bucket), Object Ownership "bucket owner enforced";
   - CORS on staging only;
   - lifecycle rules on staging;
-  - default encryption SSE-KMS with Bucket Keys, using 4 customer-managed keys (staging, clean, export, probe);
-  - for SB-01..SB-06: one ECS cluster, Fargate task definitions as in ADR-017 D3, a private subnet with ECR,
+  - default encryption SSE-KMS with Bucket Keys, using 5 customer-managed keys (staging, clean, export, probe, signature mirror);
+  - for SB-01..SB-06 and RV-37: an updater task in a public subnet with an internet gateway and one public IPv4 (no NAT, no Network Firewall; a proxy task only if its image is approved); one ECS cluster, Fargate task definitions as in ADR-017 D3, a private subnet with ECR,
     Logs and S3 gateway endpoints, an ECR repository with the pinned ClamAV image, and a log group.
 - **Identities:** IAM roles and key policies mirroring Diagram 2 of the evaluation: upload signer,
   scan/verify, promoter/export, download signer, lifecycle/deletion, and an admin for setup only. Short-lived STS sessions only,
@@ -51,7 +51,10 @@ provider; non-S3 providers need adapter equivalents. SeaweedFS results (D01-T01/
 | RV-18 | Unsigned extra headers on a bound PUT: `x-amz-tagging`, SSE-C headers, `x-amz-storage-class`, `x-amz-website-redirect-location`, object-lock headers (the PUT counterpart of R22) | 403, nothing stored | R22, G-S07 |
 | RV-19 | Runtime roles cannot `ListBucket` / `ListBucketVersions` (no key or version enumeration across workspaces) | 403 | G-S06, R5, R18 |
 | RV-20 | Version selection after a replay (one rule, ADR-017 D4): with `storageVersion`, pin exactly that version after size + SHA-256 verification; nothing is pinned unverified; no list permissions | As described | G-S03, R2, R3 |
-| RV-34 | Finalize **without** `storageVersion` (optional in `UploadFinalize`), e.g. after a 412 or a lost PUT response: the verifier HEADs the current version of the session's exact key and pins it only if size + SHA-256 match; a mismatching current version is rejected (`FILE_CHECKSUM_MISMATCH` / `DOMAIN_VALIDATION_FAILED`) | As described | G-S03, R2 |
+| RV-34 | Finalize **without** `storageVersion` (optional in `UploadFinalize`), e.g. after a 412 or a lost PUT response: with the chosen discovery option, the verifier HEADs the current version of the session's exact key and pins it only if size + SHA-256 match; a mismatching current version is rejected (`FILE_CHECKSUM_MISMATCH` / `DOMAIN_VALIDATION_FAILED`) | As described | G-S03, R2 |
+| RV-35 | **Version-specific HEAD permission:** HEAD `?versionId` with only `s3:GetObjectVersion` (no `s3:GetObject`) succeeds; plain HEAD with only `s3:GetObjectVersion` fails | Confirms the INFERRED rule | D4 |
+| RV-36 | **Discovery path:** with the chosen option (D4 table), HEAD without versionId works only for the scan/verify role. `null` version ids, delete markers (404/405) and empty or missing ids are rejected. After pinning, code makes only version-specific reads: an integration test fails if any latest-version GET or HEAD occurs after pinning | As described | D4, G-S02 |
+| RV-37 | **Scanner task role (shared by clamd + sidecar) and updater role:** the task role can GET the mirror objects and decrypt with the mirror key, and is denied on every document bucket, every document KMS key and `ListBucket`. The updater role can only PutObject to the mirror bucket (`kms:GenerateDataKey` on the mirror key) and is denied on document buckets and keys. The task execution role pulls the image and writes logs but is not usable from the containers | As described | D3, G-S06 |
 | RV-21 | CORS preflight with `x-amz-checksum-sha256` (and `If-None-Match` if used) from a real `File` body in Chromium; only `x-amz-version-id` exposed | Allowed for the recipient origin only | G-S07, R16, R17 |
 | RV-22 | Scan/verify role cannot read, list or delete in clean; promoter cannot read **untagged** staging versions | 403 | G-S06, D8 |
 | RV-23a | Conditional write with a presigned PUT: is `If-None-Match: *` accepted signed and/or unsigned; a bucket policy (`s3:if-none-match` Null=false) rejects a PUT without it (403) | Recorded (UNKNOWN today) | G-S03, R2 |
@@ -60,16 +63,16 @@ provider; non-S3 providers need adapter equivalents. SeaweedFS results (D01-T01/
 | RV-23d | **Delete marker / deletion during grant validity:** delete the current version (creating a delete marker), then PUT with the still-valid grant → **succeeds** (documented). This demonstrates the method is **not single-use**, and the cleanup control (no staging deletion before grant expiry) is required | 200 recorded; control verified separately (D02/P01) | R2, R7 |
 | RV-23e | Racing delete during a conditional PUT → 409 `ConditionalRequestConflict`; a retry within the TTL succeeds | 409 then 200 | R7 |
 | RV-23f | Lifecycle current-version expiry is configured longer than grant TTL + finalize margin (configuration check, no waiting) | Configuration matches | R7 |
-| RV-24 | **D8 handoff:** the scan role tags only after a clean verdict; the promoter's `s3:ExistingObjectTag` condition allows GetObjectVersion **and** a CopyObject source read of tagged versions only; the upload signer cannot tag (`x-amz-tagging` rejected); the copy's SHA-256 (HEAD checksum mode on clean) equals the pinned SHA-256 | As described | G-S06, G-S08, R4 |
-| RV-25 | **KMS responsibilities:** key policies + IAM per identity. Upload signer: `kms:GenerateDataKey` on the staging key only. Scan/verify: `kms:Decrypt` on the staging key. Promoter: `kms:Decrypt` on staging and clean keys, `kms:GenerateDataKey` on clean and export keys. Download signer: `kms:Decrypt` on the clean key only. Export: Decrypt clean, GenerateDataKey export. Deletion: no KMS. Admin: key administration only, no data use | Each role works for its own path only | G-S06 |
-| RV-26 | SHA-256 metadata for exact versions under SSE-KMS: HEAD with `x-amz-checksum-mode: ENABLED` needs `kms:Decrypt` (documented); verify for the scan/verify role; confirm the API role cannot | As documented | G-S05, R3 |
+| RV-24 | **D8 handoff (CONDITIONAL design):** (a) the promoter can `GetObjectVersion` a staging version only when its tag is `docrelay-scan=clean`; (b) **whether CopyObject evaluates the source version's tags** (UNKNOWN), and whether the COPY tagging directive needs `s3:GetObjectTagging`; (c) a non-copy `PutObject` to clean is denied (`s3:x-amz-copy-source`, incl. a missing header); (d) a copy from an untagged, unrelated or other version is denied; (e) the upload signer and promoter cannot put or delete version tags; (f) the copy returns `ChecksumSHA256` when SHA-256 is requested, and HEAD checksum on the clean version matches; (g) **race:** a worker whose database lease expired attempts to tag after a newer attempt committed. The promoter must refuse because the tag proof id ≠ latest proof; (h) a newer non-clean proof removes the tag before commit, and promotion is refused; (i) ambiguous copy and retry leave a verified single recorded version plus reconcilable orphans | Each denial and refusal recorded; database-side checks are D03 tests | G-S06, G-S08, R4, R6, R15 |
+| RV-25 | **KMS responsibilities:** key policies + IAM per identity. Upload signer: `kms:GenerateDataKey` on the staging key only. Scan/verify: `kms:Decrypt` on the staging key. Promote/export (one role): `kms:Decrypt` on staging and clean keys, `kms:GenerateDataKey` on clean and export keys. Download signer: `kms:Decrypt` on the clean key only. Deletion: no KMS. Updater: `kms:GenerateDataKey` on the mirror key only. Scanner task: `kms:Decrypt` on the mirror key only. Admin: key administration only, no data use | Each role works for its own path only | G-S06 |
+| RV-26 | **Minimum KMS for checksum retrieval** (general-purpose bucket, SSE-KMS staging key): HEAD `?versionId` with `x-amz-checksum-mode: ENABLED` and GetObjectAttributes (`Checksum`) tried with (1) no KMS permission, (2) `kms:Decrypt` only, (3) `kms:GenerateDataKey` only, (4) both. Expected per the docs: Decrypt alone suffices (GenerateDataKey is a directory-bucket requirement). Also test GetObjectAttributes with versionId with and without `s3:GetObjectVersionAttributes` (the docs disagree). Grant only the minimum that works. The API role is always denied | Minimum combination recorded; keys stay separated (staging, clean, export, backup, mirror) | G-S05, G-S06, R3 |
 | RV-27 | Unauthorized key use: a role without the key permission fails PUT/GET/HEAD-checksum; the download signer cannot decrypt staging; a PUT naming another KMS key is denied (`s3:x-amz-server-side-encryption-aws-kms-key-id` condition) | 403 / KMS access denied | G-S06 |
 | RV-28 | Bucket Key behaviour: requests reuse the bucket-level key; record the observed delay before a revoked key-policy grant takes effect (documented: cached bucket keys are not re-validated) | Delay recorded; R21 note updated | R21 |
 | RV-29 | Encryption and ownership: default bucket encryption = SSE-KMS with the expected key ARN and Bucket Key enabled; HEAD shows it; key owned by the DocRelay account; key rotation enabled | As configured | G-S10 (technical part) |
 | RV-30 | KMS request count and cost for a fixed synthetic workload (CloudTrail / billing next day) against the model's 10 % Bucket Key assumption | Recorded; model updated | Cost |
 | RV-31 | **Finalize identity boundary:** the API task role and the upload signer cannot GET/HEAD/HEAD-checksum any staging object; the verifier (scan/verify role) can, but only for the session's exact key and version (key and size come from the database, never the caller) | API denied; verifier works | R3, R20, D4 |
-| RV-32 | D4-c/c2 latency: finalize p95 under N concurrent finalizes while a scan backlog exists (verify jobs prioritized) within the agreed bound; timeout → 503 and an idempotent replay | Recorded vs target | D4 |
-| RV-33 | D4-c/c1 (only if chosen): verifier endpoint reachable only from the API security group; unauthenticated / replayed / expired requests rejected; arbitrary key requests impossible | Rejected | D4 |
+| RV-32 | **D4-c/c2 latency and correctness under realistic load:** N concurrent finalizes (incl. the same session with different `Idempotency-Key`s); a scan backlog with verify jobs prioritized; measured job-claim latency (polling vs `LISTEN/NOTIFY`); polling load on PostgreSQL; timeout → `SERVICE_UNAVAILABLE` without consuming the idempotent retry; late results after timeout; stale results from an older attempt rejected; an expired session rejected; **recipient grant or workspace revoked between verification and commit** rejected; **session changed after verification** (e.g. aborted) rejected; idempotent replay returns the stored outcome. **Pass criterion:** API p95 < 500 ms (SAD §15), not only the ≤ 10 s timeout | p95 and p99 recorded; otherwise c1 or an owner-approved exception | D4, NFR-02 |
+| RV-33 | D4-c/c1 (only if chosen): verifier endpoint reachable only from the API security group; unauthenticated, replayed (nonce) or expired requests rejected; arbitrary key requests impossible; **plus RV-32's correctness cases** (result binding, stale and expired results, revoked grant or workspace between verification and commit, changed session, concurrent finalizes, idempotent replay) and **the same pass criterion: API p95 < 500 ms** | Rejected / recorded | D4, NFR-02 |
 | RV-17 (optional) | GuardDuty Malware Protection for S3 on the staging bucket: the EICAR object returns `THREATS_FOUND` in EventBridge with `versionId`; latency recorded | Recorded | G-S08 (option) |
 
 ## 2a. Production scanner benchmark (proposed Fargate configuration; separate authorization)
@@ -93,9 +96,9 @@ provider; non-S3 providers need adapter equivalents. SeaweedFS results (D01-T01/
   - **POST policy (only if selected or needed as the fallback):** RV-14.
   - **Conditional writes (only if the selected design depends on them):** RV-23a–f. Otherwise they are
     tier C.
-  - **D4-c:** RV-32 (c2) or RV-33 (c1).
+  - **D4-c:** RV-32 (c2) or RV-33 (c1), plus RV-35 and RV-36.
   - **D8 handoff:** RV-22 (tag-gate part) and RV-24.
-  - **D3 ClamAV:** SB-01..SB-06.
+  - **D3 ClamAV:** SB-01..SB-06 and RV-37.
   - **GuardDuty (only if selected):** RV-17, plus its consumer design.
 - **Tier C: optional enhancements and measurements:** RV-23a–f when not required, RV-28, RV-30, RV-17 when not
   selected.
@@ -111,20 +114,20 @@ provider; non-S3 providers need adapter equivalents. SeaweedFS results (D01-T01/
   - local emulator evidence (SeaweedFS, local Docker ClamAV);
   - remote synthetic evidence (this plan, VERIFIED_REMOTE_SYNTHETIC);
   - production validation (later stories and the security review).
-- **Current status:** all original cases (RV-01..RV-23) and all new cases (RV-23a–f, RV-24..RV-33,
+- **Current status:** all original cases (RV-01..RV-23) and all new cases (RV-23a–f, RV-24..RV-37,
   SB-01..SB-06) are **NOT_TESTED / BLOCKED**. Nothing runs without separate owner authorization.
 
 ## 4. Cost, stop procedure and cleanup
 - **Estimated maximum cost: < $10.**
   - **S3:** a few GB for under a day; requests under 20,000; egress under 2 GB (≈ $0.18).
-  - **KMS:** 4 keys, prorated hourly for about one day plus the pending-deletion period. Whether keys pending
-    deletion are charged is UNKNOWN, so the plan budgets one key-month each, ≤ $4. Requests are cents.
+  - **KMS:** 5 keys, prorated hourly for about one day plus the pending-deletion period. Whether keys pending
+    deletion are charged is UNKNOWN, so the plan budgets one key-month each, ≤ $5. Requests are cents.
   - **Fargate for SB-01..SB-06:** under 10 task-hours at ≤ 2 vCPU / 8 GiB (≈ $1.30), plus three interface
     endpoints for a day (≈ $1).
   - **Not used:** no NAT gateway and no Network Firewall in the sandbox.
   - **GuardDuty (optional):** under 1 GB (≈ $0.13) plus per-object fees.
 - **Allowed resources only:**
-  - the three test buckets, 4 KMS keys, IAM roles and policies for the listed identities;
+  - the five buckets (staging, clean, export, probe, mirror), 5 KMS keys, IAM roles and policies for the listed identities;
   - one ECS cluster, task definitions and a CloudWatch log group;
   - one ECR repository holding the pinned ClamAV image;
   - the VPC endpoints for the run.

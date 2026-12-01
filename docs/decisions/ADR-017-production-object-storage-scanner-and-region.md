@@ -19,6 +19,7 @@
   - `docs/architecture/storage-provider-evaluation.md` (matrices, gates, scoring, R1–R22, diagrams);
   - `docs/architecture/storage-cost-model.md` and `scripts/storage_cost_model.py`;
   - `docs/architecture/storage-provider-verification-plan.md`;
+  - `docs/architecture/storage-remote-validation-work-package.md` (proposal, not started);
   - `docs/compliance/STORAGE_RESIDENCY_AND_TRANSFER_REVIEW.md`;
   - `docs/evidence/D01-T01.md`, `D01-T02.md`, `D01-T03.md`.
 
@@ -111,7 +112,7 @@ Scanner options:
       object ARN.
     - **KMS quota:** the shared Frankfurt symmetric quota is listed at 20,000 requests/s or higher (the AWS page
       has an inconsistent table and prose; to be verified in Service Quotas).
-    - **SSE-S3** would be a deviation from SAD §12 and is only an owner option. It costs about $4/month less
+    - **SSE-S3** would be a deviation from SAD §12 and is only an owner option. It costs about $5/month less
       at 1,000 base workspaces (cost model §7).
   - **Requests:** HTTPS-only bucket policy (`aws:SecureTransport`).
   - **Lifecycle:** noncurrent-version and abort-multipart rules.
@@ -153,8 +154,22 @@ Scanner options:
       containers in the task. **No per-volume size limit exists.**
     - The local benchmark's Docker tmpfs, pids limit and `no-new-privileges` therefore **do not carry over**;
       the local results do not prove production compatibility.
-  - **Proposed Fargate task (clamd, plus a signature-sync sidecar; no document-bucket, KMS or database
-    permissions). The task role may only `s3:GetObject` on the separate signature-mirror bucket or prefix:**
+  - **Proposed Fargate task: clamd plus a signature-sync sidecar (CR-T03-09).**
+    - **The credential boundary is the task, not the container.** The ECS **task role** is granted to
+      **all containers in the task** (DOCUMENTED, `RegisterTaskDefinition.taskRoleArn`), so clamd and the
+      sidecar share it; there is no per-container role.
+    - **Task role:** `s3:GetObject` on the **dedicated signature-mirror bucket** (no document data; encrypted
+      with the mirror key) only, and
+      `kms:Decrypt` on the dedicated **mirror KMS key** only. The sidecar fetches known file names (`main`,
+      `daily`, `bytecode`), so `s3:ListBucket` is not granted.
+    - **The task has no access to** any document bucket, any document KMS key (staging, clean, export,
+      backup) or the database.
+    - **Task execution role** (used by the ECS agent, not available to containers, DOCUMENTED): ECR image pull
+      and CloudWatch Logs only.
+    - **Mirror encryption:** SSE-KMS with a dedicated mirror key (+$1/month), consistent with the SSE-KMS
+      baseline and with no exposure of document keys. The updater role holds `kms:GenerateDataKey` on that key
+      and `s3:PutObject` on the mirror prefix. SSE-S3 for the mirror would be an owner option, since the
+      content is public signatures.
     - **Signature sync:** a sidecar container in the **same task** copies signed CVD files from the mirror
       (through the S3 gateway endpoint) into the shared bind mount and triggers `RELOAD`. clamd verifies the
       CVD signatures.
@@ -172,7 +187,8 @@ Scanner options:
        count; `MaxQueue` is small.
     2. **Per-stream bounds:** `StreamMaxLength` (30M) per stream, plus `MaxScanSize` / `MaxFileSize` /
        `MaxRecursion` / `MaxFiles` per scan.
-    3. **Planned spool bound:**
+    3. **Planned spool bound (a hypothesis to test in SB-03/SB-05, not a proven filesystem quota; Fargate
+       cannot quota a bind mount):**
        `(MaxThreads + MaxQueue) × StreamMaxLength + MaxThreads × MaxScanSize`.
        - Queued connections may already be spooling, and extraction is bounded by `MaxScanSize`, not by a
          multiple of the stream.
@@ -228,10 +244,10 @@ Scanner options:
     - **Common to every option:** the updater holds no document permissions, and ClamAV verifies the CVD
       signatures.
   - **Owner option:** GuardDuty Malware Protection for S3, as a replacement or defence in depth.
-    - Security-complete break-even (both sides with their required infrastructure, cost model §7):
-      - base profile: about **1,600–11,800 workspaces**, depending on the updater egress option (≈2,000 with
+    - Expanded-estimate break-even (both sides with their required infrastructure, cost model §7):
+      - base profile: about **1,650–11,800 workspaces**, depending on the updater egress option (≈2,000 with
         the FQDN proxy baseline);
-      - low profile: about 13,200–97,600;
+      - low profile: about 13,500–97,900;
       - high profile: about 300–1,150.
 
       Networking is charged on both sides: the D8 tasks' ECR/Logs endpoints and the consumer's SQS endpoint
@@ -317,10 +333,76 @@ Scanner options:
       - no bearer grant, URL, credential or document byte is written to job payloads or logs;
       - **one pinning rule:** if the client supplies `storageVersion` (optional in `UploadFinalize`), the
         verifier pins that exact version only after its size and SHA-256 match. If it is absent, for example
-        after a 412 or a lost PUT response, the verifier HEADs the **current version of the session's exact
-        key** and pins it only if its size and SHA-256 match. No version is ever pinned unverified, and no
+        after a 412 or a lost PUT response, then **subject to the chosen discovery option** (the table
+        below), the verifier HEADs the **current version of the session's exact key** and pins it only if its
+        size and SHA-256 match. Under option (iii) finalize without `storageVersion` is rejected instead. No version is ever pinned unverified, and no
         listing is used (RV-20, RV-34);
       - no runtime role holds `ListBucketVersions`.
+  - **Two read paths with different permissions (CR-T03-07; S3, DOCUMENTED unless marked):**
+
+    | Path | When | Request | IAM action | KMS (SSE-KMS, general-purpose bucket) |
+    |---|---|---|---|---|
+    | Version-specific verification | The client supplied `storageVersion` | `HEAD ?versionId=<v>` with `x-amz-checksum-mode: ENABLED` | `s3:GetObjectVersion` (DOCUMENTED for GET; INFERRED for HEAD, RV-35) | `kms:Decrypt` on the staging key (DOCUMENTED for checksum mode) |
+    | Current-version discovery | `storageVersion` absent (optional in `UploadFinalize`), e.g. after a 412 or a lost PUT response | `HEAD` without versionId | **`s3:GetObject`** (DOCUMENTED). It also allows GET of the current content | `kms:Decrypt` on the staging key |
+
+    - **Discovery options (owner decision; none selected):**
+      - **(i) Recommended:** grant the scan/verify role `s3:GetObject` on the staging prefix in addition to
+        `s3:GetObjectVersion`. This creates no new capability class, because that role already reads unscanned
+        staging bytes by version. IAM cannot restrict it to HEAD, so "discovery only; every later read is
+        version-specific" is a code rule with a test (RV-36), not an IAM guarantee.
+      - **(ii)** A separate discovery role assumed by the same task. It adds no real boundary, because the same
+        process holds both.
+      - **(iii)** No discovery: the client must always send `storageVersion`, and after a lost response it
+        re-PUTs without the conditional header to obtain a version. Making an optional field effectively
+        required is a **contract change** and needs an owner decision.
+      - **(iv)** Record the version from S3 event notifications. That needs an event consumer, which is
+        broker-like and needs an ADR.
+    - **Version validity:**
+      - reject missing, empty, `null` (pre-versioning) and non-concrete version identifiers;
+      - reject a current version that is a delete marker (HEAD 404 with `x-amz-delete-marker`) or a specified
+        version that is a delete marker (405);
+      - after a version is pinned, **every** read (scan, copy, download) is version-specific, and no
+        latest-version read is allowed.
+    - **Neither path is ever available** to the ordinary API host or the upload signer.
+  - **Result binding and finalize commit (applies to both D4-c variants; in c1 the result arrives over RPC
+    instead of from the job record, and the c1 verifier role gets `s3:GetObject` only if discovery option (i)
+    is chosen):**
+    - **Each verification result is bound to:**
+      - `workspace_id` and `upload_session_id`;
+      - the expected declaration (size, SHA-256) as read from the session;
+      - the concrete candidate version id;
+      - the observed size and SHA-256;
+      - the verify job id and its attempt fence (ADR-016);
+      - an expiry, no later than the session's `expires_at`.
+    - **Commit steps:** the API first re-authorizes the recipient grant and workspace. Then, in **one short
+      transaction** (RLS scope, row lock on the session):
+      1. check that the session is still `reserved`, not expired, and at the same `version`;
+      2. check that the result belongs to the **latest** verify attempt and matches the current declaration
+         and candidate version;
+      3. pin the version, set `finalized`, insert `file_objects` and enqueue the scan job atomically.
+    - **Rejections:**
+      - a stale attempt's result, a session changed since verification, or an expired session (`UPLOAD_EXPIRED`)
+        is rejected;
+      - concurrent finalizes: one wins on the row lock and `version`; the others replay its idempotent outcome
+        or get `OPERATION_IN_PROGRESS` / `STATE_CONFLICT`.
+    - **Timeout and late results:**
+      - the wait bound (for example ≤ 10 s) is a **timeout**, not a latency target;
+      - on timeout the API returns `SERVICE_UNAVAILABLE` (retryable). That transient response is **not**
+        stored as the final idempotent outcome, so a retry is not consumed;
+      - the job continues, and a late verified result stays usable only while it is bound to the current
+        session state and is unexpired;
+      - an `unavailable` result is terminal for that attempt only, and the next finalize starts a new attempt;
+      - no transient failure is cached beyond its attempt.
+    - **Schema:** the public contract is unchanged. The binding needs the Documents-owned verification-result
+      addition already noted (a proposal, not made here).
+  - **Latency (SAD §15: API p95 < 500 ms, file transfer excluded):**
+    - c2's finalize latency = job-claim latency + HEAD + polling. With polling-based claims it is likely to
+      **exceed 500 ms**, unless verify jobs get a dedicated queue and a low-latency wake-up (for example
+      PostgreSQL `LISTEN/NOTIFY`, which adds no new infrastructure but is unmeasured).
+    - **RV-32** measures it under realistic load.
+    - **If the target cannot be met:** the owner decides between D4-c/c1 (synchronous RPC, conditional
+      fallback) and an explicitly approved finalize-latency exception. A timeout bound does not replace the
+      latency target.
   - **Decision:** the owner chooses. D02 must not assume any option. D4-c (c2 first) is the proposed direction
     for evaluation, subject to the trust-boundary review and the latency check in the verification plan.
 - **D5. Download: an exact-version signed GET.**
@@ -349,42 +431,36 @@ Scanner options:
     add a new HTTP-serving entrypoint and does need one.
   - **Identities:**
     - API and Worker run as separate tasks with separate task roles; this is required.
-    - The worker side is split into a **scan/verify task** (staging `GetObjectVersion` only, no clean
-      access), a **promote/export task** and a **lifecycle/deletion task**.
-    - The **clamd task** (D3) has no S3 permissions at all.
+    - The worker side is split into a **scan/verify task**, a **promote/export task** (one role; export
+      writes go only to the export bucket) and a **lifecycle/deletion task**.
+      - **Scan/verify task:** staging `GetObjectVersion`, plus `s3:GetObject` only if discovery option (i)
+        is chosen; `Put`/`DeleteObjectVersionTagging` on staging; no clean access.
+    - The **clamd task** (D3) has no document-bucket, document-key or database permissions. Its task role,
+      shared by clamd and the sync sidecar, can only read the signature mirror.
     - On ECS each task has exactly one role, so co-locating these identities would merge their permissions.
-  - **Handoff between scan and promotion (feasible design, not implemented):**
-    1. **Durable scan proof:** the scan/verify task writes a `documents.scan_attempts` row with
-       `scanned_version`, engine and signature versions, the result and the attempt number. It updates the
-       file's state under the job's ADR-016 attempt fence, so a stale or replayed attempt cannot overwrite a
-       newer state. The proof references the pinned `staging_version` and `sha256` in `file_objects`.
-       Neither this row nor any job payload contains bytes or grants.
-    2. **IAM-enforced gate on staging reads:** after a clean verdict the scan task tags that exact version
-       (`PutObjectVersionTagging`, for example `scan=clean;attempt=<n>`). The promoter's role may read staging
-       **only** for versions carrying that tag (`s3:ExistingObjectTag` condition). This is **intended,
-       pending RV-24**: an unscanned version could then not be read or copied by the promoter even by
-       mistake. If a version is ever rescanned non-clean, the scan role removes the tag first.
-       - The upload signer cannot set tags: grants never sign `x-amz-tagging`, and a policy can deny tagging
-         on staging writes (RV-18).
-       - The tag is an access gate only; the database scan proof remains the verdict of record.
-    3. **Promotion of exactly the scanned bytes:** the promoter performs a server-side `CopyObject` from the
-       pinned source **version id**.
-       - It uses `x-amz-tagging-directive: REPLACE`, so it needs no source-tag read, and requests a SHA-256
-         checksum on the copy.
-       - It verifies that the copy result's `ChecksumSHA256`, or a HEAD with checksum mode on the clean
-         version, equals the pinned `sha256`. The HEAD needs `GetObjectVersion` on clean, which the promoter
-         holds. Bytes never transit
-       the promoter. A version id is immutable, so the copied bytes are the scanned bytes.
-    4. **Verdict forgery (R4):** with one shared database role, the database alone cannot stop a compromised
-       worker task from writing a clean result. Two optional strengthenings are proposed for D03:
-       - the scan task signs the proof with a KMS asymmetric key (`kms:Sign` only for the scan role), and the
-         promoter verifies it (`kms:Verify`);
-       - a dedicated database role for scan results, which would be a role and schema change and is **not**
-         proposed here.
-       Until one of them is accepted, R4 stays open.
-  - **Tested assumptions needed:** that `s3:ExistingObjectTag` gates `GetObjectVersion` **and** a `CopyObject`
-    source read, that tagging by the upload signer is denied, and that copy checksums behave as described.
-    These are RV-22 and RV-24, all NOT_TESTED.
+  - **Scan-to-promotion handoff: CONDITIONAL candidate design, not verified security (CR-T03-08).**
+    - **Authority:** the **authoritative verdict is the database scan proof**. An S3 tag is only an
+      access-control signal. Promotion must be bound to an authenticated, current, exact-version scan proof
+      and the verified SHA-256.
+    - **Proposed controls:**
+
+      | Threat | Proposed control | Evidence status |
+      |---|---|---|
+      | Promoting bytes other than those scanned | Server-side `CopyObject` from the **pinned `staging_version`** read from the database, with `x-amz-tagging-directive: REPLACE` and no tags on clean copies, so no source-tag read is needed; afterwards the clean copy's SHA-256 (copy result `ChecksumSHA256` or HEAD checksum mode on the clean version) must equal the pinned `sha256` | Copy permissions DOCUMENTED (source `s3:GetObjectVersion` with versionId; destination `s3:PutObject`); returning SHA-256 when requested is INFERRED (RV-24) |
+      | Copying an unscanned or unrelated version | Promoter IAM: `s3:GetObjectVersion` on staging only with `s3:ExistingObjectTag/docrelay-scan = clean` (the key is supported on `GetObjectVersion`, DOCUMENTED). Plus a database check that the pinned version is the one with the current clean proof | **Whether CopyObject evaluates the source version's tags is UNKNOWN** (RV-24) |
+      | Using ordinary `PutObject` instead of approved promotion | Deny `s3:PutObject` on clean unless `s3:x-amz-copy-source` matches the staging bucket's workspace prefixes, following AWS's documented copy-only example. The deny applies to the clean bucket. Export ZIPs are written to the separate export bucket by the same promote/export role, under its export-bucket permissions only | Example DOCUMENTED; the deny when the header is absent is INFERRED (RV-24) |
+      | Tag writes after a worker lost its database lease (a database fence does **not** fence S3) | Tag only **after** the fenced proof commit succeeds, carrying the committed proof id (`docrelay-scan-proof=<id>`). The promoter requires the tag's proof id to equal the **latest** proof id in the database. A stale worker cannot commit, so it has no proof id to tag with | Design only; the race test is in RV-24 |
+      | Stale or replayed scan attempts | The promote job accepts only the latest attempt (`attempt_no` and fence) for that `file_object`, result `clean`, while the file is still `pending_scan`. Older proofs are ignored | Design only (D03 tests) |
+      | Database proof and tags diverge | The database wins. A newer non-clean proof removes the tag (`DeleteObjectVersionTagging`) **before** committing; a reconciliation sweep compares tags with proofs; release depends only on database state | Design only |
+      | Failed tag update | The scan job's tag step is retried idempotently; the promote job waits; nothing is released | Design only |
+      | Ambiguous copy outcome or retries | Deterministic clean key per `file_object`; the version id returned by the copy is recorded only after the digest check; extra versions are orphans for reconciliation (R6, R15) | Design only |
+      | Forged database scan result (shared database role) | **Candidates, not selected:** (a) KMS-signed proof (scan role `kms:Sign`, promoter `kms:Verify` on an asymmetric key); (b) dedicated database permissions or a role for scan results (a role and schema change). Owner decision | R4 stays **open** |
+      | Tag mutation by other identities | Only the scan role may put or delete tags on staging versions (`PutObjectVersionTagging`/`DeleteObjectVersionTagging`); the upload signer and promoter are denied; grants never sign `x-amz-tagging` (RV-18). `s3:ExistingObjectTag` is not supported for PUT/DELETE object authorization (DOCUMENTED), so it gates reads only | Partly DOCUMENTED |
+
+    - **Status:** until RV-24's cases pass, and an R4 mitigation is chosen or its absence accepted, the
+      handoff is **CONDITIONAL**. R4, R6 and R15 stay open.
+  - **Tested assumptions needed:** RV-22, RV-24 (incl. the negative and race cases) and RV-35..RV-37, all
+    NOT_TESTED. D03 owns the database-side tests (latest-attempt, stale proof, divergence, retry).
   - **Residual risk if the owner co-locates the identities:** untrusted-content handling would run with
     clean read and delete rights, which contradicts SAD §08 ("no broad clean read" for the scanner).
 
@@ -442,15 +518,15 @@ Provider certifications are not DocRelay compliance. See the residency review §
 data before approval.**
 
 ## Cost summary (steady state, USD per month, Frankfurt list prices 2026-12-01, taxes excluded; planning hypotheses)
-| Profile | Workspaces | Reference estimate (S3 + ClamAV) | **Security-complete (S3 + ClamAV)** | Security-complete (S3 + GuardDuty) |
+| Profile | Workspaces | Reference estimate (S3 + ClamAV) | **Expanded security estimate (S3 + ClamAV)** | Expanded security estimate (S3 + GuardDuty) |
 |---|---:|---:|---:|---:|
-| Low | 100 / 1,000 / 10,000 | $116 / $118 / $142 | **$165 / $167 / $191** | $109 / $115 / $170 |
-| Base | 100 / 1,000 / 10,000 | $120 / $156 / $519 | **$168 / $205 / $569** | $116 / $178 / $798 |
-| High | 100 / 1,000 / 10,000 | $278 / $1,301 / $10,915 | **$327 / $1,351 / $10,978** | $257 / $1,588 / $14,127 |
+| Low | 100 / 1,000 / 10,000 | $116 / $118 / $142 | **$166 / $168 / $192** | $109 / $115 / $170 |
+| Base | 100 / 1,000 / 10,000 | $120 / $156 / $519 | **$169 / $206 / $570** | $116 / $178 / $798 |
+| High | 100 / 1,000 / 10,000 | $278 / $1,301 / $10,915 | **$328 / $1,352 / $10,979** | $257 / $1,588 / $14,127 |
 
 - **Reference estimate:** storage and requests, egress, the ClamAV task, the updater and the isolated
   scanner networking.
-- **Security-complete estimate:** the reference estimate plus SSE-KMS with Bucket Keys (4 keys), the D8 task
+- **Expanded security architecture estimate:** the reference estimate plus SSE-KMS with Bucket Keys (4 document keys + 1 signature-mirror key), the D8 task
   identities, D4-c variant c2, a restricted updater egress (FQDN proxy), the signature mirror, monitoring,
   inventory-based reconciliation and restore-drill requests.
 - **Unpriced** items are listed in the cost model and are never set to zero.
@@ -460,7 +536,7 @@ data before approval.**
 - **Variant costs:**
   - D4-c variant c1 (verifier host) adds ≈$21;
   - Network Firewall instead of the proxy adds ≈$278;
-  - SSE-S3 would save ≈$4 at 1,000 base workspaces.
+  - SSE-S3 would save ≈$5 at 1,000 base workspaces.
 
 Full model: `docs/architecture/storage-cost-model.md`.
 
@@ -511,12 +587,12 @@ Full model: `docs/architecture/storage-cost-model.md`.
    |---|---|---|
    | D1 | Amazon S3 Standard, Frankfurt | Baseline remote verification (plan §3) passes |
    | D2 | Checksum-bound presigned PUT | Provider enforcement (RV-04/05/06), extra-header rejection (RV-18), version selection (RV-20, RV-34) and browser File/Blob verification (RV-21) pass |
-   | D3 | Isolated ClamAV on the **currently supported LTS line, to be verified** | Fargate-compatible design (D3 deployment) and production-instance benchmark |
-   | D4 | D4-c (c2 first) | Trust-boundary review, latency check, incremental cost accepted |
+   | D3 | Isolated ClamAV on a **supported LTS line** (1.4 as of 2026-12-01), subject to dependency and benchmark approval | Fargate-compatible design (D3 deployment) and production-instance benchmark |
+   | D4 | Evaluate D4-c/c2 first; D4-c/c1 stays a conditional fallback | Discovery option chosen (D4 table); result binding verified; **RV-32 shows API p95 < 500 ms**, or the owner chooses c1 or an explicit latency exception; incremental cost accepted |
    | D5 | Exact-version signed GET; mediated download where strict revocation or safe preview requires it | D04 design |
    | D6 | Single EU region (candidate only) | Counsel and owner approval of transfers and DPAs |
    | D7 | Provider-neutral Documents adapter within the existing module boundaries | Owner review |
-   | D8 | Separate least-privilege runtime identities | Handoff design verified (RV-22, RV-24) |
+   | D8 | Separate least-privilege identities and a verified promotion handoff | Handoff (CONDITIONAL) verified by RV-22/RV-24; R4 mitigation chosen or its absence accepted |
 2. Authorization of the remote sandbox (verification plan §5).
 3. Counsel and owner on region, transfers and DPAs (residency review §6).
 4. The ClamAV production release line and any new production dependency (for example AWSSDK.S3 in
