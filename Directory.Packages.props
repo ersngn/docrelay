@@ -25,5 +25,11 @@
   <ItemGroup Label="Test tooling (ADR-012 Accepted; Testcontainers per SAD §16, ADR-013)">
     <PackageVersion Include="xunit.v3" Version="4.0.3" />
     <PackageVersion Include="Testcontainers.PostgreSql" Version="4.17.0" />
+    <!-- D01-T01 spike: generic containers (SeaweedFS, ClamAV); same version as Testcontainers.PostgreSql. -->
+    <PackageVersion Include="Testcontainers" Version="4.17.0" />
+  </ItemGroup>
+  <ItemGroup Label="D01-T01 spike only (tests/DocRelay.Spikes.StorageScanner); not approved for production (D-02 / D01-T03 ADR)">
+    <!-- Apache-2.0. Provider-neutral S3 client for SigV4 presigned PUT, VersionId and checksum calls. -->
+    <PackageVersion Include="AWSSDK.S3" Version="4.1.3.1" />
   </ItemGroup>
 </Project>
