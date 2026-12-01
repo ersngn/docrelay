@@ -36,6 +36,8 @@ export async function open(page: Page, path: string, { width = 1440, theme = "li
   // Theme selection is an open decision (UI_Design_System §Open decisions); the tokens switch on
   // <html data-theme>, exactly as the Storybook toolbar sets it.
   await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+  // Controls have colour transitions; measure contrast only after the theme change has settled.
+  await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== "running"));
   return res;
 }
 
