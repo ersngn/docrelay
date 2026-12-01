@@ -23,6 +23,23 @@
       "registryForeignKeys": "Every tenant messaging table references workspace.workspaces(id) ON DELETE RESTRICT; dispatch_queue's composite (workspace_hint_id, job_id) and registry FKs are ON DELETE RESTRICT; catalog-invariant verified with negative fixtures",
       "mergedCommit": "88de63312fb1a497d641438dff81b39ec9e836c0",
       "pr": "#10"
+    },
+    "F05": {
+      "evidence": "docs/evidence/F05.md",
+      "pr": "#15",
+      "mergedCommit": "4d6ce37810e881c36f741d40b2223d1008fd5dd3",
+      "taskPrs": {
+        "F05-T01": "#13 2d7ada92188b08060f6f1640fbec1fa77ece249d",
+        "F05-T02": "#14 d51ba1a6010abf30cb9ce323cfd41977679eeb96",
+        "F05-T03": "#15 4d6ce37810e881c36f741d40b2223d1008fd5dd3"
+      },
+      "scope": "Portal foundation only (owner-approved 2026-12-01): shared UI component library, business/recipient/ops shells with fail-closed route guards, TR/EN catalog, locale negotiation and switching, localized error boundaries and the accessibility/browser test suites. Product screens, identity, recipient access and notifications are later stories.",
+      "criteria": [
+        "TR/EN route ve metinler düzenli kalır — apps/portal test/i18n.test.ts, test/routes.test.mjs, e2e/i18n.spec.ts; Storybook TR/EN visual matrix",
+        "Klavye focus ve 320px mobile overflow testleri geçer — packages/ui visual/stories.spec.ts, visual/shell.spec.ts; apps/portal e2e/a11y.spec.ts, e2e/keyboard.spec.ts",
+        "Loading/empty/error durumları ortak bileşenlerle görünür — States/LoadingState, EmptyState, ErrorState stories; apps/portal e2e/errors.spec.ts"
+      ],
+      "laterNote": "Not closed by F05: AT-11 waits for I03/N01/A03; API-24 waits for F03/R02; authorized-shell rendering incl. header language switch and real VoiceOver/NVDA validation remain open (see evidence)."
     }
   },
   "blocked": {},
