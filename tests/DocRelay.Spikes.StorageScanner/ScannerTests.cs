@@ -49,7 +49,8 @@ public sealed class ScannerTests(ClamAvFixture clamav)
     [Fact]
     public async Task A_real_scan_that_exceeds_the_timeout_fails_closed()
     {
-        var result = await Real(TimeSpan.FromMilliseconds(1)).ScanAsync(Payloads.Clean("timeout", 24 * 1024 * 1024), _ct);
+        // The largest allowed payload (exactly the canonical limit) so the bound, not the size check, decides.
+        var result = await Real(TimeSpan.FromMilliseconds(1)).ScanAsync(Payloads.Clean("timeout", (int)SpikeLimits.MaxFileBytes), _ct);
         Assert.Equal(ScanVerdict.Failed, result.Verdict);
         Assert.Equal(FailureCode.ScanTimeout, result.Failure);
     }
@@ -139,7 +140,7 @@ public sealed class ScannerTests(ClamAvFixture clamav)
     public void Default_bounds_match_the_architecture()
     {
         var options = new ClamdOptions("127.0.0.1", 3310, TimeSpan.FromSeconds(60));
-        Assert.Equal(25L * 1024 * 1024, options.MaxStreamBytes); // SAD §08: 25 MB per file
+        Assert.Equal(SpikeLimits.MaxFileBytes, options.MaxStreamBytes); // API spec: 25,000,000 bytes per file
         Assert.True(options.ChunkBytes <= 64 * 1024);
     }
 

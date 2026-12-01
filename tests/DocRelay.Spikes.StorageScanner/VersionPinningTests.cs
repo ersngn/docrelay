@@ -24,7 +24,7 @@ public sealed partial class VersionPinningTests(SeaweedFsFixture storage) : IDis
         _admin.Dispose();
     }
 
-    private StagingStore Staging(AmazonS3Client? reader = null) => new(_signer, reader ?? _reader, SeaweedFsFixture.StagingBucket, storage.ServiceUrl);
+    private StagingStore Staging(IAmazonS3? reader = null) => new(_signer, reader ?? _reader, SeaweedFsFixture.StagingBucket, storage.ServiceUrl);
 
     private async Task<HttpStatusCode> UploadAsync(UploadGrant grant, byte[] payload)
     {
@@ -184,15 +184,24 @@ public sealed partial class VersionPinningTests(SeaweedFsFixture storage) : IDis
         Assert.Equal(FailureCode.EmptyObject, pinned.Failure);
     }
 
-    [Fact]
-    public async Task Transport_timeouts_and_client_errors_become_failure_codes_not_exceptions()
+    /// <summary>Injected (deterministic): transport/client failures map to a code, never an exception.</summary>
+    [Theory]
+    [InlineData("timeout")]
+    [InlineData("client")]
+    [InlineData("canceled-not-by-caller")]
+    public async Task Transport_timeouts_and_client_errors_become_failure_codes_not_exceptions(string fault)
     {
-        var grant = Staging().CreateUploadGrant(Guid.NewGuid(), TimeSpan.FromMinutes(5));
-        await UploadAsync(grant, Payloads.Clean("transport"));
-        var pinned = (await Staging().PinAsync(grant.Key, _ct)).Value!;
-        using var slow = new AmazonS3Client(new Amazon.Runtime.BasicAWSCredentials(storage.ScanReader.AccessKey, storage.ScanReader.SecretKey), new AmazonS3Config { ServiceURL = storage.ServiceUrl, ForcePathStyle = true, AuthenticationRegion = "us-east-1", MaxErrorRetry = 0, Timeout = TimeSpan.FromMilliseconds(1) });
+        Exception error = fault switch
+        {
+            "timeout" => new TimeoutException("injected"),
+            "client" => new Amazon.Runtime.AmazonClientException("injected"),
+            _ => new OperationCanceledException("injected"),
+        };
+        var (reader, _) = S3Interceptor.Wrap(target: null, (method, _, _) =>
+            method.Name == nameof(IAmazonS3.GetObjectAsync) ? Task.FromException<GetObjectResponse>(error) : null);
+        var pinned = new PinnedObject(ObjectKey.NewFor(Guid.NewGuid()), "some-version", 3, Payloads.Sha256([1, 2, 3]));
 
-        var read = await Staging(slow).ReadExactAsync(pinned, _ct);
+        var read = await Staging(reader).ReadExactAsync(pinned, _ct);
 
         Assert.Equal(FailureCode.StorageUnavailable, read.Failure);
     }

@@ -71,7 +71,7 @@ internal static class Digest
         !string.IsNullOrWhiteSpace(versionId) && !string.Equals(versionId, "null", StringComparison.Ordinal);
 }
 
-public sealed class StagingStore(IAmazonS3 signer, IAmazonS3 reader, string bucket, string serviceUrl, long maxBytes = 25L * 1024 * 1024)
+public sealed class StagingStore(IAmazonS3 signer, IAmazonS3 reader, string bucket, string serviceUrl, long maxBytes = SpikeLimits.MaxFileBytes)
 {
     private static readonly TimeSpan MaxGrantLifetime = TimeSpan.FromMinutes(15);
 
@@ -192,7 +192,8 @@ public sealed class StagingStore(IAmazonS3 signer, IAmazonS3 reader, string buck
         // An unknown or malformed version id is answered 400 InvalidArgument by some providers.
         AmazonS3Exception { StatusCode: HttpStatusCode.BadRequest } => FailureCode.VersionNotFound,
         AmazonS3Exception { StatusCode: HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized } => FailureCode.StorageDenied,
-        // Transport/client failures and timeouts that the caller did not request: fail closed, never throw.
+        // Transport/client failures and timeouts: fail closed, never throw. This includes the caller's own
+        // cancellation, which the spike does not distinguish from a storage fault (retry accounting: D03).
         AmazonServiceException or AmazonClientException or HttpRequestException or IOException or OperationCanceledException or TimeoutException => FailureCode.StorageUnavailable,
         _ => null,
     };
@@ -238,19 +239,29 @@ public sealed class CleanStore(IAmazonS3 promoter, IAmazonS3 downloadSigner, str
                 return Outcome<CleanObject>.Fail(FailureCode.CleanVerificationFailed);
             }
         }
-        catch (Exception ex) when (StagingStore.Classify(ex) is not null)
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
+            // The PUT already succeeded: ANY failure to verify the written version (classified or not, e.g. a
+            // null response stream) must end as a failure outcome, never an escaping exception. The physical
+            // object stays and is unverified: reconciliation is D03 work.
             return Outcome<CleanObject>.Fail(FailureCode.CleanVerificationFailed);
         }
         return Outcome<CleanObject>.Ok(new CleanObject(key, versionId, bytes.LongLength, verdict.Target.Sha256));
     }
 
-    /// <summary>A short-lived GET pinned to the clean version. Only a verified <see cref="CleanObject"/> qualifies.</summary>
-    public Uri CreateDownloadGrant(CleanObject clean, TimeSpan lifetime)
+    /// <summary>A short-lived GET pinned to the clean version; a non-concrete version id fails closed.</summary>
+    public Outcome<Uri> CreateDownloadGrant(CleanObject clean, TimeSpan lifetime)
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(lifetime, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(lifetime, MaxDownloadLifetime);
-        return new Uri(downloadSigner.GetPreSignedURL(new GetPreSignedUrlRequest
+        // CleanObject is publicly constructible in this spike, so the type alone proves nothing (CR-01): a
+        // non-concrete version would yield an UNVERSIONED grant for the mutable latest object. Fail closed
+        // before the SDK is called. Production must also authorize the workspace before signing (D04).
+        if (!Digest.IsConcreteVersion(clean.VersionId))
+        {
+            return Outcome<Uri>.Fail(FailureCode.VersionMissing);
+        }
+        return Outcome<Uri>.Ok(new Uri(downloadSigner.GetPreSignedURL(new GetPreSignedUrlRequest
         {
             BucketName = bucket,
             Key = clean.Key.Value,
@@ -260,6 +271,6 @@ public sealed class CleanStore(IAmazonS3 promoter, IAmazonS3 downloadSigner, str
             // SAD §08: attachment, never cached. nosniff cannot be set via S3 overrides (proxy/CDN, D-02).
             ResponseHeaderOverrides = new ResponseHeaderOverrides { ContentDisposition = "attachment", CacheControl = "no-store", ContentType = "application/octet-stream" },
             Protocol = serviceUrl.StartsWith("https:", StringComparison.OrdinalIgnoreCase) ? Protocol.HTTPS : Protocol.HTTP,
-        }));
+        })));
     }
 }

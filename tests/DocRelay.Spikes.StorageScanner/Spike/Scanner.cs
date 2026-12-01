@@ -34,11 +34,15 @@ public interface IMalwareScanner
 }
 
 /// <param name="Timeout">Upper bound for one whole operation (connect, stream, verdict).</param>
-/// <param name="MaxStreamBytes">Client-side bound (SAD §08: 25 MB per file); larger input is never sent.</param>
+/// <param name="MaxStreamBytes">Client-side bound (<see cref="SpikeLimits.MaxFileBytes"/>); larger input is never sent.</param>
 /// <param name="ChunkBytes">INSTREAM chunk size.</param>
-public sealed record ClamdOptions(string Host, int Port, TimeSpan Timeout, long MaxStreamBytes = 25L * 1024 * 1024, int ChunkBytes = 64 * 1024)
+public sealed record ClamdOptions(string Host, int Port, TimeSpan Timeout, long MaxStreamBytes = SpikeLimits.MaxFileBytes, int ChunkBytes = 64 * 1024)
 {
-    /// <summary>Must stay below clamd's MaxScanTime, so a limit-truncated answer is never awaited.</summary>
+    /// <summary>
+    /// Configuration requirement: the client timeout must stay below clamd's MaxScanTime, so a
+    /// limit-truncated answer is never awaited. Only this default is asserted against the fixture; the
+    /// constructor does not know the server's MaxScanTime.
+    /// </summary>
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(30);
 }
 

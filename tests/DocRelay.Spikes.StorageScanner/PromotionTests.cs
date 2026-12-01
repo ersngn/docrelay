@@ -99,7 +99,7 @@ public sealed class PromotionTests(SeaweedFsFixture storage, ClamAvFixture clama
         // Something later writes a different latest version under the same clean key.
         await _admin.PutObjectAsync(new PutObjectRequest { BucketName = SeaweedFsFixture.CleanBucket, Key = clean.Key.Value, ContentBody = "not the scanned bytes" }, _ct);
 
-        var url = Clean().CreateDownloadGrant(clean, TimeSpan.FromMinutes(1));
+        var url = Clean().CreateDownloadGrant(clean, TimeSpan.FromMinutes(1)).Value!;
         using var response = await _http.GetAsync(url, _ct);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal(payload, await response.Content.ReadAsByteArrayAsync(_ct));
