@@ -10,7 +10,10 @@ import { errors } from "../lib/i18n/messages/errors.ts";
 /*
  * Unexpected runtime error inside an App Router error boundary (UX §09 5xx: "do not assume success").
  *  - Never shows the thrown value: no message, stack or digest (digests are server log keys).
- *  - Never logs: no console, telemetry or URL reporting (token-bearing URLs must not leak).
+ *  - The application never logs it: no console, telemetry or URL reporting. Note: React/Next.js may
+ *    still print errors thrown in Client Components (with their real message) to the browser console,
+ *    and `next start` prints server errors with their message; error messages must never contain
+ *    tokens, ids or personal data.
  *  - Focus moves to the heading so keyboard and screen-reader users land on the message; the panel
  *    is an alert region.
  *  - "Try again" calls Next's retry(), which re-fetches and re-renders the segment (reset() would only

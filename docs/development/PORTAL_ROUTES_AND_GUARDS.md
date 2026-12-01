@@ -107,6 +107,9 @@ So the token is **not absent from the entire response**. Next.js embeds route pa
   Drawer focus trap/restore remain covered by `packages/ui/visual/shell.spec.ts`.
 - **Assistive technology.** Automated axe and keyboard checks only. Real VoiceOver/NVDA runs have not
   been done; axe success is not screen-reader proof.
+- **For A02 (recipient exchange):** `recipientCookie` must cover both locale prefixes, or a language switch
+  ends the recipient session (fail closed). GET on `/r/{token}` must stay side-effect free, because
+  "Reload page" re-issues it.
 - **Account language preference (FR-005)** is not implemented (Identity). When it exists, it can slot in
   before the cookie in `negotiateLocale`.
 - **Stale shell after mid-session revocation.** On client-side navigation, Next can keep a persistent
@@ -158,16 +161,21 @@ So the token is **not absent from the entire response**. Next.js embeds route pa
     unstyled default without `lang`.
   - Every layout and page also validates the param itself (`localeParam`), because segments render in
     parallel.
-- **Proxy scope:** registered only for `/` and `/:locale/(w|r|ops)/…`. It never touches `_next` assets or
-  future API routes, and it is never an authorization boundary.
+- **Proxy scope:** registered only for `/` and `/:locale/(w|r|ops)/…`. It never touches `_next` assets, and
+  it is never an authorization boundary.
+  - Constraint for a future same-origin BFF: a route shaped `/{x}/(w|r|ops)/…` (e.g. `/api/w/…`) would be
+    rewritten to the 404. That fails closed, but such BFF routes must use another shape or be excluded
+    from the matcher.
 - **Switching (`components/LocaleSwitch.tsx`):** a button, not a link, labelled with the other language's
   endonym and `lang`.
   - On activation it writes `dr_locale` (`Path=/; SameSite=Lax; Max-Age=1y`, `Secure` on https).
   - It then loads the same path, query and hash under the other prefix. The destination re-runs every
     guard, so switching grants nothing and changes no tenant, billing, currency or session state.
   - No route data (workspace id, token) is written into the markup or prefetched.
-  - It is not rendered on recipient token routes (`/r/{token}`). Only listed token-free `/r/` routes are
-    switchable, and unknown ones are treated as tokens.
+  - It is offered only for exact known shapes: the entry page, `/w/…`, `/ops/…` and the allow-listed
+    token-free `/r/{route}`.
+  - It is never offered on `/r/{token}`, deeper `/r/` paths, unknown areas or paths with empty segments.
+  - Query and hash are kept for business and ops, and dropped on recipient routes.
   - It does nothing before hydration (no-JS fallback would need route data in markup).
 - **Formatting (`lib/i18n/format.ts`, `Intl`):**
   - Date-only `YYYY-MM-DD` is formatted in UTC, so it never shifts. Example: TR `30.11.2026`, EN `Nov 30, 2026`.
@@ -192,7 +200,9 @@ So the token is **not absent from the entire response**. Next.js embeds route pa
   - "Try again" calls Next 16.4 `retry()`, which re-fetches and re-renders. `reset()` only clears client
     state and would re-render stale server output.
   - "Reload page" is a full reload for persistent failures; neither promises success
-  - never renders or logs the thrown value, its message or digest
+  - never renders the thrown value, its message or digest, and the application never logs it. The
+    framework still may: React/Next print client-thrown errors with their real message to the browser
+    console, and `next start` prints server errors with their message.
 - **Expected vs unexpected:** expected outcomes are rendered states and never reach these boundaries. Denials render `AccessState`
   (HTTP 200, documented below), and not-found renders the 404. Runtime exceptions reach the boundaries.
 - **Next.js behaviour:**

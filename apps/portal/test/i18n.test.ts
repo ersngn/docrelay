@@ -9,7 +9,7 @@ import { formatDate, formatDateOnly, formatDateTime, formatMoney, formatNumber, 
 import { DEFAULT_LOCALE, isLocale, LOCALE_COOKIE, LOCALES, resolveLocale } from "../lib/i18n/locales.ts";
 import { CATALOG, getMessages } from "../lib/i18n/messages/index.ts";
 import { negotiateLocale, parseAcceptLanguage } from "../lib/i18n/negotiation.ts";
-import { localeSwitchPath } from "../lib/i18n/switch.ts";
+import { localeSwitchPath, localeSwitchUrl } from "../lib/i18n/switch.ts";
 
 // ---------------------------------------------------------------- catalog
 
@@ -138,7 +138,21 @@ test("switching keeps the route below the locale prefix", () => {
 test("switching never produces a link for recipient token routes (fail closed for unknown /r/ paths)", () => {
   assert.equal(localeSwitchPath("/tr/r/kX9-synthetic-opaque-token-7Qm2", "en"), null);
   assert.equal(localeSwitchPath("/tr/r/kX9-synthetic/anything", "en"), null);
-  assert.equal(localeSwitchPath("/tr/r", "en"), "/en/r");
+  assert.equal(localeSwitchPath("/tr/r", "en"), null, "bare /r has no route");
+});
+
+test("recipient routes switch only for exact allow-listed shapes (security review L1)", () => {
+  assert.equal(localeSwitchPath("/tr/r/request/abc", "en"), null, "extra segments under /r are not switchable");
+  assert.equal(localeSwitchPath("/tr//r/tok", "en"), null, "empty segments are rejected");
+  assert.equal(localeSwitchPath("/tr/w//x", "en"), null);
+  assert.equal(localeSwitchPath("/tr/R/tok", "en"), null, "unknown areas (case-sensitive) get no switch");
+  assert.equal(localeSwitchPath("/tr/anything", "en"), null);
+});
+
+test("query and hash are kept for business and ops, dropped on recipient routes", () => {
+  assert.equal(localeSwitchUrl({ pathname: "/tr/ops", search: "?view=compact", hash: "#jobs" }, "en"), "/en/ops?view=compact#jobs");
+  assert.equal(localeSwitchUrl({ pathname: "/tr/r/request", search: "?grant=secret", hash: "#t=secret" }, "en"), "/en/r/request");
+  assert.equal(localeSwitchUrl({ pathname: "/tr/r/tok", search: "", hash: "" }, "en"), null);
 });
 
 test("switching rejects paths without a supported locale and never yields a protocol-relative URL", () => {

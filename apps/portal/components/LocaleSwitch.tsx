@@ -7,14 +7,14 @@ import { useId } from "react";
 
 import { LOCALE_COOKIE, LOCALE_NAME, otherLocale, type Locale } from "../lib/i18n/locales.ts";
 import { common } from "../lib/i18n/messages/common.ts";
-import { localeSwitchPath } from "../lib/i18n/switch.ts";
+import { localeSwitchPath, localeSwitchUrl } from "../lib/i18n/switch.ts";
 
 const ONE_YEAR = 60 * 60 * 24 * 365;
 
 /*
  * Language switch (TR ⇄ EN). A button, not a link: no route data (workspace id, recipient token,
  * query) is ever written into the markup or prefetched. On activation it stores the preference
- * cookie and loads the same route under the other locale prefix; that route re-runs every guard, so
+ * cookie and loads the same route under the other locale prefix (query and hash only outside recipient routes); that route re-runs every guard, so
  * switching never grants access and changes no tenant, billing or session state. Not rendered on
  * routes without a safe target (recipient token routes, see lib/i18n/switch.ts).
  */
@@ -25,11 +25,11 @@ export function LocaleSwitch({ locale }: { locale: Locale }) {
   if (localeSwitchPath(pathname, target) === null) return null;
 
   function onSwitch() {
-    const path = localeSwitchPath(window.location.pathname, target);
-    if (path === null) return;
+    const url = localeSwitchUrl(window.location, target);
+    if (url === null) return;
     const secure = window.location.protocol === "https:" ? "; Secure" : "";
     document.cookie = `${LOCALE_COOKIE}=${target}; Path=/; Max-Age=${ONE_YEAR}; SameSite=Lax${secure}`;
-    window.location.assign(path + window.location.search + window.location.hash);
+    window.location.assign(url);
   }
 
   return (

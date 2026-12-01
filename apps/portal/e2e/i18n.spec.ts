@@ -96,3 +96,9 @@ test("unknown locale segments are a bilingual 404, never redirected", async ({ p
     await expect(page.locator("[lang=tr]").first()).toContainText("Bu sayfa bulunamadı");
   }
 });
+
+test("on recipient routes the switch drops query and hash (security review L1)", async ({ page }) => {
+  await open(page, "/tr/r/request?grant=synthetic#t=synthetic");
+  await page.getByRole("button", { name: "English" }).click();
+  await expect(page).toHaveURL(/\/en\/r\/request$/);
+});
