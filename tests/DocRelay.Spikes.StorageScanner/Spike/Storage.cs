@@ -1,8 +1,11 @@
+using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
+using System.Text.Json;
 using Amazon.Runtime;
 using Amazon.S3;
 using Amazon.S3.Model;
+using Amazon.S3.Util;
 
 namespace DocRelay.Spikes.StorageScanner.Spike;
 
@@ -24,10 +27,27 @@ public sealed record ObjectKey(Guid WorkspaceId, string Value)
     public override string ToString() => "ObjectKey(redacted)";
 }
 
-/// <summary>A presigned PUT. The URL is a bearer credential until it expires and is never printed.</summary>
+/// <summary>
+/// A presigned PUT. The URL is a bearer credential until it expires and is never printed.
+/// <see cref="RequiredHeaders"/> are signed headers the client must send unchanged (bound grants only).
+/// </summary>
 public sealed record UploadGrant(ObjectKey Key, Uri Url, DateTimeOffset ExpiresAt)
 {
+    public IReadOnlyDictionary<string, string> RequiredHeaders { get; init; } = new Dictionary<string, string>();
+
     public override string ToString() => $"UploadGrant(redacted, expires {ExpiresAt:O})";
+}
+
+/// <summary>
+/// D01-T02: a browser form upload (S3 POST policy). <see cref="Fields"/> must be sent as form fields before the
+/// file part. The signed policy has conditions for bucket, exact key, content-length-range and (optionally) the
+/// SHA-256. Fields WITHOUT a policy condition (acl, metadata, redirects, SSE-C…) are not covered by these
+/// conditions; how the provider treats them is characterised in UploadBoundsTests. The fields are a bearer
+/// credential until expiry and are never printed.
+/// </summary>
+public sealed record PostUploadGrant(ObjectKey Key, Uri Url, IReadOnlyDictionary<string, string> Fields, DateTimeOffset ExpiresAt)
+{
+    public override string ToString() => $"PostUploadGrant(redacted, expires {ExpiresAt:O})";
 }
 
 /// <summary>The exact staging object identity bound at finalize: key, concrete version, size and SHA-256 (hex).</summary>
@@ -66,6 +86,12 @@ internal static class Digest
 {
     public static string Sha256(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
+    /// <summary>A 64-character lowercase hex SHA-256 as the base64 form S3 checksum headers use; null if malformed.</summary>
+    public static string? TryBase64FromHex(string? hex) =>
+        hex is { Length: 64 } && hex.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')
+            ? Convert.ToBase64String(Convert.FromHexString(hex))
+            : null;
+
     /// <summary>S3 uses the literal "null" for objects written while versioning was off: never a pin.</summary>
     public static bool IsConcreteVersion(string? versionId) =>
         !string.IsNullOrWhiteSpace(versionId) && !string.Equals(versionId, "null", StringComparison.Ordinal);
@@ -91,6 +117,112 @@ public sealed class StagingStore(IAmazonS3 signer, IAmazonS3 reader, string buck
         });
         return new UploadGrant(key, new Uri(url), expires);
     }
+
+    /// <summary>
+    /// D01-T02 provider-enforced upload bound (R1/R2) and the PROPOSED PREFERRED upload grant candidate (subject to
+    /// D01-T03 provider verification and owner approval; not a production decision): a PUT grant that signs the
+    /// exact declared
+    /// <c>Content-Length</c> and <c>x-amz-checksum-sha256</c>. On SeaweedFS 4.56 the provider was shown to reject
+    /// any other length (including a chunked body without a length) and any other bytes; other providers must be
+    /// re-tested (D01-T03). The declared size must be within 1..the store's bound (default
+    /// <see cref="SpikeLimits.MaxFileBytes"/>); otherwise nothing is signed.
+    /// </summary>
+    public Outcome<UploadGrant> CreateBoundUploadGrant(Guid workspaceId, long declaredSize, string declaredSha256Hex, TimeSpan lifetime)
+    {
+        CheckLifetime(lifetime);
+        if (declaredSize <= 0)
+        {
+            return Outcome<UploadGrant>.Fail(FailureCode.EmptyObject);
+        }
+        if (declaredSize > maxBytes)
+        {
+            return Outcome<UploadGrant>.Fail(FailureCode.TooLarge);
+        }
+        if (Digest.TryBase64FromHex(declaredSha256Hex) is not { } checksum)
+        {
+            return Outcome<UploadGrant>.Fail(FailureCode.InvalidDeclaration);
+        }
+        var key = ObjectKey.NewFor(workspaceId);
+        var expires = DateTimeOffset.UtcNow.Add(lifetime);
+        var request = new GetPreSignedUrlRequest
+        {
+            BucketName = bucket,
+            Key = key.Value,
+            Verb = HttpVerb.PUT,
+            Expires = expires.UtcDateTime,
+            Protocol = ProtocolOf(serviceUrl),
+        };
+        request.Headers["Content-Length"] = declaredSize.ToString(CultureInfo.InvariantCulture);
+        request.Headers["x-amz-checksum-sha256"] = checksum;
+        var url = signer.GetPreSignedURL(request);
+        return Outcome<UploadGrant>.Ok(new UploadGrant(key, new Uri(url), expires)
+        {
+            RequiredHeaders = new Dictionary<string, string> { ["x-amz-checksum-sha256"] = checksum },
+        });
+    }
+
+    /// <summary>
+    /// D01-T02 EXPERIMENTAL browser-form grant (characterization only; not production-approved): a SigV4 POST
+    /// policy with the exact key, <c>content-length-range</c> 1..the store's bound (default
+    /// <see cref="SpikeLimits.MaxFileBytes"/>) and, ONLY if a digest is passed, the SHA-256. Weaker than
+    /// <see cref="CreateBoundUploadGrant"/>: it bounds a RANGE, not the exact declared size, the checksum is
+    /// optional, and on SeaweedFS 4.56 unconditioned fields (Content-Type, tagging, success_action_redirect) are
+    /// accepted (R22). With extra conditions, Content-Type can be pinned and success_action_redirect can be pinned or
+    /// forced empty; any condition on tagging makes the policy unusable, so tagging cannot be constrained
+    /// (UploadBoundsTests).
+    /// <paramref name="signingCredentials"/> must be the upload signer's (spike: passed explicitly).
+    /// </summary>
+    public Outcome<PostUploadGrant> CreatePostUploadGrant(Guid workspaceId, AWSCredentials signingCredentials, TimeSpan lifetime, string? declaredSha256Hex = null)
+    {
+        CheckLifetime(lifetime);
+        string? checksum = null;
+        if (declaredSha256Hex is not null && (checksum = Digest.TryBase64FromHex(declaredSha256Hex)) is null)
+        {
+            return Outcome<PostUploadGrant>.Fail(FailureCode.InvalidDeclaration);
+        }
+        var key = ObjectKey.NewFor(workspaceId);
+        var expires = DateTimeOffset.UtcNow.Add(lifetime);
+        var conditions = new List<object>
+        {
+            new Dictionary<string, string> { ["bucket"] = bucket },
+            new Dictionary<string, string> { ["key"] = key.Value },
+            new object[] { "content-length-range", 1, maxBytes },
+        };
+        if (checksum is not null)
+        {
+            conditions.Add(new Dictionary<string, string> { ["x-amz-checksum-algorithm"] = "SHA256" });
+            conditions.Add(new Dictionary<string, string> { ["x-amz-checksum-sha256"] = checksum });
+        }
+        var policy = JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["expiration"] = expires.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture),
+            ["conditions"] = conditions,
+        });
+        var signed = S3PostUploadSignedPolicy.GetSignedPolicy(policy, signingCredentials, "us-east-1");
+        var fields = new Dictionary<string, string>
+        {
+            ["key"] = key.Value,
+            ["policy"] = signed.Policy,
+            ["x-amz-algorithm"] = signed.Algorithm,
+            ["x-amz-credential"] = signed.Credential,
+            ["x-amz-date"] = signed.Date,
+            ["x-amz-signature"] = signed.Signature,
+        };
+        if (checksum is not null)
+        {
+            fields["x-amz-checksum-algorithm"] = "SHA256";
+            fields["x-amz-checksum-sha256"] = checksum;
+        }
+        return Outcome<PostUploadGrant>.Ok(new PostUploadGrant(key, new Uri($"{serviceUrl.TrimEnd('/')}/{bucket}"), fields, expires));
+    }
+
+    private static void CheckLifetime(TimeSpan lifetime)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(lifetime, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(lifetime, MaxGrantLifetime);
+    }
+
+    private static Protocol ProtocolOf(string url) => url.StartsWith("https:", StringComparison.OrdinalIgnoreCase) ? Protocol.HTTPS : Protocol.HTTP;
 
     /// <summary>
     /// Finalize-time pin: HEAD discovers the version just uploaded; the content of THAT version is read and

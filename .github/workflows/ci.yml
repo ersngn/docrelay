@@ -94,6 +94,17 @@ jobs:
         run: dotnet restore DocRelay.slnx --locked-mode
       - name: Build (warnings as errors)
         run: dotnet build DocRelay.slnx -c Release --no-restore
+      # D01-T02 real-browser CORS tests (tests/DocRelay.Spikes.StorageScanner) drive Chromium through the
+      # repository's pinned Playwright (packages/ui). Node and the browser are required; absence fails the run.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1 (version from packageManager)
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install the packages/ui dependency tree only (frozen lockfile; source of the pinned Playwright)
+        run: pnpm install --frozen-lockfile --filter "@docrelay/ui..."
+      - name: Install Chromium for the storage CORS browser tests (Playwright version from the lockfile)
+        run: pnpm --filter @docrelay/ui exec playwright install --with-deps chromium
       - name: Test
         run: dotnet test --solution DocRelay.slnx -c Release --no-build
 

@@ -11,6 +11,7 @@ public enum FailureCode
     VersionMissing,
     VersionNotFound,
     EmptyObject,
+    InvalidDeclaration,
     IntegrityMismatch,
     TooLarge,
     StorageUnavailable,
