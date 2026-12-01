@@ -9,7 +9,7 @@ provider; non-S3 providers need adapter equivalents. SeaweedFS results (D01-T01/
 
 ## 1. Environment requirements
 - **Account:** a new, empty AWS account (or one dedicated to DocRelay test work) under the owner's
-  organization, with **no production data or credentials**. An AWS Budget with alerts at $2, $5 and $10.
+  organization, with **no production data or credentials**. An AWS Budget with alerts (thresholds superseded: work package §6.4, runbook §8.1).
   It alerts only and is not a hard cap (§4).
 - **Resources (created by IaC or a reviewed script, deleted afterwards):**
   - five buckets: `drtest-staging-*`, `drtest-clean-*`, `drtest-export-*`, `drtest-probe-*` and a signature-mirror bucket;
@@ -25,7 +25,10 @@ provider; non-S3 providers need adapter equivalents. SeaweedFS results (D01-T01/
 - **Data:** synthetic payloads only (random bytes, the generated PDF/OOXML shapes, the EICAR test string
   assembled at runtime for GuardDuty). Maximum object 25,000,001 bytes; total transfer < 2 GB.
 - **Client:** the existing spike project, retargeted by configuration (endpoint, Region, HTTPS), plus the
-  Chromium probe for CORS. This needs no new dependency: AWSSDK.S3 4.1.3.1 is already approved for test use.
+  Chromium probe for CORS.
+  **Correction (D01 remote validation preparation, 2026-12-02):** configuration alone is not enough. The
+  fixture provisions SeaweedFS identities and uses HTTP, path-style URLs and `us-east-1`. A gated remote test
+  project is required (`storage-remote-validation-work-package.md` §5). This needs no new dependency: AWSSDK.S3 4.1.3.1 is already approved for test use.
   **Open point:** this approval covers test infrastructure only; running it against AWS needs explicit owner
   approval.
 
@@ -118,11 +121,20 @@ provider; non-S3 providers need adapter equivalents. SeaweedFS results (D01-T01/
   SB-01..SB-06) are **NOT_TESTED / BLOCKED**. Nothing runs without separate owner authorization.
 
 ## 4. Cost, stop procedure and cleanup
-- **Estimated maximum cost: < $10.**
+> **Superseded for planning (2026-12-02):**
+> - phase-specific resources and budgets: `storage-remote-validation-resource-budget.md`;
+> - case ownership: `storage-remote-validation-matrix.md`;
+> - operator procedures: `docs/development/AWS_STORAGE_SANDBOX_RUNBOOK.md`.
+>
+> The combined "< $10" figure below did not cover a benchmark driver or the application/database harness. It is kept for history. Case ids and definitions in §2–§3 are unchanged and remain authoritative.
+
+- ~~**Estimated maximum cost: < $10.**~~ *(superseded; see the note above. Phase estimates and ceilings are in
+  the resource and budget plan.)*
   - **S3:** a few GB for under a day; requests under 20,000; egress under 2 GB (≈ $0.18).
   - **KMS:** 5 keys, prorated hourly for about one day plus the pending-deletion period. Whether keys pending
     deletion are charged is UNKNOWN, so the plan budgets one key-month each, ≤ $5. Requests are cents.
-  - **Fargate for SB-01..SB-06:** under 10 task-hours at ≤ 2 vCPU / 8 GiB (≈ $1.30), plus three interface
+  - **Fargate for SB-01..SB-06** (superseded: about 18.6 task-hours for the full matrix, resource budget §2.2):
+    under 10 task-hours at ≤ 2 vCPU / 8 GiB (≈ $1.30), plus three interface
     endpoints for a day (≈ $1).
   - **Not used:** no NAT gateway and no Network Firewall in the sandbox.
   - **GuardDuty (optional):** under 1 GB (≈ $0.13) plus per-object fees.
@@ -150,14 +162,15 @@ provider; non-S3 providers need adapter equivalents. SeaweedFS results (D01-T01/
 ## 5. Required owner authorization (none given yet)
 1. Approval to create or use a disposable AWS test account (who owns it and how it is billed). Claude must not
    create accounts, enter payment details or accept terms.
-2. Approval of the IAM roles and resources above, and of the $10 budget **alert threshold**. A budget alerts
-   only and is not a hard cap (§4).
+2. Approval of the IAM roles and resources, and of the budget alerts. **Superseded (2026-12-02):** the
+   per-phase resource lists, alert thresholds and ceilings are in `storage-remote-validation-work-package.md`
+   §6.3–§6.4 and runbook §8.1. A budget alerts only and is not a hard cap.
 3. Approval to use the D01 test dependencies against a remote provider (they are currently approved for local
    test infrastructure and CI), and to push a pinned ClamAV image to a sandbox ECR repository. **SB-01..SB-06
    only cover the line actually tested.** The approved test image is 1.5.5. Benchmarking the proposed 1.4 LTS
    line needs approval to use a pinned 1.4.x image in the sandbox.
-4. Approval of the KMS keys and key policies and the Fargate benchmark resources (§4), and of the < $10 cost
-   bound.
+4. Approval of the KMS keys and key policies and the Fargate benchmark resources, per phase. **Superseded
+   (2026-12-02):** the earlier < $10 bound is replaced by per-phase ceilings (work package §3, §6.4).
 5. Agreement that only synthetic data is used and that credentials are short-lived, held only by the human
    operator's session, and never committed or sent to any third-party tool.
 
