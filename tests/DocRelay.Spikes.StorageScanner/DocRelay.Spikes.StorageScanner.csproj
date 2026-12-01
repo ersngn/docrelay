@@ -7,6 +7,11 @@
     Real containers (SeaweedFS, ClamAV) via Testcontainers: Docker is required; absence fails the run.
   -->
   <ItemGroup>
+    <!-- D01-T02 real-browser CORS probe, run by BrowserRunner with node + the pinned packages/ui Playwright. -->
+    <None Include="Browser/**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="xunit.v3" />
     <PackageReference Include="Testcontainers" />
     <PackageReference Include="AWSSDK.S3" />

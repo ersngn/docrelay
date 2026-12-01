@@ -26,6 +26,29 @@ public sealed class SeaweedFsFixture : IAsyncLifetime
     public const string Image = "chrislusf/seaweedfs:4.56@sha256:01e431db4f26c46be5c9a038e52931e7a067066b4d1fa3cbf08f720481f8466d";
     public const string StagingBucket = "docrelay-staging";
     public const string CleanBucket = "docrelay-clean";
+
+    /// <summary>D01-T02: an empty, admin-created bucket used only to test bucket-level permissions (delete, versioning, policy).</summary>
+    public const string ProbeBucket = "docrelay-iam-probe";
+
+    /// <summary>
+    /// D01-T02: the only browser origin allowed by the staging bucket's CORS rule. Synthetic app origins are
+    /// served on 127.0.0.1 with ports chosen per run (no fixed-port collisions between worktrees). They share
+    /// the HOST with the storage endpoint, which is the strongest case for cookie leakage tests.
+    /// </summary>
+    public string AllowedOrigin { get; } = $"http://127.0.0.1:{FreePort()}";
+
+    /// <summary>D01-T02: a non-routable origin used to give the clean bucket a CORS rule that matches no browser.</summary>
+    public const string NoBrowserOrigin = "https://no-browser-access.invalid";
+
+    /// <summary>D01-T02: a synthetic origin that is NOT allowed.</summary>
+    public string DisallowedOrigin { get; } = $"http://127.0.0.1:{FreePort()}";
+
+    /// <summary>D01-T02: a versioned bucket with a CORS rule, used only by the own-bucket configuration tests.</summary>
+    public const string OwnBucket = "docrelay-iam-own";
+
+    /// <summary>D01-T02: synthetic workspaces for prefix-scoped credentials (ws/{id:N}/...).</summary>
+    public static readonly Guid WorkspaceA = Guid.Parse("0a0a0a0a-0000-4000-8000-00000000000a");
+    public static readonly Guid WorkspaceB = Guid.Parse("0b0b0b0b-0000-4000-8000-00000000000b");
     private const int S3Port = 8333;
 
     public StorageCredentials Admin { get; } = StorageCredentials.Random("admin");
@@ -41,6 +64,30 @@ public sealed class SeaweedFsFixture : IAsyncLifetime
 
     /// <summary>Signs download grants on clean only.</summary>
     public StorageCredentials DownloadSigner { get; } = StorageCredentials.Random("download-signer");
+
+    /// <summary>D01-T02: staging credentials scoped to workspace A's prefix only (read, write, list).</summary>
+    public StorageCredentials WorkspaceAReader { get; } = StorageCredentials.Random("ws-a-reader");
+
+    public StorageCredentials WorkspaceAWriter { get; } = StorageCredentials.Random("ws-a-writer");
+
+    public StorageCredentials WorkspaceALister { get; } = StorageCredentials.Random("ws-a-lister");
+
+    /// <summary>D01-T02 fixture-only: Write on the probe bucket, used to characterise bucket-policy principal matching.</summary>
+    public StorageCredentials ProbeWriter { get; } = StorageCredentials.Random("probe-writer");
+
+    /// <summary>
+    /// D01-T02 fixture-only: identities with exactly the runtime scope shapes (<c>Write:bucket</c>,
+    /// <c>Read:bucket</c>) on their OWN dedicated bucket, to test what a runtime identity can do to the
+    /// configuration of its own bucket without touching the shared buckets other tests use.
+    /// </summary>
+    public StorageCredentials OwnWriter { get; } = StorageCredentials.Random("own-writer");
+
+    public StorageCredentials OwnReader { get; } = StorageCredentials.Random("own-reader");
+
+    public static string PrefixOf(Guid workspace) => $"ws/{workspace:N}/";
+
+    /// <summary>Every runtime (non-admin) identity, for negative matrices.</summary>
+    public IReadOnlyList<StorageCredentials> RuntimeIdentities => [UploadSigner, ScanReader, Promoter, DownloadSigner];
 
     private readonly IContainer _container;
 
@@ -72,16 +119,65 @@ public sealed class SeaweedFsFixture : IAsyncLifetime
     {
         await _container.StartAsync();
         using var admin = Client(Admin);
+        await ConfigureAsync(admin);
+    }
+
+    private async Task ConfigureAsync(AmazonS3Client admin)
+    {
         // The S3 gateway accepts TCP before the filer is ready; retry bucket creation briefly.
-        foreach (var bucket in new[] { StagingBucket, CleanBucket })
+        await EnsureBucketAsync(admin, ProbeBucket);
+        await EnsureBucketAsync(admin, OwnBucket);
+        foreach (var bucket in new[] { StagingBucket, CleanBucket, OwnBucket })
         {
-            await RetryAsync(() => admin.PutBucketAsync(new PutBucketRequest { BucketName = bucket }));
+            await EnsureBucketAsync(admin, bucket);
             await admin.PutBucketVersioningAsync(new PutBucketVersioningRequest
             {
                 BucketName = bucket,
                 VersioningConfig = new S3BucketVersioningConfig { Status = VersionStatus.Enabled },
             });
         }
+
+        // D01-T02 least privilege. SeaweedFS identity actions are coarse ("Write" also allows DeleteObject and
+        // DeleteObjectVersion), so deletes are denied per runtime principal with bucket policies. SeaweedFS only
+        // honours the ARN principal form arn:aws:iam::000000000000:user/{identity}; a bare name or access key in
+        // Principal is silently ignored (characterised in IamMatrixTests).
+        await admin.PutBucketPolicyAsync(new PutBucketPolicyRequest { BucketName = StagingBucket, Policy = DenyDeletes(StagingBucket, UploadSigner, ScanReader, WorkspaceAReader, WorkspaceAWriter, WorkspaceALister) });
+        await admin.PutBucketPolicyAsync(new PutBucketPolicyRequest { BucketName = CleanBucket, Policy = DenyDeletes(CleanBucket, Promoter, DownloadSigner) });
+
+        await admin.PutCORSConfigurationAsync(new PutCORSConfigurationRequest
+        {
+            BucketName = OwnBucket,
+            Configuration = new CORSConfiguration { Rules = [new CORSRule { AllowedOrigins = [NoBrowserOrigin], AllowedMethods = ["GET"] }] },
+        });
+
+        // D01-T02 CORS: browsers upload to staging only, from one origin, with PUT (signed grant) or POST
+        // (signed policy), sending at most the checksum and content-type headers, and reading only the
+        // version id. Clean downloads are navigations (attachment), so clean must not be readable by scripts.
+        // A bucket WITHOUT a CORS rule falls back to SeaweedFS's permissive global default (any origin), so clean
+        // gets an explicit rule that matches no real origin (characterised in BrowserCorsTests).
+        await admin.PutCORSConfigurationAsync(new PutCORSConfigurationRequest
+        {
+            BucketName = CleanBucket,
+            Configuration = new CORSConfiguration { Rules = [new CORSRule { AllowedOrigins = [NoBrowserOrigin], AllowedMethods = ["GET"] }] },
+        });
+        await admin.PutCORSConfigurationAsync(new PutCORSConfigurationRequest
+        {
+            BucketName = StagingBucket,
+            Configuration = new CORSConfiguration
+            {
+                Rules =
+                [
+                    new CORSRule
+                    {
+                        AllowedOrigins = [AllowedOrigin],
+                        AllowedMethods = ["PUT", "POST"],
+                        AllowedHeaders = ["content-type", "x-amz-checksum-sha256"],
+                        ExposeHeaders = ["x-amz-version-id"],
+                        MaxAgeSeconds = 0,
+                    },
+                ],
+            },
+        });
     }
 
     public async ValueTask DisposeAsync() => await _container.DisposeAsync();
@@ -118,9 +214,57 @@ public sealed class SeaweedFsFixture : IAsyncLifetime
                 Identity(ScanReader, $"Read:{StagingBucket}"),
                 Identity(Promoter, $"Write:{CleanBucket}", $"Read:{CleanBucket}"),
                 Identity(DownloadSigner, $"Read:{CleanBucket}"),
+                Identity(WorkspaceAReader, $"Read:{StagingBucket}/{PrefixOf(WorkspaceA)}*"),
+                Identity(WorkspaceAWriter, $"Write:{StagingBucket}/{PrefixOf(WorkspaceA)}*"),
+                Identity(WorkspaceALister, $"List:{StagingBucket}/{PrefixOf(WorkspaceA)}*"),
+                Identity(ProbeWriter, $"Write:{ProbeBucket}"),
+                Identity(OwnWriter, $"Write:{OwnBucket}"),
+                Identity(OwnReader, $"Read:{OwnBucket}"),
             },
         });
     }
+
+    private static int FreePort()
+    {
+        var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        return port;
+    }
+
+    public static string PrincipalArn(StorageCredentials identity) => $"arn:aws:iam::000000000000:user/{identity.Name}";
+
+    private static string DenyDeletes(string bucket, params StorageCredentials[] principals) => JsonSerializer.Serialize(new
+    {
+        Version = "2012-10-17",
+        Statement = new[]
+        {
+            new
+            {
+                Sid = "DenyRuntimeDeletes",
+                Effect = "Deny",
+                Principal = new { AWS = principals.Select(PrincipalArn).ToArray() },
+                Action = new[] { "s3:DeleteObject", "s3:DeleteObjectVersion" },
+                Resource = new[] { $"arn:aws:s3:::{bucket}/*" },
+            },
+        },
+    });
+
+    /// <summary>
+    /// Creates a bucket, retrying while the S3 gateway is still starting (it accepts TCP before the filer is
+    /// ready). A create that succeeded but whose answer was lost shows up as BucketAlreadyOwnedByYou: success.
+    /// </summary>
+    private static Task EnsureBucketAsync(AmazonS3Client admin, string bucket) => RetryAsync(async () =>
+    {
+        try
+        {
+            await admin.PutBucketAsync(new PutBucketRequest { BucketName = bucket });
+        }
+        catch (BucketAlreadyOwnedByYouException)
+        {
+        }
+    });
 
     private static async Task RetryAsync(Func<Task> action)
     {
