@@ -22,7 +22,9 @@ export function formatDateOnly(value: string, locale: Locale): string {
   const m = DATE_ONLY.exec(value);
   if (!m) throw new RangeError("Expected a YYYY-MM-DD date");
   const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
-  const date = new Date(Date.UTC(y, mo - 1, d));
+  // setUTCFullYear, not Date.UTC: Date.UTC maps years 0-99 to 1900-1999.
+  const date = new Date(0);
+  date.setUTCFullYear(y, mo - 1, d);
   if (date.getUTCFullYear() !== y || date.getUTCMonth() !== mo - 1 || date.getUTCDate() !== d) throw new RangeError("Not a calendar date");
   // Formatting in UTC keeps the calendar date exactly as given.
   return new Intl.DateTimeFormat(INTL_LOCALE[locale], { ...DATE_OPTIONS[locale], timeZone: "UTC" }).format(date);

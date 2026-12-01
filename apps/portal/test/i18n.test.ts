@@ -169,6 +169,14 @@ test("date-only values never shift across time zones", () => {
   assert.equal(formatDateOnly("2026-11-30", "tr"), "30.11.2026");
   assert.equal(formatDateOnly("2026-11-30", "en"), "Nov 30, 2026");
   assert.equal(formatDateOnly("2026-01-01", "tr"), "01.01.2026");
+  // Years 0-99 must not be mapped to 1900-1999 (Date.UTC legacy behaviour). Intl prints the
+  // numeric year without padding (year 99, not 1999).
+  assert.equal(formatDateOnly("0001-01-01", "tr"), "01.01.1");
+  assert.equal(formatDateOnly("0099-12-31", "tr"), "31.12.99");
+  assert.equal(formatDateOnly("0100-02-28", "tr"), "28.02.100");
+  assert.equal(formatDateOnly("0001-01-01", "en"), "Jan 1, 1");
+  assert.throws(() => formatDateOnly("0099-02-29", "tr"), RangeError, "0099 is not a leap year");
+  assert.throws(() => formatDateOnly("0000-00-01", "tr"), RangeError);
   for (const bad of ["2026-02-30", "2026-13-01", "30.11.2026", "2026-11-30T00:00:00Z", ""]) {
     assert.throws(() => formatDateOnly(bad, "tr"), RangeError, bad);
   }
