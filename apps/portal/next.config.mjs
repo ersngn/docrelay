@@ -5,6 +5,11 @@
  */
 const nextConfig = {
   poweredByHeader: false,
+  // `*.e2e.tsx` pages (throwing error-boundary fixtures) exist only in builds made for the browser
+  // tests with DOCRELAY_PORTAL_E2E_FIXTURES=1; normal and production builds never contain them.
+  pageExtensions: process.env.DOCRELAY_PORTAL_E2E_FIXTURES === "1" ? ["e2e.tsx", "tsx", "ts"] : ["tsx", "ts"],
+  // Unmatched URLs (unsupported locales, unprefixed paths) get the bilingual app/global-not-found.tsx.
+  experimental: { globalNotFound: true },
   reactStrictMode: true,
   // The shared component library ships TypeScript source.
   transpilePackages: ["@docrelay/ui"],

@@ -59,6 +59,8 @@ docs/evidence/MKT-01/screenshots/
 # Frontend tooling output (F05 preflight): Storybook builds, story/visual test reports, Playwright MCP output
 packages/ui/storybook-static/
 packages/ui/test-results/
+apps/portal/test-results/
+apps/portal/playwright-report/
 packages/ui/playwright-report/
 .playwright-mcp/
 **/__vitest_*__/

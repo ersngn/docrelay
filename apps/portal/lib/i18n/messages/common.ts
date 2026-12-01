@@ -1,0 +1,27 @@
+import type { Locale } from "../locales.ts";
+
+/*
+ * Labels shared by every frame, including client error boundaries. Small and client-safe: client
+ * components may import this namespace directly. EN defines the shape; TR must match it exactly.
+ */
+const en = {
+  brand: "DocRelay",
+  skip: "Skip to main content",
+  /** Describes the switch button; the visible text is the target language's own name. */
+  switchTo: "Change the interface language to English",
+  /** Recipient frame (pre-auth and verified): product label and footer; never an organisation name. */
+  recipientProduct: "DocRelay secure document request",
+  recipientFooter: "Your documents are only shared with the organisation that sent this request.",
+};
+
+export type CommonMessages = typeof en;
+
+const tr: CommonMessages = {
+  brand: "DocRelay",
+  skip: "Ana içeriğe geç",
+  switchTo: "Arayüz dilini Türkçe yap",
+  recipientProduct: "DocRelay güvenli belge talebi",
+  recipientFooter: "Belgeleriniz yalnızca bu talebi gönderen kuruma iletilir.",
+};
+
+export const common: Record<Locale, CommonMessages> = { tr, en };

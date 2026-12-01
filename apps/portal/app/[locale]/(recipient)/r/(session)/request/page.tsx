@@ -1,18 +1,19 @@
 import { AccessState } from "../../../../../../components/AccessState.tsx";
 import { requireRecipientAccess } from "../../../../../../lib/guards/server.ts";
-import type { Locale } from "../../../../../../lib/i18n/locales.ts";
-import { shellCopy } from "../../../../../../lib/i18n/shell-copy.ts";
+import { getMessages } from "../../../../../../lib/i18n/messages/index.ts";
+import { localeParam } from "../../../../../../lib/i18n/params.ts";
 
 /* Placeholder checklist (REC-02 is a later story). Re-checks the grant: pages render in parallel with layouts. */
 export const dynamic = "force-dynamic";
 
 export default async function RecipientRequest({ params }: { params: Promise<{ locale: string }> }) {
-  const { locale } = await params;
+  const { locale: rawLocale } = await params;
+  const locale = localeParam(rawLocale);
   const decision = await requireRecipientAccess();
   if (decision.kind === "denied") {
-    return <AccessState locale={locale as Locale} surface="recipient" reason={decision.reason === "not-found" ? "expired" : decision.reason} embedded />;
+    return <AccessState locale={locale} surface="recipient" reason={decision.reason === "not-found" ? "expired" : decision.reason} embedded />;
   }
-  const copy = shellCopy(locale as Locale);
+  const copy = getMessages(locale).access;
   return (
     <>
       <h1 className="type-page">{copy.placeholder.recipientTitle}</h1>

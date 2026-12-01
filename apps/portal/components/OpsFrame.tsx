@@ -8,7 +8,9 @@ import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 
 import type { Locale } from "../lib/i18n/locales.ts";
-import { shellCopy } from "../lib/i18n/shell-copy.ts";
+import type { CommonMessages } from "../lib/i18n/messages/common.ts";
+import type { ShellMessages } from "../lib/i18n/messages/shell.ts";
+import { LocaleSwitch } from "./LocaleSwitch.tsx";
 
 /* Ops navigation (UX ADM-01..04). Platform metadata areas only: no tenant documents or recipient data. */
 const OPS_ITEMS = [
@@ -18,23 +20,33 @@ const OPS_ITEMS = [
   { key: "security", path: "/ops/security", icon: <ShieldCheck /> },
 ] as const;
 
-export function OpsFrame({ locale, children }: { locale: Locale; children: ReactNode }) {
-  const copy = shellCopy(locale);
+export function OpsFrame({
+  locale,
+  common,
+  shell,
+  children,
+}: {
+  locale: Locale;
+  common: Pick<CommonMessages, "brand" | "skip">;
+  shell: Pick<ShellMessages, "opsMarker" | "opsNav" | "openMenu" | "closeMenu" | "collapseMenu" | "expandMenu" | "opsNavItems">;
+  children: ReactNode;
+}) {
   const pathname = usePathname();
   const items = OPS_ITEMS.map((item) => {
     const href = `/${locale}${item.path}`;
-    return { key: item.key, label: copy.opsNavItems[item.key], href, icon: item.icon, current: pathname === href || pathname.startsWith(`${href}/`) };
+    return { key: item.key, label: shell.opsNavItems[item.key], href, icon: item.icon, current: pathname === href || pathname.startsWith(`${href}/`) };
   });
   return (
     <OpsShell
-      markerLabel={copy.opsMarker}
-      skipLinkLabel={copy.skip}
-      navigationLabel={copy.opsNav}
-      openNavigationLabel={copy.openMenu}
-      closeNavigationLabel={copy.closeMenu}
-      collapseNavigationLabel={copy.collapseMenu}
-      expandNavigationLabel={copy.expandMenu}
-      brand={<span className="type-section">{copy.brand}</span>}
+      markerLabel={shell.opsMarker}
+      skipLinkLabel={common.skip}
+      navigationLabel={shell.opsNav}
+      openNavigationLabel={shell.openMenu}
+      closeNavigationLabel={shell.closeMenu}
+      collapseNavigationLabel={shell.collapseMenu}
+      expandNavigationLabel={shell.expandMenu}
+      brand={<span className="type-section">{common.brand}</span>}
+      headerContent={<LocaleSwitch locale={locale} />}
       navigation={<SideNav items={items} linkComponent={Link} />}
     >
       {children}

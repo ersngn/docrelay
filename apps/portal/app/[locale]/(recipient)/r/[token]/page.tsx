@@ -1,5 +1,5 @@
 import { AccessState } from "../../../../../components/AccessState.tsx";
-import type { Locale } from "../../../../../lib/i18n/locales.ts";
+import { localeParam } from "../../../../../lib/i18n/params.ts";
 
 /*
  * Recipient link bootstrap (REC-01, SAD §07 grant lifecycle). The opaque token is deliberately NOT
@@ -10,6 +10,7 @@ import type { Locale } from "../../../../../lib/i18n/locales.ts";
 export const dynamic = "force-dynamic";
 
 export default async function RecipientBootstrap({ params }: { params: Promise<{ locale: string; token: string }> }) {
-  const { locale } = await params;
-  return <AccessState locale={locale as Locale} surface="recipient" reason="unavailable" />;
+  const { locale: rawLocale } = await params;
+  const locale = localeParam(rawLocale);
+  return <AccessState locale={locale} surface="recipient" reason="unavailable" />;
 }
