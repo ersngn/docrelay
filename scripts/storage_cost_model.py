@@ -129,7 +129,8 @@ PROFILES: dict[str, dict] = {
         # downloads_per_document: reviewer downloads per NEW clean document over its life (exports are separate)
         "downloads_per_document": 1.0, "reconcile_lists_per_active_per_day": 1,
         "scan_seconds_per_mb": None, "scan_overhead_seconds": None,  # filled from the benchmark constants below
-        "backup_copy_factor": 0.0, "scanner_min_instances": 1, "audit_logging": False,
+        # A separate backup copy is required in production (SAD §13); 0.0 survives only as a sensitivity.
+        "backup_copy_factor": 1.0, "scanner_min_instances": 1, "audit_logging": False,
     },
     "base": {
         "active_ratio": 0.6, "collections_per_active": 10, "files_per_collection": 6, "avg_file_bytes": 3_000_000,
@@ -358,6 +359,145 @@ def growth(provider: str, workspaces: int, w: dict, months: int = 12, ramp: bool
     return series
 
 
+# ------------------------------------------------------------------- security-complete layer (CR-T03-03)
+# Adds the document-specific components required by ADR-017's proposed architecture on top of the reference
+# estimate above. AWS eu-central-1, official AWS Price List API, read 2026-12-01 (publication dates in comments).
+# Components without an official price are listed in UNPRICED and are never added as zero.
+SECURITY = {
+    # AWS KMS (awskms, 2026-11-25): $1 per customer managed key-month; $0.03 per 10,000 symmetric requests.
+    "kms_key_month": 1.0, "kms_per_request": 0.03 / 10_000,
+    "kms_keys": 4,  # staging, clean, export, backup account (one key per trust boundary; proposal)
+    # S3 Bucket Keys reduce KMS requests "by up to 99 percent" (AWS docs). The retained fraction depends on
+    # object/key churn and is NOT measured: 10% is a conservative planning value (range 1-10%).
+    "bucket_key_retained_fraction": 0.10,
+    # D8 task identities (Fargate x86, AmazonECS 2026-11-25), always-on minimums:
+    "scan_verify_task": {"vcpu": 0.25, "memory_gib": 0.5, "count": 1},
+    "promote_export_task": {"vcpu": 0.5, "memory_gib": 1.0, "count": 1},
+    "deletion_task_hours": 30 * 10 / 60, "deletion_task": {"vcpu": 0.25, "memory_gib": 0.5},  # daily 10 min
+    # D4-c variant c1: a separate verifier host (2 tasks for availability). Variant c2 (job-mediated) adds none.
+    "verifier_task": {"vcpu": 0.25, "memory_gib": 0.5, "count": 2},
+    # Private signature mirror (S3 prefix): ~1 GiB of CVD files; requests negligible.
+    "mirror_gib": 1.0,
+    # Updater egress options. AmazonVPC (2026-11-30): public IPv4 $0.005/h. AWSNetworkFirewall (2026-11-23):
+    # $0.395 per endpoint-hour + $0.065/GB. NAT gateway: see NAT_GATEWAY (vpc/pricing page).
+    "fqdn_proxy_task": {"vcpu": 0.25, "memory_gib": 0.5, "count": 1},
+    "network_firewall_endpoint_hour": 0.395, "network_firewall_per_gb": 0.065, "updater_gb_month": 5.0,
+    # CloudWatch (2026-11-25): $0.10 per standard alarm-month; $0.63/GB log ingestion; $0.0324/GB-month storage.
+    "alarms": 12, "alarm_month": 0.10, "log_gb_month": 2.0, "log_ingest_per_gb": 0.63, "log_storage_per_gb": 0.0324,
+    # S3 Inventory (AmazonS3 2026-11-29): $0.0027 per million objects listed; daily for the reconciliation sweep.
+    "inventory_per_object": 0.0027 / 1_000_000, "inventory_runs_per_month": 30,
+    # Restore drill: quarterly, restore a 1% sample of retained clean objects (GET + PUT), compute excluded.
+    "restore_sample_fraction": 0.01, "restore_drills_per_month": 1 / 3,
+    # GuardDuty result consumer: EventBridge rule (AWS service events) -> SQS standard ($0.40 per million
+    # requests, AWSQueueService 2026-11-25) -> worker. ~3 SQS requests per result + long-polling receives.
+    "sqs_per_request": 0.40 / 1_000_000, "sqs_requests_per_result": 3, "sqs_poll_requests_month": 3 * 60 * 24 * 30,
+    "guardduty_alarms": 3,
+    # Interface endpoints serve every subnet of the VPC: on the GuardDuty path the D8 tasks still need the
+    # ECR (api, dkr) and Logs endpoints, and the SQS consumer needs an SQS endpoint (AmazonVPC 2026-11-30).
+    "sqs_endpoint_azs": 2, "log_retention_months": 12,
+}
+# NAT gateway, eu-central-1: $0.052/hour and $0.052/GB processed (AWS Price List API, EUC1-NatGateway-*,
+# read 2026-12-01). Set to None to treat it as unpriced.
+NAT_GATEWAY = {"hour": 0.052, "per_gb": 0.052}
+# Fargate ephemeral storage (AmazonECS 2026-11-25): first 20 GiB per task included; $0.000132 per GB-hour above.
+# The scanner spool needs well under 1 GiB (concurrency x StreamMaxLength x expansion), so 20 GiB is kept.
+FARGATE_EPHEMERAL = {"included_gib": 20, "per_gb_hour": 0.000132, "scanner_gib": 20}
+UNPRICED = [
+    "EventBridge delivery of AWS service events to the default bus and same-account rule delivery to SQS "
+    "(AWS states management events are ingested free; GuardDuty result events are not named explicitly)",
+    "A squid-type FQDN proxy image for the updater would be a new dependency (approval required; compute is priced)",
+    "Engineering, operations and on-call time; security review; IaC",
+    "Remote verification spike (bounded by the sandbox plan, < $5)",
+    "Customer-managed KMS key for Fargate ephemeral storage (optional; one more key-month if used)",
+]
+
+
+def kms_requests(q: dict, w: dict, bucket_keys: bool) -> float:
+    """Symmetric KMS requests for SSE-KMS: one GenerateDataKey per encrypted write, one Decrypt per read of an
+    encrypted object (GET, HEAD with checksum mode, copy/replication source)."""
+    # + replication source reads (backup copy) + promotion CopyObject source reads (one per clean document).
+    # Finalize HEAD uses checksum mode (needs kms:Decrypt) and is part of ops["read"].
+    raw = q["ops"]["write"] + q["ops"]["read"] + q["clean_documents"] * (w["backup_copy_factor"] + 1)
+    return raw * (SECURITY["bucket_key_retained_fraction"] if bucket_keys else 1.0)
+
+
+def security_complete(workspaces: int, w: dict, scanner: str = "self_managed", encryption: str = "sse_kms_bucket_keys",
+                      d4: str = "c2", updater_egress: str = "fqdn_proxy") -> dict:
+    """Reference estimate (S3 Frankfurt) + the components required by the proposed architecture."""
+    if encryption not in ("sse_kms_bucket_keys", "sse_kms", "sse_s3"):
+        raise ValueError("encryption")
+    if d4 not in ("c1", "c2"):
+        raise ValueError("d4")
+    if updater_egress not in ("public_ipv4", "fqdn_proxy", "network_firewall", "nat_gateway"):
+        raise ValueError("updater_egress")
+    ref = cost("aws_s3_frankfurt", workspaces, w, scanner=scanner)
+    q = ref["quantities"]
+    x: dict[str, float] = {}
+    s = SECURITY
+    if encryption != "sse_s3":
+        x["kms_keys"] = s["kms_keys"] * s["kms_key_month"]
+        x["kms_requests"] = kms_requests(q, w, encryption == "sse_kms_bucket_keys") * s["kms_per_request"]
+    x["d8_scan_verify_task"] = container_hours(s["scan_verify_task"], HOURS_PER_MONTH * s["scan_verify_task"]["count"])
+    x["d8_promote_export_task"] = container_hours(s["promote_export_task"], HOURS_PER_MONTH * s["promote_export_task"]["count"])
+    x["d8_deletion_task"] = container_hours(s["deletion_task"], s["deletion_task_hours"])
+    x["d4c_verifier_host"] = container_hours(s["verifier_task"], HOURS_PER_MONTH * s["verifier_task"]["count"]) if d4 == "c1" else 0.0
+    # logs: monthly ingestion + steady-state storage of `log_retention_months` months of logs
+    x["monitoring"] = (s["alarms"] * s["alarm_month"] + s["log_gb_month"] * s["log_ingest_per_gb"]
+                       + s["log_gb_month"] * s["log_retention_months"] * s["log_storage_per_gb"])
+    stock = q["clean_documents"] * w["clean_retention_days"] / DAYS_PER_MONTH
+    # Conservative: the reference already bills LIST-based reconciliation; Inventory would replace most of it.
+    x["inventory_reconciliation"] = stock * (1 + w["backup_copy_factor"]) * s["inventory_per_object"] * s["inventory_runs_per_month"]
+    sample = stock * s["restore_sample_fraction"] * s["restore_drills_per_month"]
+    x["restore_drill_requests"] = sample * (PRICES["aws_s3_frankfurt"]["read_per_op"] + PRICES["aws_s3_frankfurt"]["write_per_op"])
+    unpriced = list(UNPRICED)
+    if scanner == "self_managed":
+        extra_gib = max(0, FARGATE_EPHEMERAL["scanner_gib"] - FARGATE_EPHEMERAL["included_gib"])
+        x["scanner_ephemeral_storage"] = extra_gib * FARGATE_EPHEMERAL["per_gb_hour"] * scanner_instance_hours(q, w)
+        x["signature_mirror"] = s["mirror_gib"] * PRICES["aws_s3_frankfurt"]["storage_tiers"][0][1]
+        if updater_egress == "fqdn_proxy":
+            x["updater_egress"] = container_hours(s["fqdn_proxy_task"], HOURS_PER_MONTH)
+        elif updater_egress == "network_firewall":
+            # One firewall endpoint (single-AZ updater; ~2x for two AZs). Internet egress still needs a NAT
+            # gateway (its hourly and per-GB charges are waived 1:1 when associated) or the updater's public IP.
+            x["updater_egress"] = s["network_firewall_endpoint_hour"] * HOURS_PER_MONTH + s["updater_gb_month"] * s["network_firewall_per_gb"]
+        elif updater_egress == "nat_gateway":
+            # The NAT's Elastic IP ($0.005/h) equals the updater IPv4 already counted in scanner_networking.
+            if NAT_GATEWAY["hour"] is None:
+                unpriced.append("NAT gateway for the updater (price not retrieved)")
+                x["updater_egress"] = 0.0
+            else:
+                x["updater_egress"] = NAT_GATEWAY["hour"] * HOURS_PER_MONTH + s["updater_gb_month"] * NAT_GATEWAY["per_gb"]
+        else:
+            x["updater_egress"] = 0.0  # public IPv4 is already in scanner_networking
+    else:
+        results = q["staged_objects"]
+        # GuardDuty object tagging is disabled (results come only from EventBridge; tags are never the verdict).
+        x["guardduty_consumer"] = ((results * s["sqs_requests_per_result"] + s["sqs_poll_requests_month"]) * s["sqs_per_request"]
+                                   + s["guardduty_alarms"] * s["alarm_month"]
+                                   + s["sqs_endpoint_azs"] * HOURS_PER_MONTH * SCANNER_NETWORK["endpoint_hour"])
+        n = SCANNER_NETWORK
+        x["document_task_endpoints"] = (n["interface_endpoints"] * n["availability_zones"] * HOURS_PER_MONTH * n["endpoint_hour"]
+                                        + n["image_and_log_gb"] * n["endpoint_per_gb"])
+    reference = ref["monthly_total"]
+    added = sum(x.values())
+    return {"workspaces": workspaces, "scanner": scanner, "encryption": encryption, "d4": d4, "updater_egress": updater_egress,
+            "reference_monthly": reference, "added": x, "added_monthly": added, "monthly_total": reference + added,
+            "annual_total": (reference + added) * 12, "unpriced": unpriced,
+            "per_clean_document": (reference + added) / q["clean_documents"] if q["clean_documents"] else 0.0}
+
+
+def scanner_break_even(profile: str = "base", **options) -> dict:
+    """Smallest workspace count at which GuardDuty (with its consumer) costs more than self-managed ClamAV
+    (with mirror, endpoints and updater egress), both security-complete; scanned in steps of 50."""
+    w = PROFILES[profile]
+    for n in range(50, 200_001, 50):
+        clam = security_complete(n, w, "self_managed", **options)["monthly_total"]
+        gd = security_complete(n, w, "managed", **{k: v for k, v in options.items() if k != "updater_egress"})["monthly_total"]
+        if gd > clam:
+            return {"profile": profile, "workspaces": n, "clamav": clam, "guardduty": gd}
+    return {"profile": profile, "workspaces": None}
+
+
 SENSITIVITIES = {
     "2x storage (file size)": lambda w: {**w, "avg_file_bytes": min(25_000_000, w["avg_file_bytes"] * 2)},
     "2x downloads": lambda w: {**w, "downloads_per_document": w["downloads_per_document"] * 2},
@@ -368,6 +508,7 @@ SENSITIVITIES = {
     "3x failed uploads and replays (abuse)": lambda w: {**w, "failed_upload_ratio": min(1.0, w["failed_upload_ratio"] * 3),
                                                         "replay_ratio": min(1.0, w["replay_ratio"] * 3)},
     "3x exports (egress)": lambda w: {**w, "exports_per_active": w["exports_per_active"] * 3},
+    "no separate backup copy (sensitivity only; backup is required)": lambda w: {**w, "backup_copy_factor": 0.0},
 }
 
 

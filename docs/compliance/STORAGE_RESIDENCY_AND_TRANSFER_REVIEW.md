@@ -25,9 +25,9 @@ default, and multi-region storage is a P2 feature.
 | Staging/quarantine objects | Unscanned uploaded documents (may include ID documents and special categories) | S3 eu-central-1 | TR→EU | Cloud provider | 2 days staging; 7 days quarantine (illustrative) | Owner + counsel | HUMAN_APPROVAL_REQUIRED |
 | Clean objects | Accepted documents | S3 eu-central-1 | TR→EU | Cloud provider | 90 days after close (illustrative) | Owner + counsel | HUMAN_APPROVAL_REQUIRED |
 | Exports | ZIP of authorized clean documents | S3 eu-central-1 | TR→EU | Cloud provider | 24 h | Owner | HUMAN_APPROVAL_REQUIRED |
-| Scanner processing | Document bytes in memory/tmpfs | eu-central-1 (self-managed); or GuardDuty in the same Region (if chosen) | As above; GuardDuty adds a service to the provider scope | Cloud provider | None persisted | Owner + security | HUMAN_APPROVAL_REQUIRED |
+| Scanner processing | Document bytes in memory and spooled to encrypted Fargate ephemeral storage (per task; wipe at stop not documented, ADR-017 D3) | eu-central-1 (self-managed); or GuardDuty in the same Region (if chosen) | As above; GuardDuty adds a service to the provider scope | Cloud provider | Spool only during a scan; wiped at task start; no other copy | Owner + security | HUMAN_APPROVAL_REQUIRED |
 | Backups and replicas | Database snapshots; object backup copy of **clean** data only (same Region, separate account). Same-Region Replication does not replicate version-specific deletes, so erasure must also delete in the backup account | eu-central-1 | As above | Cloud provider | Backup schedule (D-05) | Owner + ops | HUMAN_APPROVAL_REQUIRED |
-| Encryption keys | Keys (SSE-S3 default or KMS) | eu-central-1 | — | Cloud provider | Key policy | Security | HUMAN_APPROVAL_REQUIRED |
+| Encryption keys | Customer-managed KMS keys (SSE-KMS with Bucket Keys is the proposed baseline; SSE-S3 would be a deviation) | eu-central-1 | — | Cloud provider | Key policy | Security | HUMAN_APPROVAL_REQUIRED |
 | Storage access logs (S3 server access logs, CloudTrail data events) | **Personal data at the provider:** recipient IP addresses, user agents, object keys; server access logs may contain presigned query strings | eu-central-1 log bucket (proposed) | As above | Cloud provider | To be set (D-05); restricted access | Security + counsel | HUMAN_APPROVAL_REQUIRED |
 | Application logs and telemetry | Pseudonymous ids, no file names or PII (SAD §16) | Monitoring backend region **undecided** | Depends on vendor | Monitoring vendor (undecided) | Undecided | Engineering | UNKNOWN |
 | Control-plane metadata | Account and resource metadata at the provider | Provider-global (may leave the Region) | Provider DPA | Cloud provider | Provider | Counsel | UNKNOWN |
@@ -48,6 +48,21 @@ default, and multi-region storage is a P2 feature.
 | VERBIS | Controllers register (not processors). Exemptions: < 50 employees and annual balance sheet < 100m TL (Decision 2023/1154), unless the main activity is special-category processing (Decision 2025/1572 adds < 10 employees and < 10m TL for those). Source: https://www.kvkk.gov.tr/Icerik/8388/KAMUOYU-DUYURUSU |
 | Special categories (Art. 6, amended 2024) | Includes religion, health, biometric data. Older Turkish ID cards show religion, and photos may be biometric. Collected documents can therefore contain special-category data |
 | Data-subject rights and deletion | Art. 11 rights; 30-day answer (Art. 13). Deletion Regulation (Official Gazette 28.10.2017): periodic destruction interval ≤ 6 months; records kept ≥ 3 years |
+
+## 3a. Two different transfer directions (do not conflate)
+| Direction | Typical DocRelay situation | Regime | Research note (not a conclusion) |
+|---|---|---|---|
+| **Turkey → EU** | Turkish business customers (controllers) collect documents from Turkish recipients; DocRelay stores them in Frankfurt | **KVKK Art. 9** (amended 2024) and the 10.07.2024 Transfer Regulation | No KVKK adequacy decision exists (KVKK page checked 2026-12-01), so an appropriate safeguard is needed: typically a Board standard contract, used **without modification** and notified within 5 business days. Which parties sign and who notifies is a counsel question (§7, Q1–Q3). **Storing in Frankfurt does not by itself make the transfer lawful** |
+| **EU → Turkey (or another third country)** | EU customers' data stored in Frankfurt but accessed from Turkey, for example by DocRelay staff, support or an operator located in Turkey; or processed by DocRelay as an entity established in Turkey | **GDPR Chapter V** (Arts. 44–49) | Turkey has **no EU adequacy decision** (Commission list checked 2026-12-01). Remote access from Turkey to EU-stored personal data is generally analysed as a transfer: SCCs (Decision (EU) 2021/914, the relevant module) plus a transfer impact assessment (EDPB Rec. 01/2020). Counsel question |
+| **EU → US (onward)** | US-headquartered sub-processors or support (cloud provider, monitoring, email) | GDPR Chapter V | EU–US DPF adequacy (Decision (EU) 2023/1795). The *Latombe* appeal C-703/25 P was pending on 2026-12-01, so a fallback (SCCs + TIA) should be prepared |
+| **Turkey → US (onward)** | The same US sub-processors for Turkish data | KVKK Art. 9 | No adequacy decision; a standard contract or another safeguard is needed for each relevant flow |
+
+**Rules for this document:**
+- No transfer is approved.
+- Frankfurt residency is a **technical location**, not a legal basis.
+- DPA, sub-processor, residency and legal-review gates all stay **open**.
+- All references above were re-checked on official sites on 2026-12-01; the VERBIS thresholds, the decision
+  numbers and the case status should be re-verified by counsel at the time of decision.
 
 ## 4. European Union (GDPR): research notes
 | Topic | Finding |
@@ -92,7 +107,7 @@ universal compliance.
 9. [ ] Special-category handling for identity documents and other sensitive documents (Art. 6 measures);
    blocked categories confirmed (health, biometric, minors).
 10. [ ] Breach runbook (internal detection → controller notice → authority timelines) and DSAR workflow.
-11. [ ] Encryption and key management decision (SSE-S3 vs KMS) and access logging scope.
+11. [ ] Encryption and key management decision: SSE-KMS with Bucket Keys is the proposed baseline (SAD §12); SSE-S3 would be a deviation. Also the access-logging scope (access logs contain personal data, §2).
 12. [ ] Logging/telemetry and email vendors' regions and DPAs reviewed (currently UNKNOWN).
 13. [ ] VERBIS registration need for DocRelay as controller assessed.
 14. [ ] Remote provider verification (ADR-017 RV plan) passed with synthetic data before any real data.
