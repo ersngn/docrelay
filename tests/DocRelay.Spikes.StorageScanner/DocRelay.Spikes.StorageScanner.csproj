@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    D01-T01 feasibility spike (private versioned object storage + isolated malware scanner).
+    Experimental and test-only: no src/ project references this assembly, so nothing here reaches a
+    production composition root. AWSSDK.S3 is a spike-only dependency pending the D01-T03/D-02 ADR.
+    Real containers (SeaweedFS, ClamAV) via Testcontainers: Docker is required; absence fails the run.
+  -->
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="Testcontainers" />
+    <PackageReference Include="AWSSDK.S3" />
+  </ItemGroup>
+
+</Project>

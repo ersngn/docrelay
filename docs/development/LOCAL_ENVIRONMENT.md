@@ -127,6 +127,11 @@ Criteria the D01 spike should evaluate for a local emulator:
 - separate staging/quarantine and clean buckets with distinct credentials;
 - licence compatible with commercial use and an exactly pinned, maintained image.
 
+**D01-T01 spike result:** `docs/evidence/D01-T01.md`.
+- SeaweedFS 4.56 (Apache-2.0) and ClamAV 1.5.5 run through Testcontainers in
+  `tests/DocRelay.Spikes.StorageScanner`.
+- These are local test candidates only. Nothing is added to `compose.yaml`, and D-02 stays open.
+
 ## Ports
 | Service | Port |
 |---|---|
