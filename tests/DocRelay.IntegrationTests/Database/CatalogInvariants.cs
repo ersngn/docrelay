@@ -1,5 +1,6 @@
 using DocRelay.BuildingBlocks.Infrastructure.Messaging;
 using DocRelay.BuildingBlocks.Infrastructure.Persistence;
+using DocRelay.Identity.Infrastructure.Persistence;
 using Npgsql;
 using static DocRelay.IntegrationTests.Database.TenantTestHelpers;
 
@@ -44,7 +45,17 @@ internal static class CatalogInvariants
     /// Reviewed non-tenant tables (ADR-015 §9 rule 3, ADR-016 §6), each pinned to its exact policies, grants and FKs.
     /// Only the global dispatch queue exists so far.
     /// </summary>
-    public static readonly IReadOnlySet<string> NonTenantTables = new HashSet<string>(StringComparer.Ordinal) { "messaging.dispatch_queue" };
+    public static readonly IReadOnlySet<string> NonTenantTables = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "messaging.dispatch_queue",
+        "identity.outbound_messages", // ADR-015 §3/§9 rule 3 (I01-T01 amendment)
+    };
+
+    /// <summary>
+    /// The global Identity account tables (ADR-015 I01-T01 amendment, owner decision D1): no tenant RLS and no policy at
+    /// all; access is limited by the exact control-role column grants checked in <see cref="IdentityViolationsAsync"/>.
+    /// </summary>
+    public static readonly IReadOnlySet<string> GlobalIdentityTables = new HashSet<string>(StringComparer.Ordinal) { "identity.users", "identity.user_tokens" };
 
     private const string AppSchemaFilter = "n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema'";
 
@@ -86,7 +97,17 @@ internal static class CatalogInvariants
                     violations.Add($"{t.Name}: RLS must be ENABLED and FORCED");
                 }
 
-                continue; // exact policy set checked by DispatchQueueViolationsAsync
+                continue; // exact policy sets checked by DispatchQueueViolationsAsync and IdentityViolationsAsync
+            }
+
+            if (GlobalIdentityTables.Contains(t.Name))
+            {
+                if (t.Rls || policiesOnTable.Count > 0)
+                {
+                    violations.Add($"{t.Name}: a global Identity table carries RLS or a policy (not in the reviewed design)");
+                }
+
+                continue;
             }
 
             if (t.Rls || policiesOnTable.Count > 0)
@@ -112,6 +133,7 @@ internal static class CatalogInvariants
         violations.AddRange(await PublicOrTruncatePrivilegesAsync(connection, transaction));
         violations.AddRange(await DispatchQueueViolationsAsync(connection, transaction));
         violations.AddRange(await SchedulerScopeViolationsAsync(connection, transaction));
+        violations.AddRange(await IdentityViolationsAsync(connection, transaction));
         return violations;
     }
 
@@ -376,16 +398,17 @@ internal static class CatalogInvariants
         return await ExistsRoleAsync(connection, transaction, DatabaseRoles.Scheduler) ? await ReadStringsAsync(command) : [];
     }
 
-    private static async Task<HashSet<QueuePolicy>> QueuePoliciesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string schema)
+    private static async Task<HashSet<QueuePolicy>> QueuePoliciesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string schema, string table = "dispatch_queue")
     {
         await using var command = new NpgsqlCommand("""
             SELECT p.polname, p.polpermissive, p.polcmd::text,
                    array_to_string(ARRAY(SELECT CASE WHEN r = 0 THEN 'public' ELSE r::regrole::text END FROM unnest(p.polroles) r ORDER BY 1), ','),
                    pg_get_expr(p.polqual, p.polrelid), pg_get_expr(p.polwithcheck, p.polrelid)
             FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE n.nspname = $1 AND c.relname = 'dispatch_queue'
+            WHERE n.nspname = $1 AND c.relname = $2
             """, connection, transaction);
         command.Parameters.Add(new NpgsqlParameter { Value = schema });
+        command.Parameters.Add(new NpgsqlParameter { Value = table });
         var result = new HashSet<QueuePolicy>();
         await using var reader = await command.ExecuteReaderAsync(Ct);
         while (await reader.ReadAsync(Ct))
@@ -398,16 +421,22 @@ internal static class CatalogInvariants
         return result;
     }
 
+    private static Task<List<string>> CompareColumnGrantsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        string role, IReadOnlyDictionary<string, string[]> expected) =>
+        CompareColumnGrantsAsync(connection, transaction, "messaging", "dispatch_queue", role, expected);
+
     private static async Task<List<string>> CompareColumnGrantsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        string role, IReadOnlyDictionary<string, string[]> expected)
+        string schema, string table, string role, IReadOnlyDictionary<string, string[]> expected)
     {
         await using var command = new NpgsqlCommand("""
             SELECT privilege_type, array_agg(column_name::text ORDER BY column_name)
             FROM information_schema.column_privileges
-            WHERE table_schema = 'messaging' AND table_name = 'dispatch_queue' AND grantee = $1
+            WHERE table_schema = $2 AND table_name = $3 AND grantee = $1
             GROUP BY privilege_type
             """, connection, transaction);
         command.Parameters.Add(new NpgsqlParameter { Value = role });
+        command.Parameters.Add(new NpgsqlParameter { Value = schema });
+        command.Parameters.Add(new NpgsqlParameter { Value = table });
         var actual = new Dictionary<string, string[]>(StringComparer.Ordinal);
         await using (var reader = await command.ExecuteReaderAsync(Ct))
         {
@@ -424,7 +453,105 @@ internal static class CatalogInvariants
             var have = actual.TryGetValue(privilege, out var h) ? h.Order(StringComparer.Ordinal).ToArray() : [];
             if (!want.SequenceEqual(have))
             {
-                violations.Add($"messaging.dispatch_queue: {role} {privilege} columns are [{string.Join(",", have)}], expected [{string.Join(",", want)}]");
+                violations.Add($"{schema}.{table}: {role} {privilege} columns are [{string.Join(",", have)}], expected [{string.Join(",", want)}]");
+            }
+        }
+
+        return violations;
+    }
+
+    /// <summary>
+    /// ADR-015 §3/§9 and its I01-T01 amendment: the exact outbound policy set (PostgreSQL's deparse of the production SQL),
+    /// the exact column grants of every role on every identity table (none for the runtime role, nothing at table level),
+    /// and the reach of the control and mailer roles (no relation or schema outside their allowlists).
+    /// </summary>
+    private static async Task<List<string>> IdentityViolationsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction)
+    {
+        var violations = new List<string>();
+        const string outbound = "identity.outbound_messages";
+        if (!await ExistsAsync(connection, transaction, outbound))
+        {
+            return violations;
+        }
+
+        await ExecuteAsync(connection, transaction, string.Join('\n',
+            "SAVEPOINT canonical_identity;",
+            "CREATE SCHEMA invariant_identity;",
+            "CREATE TABLE invariant_identity.users (id uuid PRIMARY KEY);",
+            IdentitySql.CreateOutboundMessages("invariant_identity"),
+            IdentitySql.OutboundMessagePolicies("invariant_identity")));
+        var expected = await QueuePoliciesAsync(connection, transaction, "invariant_identity", IdentitySql.OutboundMessages);
+        await ExecuteAsync(connection, transaction, "ROLLBACK TO SAVEPOINT canonical_identity;");
+        var actual = await QueuePoliciesAsync(connection, transaction, IdentitySql.Schema, IdentitySql.OutboundMessages);
+        foreach (var policy in actual.Except(expected))
+        {
+            violations.Add($"{outbound}: policy {policy.Name} is not one of the reviewed outbound policies (roles {policy.Roles})");
+        }
+
+        foreach (var policy in expected.Except(actual))
+        {
+            violations.Add($"{outbound}: reviewed policy {policy.Name} is missing or altered");
+        }
+
+        string[] tables = [IdentitySql.Users, IdentitySql.UserTokens, IdentitySql.OutboundMessages];
+        var none = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        foreach (var table in tables)
+        {
+            violations.AddRange(await CompareColumnGrantsAsync(connection, transaction, IdentitySql.Schema, table, DatabaseRoles.Control,
+                IdentitySql.ControlColumnGrants.TryGetValue(table, out var control) ? control : none));
+            violations.AddRange(await CompareColumnGrantsAsync(connection, transaction, IdentitySql.Schema, table, DatabaseRoles.Mailer,
+                IdentitySql.MailerColumnGrants.TryGetValue(table, out var mailer) ? mailer : none));
+            violations.AddRange(await CompareColumnGrantsAsync(connection, transaction, IdentitySql.Schema, table, DatabaseRoles.Runtime, none));
+            violations.AddRange(await CompareColumnGrantsAsync(connection, transaction, IdentitySql.Schema, table, DatabaseRoles.Scheduler, none));
+        }
+
+        await using (var tableGrants = new NpgsqlCommand("""
+            SELECT table_schema || '.' || table_name || ': ' || grantee || ' holds table-level ' || privilege_type
+            FROM information_schema.role_table_grants
+            WHERE table_schema = 'identity' AND grantee <> 'docrelay_migrator'
+            """, connection, transaction))
+        {
+            violations.AddRange(await ReadStringsAsync(tableGrants));
+        }
+
+        // Reach: the control role only the identity tables (W01 extends this list with the workspace directory columns
+        // and creation_requests), the mailer only the outbound table; neither any other schema, sequence or view.
+        foreach (var (role, allowed) in new[]
+                 {
+                     (DatabaseRoles.Control, new[] { "identity.users", "identity.user_tokens", "identity.outbound_messages" }),
+                     (DatabaseRoles.Mailer, new[] { "identity.outbound_messages" }),
+                 })
+        {
+            if (!await ExistsRoleAsync(connection, transaction, role))
+            {
+                violations.Add($"role {role} does not exist");
+                continue;
+            }
+
+            await using var reach = new NpgsqlCommand($"""
+                SELECT 'role ' || $1 || ' reaches ' || n.nspname || '.' || c.relname
+                FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S') AND {AppSchemaFilter}
+                  AND NOT (n.nspname || '.' || c.relname = ANY ($2))
+                  AND (has_table_privilege($1, c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+                       OR has_any_column_privilege($1, c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))
+                UNION ALL
+                SELECT 'role ' || $1 || ' has USAGE or CREATE on schema ' || n.nspname
+                FROM pg_namespace n
+                WHERE {AppSchemaFilter} AND (n.nspname <> 'identity' AND has_schema_privilege($1, n.oid, 'USAGE')
+                                             OR has_schema_privilege($1, n.oid, 'CREATE'))
+                """, connection, transaction);
+            reach.Parameters.Add(new NpgsqlParameter { Value = role });
+            reach.Parameters.Add(new NpgsqlParameter { Value = allowed });
+            violations.AddRange(await ReadStringsAsync(reach));
+        }
+
+        // The runtime role has no identity access at all, not even schema USAGE.
+        await using (var runtime = new NpgsqlCommand("SELECT has_schema_privilege('docrelay_app', 'identity', 'USAGE')", connection, transaction))
+        {
+            if (await runtime.ExecuteScalarAsync(Ct) is true)
+            {
+                violations.Add("identity: docrelay_app holds USAGE on the schema");
             }
         }
 

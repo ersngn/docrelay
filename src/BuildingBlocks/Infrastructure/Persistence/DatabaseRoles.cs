@@ -14,4 +14,13 @@ public static class DatabaseRoles
 
     /// <summary>LOGIN role used only by the Worker to claim global queue metadata (ADR-016); no tenant table privileges.</summary>
     public const string Scheduler = "docrelay_scheduler";
+
+    /// <summary>
+    /// LOGIN role for API control-plane commands (ADR-015 §2): global Identity accounts and, from W01, the workspace
+    /// directory. Column grants only; NOBYPASSRLS; no tenant-table privilege.
+    /// </summary>
+    public const string Control = "docrelay_control";
+
+    /// <summary>LOGIN role for the Worker's pre-workspace email relay (ADR-015 §2, I01-T04); outbound delivery columns only.</summary>
+    public const string Mailer = "docrelay_mailer";
 }

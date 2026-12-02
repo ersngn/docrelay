@@ -15,6 +15,9 @@
       chosen.
     - Corrected claim SQL: the attempt cap is in the candidate SELECT, plus a bounded dead-letter sweep.
     - Mailer tests 39–40.
+  - **Amendment A1 (I01-T01, 2026-12-02):** the owner-authorized implementation decisions D1–D9 for the identity
+    account grants, the T01/T04 split of `identity.outbound_messages`, and the verification-token lifecycle. See the
+    section at the end of this ADR. It adds no new role, privilege class or bypass beyond §2–§3.
 - **Owner:** product/engineering owner. A security review is required before the first production
   environment (ADR-013 deferred decisions).
 - **Impacted specs:**
@@ -630,3 +633,151 @@ evidence cites each test it owns.
   - `workspace.creation_requests` and `identity.outbound_messages`;
   - the role-specific policies listed in §3;
   - the `docrelay_control` and `docrelay_mailer` roles.
+
+## Amendment A1 — I01-T01 implementation decisions (owner-authorized 2026-12-02)
+**Status:** owner-authorized decisions D1–D9 for I01-T01 (owner messages of 2026-12-02), implemented in the I01-T01
+draft PR and subject to the owner's review of that PR. They refine §2, §3 and §8 for the identity tables; nothing
+above is rewritten. Evidence: `docs/evidence/I01-T01.md`.
+
+**A1.1 Global Identity account tables (D1).**
+- **No RLS on `identity.users` and `identity.user_tokens`:** they are global accounts, not tenant entities, and
+  carry no policy at all. The catalog test asserts this.
+- **The boundary is exact column grants to `docrelay_control`:**
+  - nothing at table level, no DELETE, no TRUNCATE, nothing for PUBLIC or `docrelay_app`;
+  - `docrelay_app` also loses USAGE on the `identity` schema.
+- **Grant matrix:**
+
+| Table | Privilege | Columns | Serves |
+|---|---|---|---|
+| `identity.users` | SELECT | id, user_name, normalized_user_name, email, normalized_email, email_confirmed, security_stamp, concurrency_stamp, locale | uniqueness validation, resend lookup, verification |
+| `identity.users` | INSERT | id, user_name, normalized_user_name, email, normalized_email, email_confirmed, password_hash, security_stamp, concurrency_stamp, phone_number_confirmed, two_factor_enabled, lockout_enabled, access_failed_count, display_name, locale, time_zone | account creation (`created_at` defaults; `lockout_end` and `phone_number` stay NULL) |
+| `identity.users` | UPDATE | email_confirmed, security_stamp, concurrency_stamp | the confirmation transition only |
+| `identity.user_tokens` | SELECT, INSERT | user_id, login_provider, name, value | the persistent verification-token state |
+| `identity.user_tokens` | UPDATE | value | token replacement and consumption (no DELETE) |
+| `identity.outbound_messages` | INSERT / SELECT | exactly §3 | producer |
+
+- **Never granted:** `password_hash` SELECT, and any update of credentials or personal data. Registration cannot
+  overwrite an existing account.
+- **`app.user_id`:** set transaction-locally, with a bind parameter, only by `ControlPlaneUnitOfWork` at the start of
+  a control-plane transaction (architecture guardrail). This is the §2 "single setter".
+  - The value comes from `ControlPlaneScope.EnterUser` (named so it cannot be confused with the workspace scope's
+    `Enter` guardrail).
+  - It is entered only by the reviewed Identity commands: registration's server-generated UUIDv7, or resend's
+    server-side lookup.
+  - Verification needs no user scope, because it writes no outbound row.
+- **Residual risk:** a compromised `docrelay_control` credential, or SQL injection on it, could:
+  - read every account's email, normalized names, stamps, locale, confirmation state and token **digests** (never
+    password hashes or raw tokens);
+  - create accounts;
+  - replace a verification-token state, which invalidates a pending verification;
+  - **mark an email confirmed directly**;
+  - queue an outbound row for any user and recipient address. Its payload cannot be forged without the Data
+    Protection key ring, so the relay can only dead-letter it.
+
+  It reaches no tenant table (catalog reach rule). Mitigations are parameterized SQL, the single setter, per-role
+  credentials, exact column grants and no DELETE.
+- **I02 review (required before sign-in):**
+  - password verification needs a reviewed `password_hash` read path;
+  - lockout needs `access_failed_count` / `lockout_end` updates;
+  - sessions need `identity.sessions`.
+
+  Each is a separate privilege decision. None of them is granted here.
+
+**A1.2 `identity.outbound_messages` ownership split (D2).**
+- **Brought forward into I01-T01:**
+  - the complete §3/§8 table: all columns, the six CHECKs, the users FK `ON DELETE RESTRICT`, a UUIDv7 id CHECK
+    and both partial claim indexes;
+  - ENABLE + FORCE RLS with exactly the four §3 policies;
+  - the `docrelay_mailer` role in `infra/db/bootstrap-roles.sql`, with the same restrictions as `docrelay_app`;
+  - the exact column grants of both roles;
+  - the catalog rule 3/4 checks, with negative fixtures, including the §9.6 "mailer FOR ALL" fixture.
+- **Types chosen where §8 lists no type** (recorded here, reviewable):
+  - `kind` and `status`: `varchar(48)` (the enum convention);
+  - `recipient_email`: `varchar(256)`;
+  - `locale`: `varchar(10)`;
+  - `key_version`: `integer`;
+  - `last_error_code`: `varchar(64)`;
+  - timestamps `timestamptz`, with `status` defaulting to `'queued'`, `attempt_count` to 0, and `available_at` /
+    `created_at` to `now()`.
+- **Migration:** the Identity module migration `IdentityAccounts` creates `users`, `user_tokens` and
+  `outbound_messages`, its policies and grants, and the schema-USAGE change. The Migrator runs Identity first,
+  before Workspaces. It is additive.
+- **T01 owns the producer:** one parameterized INSERT of the control role's columns, without RETURNING, in the same
+  control-plane transaction as the account/token change. `available_at` and `expires_at` come from the database
+  clock.
+- **I01-T04 still owns:**
+  - the mailer data source and Worker integration;
+  - claim, fenced lease, retry, the dead-letter sweep (as a locking CTE) and DLQ;
+  - `IEmailSender`, the SMTP adapter, `DisabledEmailSender` and `EmailSenderContractTests`;
+  - mailer credentials provisioning;
+  - the complete §10.20–28 and §10.39–40 evidence.
+
+  I01-T01 runs the producer-side parts of §10.27/§10.28 only, and I01-T04 is not complete.
+
+**A1.3 Verification lifecycle (D3, D5, D6).**
+- **Token:**
+  - base64url(user id ‖ 32 random bytes), 64 characters, inside TokenRequest's 16–512 bound;
+  - the user id is not secret; the random part carries the strength.
+- **State:**
+  - one `user_tokens` row `(user_id, 'DocRelay', 'EmailVerification')` per account;
+  - its value is `v1.{keyVersion}.{issuedMs}.{expiresMs}.{a|c}.{HMAC-SHA256}`;
+  - the HMAC covers a domain label, the purpose, user, key version, issue time, expiry and the secret. Only the
+    digest is persisted.
+- **Issue and replacement:** issuing replaces the state, so only the newest token validates.
+- **Consumption:**
+  - the account row is locked, then the token row;
+  - the digest is compared in constant time and the expiry checked against the application clock;
+  - a conditional UPDATE then sets the consumed state, and email confirmation follows in the same transaction;
+  - the account update also checks the concurrency stamp, so exactly one concurrent confirmation succeeds;
+  - the security stamp is rotated on confirmation.
+- **Integration:** an `IUserTwoFactorTokenProvider` registered as Identity's email-confirmation provider. It accepts
+  only the email-confirmation purpose.
+- **Errors:**
+  - every invalid, expired, replayed, wrong-purpose or unknown-account token gets **400 VALIDATION_FAILED**, field
+    `token`, code `INVALID` (the operation's committed contract);
+  - unavailable cryptography gets 503 SERVICE_UNAVAILABLE.
+- **Defaults (configurable, validated):** token lifetime 24 h; resend cooldown 60 s (persistent issue time under the
+  account lock); `max_attempts` 8 (proposed, for I01-T04 review).
+
+**A1.4 Defaults and infrastructure (D4, D7, D8, D9).**
+- **Time zone:** a new account's `time_zone` is `UTC`, never derived from locale, IP or geography. The explicit
+  locale is stored.
+- **Email addresses:** ASCII only, as the contract's `format: email` defines. Identity's NFC + upper-invariant
+  normalization folds some non-ASCII letters (long `ſ`, the Kelvin sign) onto ASCII, which would let one address
+  occupy another's unique `normalized_email`.
+- **Rate limits:** the built-in ASP.NET Core rate limiter, fixed window per client address with zero queue:
+  - Register 5 per 15 min, VerifyEmail 10 per min, ResendVerification 5 per 15 min, GetBusinessCsrf 30 per min;
+  - 429 RATE_LIMITED with Retry-After;
+  - IPv6 grouped by /64;
+  - forwarded headers trusted only from configured proxies, and switched off when none is configured (the framework
+    would otherwise trust every source);
+  - process-local, not a global multi-replica quota (T03).
+- **Store:** ASP.NET Core Identity's `UserManager`, password hasher, validators, normalizer and token-provider
+  abstraction, on a narrow `UserStoreBase` adapter over `IdentityModuleDbContext`. Unsupported operations throw.
+  No `Microsoft.AspNetCore.Identity.EntityFrameworkCore` package and no new package at all.
+- **Keys:**
+  - outbound payloads use Data Protection with application name `DocRelay.Identity.OutboundMessages`, purpose
+    `DocRelay.Identity.OutboundMessage.v1` and payload contract v1 (`key_version` = 1, not a Data Protection key id);
+  - the key ring lives in an explicitly configured persisted directory;
+  - token digests use separate versioned HMAC keys from the secret configuration;
+  - missing or invalid configuration fails closed (503) before any account lookup, with no plaintext or ephemeral
+    fallback.
+  - **Not decided here (deployment gates):** the production key store, encryption at rest, rotation and API/Worker
+    key-ring sharing.
+
+**A1.5 Open security and product items.**
+- **Account pre-hijacking is an explicit production blocker.**
+  - The attack: someone registers another person's email with their own password. The owner later verifies through
+    resend, and the account becomes usable with the attacker's password.
+  - What T01 already does:
+    - registration never overwrites an existing account;
+    - I02 must refuse sessions to unverified accounts (`RequireConfirmedEmail`);
+    - verification rotates the security stamp.
+  - These do not remove the risk. Candidate mitigations for an owner decision before production activation:
+    1. verification completes only with the verifier setting the password (a contract/UX change);
+    2. verification clears the pre-existing password and requires the reset flow (needs a reviewed
+       `password_hash` UPDATE grant);
+    3. unverified accounts expire and can be replaced by a new registration.
+- **Consent and terms:** AUTH-02 (UX spec) requires terms acceptance with its version recorded, and a separate,
+  optional marketing preference. `RegisterRequest` has no such fields, and none was added. The gap is recorded for
+  I01-T02 and the legal review; public registration must not launch without it.

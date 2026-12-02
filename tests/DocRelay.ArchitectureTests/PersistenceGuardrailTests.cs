@@ -54,6 +54,48 @@ public sealed partial class PersistenceGuardrailTests
         Assert.True(offenders.Count == 0, "WorkspaceScope.Enter(…) outside AuthorizationBehavior: " + string.Join(", ", offenders));
     }
 
+    /// <summary>
+    /// ADR-015 §2 (I01-T01): <c>app.user_id</c> is set transaction-locally, with a bind parameter, only at the start of a
+    /// control-plane transaction by <c>ControlPlaneUnitOfWork</c>.
+    /// </summary>
+    [Fact]
+    public void Only_the_control_plane_unit_of_work_sets_the_user_setting()
+    {
+        var offenders = Sources()
+            .Where(s => UserSettingWrite().IsMatch(s.Text))
+            .Select(s => s.Path)
+            .ToList();
+
+        Assert.Equal(["src/BuildingBlocks/Infrastructure/ControlPlane/ControlPlaneUnitOfWork.cs"], offenders);
+    }
+
+    /// <summary>
+    /// ADR-015 §2: the control-plane user is entered only with a server-established id, by the reviewed Identity commands
+    /// (registration's server-generated id, resend's server-side lookup). I02/W01 add their call sites by review.
+    /// </summary>
+    [Fact]
+    public void Only_reviewed_identity_commands_enter_the_control_plane_user()
+    {
+        var offenders = Sources()
+            .Where(s => s.Text.Contains(".EnterUser(", StringComparison.Ordinal))
+            .Select(s => s.Path)
+            .ToList();
+
+        Assert.Equal(["src/Modules/Identity/DocRelay.Identity.Infrastructure/Handlers/AccountHandlers.cs"], offenders);
+    }
+
+    /// <summary>Only the control-plane unit of work opens raw <c>docrelay_control</c> connections.</summary>
+    [Fact]
+    public void Only_the_control_plane_unit_of_work_opens_raw_control_connections()
+    {
+        var offenders = Sources()
+            .Where(s => s.Text.Contains("ControlPlaneDataSource", StringComparison.Ordinal) && s.Text.Contains("OpenConnection", StringComparison.Ordinal))
+            .Select(s => s.Path)
+            .ToList();
+
+        Assert.Equal(["src/BuildingBlocks/Infrastructure/ControlPlane/ControlPlaneUnitOfWork.cs"], offenders);
+    }
+
     private IEnumerable<(string Path, string Text)> Sources() =>
         SourceFiles().Select(f => (Path.GetRelativePath(_root, f).Replace('\\', '/'), File.ReadAllText(f)));
 
@@ -114,6 +156,9 @@ public sealed partial class PersistenceGuardrailTests
     // Matches ".Enter(" (any receiver) — WorkspaceScope is the only type with an Enter method in src/.
     [GeneratedRegex(@"\.Enter\s*\(")]
     private static partial Regex ScopeEnter();
+
+    [GeneratedRegex(@"set_config\s*\(\s*'app\.user_id'", RegexOptions.IgnoreCase)]
+    private static partial Regex UserSettingWrite();
 
     // Matches set_config('app.workspace_id' and the TenantSql.WorkspaceSetting constant used in a set_config call.
     [GeneratedRegex(@"set_config\s*\(\s*'(?:app\.workspace_id|""\s*\+\s*TenantSql\.WorkspaceSetting)", RegexOptions.IgnoreCase)]

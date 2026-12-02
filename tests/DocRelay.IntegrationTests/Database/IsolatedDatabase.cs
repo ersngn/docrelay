@@ -13,6 +13,12 @@ public interface IDatabaseEndpoints
     string RuntimeConnectionString { get; }
 
     string SchedulerConnectionString { get; }
+
+    /// <summary>The <c>docrelay_control</c> login (I01-T01): global Identity accounts only.</summary>
+    string ControlConnectionString { get; }
+
+    /// <summary>The <c>docrelay_mailer</c> login: <c>identity.outbound_messages</c> delivery columns only.</summary>
+    string MailerConnectionString { get; }
 }
 
 /// <summary>
@@ -50,6 +56,10 @@ public sealed class IsolatedDatabase : IDatabaseEndpoints, IAsyncDisposable
     public string RuntimeConnectionString => PostgresFixture.ForDatabase(_fixture.RuntimeConnectionString, Name);
 
     public string SchedulerConnectionString => PostgresFixture.ForDatabase(_fixture.SchedulerConnectionString, Name);
+
+    public string ControlConnectionString => PostgresFixture.ForDatabase(_fixture.ControlConnectionString, Name);
+
+    public string MailerConnectionString => PostgresFixture.ForDatabase(_fixture.MailerConnectionString, Name);
 
     public static Task<IsolatedDatabase> CreateAsync(PostgresFixture fixture, string owner) => CreateAsync(fixture, owner, afterCreate: null);
 
@@ -117,6 +127,10 @@ public sealed class IsolatedDatabase : IDatabaseEndpoints, IAsyncDisposable
                 GRANT CONNECT ON DATABASE {database.Name} TO {DatabaseRoles.Runtime};
                 REVOKE ALL ON DATABASE {database.Name} FROM {DatabaseRoles.Scheduler};
                 GRANT CONNECT ON DATABASE {database.Name} TO {DatabaseRoles.Scheduler};
+                REVOKE ALL ON DATABASE {database.Name} FROM {DatabaseRoles.Control};
+                GRANT CONNECT ON DATABASE {database.Name} TO {DatabaseRoles.Control};
+                REVOKE ALL ON DATABASE {database.Name} FROM {DatabaseRoles.Mailer};
+                GRANT CONNECT ON DATABASE {database.Name} TO {DatabaseRoles.Mailer};
                 REVOKE ALL ON DATABASE {database.Name} FROM PUBLIC;
                 GRANT CONNECT, CREATE ON DATABASE {database.Name} TO {DatabaseRoles.Migrator};
                 """, admin);
@@ -127,7 +141,7 @@ public sealed class IsolatedDatabase : IDatabaseEndpoints, IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        foreach (var connectionString in new[] { AdminConnectionString, MigratorConnectionString, RuntimeConnectionString, SchedulerConnectionString })
+        foreach (var connectionString in new[] { AdminConnectionString, MigratorConnectionString, RuntimeConnectionString, SchedulerConnectionString, ControlConnectionString, MailerConnectionString })
         {
             NpgsqlConnection.ClearPool(new NpgsqlConnection(connectionString));
         }

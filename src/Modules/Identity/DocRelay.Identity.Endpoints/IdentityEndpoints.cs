@@ -1,15 +1,92 @@
+using System.Resources;
+using DocRelay.BuildingBlocks.Application.Cqrs;
+using DocRelay.BuildingBlocks.Endpoints.Http;
 using DocRelay.BuildingBlocks.Endpoints.Modules;
+using DocRelay.BuildingBlocks.Endpoints.Problems;
+using DocRelay.BuildingBlocks.Endpoints.Security;
+using DocRelay.Identity.Application.Accounts;
+using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace DocRelay.Identity.Endpoints;
 
-/// <summary>HTTP routes of the Identity module under /api/v1. No routes are exposed until a story defines them.</summary>
+/// <summary>Request bodies of the committed contract; unknown members are rejected by the API JSON options.</summary>
+public sealed record RegisterRequest(string? Email, string? Password, string? DisplayName, string? Locale)
+{
+    public override string ToString() => $"{nameof(RegisterRequest)} {{ redacted }}";
+}
+
+public sealed record TokenRequest(string? Token)
+{
+    public override string ToString() => $"{nameof(TokenRequest)} {{ redacted }}";
+}
+
+public sealed record EmailRequest(string? Email, string? Locale)
+{
+    public override string ToString() => $"{nameof(EmailRequest)} {{ redacted }}";
+}
+
+public sealed record AcknowledgedResponse(string Message);
+
+public sealed record CsrfTokenResponse(string Token);
+
+/// <summary>
+/// The I01-T01 Identity routes under /api/v1 (GetBusinessCsrf, Register, VerifyEmail, ResendVerification). All are
+/// public (anonymous) yet CSRF-protected mutations (the pipeline's CsrfProtectionMiddleware: HTTPS, exact Origin,
+/// <c>X-CSRF-Token</c>), rate limited per client address, and enumeration-safe: Register and ResendVerification
+/// always answer with the same localized acknowledgement, which never contains an account id, token, existence or
+/// confirmation state. No route signs anyone in or creates a session or workspace.
+/// </summary>
 public sealed class IdentityEndpoints : IEndpointModule
 {
+    public const string RateLimitSection = "Identity:RateLimits";
+
+    private static readonly ResourceManager Messages = new("DocRelay.Identity.Endpoints.Resources.IdentityMessages", typeof(IdentityEndpoints).Assembly);
+
     public string Name => "Identity";
 
     public void MapEndpoints(IEndpointRouteBuilder api)
     {
         ArgumentNullException.ThrowIfNull(api);
+        var configuration = api.ServiceProvider.GetRequiredService<IConfiguration>();
+        ClientRateLimit Limit(string operation, int permits, TimeSpan window) =>
+            ClientRateLimit.From(configuration, $"{RateLimitSection}:{operation}", permits, window);
+
+        var auth = api.MapGroup("/auth").AllowAnonymous();
+
+        // Pre-authentication CSRF bootstrap: a cookie-bound antiforgery token (no-store, like every API response).
+        // I02 issues a fresh token after sign-in, because the antiforgery token is bound to the authenticated user.
+        auth.MapGet("/csrf", static (HttpContext http, IAntiforgery antiforgery) =>
+                TypedResults.Ok(new CsrfTokenResponse(antiforgery.GetAndStoreTokens(http).RequestToken!)))
+            .RequireClientRateLimit("GetBusinessCsrf", Limit("GetBusinessCsrf", 30, TimeSpan.FromMinutes(1)));
+
+        auth.MapPost("/register", static async (RegisterRequest body, HttpContext http, IDispatcher dispatcher, CancellationToken ct) =>
+                (await dispatcher.SendAsync(new RegisterCommand(body.Email?.Trim(), body.Password, body.DisplayName?.Trim(), body.Locale), ct).ConfigureAwait(false))
+                    .ToHttpResult(_ => TypedResults.Ok(Acknowledged(http))))
+            .RequireClientRateLimit("Register", Limit("Register", 5, TimeSpan.FromMinutes(15)));
+
+        auth.MapPost("/email/verify", static async (TokenRequest body, IDispatcher dispatcher, CancellationToken ct) =>
+                (await dispatcher.SendAsync(new VerifyEmailCommand(body.Token), ct).ConfigureAwait(false))
+                    .ToHttpResult(static _ => TypedResults.NoContent()))
+            .RequireClientRateLimit("VerifyEmail", Limit("VerifyEmail", 10, TimeSpan.FromMinutes(1)));
+
+        auth.MapPost("/email/resend", static async (EmailRequest body, HttpContext http, IDispatcher dispatcher, CancellationToken ct) =>
+                (await dispatcher.SendAsync(new ResendVerificationCommand(body.Email?.Trim(), body.Locale), ct).ConfigureAwait(false))
+                    .ToHttpResult(_ => TypedResults.Ok(Acknowledged(http))))
+            .RequireClientRateLimit("ResendVerification", Limit("ResendVerification", 5, TimeSpan.FromMinutes(15)));
     }
+
+    /// <summary>The generic acknowledgement in the negotiated request language (independent of any account).</summary>
+    public static AcknowledgedResponse Acknowledged(HttpContext http)
+    {
+        ArgumentNullException.ThrowIfNull(http);
+        return new AcknowledgedResponse(Messages.GetString("VerificationAcknowledged", ApiLanguage.Resolve(http.Request))
+            ?? throw new InvalidOperationException("Missing resource VerificationAcknowledged."));
+    }
+
+    public static string? Message(string key, System.Globalization.CultureInfo culture) => Messages.GetString(key, culture);
 }

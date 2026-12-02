@@ -36,7 +36,8 @@ internal sealed class TestApiHost : IAsyncDisposable
 
     public ProbeData Data => _app.Services.GetRequiredService<ProbeData>();
 
-    public static async Task<TestApiHost> StartAsync(bool withIdempotencyDouble = true)
+    public static async Task<TestApiHost> StartAsync(bool withIdempotencyDouble = true, IDictionary<string, string?>? settings = null,
+        Action<WebApplicationBuilder>? configure = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
@@ -52,6 +53,12 @@ internal sealed class TestApiHost : IAsyncDisposable
             [$"ConnectionStrings:{BuildingBlocks.Infrastructure.Persistence.PersistenceServiceCollectionExtensions.RuntimeConnectionStringName}"] =
                 "Host=127.0.0.1;Port=1;Database=unreachable;Username=docrelay_app;Timeout=1",
         });
+        if (settings is not null)
+        {
+            builder.Configuration.AddInMemoryCollection(settings);
+        }
+
+        configure?.Invoke(builder);
 
         ApiHost.ConfigureServices(builder);
 

@@ -1,0 +1,240 @@
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using DocRelay.BuildingBlocks.Application.Cqrs;
+using DocRelay.BuildingBlocks.Application.Results;
+using DocRelay.BuildingBlocks.Infrastructure.ControlPlane;
+using DocRelay.BuildingBlocks.Infrastructure.Cqrs;
+using DocRelay.Identity.Application.Accounts;
+using DocRelay.Identity.Infrastructure;
+using DocRelay.Identity.Infrastructure.Accounts;
+using DocRelay.Identity.Infrastructure.Configuration;
+using DocRelay.IntegrationTests.Database;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+
+namespace DocRelay.IntegrationTests.Identity;
+
+/// <summary>A settable application clock (token issue, expiry and cooldown use only this clock, never the database's).</summary>
+internal sealed class ManualClock(DateTimeOffset start) : TimeProvider
+{
+    private long _ticks = start.UtcTicks;
+
+    public override DateTimeOffset GetUtcNow() => new(Interlocked.Read(ref _ticks), TimeSpan.Zero);
+
+    public void Advance(TimeSpan by) => Interlocked.Add(ref _ticks, by.Ticks);
+}
+
+/// <summary>Counts password hashing so tests can show the duplicate-account path still hashes.</summary>
+internal sealed class CountingPasswordHasher : IPasswordHasher<DocRelayUser>
+{
+    private readonly PasswordHasher<DocRelayUser> _inner = new();
+    private int _hashes;
+
+    public int Hashes => Volatile.Read(ref _hashes);
+
+    public string HashPassword(DocRelayUser user, string password)
+    {
+        Interlocked.Increment(ref _hashes);
+        return _inner.HashPassword(user, password);
+    }
+
+    public PasswordVerificationResult VerifyHashedPassword(DocRelayUser user, string hashedPassword, string providedPassword) =>
+        _inner.VerifyHashedPassword(user, hashedPassword, providedPassword);
+}
+
+/// <summary>Captures every log line (formatted message and exception text) for leak assertions.</summary>
+internal sealed class CapturingLoggerProvider : ILoggerProvider
+{
+    public ConcurrentQueue<string> Lines { get; } = new();
+
+    public ILogger CreateLogger(string categoryName) => new Logger(categoryName, Lines);
+
+    public void Dispose()
+    {
+    }
+
+    private sealed class Logger(string category, ConcurrentQueue<string> lines) : ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            lines.Enqueue($"{category} {logLevel} {formatter(state, exception)} {exception}");
+    }
+}
+
+/// <summary>
+/// The production Identity module composition (IdentityModule + CQRS pipeline) on an isolated database, connected with
+/// the real <c>docrelay_control</c> credentials; synthetic token keys and a temporary Data Protection key ring.
+/// </summary>
+internal sealed class IdentityHarness : IAsyncDisposable
+{
+    private readonly ServiceProvider _services;
+    private readonly bool _ownsKeyDirectory;
+
+    private IdentityHarness(ServiceProvider services, IDatabaseEndpoints db, string keyDirectory, bool ownsKeyDirectory, ManualClock clock, CountingPasswordHasher hasher, CapturingLoggerProvider logs)
+    {
+        _services = services;
+        _ownsKeyDirectory = ownsKeyDirectory;
+        Db = db;
+        KeyDirectory = keyDirectory;
+        Clock = clock;
+        Hasher = hasher;
+        Logs = logs;
+    }
+
+    public IDatabaseEndpoints Db { get; }
+
+    public string KeyDirectory { get; }
+
+    public ManualClock Clock { get; }
+
+    public CountingPasswordHasher Hasher { get; }
+
+    public CapturingLoggerProvider Logs { get; }
+
+    public IServiceProvider Services => _services;
+
+    public static string NewKey() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+
+    public static IdentityHarness Create(IDatabaseEndpoints db, bool withTokenKeys = true, bool withKeyDirectory = true,
+        string? keyDirectory = null, IDictionary<string, string?>? settings = null)
+    {
+        var ownsKeyDirectory = keyDirectory is null;
+        keyDirectory ??= Directory.CreateTempSubdirectory("docrelay-dp-").FullName;
+        var values = new Dictionary<string, string?>
+        {
+            [$"ConnectionStrings:{ControlPlaneServiceCollectionExtensions.ControlConnectionStringName}"] = db.ControlConnectionString,
+        };
+        if (withTokenKeys)
+        {
+            values[$"{VerificationTokenKeyOptions.SectionName}:ActiveKeyVersion"] = "1";
+            values[$"{VerificationTokenKeyOptions.SectionName}:Keys:1"] = NewKey();
+        }
+
+        if (withKeyDirectory)
+        {
+            values[$"{OutboundProtectionOptions.SectionName}:KeyDirectory"] = keyDirectory;
+        }
+
+        foreach (var (key, value) in settings ?? new Dictionary<string, string?>())
+        {
+            values[key] = value;
+        }
+
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
+        var clock = new ManualClock(DateTimeOffset.UtcNow);
+        var hasher = new CountingPasswordHasher();
+        var logs = new CapturingLoggerProvider();
+        var services = new ServiceCollection();
+        services.AddLogging(b => b.SetMinimumLevel(LogLevel.Trace).AddProvider(logs));
+        services.AddSingleton<TimeProvider>(clock);
+        new IdentityModule().AddServices(services, configuration);
+        services.AddDocRelayCqrs();
+        services.Replace(ServiceDescriptor.Singleton<IPasswordHasher<DocRelayUser>>(hasher));
+        return new IdentityHarness(services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true }),
+            db, keyDirectory, ownsKeyDirectory, clock, hasher, logs);
+    }
+
+    /// <summary>Each command in its own DI scope, like one HTTP request.</summary>
+    public async Task<Result<Acknowledgement>> SendAsync(ICommand<Acknowledgement> command)
+    {
+        await using var scope = _services.CreateAsyncScope();
+        return await scope.ServiceProvider.GetRequiredService<IDispatcher>().SendAsync(command, TestContext.Current.CancellationToken);
+    }
+
+    public Task<Result<Acknowledgement>> RegisterAsync(string email, string password = "correct horse battery", string displayName = "Synthetic User", string locale = "en") =>
+        SendAsync(new RegisterCommand(email, password, displayName, locale));
+
+    public Task<Result<Acknowledgement>> VerifyAsync(string token) => SendAsync(new VerifyEmailCommand(token));
+
+    public Task<Result<Acknowledgement>> ResendAsync(string email, string? locale = null) => SendAsync(new ResendVerificationCommand(email, locale));
+
+    public OutboundMessageProtector Protector => _services.GetRequiredService<OutboundMessageProtector>();
+
+    /// <summary>The raw tokens of the user's queued messages, oldest first (decrypted from the payloads, test only).</summary>
+    public async Task<List<string>> QueuedTokensAsync(string email)
+    {
+        var payloads = await Admin.ColumnAsync<byte[]>(Db, """
+            SELECT o.payload FROM identity.outbound_messages o JOIN identity.users u ON u.id = o.user_id
+            WHERE u.normalized_email = upper($1) ORDER BY o.created_at, o.id
+            """, email);
+        return payloads.Select(p => Protector.Unprotect(p).Token).ToList();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _services.DisposeAsync();
+        if (!_ownsKeyDirectory)
+        {
+            return;
+        }
+
+        try
+        {
+            Directory.Delete(KeyDirectory, recursive: true);
+        }
+        catch (IOException)
+        {
+        }
+    }
+}
+
+/// <summary>Administrator queries on the isolated database (test assertions only).</summary>
+internal static class Admin
+{
+    public static async Task<List<T>> ColumnAsync<T>(IDatabaseEndpoints db, string sql, params object[] values)
+    {
+        await using var connection = new NpgsqlConnection(db.AdminConnectionString);
+        await connection.OpenAsync(TestContext.Current.CancellationToken);
+#pragma warning disable CA2100 // test-only constant SQL; values are bind parameters
+        await using var command = new NpgsqlCommand(sql, connection);
+#pragma warning restore CA2100
+        foreach (var value in values)
+        {
+            command.Parameters.Add(new NpgsqlParameter { Value = value });
+        }
+
+        var result = new List<T>();
+        await using var reader = await command.ExecuteReaderAsync(TestContext.Current.CancellationToken);
+        while (await reader.ReadAsync(TestContext.Current.CancellationToken))
+        {
+            result.Add(reader.IsDBNull(0) ? default! : reader.GetFieldValue<T>(0));
+        }
+
+        return result;
+    }
+
+    public static async Task<T> ScalarAsync<T>(IDatabaseEndpoints db, string sql, params object[] values) => (await ColumnAsync<T>(db, sql, values)).Single();
+
+    public static async Task ExecAsync(IDatabaseEndpoints db, string sql, params object[] values)
+    {
+        await using var connection = new NpgsqlConnection(db.AdminConnectionString);
+        await connection.OpenAsync(TestContext.Current.CancellationToken);
+#pragma warning disable CA2100 // test-only constant SQL; values are bind parameters
+        await using var command = new NpgsqlCommand(sql, connection);
+#pragma warning restore CA2100
+        foreach (var value in values)
+        {
+            command.Parameters.Add(new NpgsqlParameter { Value = value });
+        }
+
+        await command.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+    }
+
+    public static Task<long> CountAsync(IDatabaseEndpoints db, string table) => ScalarAsync<long>(db, $"SELECT count(*) FROM {table}");
+
+    /// <summary>Rows in every application table outside the identity schema (no session, workspace or trial side effects).</summary>
+    public static Task<long> RowsOutsideIdentityAsync(IDatabaseEndpoints db) => ScalarAsync<long>(db, """
+        SELECT coalesce(sum((xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %I.%I', n.nspname, c.relname), false, true, '')))[1]::text::bigint), 0)::bigint
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE c.relkind = 'r' AND n.nspname NOT IN ('identity', 'pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\_%'
+          AND c.relname <> '__ef_migrations_history'
+        """);
+}
