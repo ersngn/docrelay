@@ -14,7 +14,9 @@ namespace DocRelay.Spikes.StorageRemote.Stop;
 public sealed class StopController(RequestBudget budget)
 {
     private readonly CancellationTokenSource _cts = new();
+    private readonly object _dispatch = new();
     private int _stopped;
+    private int _inFlight;
 
     public bool IsStopped => Volatile.Read(ref _stopped) == 1;
 
@@ -24,13 +26,104 @@ public sealed class StopController(RequestBudget budget)
     /// <summary>Cancelled when stop is requested; in-flight contract operations observe it.</summary>
     public CancellationToken Token => _cts.Token;
 
+    /// <summary>Normal requests already dispatched when the stop took effect (CR-RTH-04). They may have reached
+    /// AWS and may still complete there: a transmitted request cannot always be cancelled.</summary>
+    public int InFlightAtStop { get; private set; }
+
+    /// <summary>Normal requests currently between the final dispatch check and their completion.</summary>
+    public int InFlight
+    {
+        get
+        {
+            lock (_dispatch)
+            {
+                return _inFlight;
+            }
+        }
+    }
+
     public void RequestStop(string reason = "operator stop")
     {
-        if (Interlocked.Exchange(ref _stopped, 1) == 0)
+        lock (_dispatch)
         {
+            if (_stopped == 1)
+            {
+                return;
+            }
+
             Reason = reason;
-            budget.Stop();
-            _cts.Cancel();
+            InFlightAtStop = _inFlight;
+            Volatile.Write(ref _stopped, 1);
+        }
+
+        budget.Stop();
+        _cts.Cancel();
+    }
+
+    /// <summary>The final request-dispatch boundary (CR-RTH-04): atomically checks the stop and registers the
+    /// request as in flight, so a stop can never slip between the check and the send. Returns null after a stop.
+    /// The authorized stop probe does not use this gate (it has its own reserved budget path).</summary>
+    public DispatchTicket? TryBeginDispatch()
+    {
+        lock (_dispatch)
+        {
+            if (_stopped == 1)
+            {
+                return null;
+            }
+
+            _inFlight++;
+            return new DispatchTicket(this);
+        }
+    }
+
+    private void EndDispatch()
+    {
+        lock (_dispatch)
+        {
+            _inFlight--;
+        }
+    }
+
+    public sealed class DispatchTicket : IDisposable
+    {
+        private StopController? _owner;
+
+        internal DispatchTicket(StopController owner) => _owner = owner;
+
+        public void Dispose() => Interlocked.Exchange(ref _owner, null)?.EndDispatch();
+    }
+}
+
+/// <summary>
+/// Bounded operator-stop monitoring (CR-RTH-04): polls the operator signal (Ctrl-C, STOP file) at a fixed
+/// interval DURING cases, not only between them. A stop cancels the stop token, which cancels case waits and
+/// eligible in-flight operations. It never calls AWS policy-management operations.
+/// </summary>
+public static class StopMonitor
+{
+    public static readonly TimeSpan DefaultInterval = TimeSpan.FromSeconds(1);
+
+    public static async Task RunAsync(Func<bool> signal, StopController stop, TimeSpan interval, Func<TimeSpan, CancellationToken, Task> delay, CancellationToken ct)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(interval, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(interval, TimeSpan.FromSeconds(5));
+        while (!stop.IsStopped && !ct.IsCancellationRequested)
+        {
+            if (signal())
+            {
+                stop.RequestStop("operator stop signal");
+                return;
+            }
+
+            try
+            {
+                await delay(interval, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
         }
     }
 }

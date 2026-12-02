@@ -7,17 +7,24 @@ using DocRelay.Spikes.StorageRemote.Stop;
 
 namespace DocRelay.Spikes.StorageRemote.Execution;
 
-public sealed record CaseRun(string CaseId, CaseOutcome Outcome);
+/// <summary>One case of a run, with three separate facts (CR-RTH-01): what the implemented subchecks returned
+/// (<see cref="Subchecks"/>), how much of the matrix row the code covers (<see cref="Completeness"/>), and the
+/// aggregate case outcome (<see cref="Outcome"/>) used for evidence, continuation and the final verdict.</summary>
+public sealed record CaseRun(string CaseId, CaseOutcome Outcome, CaseOutcome Subchecks, CaseCompleteness Completeness, string MissingSubchecks);
 
 /// <summary>
 /// Security-critical ordering (runbook §6.3) is enforced here, never by xUnit discovery or method names.
 /// <list type="bullet">
 /// <item>Cases run sequentially in the runbook's groups.</item>
-/// <item>Every scoped and authorized case that cannot run (not implemented, blocked) is REPORTED as BLOCKED with the
-/// registry reason; nothing silently disappears.</item>
-/// <item>A FAILED mandatory case, or a FAILED stop-rule case, halts every later case (no spending to maximize
-/// coverage). A stop-rule case in scope that cannot be evaluated also halts the run.</item>
-/// <item>An external stop (operator, budget exhaustion) is checked before every case.</item>
+/// <item>Every scoped case that cannot run is REPORTED (BLOCKED, with the registry reason); nothing silently
+/// disappears. Every case after a halt is reported NOT_TESTED with the halt reason.</item>
+/// <item>A partially implemented row whose implemented subchecks all passed is aggregated as INCOMPLETE, never
+/// PASSED. A CHARACTERIZED_LIMITATION establishes only rows whose canonical expectation is a recorded
+/// observation; elsewhere it aggregates as INCONCLUSIVE.</item>
+/// <item>Continuation is explicit per case (<see cref="RunScope.ContinuationFor"/>): a decisive case must be
+/// PASSED, a mandatory FAILED halts, other rows are recorded.</item>
+/// <item>The operator signal is monitored DURING cases at a bounded interval; a stop cancels waits and eligible
+/// in-flight requests.</item>
 /// <item>Adapter exceptions never reach the test runner: they become sanitized INCONCLUSIVE or BLOCKED outcomes.</item>
 /// </list>
 /// </summary>
@@ -26,7 +33,9 @@ public sealed class RemoteRunCoordinator(
     StopController stop,
     EvidenceWriter evidence,
     Func<string, EvidenceRecord> evidenceTemplate,
-    bool realProvider)
+    bool realProvider,
+    Func<string, ImplementationStatus>? statusOf = null,
+    TimeSpan? monitorInterval = null)
 {
     /// <summary>Runbook §6.3 groups (1–12). Preflight (X-00..X-08, including the probe positive control) runs before.</summary>
     public static readonly IReadOnlyList<IReadOnlyList<string>> Plan =
@@ -46,20 +55,37 @@ public sealed class RemoteRunCoordinator(
         ["RV-13.6", "RV-13.7", "RV-28", "RV-30"],
     ];
 
-    /// <summary>Runbook §6.3 stop rule cases (RV-26 is listed but not implemented: in scope it halts the run).</summary>
-    public static readonly IReadOnlySet<string> StopRuleCases =
-        new HashSet<string>(StringComparer.Ordinal) { "RV-04.2", "RV-05.2", "RV-05.3", "RV-31.1", "RV-01", "RV-26" };
-
-    /// <param name="scoped">Run-configuration scope ∩ manifest authorization (implemented or not).</param>
-    /// <param name="externalStop">Polled before each case (operator stop file, Ctrl-C).</param>
+    /// <param name="scoped">Validated run scope (the gate already checked prerequisites and completeness).</param>
+    /// <param name="externalStop">The operator signal (STOP file, Ctrl-C), monitored during cases.</param>
     public async Task<IReadOnlyList<CaseRun>> RunAsync(IReadOnlyList<string> scoped, CancellationToken ct, Func<bool>? externalStop = null)
     {
+        using var monitorCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var monitor = externalStop is null
+            ? Task.CompletedTask
+            : StopMonitor.RunAsync(externalStop, stop, monitorInterval ?? StopMonitor.DefaultInterval, Task.Delay, monitorCts.Token);
+        try
+        {
+            return await RunCasesAsync(scoped, ct, externalStop);
+        }
+        finally
+        {
+            await monitorCts.CancelAsync();
+            await monitor;
+        }
+    }
+
+    private async Task<IReadOnlyList<CaseRun>> RunCasesAsync(IReadOnlyList<string> scoped, CancellationToken ct, Func<bool>? externalStop)
+    {
+        var lookup = statusOf ?? (id => ContractCaseRegistry.Find(id)?.Implementation ?? ImplementationStatus.NotYetImplemented);
         var inScope = scoped.ToHashSet(StringComparer.Ordinal);
         var implementations = Phase1Cases.All.ToDictionary(c => c.Id, StringComparer.Ordinal);
         var results = new List<CaseRun>();
         string? halt = null;
         foreach (var id in Plan.SelectMany(group => group).Where(inScope.Contains))
         {
+            var status = lookup(id);
+            var completeness = ContractCaseRegistry.CompletenessOf(status);
+            var missing = completeness == CaseCompleteness.Complete ? string.Empty : ContractCaseRegistry.Find(id)?.Reason ?? "unknown case";
             if (externalStop?.Invoke() == true)
             {
                 stop.RequestStop("operator stop signal");
@@ -67,35 +93,54 @@ public sealed class RemoteRunCoordinator(
 
             if (halt is not null || stop.IsStopped)
             {
-                results.Add(Record(id, CaseOutcome.NotTested(halt ?? $"stop active: {stop.Reason}"), 0, null));
+                var notRun = CaseOutcome.NotTested(halt ?? $"stop active: {stop.Reason}");
+                results.Add(Record(id, notRun, notRun, completeness, missing, 0, null));
                 continue;
             }
 
-            if (!implementations.TryGetValue(id, out var implementation))
+            CaseOutcome subchecks;
+            long duration = 0;
+            RoleAlias? identity = null;
+            if (completeness == CaseCompleteness.NotImplemented || !implementations.TryGetValue(id, out var implementation))
             {
-                var entry = ContractCaseRegistry.Entries.FirstOrDefault(e => e.Id == id);
-                results.Add(Record(id, CaseOutcome.Blocked($"{entry?.Implementation}: {entry?.Reason ?? "unknown case"}"), 0, null));
-                if (StopRuleCases.Contains(id))
-                {
-                    halt = $"run halted: stop-rule case {id} is in scope but cannot be evaluated";
-                }
-
-                continue;
+                subchecks = CaseOutcome.Blocked($"{status}: {missing}");
+            }
+            else
+            {
+                var watch = Stopwatch.StartNew();
+                subchecks = await RunOneAsync(implementation, ct);
+                duration = watch.ElapsedMilliseconds;
+                identity = implementation.Identities.FirstOrDefault();
             }
 
-            var watch = Stopwatch.StartNew();
-            var outcome = await RunOneAsync(implementation, ct);
-            results.Add(Record(id, outcome, watch.ElapsedMilliseconds, implementation.Identities.FirstOrDefault()));
-            var mandatory = ContractCaseRegistry.Entries.Any(e => e.Id == id && e.Class == CaseClass.Mandatory);
-            if (outcome.Status == CaseStatus.Failed && (StopRuleCases.Contains(id) || mandatory))
+            var aggregate = Aggregate(id, subchecks, completeness, missing);
+            results.Add(Record(id, aggregate, subchecks, completeness, missing, duration, identity));
+            if (!RunScope.MayContinue(id, aggregate.Status))
             {
-                halt = $"run halted by the stop rule after {id} failed";
+                halt = RunScope.ContinuationFor(id) == Continuation.RequirePass
+                    ? $"run halted: decisive case {id} was not established ({aggregate.Status})"
+                    : $"run halted by the stop rule after mandatory case {id} failed";
             }
         }
 
         return results;
     }
 
+    /// <summary>CR-RTH-01/02: the aggregate outcome of a case from its subcheck outcome and completeness.</summary>
+    public static CaseOutcome Aggregate(string id, CaseOutcome subchecks, CaseCompleteness completeness, string missing)
+    {
+        if (subchecks.Status == CaseStatus.CharacterizedLimitation && !ContractCaseRegistry.CharacterizationCases.Contains(id))
+        {
+            return subchecks with { Status = CaseStatus.Inconclusive, Reason = $"a characterization cannot establish this invariant: {subchecks.Reason}" };
+        }
+
+        if (completeness == CaseCompleteness.Partial && subchecks.Status is CaseStatus.Passed or CaseStatus.CharacterizedLimitation)
+        {
+            return subchecks with { Status = CaseStatus.Incomplete, Reason = $"implemented subchecks {subchecks.Status}; row not closed ({missing})" };
+        }
+
+        return subchecks;
+    }
     private async Task<CaseOutcome> RunOneAsync(IContractCase implementation, CancellationToken ct)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, stop.Token);
@@ -123,7 +168,7 @@ public sealed class RemoteRunCoordinator(
         }
     }
 
-    private CaseRun Record(string id, CaseOutcome outcome, long durationMs, RoleAlias? identity)
+    private CaseRun Record(string id, CaseOutcome outcome, CaseOutcome subchecks, CaseCompleteness completeness, string missing, long durationMs, RoleAlias? identity)
     {
         var template = evidenceTemplate(id);
         evidence.Write(template with
@@ -132,7 +177,8 @@ public sealed class RemoteRunCoordinator(
             Class = outcome.Status switch
             {
                 CaseStatus.Passed => realProvider ? EvidenceClass.VerifiedRemoteSynthetic : EvidenceClass.OfflineFakeOnly,
-                CaseStatus.CharacterizedLimitation => EvidenceClass.CharacterizedLimitation,
+                CaseStatus.Incomplete => realProvider ? EvidenceClass.PartialRemoteSynthetic : EvidenceClass.OfflineFakeOnly,
+                CaseStatus.CharacterizedLimitation => realProvider ? EvidenceClass.CharacterizedLimitation : EvidenceClass.OfflineFakeOnly,
                 CaseStatus.Failed => EvidenceClass.Failed,
                 CaseStatus.Blocked => EvidenceClass.Blocked,
                 CaseStatus.DeniedCauseUnproven => EvidenceClass.DeniedCauseUnproven,
@@ -146,7 +192,15 @@ public sealed class RemoteRunCoordinator(
             DurationMilliseconds = durationMs,
             Reason = outcome.Reason,
             FromRealProvider = realProvider,
+            Completeness = completeness switch
+            {
+                CaseCompleteness.Complete => EvidenceCompleteness.Complete,
+                CaseCompleteness.Partial => EvidenceCompleteness.Partial,
+                _ => EvidenceCompleteness.NotImplemented,
+            },
+            SubcheckOutcome = subchecks.Status,
+            MissingSubchecks = missing,
         });
-        return new CaseRun(id, outcome);
+        return new CaseRun(id, outcome, subchecks, completeness, missing);
     }
 }

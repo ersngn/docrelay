@@ -255,15 +255,6 @@ public sealed class BudgetAndResultTests
     }
 
     [Fact]
-    public void A_reinvocation_seeded_from_the_ledger_never_starts_at_zero()
-    {
-        var prior = new BudgetSnapshot(Small.MaxPutClassRequests - Small.MaxProbeObjects, 0, 0, 0, 0, 0, 0, 0, 8, false);
-        var budget = new RequestBudget(Small, new FakeClock(Synthetic.Now), prior: prior);
-
-        Assert.Equal(BudgetDenial.PutClassExhausted, budget.TryReserve(new OperationCost(RequestClass.PutClass, 0, 0, 0, 0, 0)).Denial);
-    }
-
-    [Fact]
     public void Exhaustion_is_signalled_so_the_run_can_stop()
     {
         var budget = new RequestBudget(Small, new FakeClock(Synthetic.Now));

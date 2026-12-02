@@ -168,12 +168,16 @@ public sealed partial class RegistryCoordinatorAndIsolationTests
         Assert.Contains(runs, r => r.Outcome.Status == CaseStatus.Blocked);
     }
 
+    /// <summary>Hypothetical statuses (every row complete) used ONLY to reach the network-stage code paths.</summary>
+    private static ImplementationStatus AllComplete(string id) => ImplementationStatus.ImplementedRemoteNotRun;
+
     [Fact]
     public async Task A_fully_opted_in_run_with_current_approvals_is_blocked_at_X01_and_makes_no_aws_call()
     {
         var (env, files) = Synthetic.OptIn();
 
-        var report = await RemoteHarness.RunPhase1Async(env, files, new FakeClock(Synthetic.Now), new StringWriter(), "abcdef0", TestContext.Current.CancellationToken);
+        var report = await RemoteHarness.RunPhase1Async(env, files, new FakeClock(Synthetic.Now), new StringWriter(), "abcdef0", new InMemoryRunStore(),
+            TestContext.Current.CancellationToken, null, AllComplete);
 
         Assert.True(report.Blocked);
         Assert.Equal(GateResult.Blocked, report.Preflight!.Gates.Single(g => g.Id == "X-01").Result);
@@ -184,7 +188,8 @@ public sealed partial class RegistryCoordinatorAndIsolationTests
     [Fact]
     public async Task Without_opt_in_the_harness_returns_before_any_adapter_is_created()
     {
-        var report = await RemoteHarness.RunPhase1Async(new FakeEnvironment(), new FakeFiles(), new FakeClock(Synthetic.Now), new StringWriter(), "abcdef0", TestContext.Current.CancellationToken);
+        var report = await RemoteHarness.RunPhase1Async(new FakeEnvironment(), new FakeFiles(), new FakeClock(Synthetic.Now), new StringWriter(), "abcdef0",
+            new InMemoryRunStore(), TestContext.Current.CancellationToken);
 
         Assert.Equal(GateState.NotOptedIn, report.Gate.State);
         Assert.Null(report.Preflight);

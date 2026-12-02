@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "runId": "d01-20270115-ab12",
   "expectedAccountId": "000000000000",
   "operatorProfile": "docrelay-sandbox-runner",
@@ -9,10 +9,7 @@
   "manifestPath": "/path/on/operator/workstation/manifest.json",
   "caseScope": [
     "RV-01",
-    "RV-02.1",
-    "RV-04.1",
-    "RV-04.2",
-    "RV-04.3"
+    "RV-02.1"
   ],
   "limits": {
     "maxPutClassRequests": 40000,
@@ -23,5 +20,7 @@
     "maxEstimatedKmsRequests": 100000,
     "maxProbeObjects": 10,
     "maxRunMinutes": 2880
-  }
+  },
+  "runKind": "characterization",
+  "selectedMechanismSets": []
 }

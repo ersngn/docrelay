@@ -1,8 +1,10 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using DocRelay.Spikes.StorageRemote.Budget;
 using DocRelay.Spikes.StorageRemote.Clients;
 using DocRelay.Spikes.StorageRemote.Configuration;
+using DocRelay.Spikes.StorageRemote.Execution;
 using DocRelay.Spikes.StorageRemote.Manifest;
 using DocRelay.Spikes.StorageRemote.Results;
 
@@ -60,12 +62,13 @@ public static class Synthetic
 
     private static readonly string H = CanonicalJson.Sha256Hex(ConfigDocument);
 
-    public static IReadOnlyList<string> Scope { get; } = ["RV-01", "RV-02.1", "RV-04.2", "RV-05.2"];
+    /// <summary>A structurally valid characterization scope (RV-02.1 depends on RV-01, the first decisive case).</summary>
+    public static IReadOnlyList<string> Scope { get; } = ["RV-01", "RV-02.1"];
 
     public static RemoteRunConfiguration Config(Func<RemoteRunConfiguration, RemoteRunConfiguration>? edit = null)
     {
-        var config = new RemoteRunConfiguration(1, RunId, Account, Profile, HarnessConstants.Region, HarnessConstants.Phase,
-            "OWNER-AUTH-EXAMPLE-001", ManifestPath, Scope, RunLimits.ApprovedPhase1Maxima);
+        var config = new RemoteRunConfiguration(RunConfigurationValidator.SupportedSchemaVersion, RunId, Account, Profile, HarnessConstants.Region, HarnessConstants.Phase,
+            "OWNER-AUTH-EXAMPLE-001", ManifestPath, Scope, RunLimits.ApprovedPhase1Maxima, RunKinds.Characterization, []);
         return edit is null ? config : edit(config);
     }
 
@@ -224,6 +227,13 @@ internal sealed class FakeS3Port(FakeS3World world, RoleAlias role) : IS3Port
             : new HeadResult(ProviderResponse.Ok(), found.Body.LongLength, checksumMode ? found.Sha : null, found.Version, false, null, true, "\"etag\""));
     }
 
+    /// <summary>The fake never creates multipart uploads; the count is always 0 when the observer may list.</summary>
+    public Task<CountResult> CountMultipartUploadsAsync(string bucket, string keyPrefix, CancellationToken ct) =>
+        Task.FromResult(Allowed("ListBucketMultipartUploads", bucket) ? new CountResult(ProviderResponse.Ok(), 0) : new CountResult(ProviderResponse.Error(403, ErrorCodes.AccessDenied), null));
+
+    public IReadOnlyList<string> SignedHeaderNamesWhenSupported(string bucket, string key, long contentLength, string checksumSha256Base64) =>
+        ["content-length", "host", "x-amz-checksum-sha256", "x-amz-sdk-checksum-algorithm"];
+
     public Task<CountResult> CountVersionsAsync(string bucket, string keyPrefix, CancellationToken ct) =>
         Task.FromResult(Allowed("ListBucketVersions", bucket)
             ? new CountResult(ProviderResponse.Ok(), world.Count(bucket, keyPrefix))
@@ -338,5 +348,58 @@ internal sealed class FakeS3Port(FakeS3World world, RoleAlias role) : IS3Port
     private string Sign(string bucket, string key, long length, string checksum, string signedQuery)
     {
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{RoleAliases.Name(role)}|{bucket}|{key}|{length}|{checksum}|{signedQuery}")));
+    }
+}
+
+/// <summary>In-memory run store for offline tests: same claim-once semantics as <see cref="FileRunStore"/>.</summary>
+public sealed class InMemoryRunStore : IRunStore
+{
+    private readonly HashSet<string> _claimed = new(StringComparer.Ordinal);
+
+    public List<string> Journal { get; } = [];
+
+    public bool FailJournal { get; set; }
+
+    public RunAttempt? TryClaim(string runId, string manifestSha256, DateTimeOffset now, out string reason)
+    {
+        lock (_claimed)
+        {
+            if (!_claimed.Add(runId) | !_claimed.Add("manifest:" + manifestSha256))
+            {
+                reason = "already claimed: no resume";
+                return null;
+            }
+        }
+
+        reason = "claimed";
+        return new Attempt(this);
+    }
+
+    private sealed class Attempt(InMemoryRunStore store) : RunAttempt
+    {
+        public override void Reserved(long sequence, OperationCost cost, bool isStopProbe) => Add($"reserve:{sequence}:{cost.Class}:{isStopProbe}");
+
+        public override void Adjusted(long sequence, string kind, long storedObjects, long storedBytes, long downloadRefund) => Add($"{kind}:{sequence}");
+
+        public override void Stopped(string reason, int inFlightAtStop) => Add($"stop:{inFlightAtStop}");
+
+        public override void Complete(BudgetSnapshot final) => Add("complete");
+
+        public override void Dispose()
+        {
+        }
+
+        private void Add(string line)
+        {
+            if (store.FailJournal)
+            {
+                throw new IOException("synthetic journal failure");
+            }
+
+            lock (store.Journal)
+            {
+                store.Journal.Add(line);
+            }
+        }
     }
 }

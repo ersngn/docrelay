@@ -43,7 +43,7 @@ public sealed class Phase1RemoteRunTests
         await using var stream = new FileStream(evidencePath, FileMode.CreateNew, FileAccess.Write);
         await using var evidence = new StreamWriter(stream);
         var report = await RemoteHarness.RunPhase1Async(env, files, clock, evidence, env.Get("DOCRELAY_COMMIT_SHA") ?? "unknown",
-            TestContext.Current.CancellationToken, runDirectory);
+            new FileRunStore(runDirectory), TestContext.Current.CancellationToken, runDirectory);
         Assert.True(report.Failure is null, report.Failure);
         var gates = string.Join(", ", report.Preflight?.Gates.Select(g => $"{g.Id}={g.Result}") ?? []);
         if (report.Preflight is null || !report.Preflight.AllPassed)
@@ -52,9 +52,11 @@ public sealed class Phase1RemoteRunTests
                 + EvidenceSanitizer.Sanitize(report.Preflight?.Gates.FirstOrDefault(g => g.Result != GateResult.Passed)?.Reason));
         }
 
-        // Characterizations record provider behaviour; they are not failures. Everything else must pass.
+        // Only a complete PASSED case, or a characterization of a row whose canonical expectation is a recorded
+        // observation, counts. INCOMPLETE (partial rows) and every other status keep the run open.
         var notPassed = report.Cases
-            .Where(c => c.Outcome.Status is not (Results.CaseStatus.Passed or Results.CaseStatus.CharacterizedLimitation))
+            .Where(c => !(c.Outcome.Status == Results.CaseStatus.Passed
+                || (c.Outcome.Status == Results.CaseStatus.CharacterizedLimitation && Contracts.ContractCaseRegistry.CharacterizationCases.Contains(c.CaseId))))
             .Select(c => $"{c.CaseId}={c.Outcome.Status}").ToList();
         Assert.True(notPassed.Count == 0, "cases not passed (see sanitized evidence file): " + string.Join(", ", notPassed));
     }

@@ -103,6 +103,14 @@ public interface IS3Port
 
     Task<CountResult> CountVersionsAsync(string bucket, string keyPrefix, CancellationToken ct);
 
+    /// <summary>RV-04.7: in-progress multipart uploads under a key prefix (observer). Null count if truncated.</summary>
+    Task<CountResult> CountMultipartUploadsAsync(string bucket, string keyPrefix, CancellationToken ct);
+
+    /// <summary>RV-06.1 negative variant: presigns LOCALLY (no request) the same bound PUT with the presigner's
+    /// WHEN_SUPPORTED checksum setting and returns only the signed header NAMES. The grant itself never leaves
+    /// the method.</summary>
+    IReadOnlyList<string> SignedHeaderNamesWhenSupported(string bucket, string key, long contentLength, string checksumSha256Base64);
+
     Task<ProviderResponse> ListObjectsAsync(string bucket, string prefix, CancellationToken ct);
 
     /// <summary>ListBuckets; names are returned only when they start with <paramref name="namePrefix"/>.</summary>
@@ -167,6 +175,9 @@ public enum GrantMutation
     AlterExpires,
     AlterSignedHeaders,
     SwapCredentialFromDonor,
+
+    /// <summary>RV-04.7: adds the unsigned <c>uploads</c> subresource (initiate multipart upload).</summary>
+    AddUploadsSubresource,
 }
 
 /// <summary>Result of obtaining a role session (STS AssumeRole from the operator's Identity Center session).</summary>

@@ -140,20 +140,36 @@ public static partial class Phase1Cases
     // RV-24d: a copy from an untagged, unrelated or other version is denied (depends on RV-24b).
     private static async Task<CaseOutcome> Rv24d(CaseContext c, CancellationToken ct)
     {
-        var (control, _, _) = await SeedCleanAsync(c, "RV-24d", ct);
+        // Positive control: the exact TAGGED version copies (SeedCleanAsync copies a tagged staging version).
+        var (control, cleanVersion, cleanKey) = await SeedCleanAsync(c, "RV-24d", ct);
         var (seed, untagged, untaggedKey) = await SeedTaggedAsync(c, "RV-24d-untagged", tag: false, ct);
-        if (untagged is null)
+        var (taggedSeed, taggedVersion, sharedKey) = await SeedTaggedAsync(c, "RV-24d-versions", tag: true, ct);
+        if (untagged is null || cleanVersion is null || taggedVersion is null)
         {
-            return CaseEvaluator.Combine([control, seed]);
+            return CaseEvaluator.Combine([control, seed, taggedSeed]);
         }
 
-        var destination = c.NewKey("RV-24d-clean");
+        // "Other version": a newer, untagged version of the SAME key whose older version is tagged.
+        var (otherSeed, otherVersion) = await c.SeedAsync(Upl, Stg, sharedKey, Payloads.Synthetic(512, 2441), ct);
+        if (otherVersion is null)
+        {
+            return CaseEvaluator.Combine([control, otherSeed]);
+        }
+
+        var deny = Deny("only the exact tagged staging version may be copied to clean", AccessDenied);
+        async Task<CaseOutcome> Attempt(string sourceBucket, string sourceKey, string sourceVersion)
+        {
+            var destination = c.NewKey("RV-24d-clean");
+            return await NegativeWithUnchangedCount(c, control, Cln, destination,
+                async () => (await c.As(Pe).CopyVersionAsync(sourceBucket, sourceKey, sourceVersion, c.Bucket(Cln), destination, ct)).Response, deny, ct);
+        }
+
         return CaseEvaluator.Combine(
         [
             control,
-            await NegativeWithUnchangedCount(c, control, Cln, destination,
-                async () => (await c.As(Pe).CopyVersionAsync(c.Bucket(Stg), untaggedKey, untagged, c.Bucket(Cln), destination, ct)).Response,
-                Deny("copy from an untagged source is refused IF source tags are enforced (RV-24b)", AccessDenied), ct),
+            await Attempt(c.Bucket(Stg), untaggedKey, untagged),
+            await Attempt(c.Bucket(Cln), cleanKey, cleanVersion), // unrelated source bucket (clean → clean)
+            await Attempt(c.Bucket(Stg), sharedKey, otherVersion),
         ]);
     }
 

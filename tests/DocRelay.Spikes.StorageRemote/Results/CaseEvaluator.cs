@@ -10,6 +10,10 @@ public enum CaseStatus
     Blocked,
     CharacterizedLimitation,
     DeniedCauseUnproven,
+
+    /// <summary>Aggregate status only (never returned by a case body): every IMPLEMENTED subcheck passed, but
+    /// the matrix row is only partially implemented, so the parent case stays open. Never a pass.</summary>
+    Incomplete,
 }
 
 /// <param name="HttpStatus">The deciding request's status (evidence E-std), if any.</param>

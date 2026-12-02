@@ -13,7 +13,7 @@ public static partial class Phase1Cases
         Case("RV-13.1", [Upl, Obs], Rv13_1),
         Case("RV-13.2", [Upl, Sv, Pe, Dl], Rv13_2),
         Case("RV-13.3", [Upl, Sv, Pe, Dl, Obs], Rv13_3),
-        Case("RV-13.4", [Upl, Gp, Obs], Rv13_4),
+        Case("RV-13.4", [Upl, Gp, Obs, Dl, Sv, Pe], Rv13_4),
         Case("RV-13.5", [Upl, UplAlt, Obs], Rv13_5),
         Case("RV-16", [Upl, Sv, Pe, Dl], Rv16),
         Case("RV-18", [Upl, Gp, Obs], Rv18),
@@ -124,6 +124,42 @@ public static partial class Phase1Cases
             }
 
             parts.Add(outcome);
+        }
+
+        parts.Add(await DownloadGrantTampering(c, ct));
+        return CaseEvaluator.Combine(parts);
+    }
+
+    // RV-13.4 (download half): an exact-version GET grant from dl, tampered in one signed element at a time. A
+    // tampered grant must never return data, in particular never the bytes of another version or key.
+    private static async Task<CaseOutcome> DownloadGrantTampering(CaseContext c, CancellationToken ct)
+    {
+        var (seed, version, key) = await SeedCleanAsync(c, "RV-13.4-dl", ct);
+        var (otherSeed, otherVersion, otherKey) = await SeedCleanAsync(c, "RV-13.4-dl-other", ct);
+        if (version is null || otherVersion is null)
+        {
+            return CaseEvaluator.Combine([seed, otherSeed]);
+        }
+
+        var dl = c.As(Dl);
+        var get = new GrantRequest(GrantMutation.None, null, null, null, BodyMode.ContentLength, null);
+        var control = CaseEvaluator.EvaluatePositive((await dl.SendGrantAsync(dl.PresignVersionGet(c.Bucket(Cln), key, version, TimeSpan.FromMinutes(5), null, null), get, ct)).Response, true);
+        var parts = new List<CaseOutcome> { control };
+        var mutations = new (GrantMutation Mutation, string? Value, HttpMethod? Method)[]
+        {
+            (GrantMutation.SwapVersionId, otherVersion, null),
+            (GrantMutation.RemoveVersionId, null, null),
+            (GrantMutation.SwapKey, otherKey, null),
+            (GrantMutation.AlterSignature, null, null),
+            (GrantMutation.AlterDate, null, null),
+            (GrantMutation.None, null, HttpMethod.Put),
+        };
+        foreach (var (mutation, value, method) in mutations)
+        {
+            var grant = dl.PresignVersionGet(c.Bucket(Cln), key, version, TimeSpan.FromMinutes(5), null, null);
+            parts.Add(await NegativeWithUnchangedCount(c, control, Cln, key,
+                async () => (await dl.SendGrantAsync(grant, get with { Mutation = mutation, MutationValue = value, MethodOverride = method }, ct)).Response,
+                Deny("any change to a signed element of a GET grant fails SigV4", SignatureMismatch), ct));
         }
 
         return CaseEvaluator.Combine(parts);

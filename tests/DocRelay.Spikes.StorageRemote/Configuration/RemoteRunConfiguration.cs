@@ -16,11 +16,21 @@ public sealed record RemoteRunConfiguration(
     string AuthorizationReference,
     string ManifestPath,
     IReadOnlyList<string> CaseScope,
-    RunLimits Limits);
+    RunLimits Limits,
+    string RunKind,
+    IReadOnlyList<string> SelectedMechanismSets);
+
+/// <summary>Run kinds (CR-RTH-05). A full Phase 1 run must cover the whole required plan; a characterization
+/// run is an explicitly authorized narrower scope whose prerequisites must still be in scope.</summary>
+public static class RunKinds
+{
+    public const string FullPhase1 = "full-phase1";
+    public const string Characterization = "characterization";
+}
 
 public static partial class RunConfigurationValidator
 {
-    public const int SupportedSchemaVersion = 1;
+    public const int SupportedSchemaVersion = 2;
 
     [GeneratedRegex("^d01-[0-9]{8}-[0-9a-f]{4}$", RegexOptions.CultureInvariant)]
     public static partial Regex RunIdPattern();
@@ -85,6 +95,16 @@ public static partial class RunConfigurationValidator
         else if (config.CaseScope.Distinct(StringComparer.Ordinal).Count() != config.CaseScope.Count)
         {
             problems.Add("caseScope contains duplicates");
+        }
+
+        if (config.RunKind is not (RunKinds.FullPhase1 or RunKinds.Characterization))
+        {
+            problems.Add("runKind must be full-phase1 or characterization");
+        }
+
+        if (config.SelectedMechanismSets.Distinct(StringComparer.Ordinal).Count() != config.SelectedMechanismSets.Count)
+        {
+            problems.Add("selectedMechanismSets contains duplicates");
         }
 
         problems.AddRange(config.Limits.Violations(RunLimits.ApprovedPhase1Maxima));

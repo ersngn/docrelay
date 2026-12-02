@@ -31,21 +31,31 @@ dotnet test --project tests/DocRelay.Spikes.StorageRemote -c Release --filter-tr
 | Manifest | `ResourceManifest`, `ManifestValidator`, `CanonicalJson` | H-13, X-00 |
 | Preflight | `ExecutionPreflight` (X-00..X-08), `StorageInspector` (X-03, S3 part of X-05) | H-03, H-13 |
 | Clients | `IS3Port`; `AwsSdkS3Port` (the only AWS-talking adapter, never constructed offline); `AwsRoleClientFactory`; `Blocked*` adapters | H-05, H-12 |
-| Budget | `RequestBudget`, `BudgetedS3Port` | H-11 |
+| Budget | `RequestBudget`, `BudgetedS3Port`; `IRunStore`/`FileRunStore` (immutable run attempt, write-ahead journal) | H-11 |
 | Results | `RemoteErrorClassifier`, `CaseEvaluator`, `ProviderResponse`, `ErrorCodes` | H-06 |
 | Evidence | `EvidenceWriter`, `EvidenceSanitizer` | H-10 |
-| Stop | `StopController`, `StopProbe`, `ProbeGrant` | H-14 |
-| Cases | `Phase1Cases` (53 implemented: 41 complete, 12 partial), `ContractCaseRegistry` (all 91 matrix §2 rows) | matrix §2 |
-| Ordering | `RemoteRunCoordinator` (runbook §6.3 plan and stop rule) | runbook §6.3 |
+| Stop | `StopController` (atomic dispatch gate), `StopMonitor`, `StopProbe`, `ProbeGrant` | H-14 |
+| Cases | `Phase1Cases` (53 implemented: 45 complete, 8 partial), `ContractCaseRegistry` (all 91 matrix §2 rows, dependencies, decisive and characterization sets) | matrix §2 |
+| Ordering and scope | `RemoteRunCoordinator` (runbook §6.3 plan, aggregation, continuation); `RunScope` (structure and readiness validation, continuation rules) | runbook §6.3 |
 | Entry | `RemoteTests/Phase1RemoteRunTests` (Explicit + trait + gate) and `RemoteHarness` (composition root) | H-01, H-02, H-08 |
 
 ## Remote opt-in (future, separately authorized run only)
 All of the following are required. No single variable is sufficient, and a partial opt-in **fails closed**.
 1. `DOCRELAY_REMOTE_HARNESS_MODE=phase1-execute`.
 2. `DOCRELAY_REMOTE_RUN_CONFIG=<path>`: the operator's run configuration. See
-   `Fixtures/example-run-config.synthetic.json` for its shape (schema version 1, run id, expected account,
-   operator profile, Region `eu-central-1`, phase, owner authorization reference, manifest path, case scope,
-   limits).
+   `Fixtures/example-run-config.synthetic.json` for its shape. Schema version 2 contains: run id, expected
+   account, operator profile, Region `eu-central-1`, phase, owner authorization reference, manifest path, case
+   scope, limits, plus:
+   - `runKind`: `full-phase1` or `characterization`;
+   - `selectedMechanismSets`: any of `D8`, `D2D4`, `conditional-writes`, `POST`, `optional`.
+
+   **Scope rules:**
+   - a full run must contain runbook groups 1–10 plus every selected set exactly;
+   - every case's prerequisites (matrix dependencies and earlier decisive cases) must be in scope;
+   - every scoped case must have code, and every decisive case must be **completely** implemented.
+
+   With today's registry no scope is executable (RV-01 is partial), and the harness refuses before claiming the
+   run or creating any client.
 3. `DOCRELAY_REMOTE_INVOCATION=<RUN_ID>`: the dedicated invocation token, which must equal the run id.
 4. **A manifest:** an approved, in-window manifest (`Fixtures/example-manifest.synthetic.json`). It stays on the
    operator workstation and is never committed.
@@ -55,7 +65,7 @@ All of the following are required. No single variable is sufficient, and a parti
    - no `AWS_ENDPOINT_URL*`, CA bundle, proxy, credential-file, container or web-identity overrides;
    - `AWS_PROFILE` absent or equal to the approved profile;
    - `AWS_REGION` / `AWS_DEFAULT_REGION` absent or `eu-central-1`.
-6. **Run directory:** evidence, the budget ledger and the stop channel go to `<run-config dir>/evidence/`. It
+6. **Run directory:** evidence, the attempt marker, the journal and the stop channel go to `<run-config dir>/evidence/`. It
    must be **outside** the repository working tree; the test refuses otherwise. Evidence files are created new
    and never overwritten.
 7. **The explicit test invocation:**
@@ -68,8 +78,9 @@ DOCRELAY_REMOTE_INVOCATION=<RUN_ID> DOCRELAY_COMMIT_SHA=$(git rev-parse --short 
   dotnet test --project tests/DocRelay.Spikes.StorageRemote -c Release --filter-trait "Category=RemoteAws" --explicit only
 ```
 
-**With the current dependency approvals, such a run stops at X-01 with BLOCKED and makes no AWS request.** STS,
-SSO, IAM, KMS, tagging and Access Analyzer adapters are not approved (evidence §6).
+**With the current registry and dependency approvals, such a run is refused offline ("scope is not executable").
+Even with a hypothetically executable scope, it would stop at X-01 with BLOCKED and make no AWS request.**
+S3Control, STS, SSO, IAM, KMS, tagging and Access Analyzer adapters are not approved (evidence §6).
 
 ## Manifest schema (version 1)
 | Area | Contents |
@@ -93,8 +104,13 @@ SSO, IAM, KMS, tagging and Access Analyzer adapters are not approved (evidence �
     work, not included here.
 
 ## Operator stop and verification (H-14)
-- **Stop:** press Ctrl-C, or create a file named `STOP` in the run directory. The harness stops scheduling cases
-  and refuses new grants and non-probe requests. Budget exhaustion and the deadline also stop the run.
+- **Stop:** press Ctrl-C, or create a file named `STOP` in the run directory.
+  - **Detection:** the signal is monitored every second **during** cases.
+  - **What stops:** the harness cancels case waits and in-flight requests, refuses new grants, and refuses
+    non-probe requests at the final dispatch boundary.
+  - **Residual requests:** a request already transmitted may still complete at AWS. Their count
+    (`InFlightAtStop`) is recorded in the journal and in `RUN-SUMMARY`.
+  - **Other triggers:** budget exhaustion, a journal failure and the deadline also stop the run.
 - **Verify:**
   1. Attach `drtest-stop` (runbook §6.5) and confirm it is attached.
   2. Create a file named `VERIFY-STOP` in the run directory within about 9 minutes.
@@ -115,8 +131,18 @@ SSO, IAM, KMS, tagging and Access Analyzer adapters are not approved (evidence �
 - **Not a cap:** these are not AWS billing caps.
 - **Deadline:** the earlier of start + MaxRunMinutes and the manifest window end minus a 4-hour cleanup reserve.
   Probes keep a 30-minute grace.
-- **Ledger:** counters persist in `budget-<RUN_ID>.json` in the run directory. A re-invocation of the same run is
-  seeded from it and never starts at zero.
+- **One immutable attempt, no resume:**
+  - The run identity (run id and manifest hash) is claimed once: `attempt-<RUN_ID>.json` is created with
+    create-new, before any client exists. A second invocation is refused whether the first completed, stopped or
+    crashed, and so is any unreadable marker.
+  - Every reservation is written and flushed to `journal-<RUN_ID>.jsonl` **before** dispatch. If the journal
+    cannot be written, the request is refused and the run stops.
+- **Operator recovery after an interrupted or stopped run:**
+  1. Do not rerun the same run id.
+  2. Reconcile with `FileRunStore.Reconcile(<journal>)`. It is conservative: a truncated last line counts as one
+     more PUT, and corruption elsewhere requires manual review.
+  3. Clean up per runbook §9 with the operator's cleanup identity. Cleanup never depends on harness state.
+  4. Obtain a new owner-approved run id, manifest and limits that account for what was already used.
 - **Exhaustion:** any exhausted limit stops the run.
 - **Residual billing uncertainty:**
   - The counters are per run directory and invisible to AWS Budgets, which lag by hours.
@@ -148,7 +174,16 @@ SSO, IAM, KMS, tagging and Access Analyzer adapters are not approved (evidence �
   policies.
 
 ## Results (H-06)
-- **Statuses:** Passed, Failed, Inconclusive, NotTested, Blocked, CharacterizedLimitation, DeniedCauseUnproven.
+- **Statuses:** Passed, Failed, Inconclusive, NotTested, Blocked, CharacterizedLimitation, DeniedCauseUnproven,
+  and the aggregate-only **Incomplete**.
+- **Three facts per case:** the subcheck outcome, the implementation completeness and the aggregate outcome.
+  - A partial row whose implemented subchecks pass is **Incomplete**, never Passed.
+  - A characterization establishes only rows whose canonical expectation is a recording; elsewhere it is
+    Inconclusive.
+- **Continuation:**
+  - a decisive stop-rule case (RV-01, 26, 04.2, 05.2, 05.3, 31.1) must be Passed, or the run halts;
+  - another mandatory case halts on Failed;
+  - other rows are recorded.
 - **When a negative case passes:** only if all of these hold:
   - its positive control passed in the same run;
   - the operation was attempted;
@@ -163,7 +198,10 @@ SSO, IAM, KMS, tagging and Access Analyzer adapters are not approved (evidence �
 - **Sanitization:** identifiers are validated; free text is sanitized before writing; provider codes are
   allowlisted.
 - **Fakes:** results from fakes are `OfflineFakeOnly`. The writer refuses to label anything not from the real
-  provider `VerifiedRemoteSynthetic`.
+  provider `VerifiedRemoteSynthetic` or `PartialRemoteSynthetic`.
+- **Partial rows:** `VerifiedRemoteSynthetic` requires a complete, Passed case. A partial row never carries
+  Passed; it carries `PartialRemoteSynthetic` with `missingSubchecks`.
+- **Acceptance level:** every record is `acceptanceLevel: provider-native-only`, never application acceptance.
 - **What evidence never contains:** grant URLs, signatures, tokens, `Authorization`, cookies, account ids, ARNs,
   raw provider messages or exception text.
 
@@ -188,11 +226,11 @@ SSO, IAM, KMS, tagging and Access Analyzer adapters are not approved (evidence �
   dependency approval (evidence §6). Role sessions are therefore impossible, and **no case can run remotely yet**.
 - **Other gaps, recorded per case in `ContractCaseRegistry`:**
   - the browser cases need an approved HTTPS test origin and a remote Chromium adapter;
-  - RV-12 needs an owner decision on sending a grant over plain HTTP;
+  - RV-12 stays BLOCKED: a grant over plain HTTP would leak a session token (evidence §12);
   - the bucket-policy variants need operator-prepared policies;
   - RV-07.1, RV-07.3, RV-23b–e and RV-25.1 are not yet implemented.
-  - 12 implemented cases are **partial**. Their missing parts are listed in the registry: RV-01, RV-04.6,
-    RV-04.7, RV-06.1, RV-13.4, RV-15.3, RV-24c, RV-24d, RV-24e, RV-24g.1, RV-25.2, RV-36.2a.
+  - 8 implemented cases are **partial**. Their missing parts are listed in the registry: RV-01, RV-04.6,
+    RV-15.3, RV-24c, RV-24e, RV-24g.1, RV-25.2, RV-36.2a.
   - RV-13.3 uses special grant lifetimes longer than the age bounds, for that case only.
 - **Not here:** provisioning and setup tooling (including manifest-hash computation) is not part of this
   project. The harness never creates, modifies or deletes AWS resources.

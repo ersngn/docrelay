@@ -318,10 +318,23 @@ public static partial class Phase1Cases
             (await BoundPut(c, c.NewKey("RV-04.7-control"), n, body, Payloads.Sha256Base64(body), BodyMode.ContentLength, ct)).Response, true);
         var key = c.NewKey("RV-04.7");
         var upl = c.As(Upl);
-        var grant = upl.PresignBoundPut(c.Bucket(Stg), key, n, Payloads.Sha256Base64(body), TimeSpan.FromMinutes(5));
-        return await NegativeWithUnchangedCount(c, control, Stg, key,
-            async () => (await upl.SendGrantAsync(grant, new GrantRequest(GrantMutation.None, null, HttpMethod.Post, [], BodyMode.ContentLength, null), ct)).Response,
-            Deny("a POST with a PUT signature fails SigV4", SignatureMismatch), ct);
+        var expectation = Deny("a POST ?uploads (CreateMultipartUpload) with a PUT grant fails SigV4", SignatureMismatch);
+        var parts = new List<CaseOutcome> { control };
+        foreach (var mutation in new[] { GrantMutation.AddUploadsSubresource, GrantMutation.None })
+        {
+            var grant = upl.PresignBoundPut(c.Bucket(Stg), key, n, Payloads.Sha256Base64(body), TimeSpan.FromMinutes(5));
+            var uploadsBefore = await c.As(Obs).CountMultipartUploadsAsync(c.Bucket(Stg), key, ct);
+            var outcome = await NegativeWithUnchangedCount(c, control, Stg, key,
+                async () => (await upl.SendGrantAsync(grant, new GrantRequest(mutation, null, HttpMethod.Post, [], BodyMode.ContentLength, null), ct)).Response,
+                expectation, ct);
+            var uploadsAfter = await c.As(Obs).CountMultipartUploadsAsync(c.Bucket(Stg), key, ct);
+            parts.Add(outcome.Status != CaseStatus.Passed ? outcome
+                : uploadsBefore.Count is null || uploadsAfter.Count is null ? CaseEvaluator.SideEffectUnavailable("multipart upload count")
+                : uploadsAfter.Count != uploadsBefore.Count ? new CaseOutcome(CaseStatus.Failed, "a multipart upload was started with a PUT grant")
+                : outcome);
+        }
+
+        return CaseEvaluator.Combine(parts);
     }
 
     // RV-05.1: the signed checksum is stored for the exact version.
@@ -410,7 +423,18 @@ public static partial class Phase1Cases
         var expected = new[] { "content-length", "host", "x-amz-checksum-sha256" };
         var put = await upl.SendGrantAsync(grant, new GrantRequest(GrantMutation.None, null, null, body, BodyMode.ContentLength,
             new Dictionary<string, string> { ["x-amz-checksum-sha256"] = Payloads.Sha256Base64(body) }), ct);
-        return CaseEvaluator.EvaluatePositive(put.Response, names.SequenceEqual(expected, StringComparer.Ordinal));
+        var control = CaseEvaluator.EvaluatePositive(put.Response, names.SequenceEqual(expected, StringComparer.Ordinal));
+
+        // Negative variant (inspection only, no request): the same grant presigned with WHEN_SUPPORTED. Any header
+        // beyond the WHEN_REQUIRED set is recorded by NAME; the harness itself always presigns with WHEN_REQUIRED.
+        var supported = upl.SignedHeaderNamesWhenSupported(c.Bucket(Stg), c.NewKey("RV-06.1-supported"), body.LongLength, Payloads.Sha256Base64(body))
+            .Order(StringComparer.Ordinal).ToList();
+        var added = supported.Except(expected, StringComparer.Ordinal).ToList();
+        return control with
+        {
+            Reason = $"{control.Reason}; WHEN_REQUIRED signed headers: {string.Join(';', names)}; WHEN_SUPPORTED adds: "
+                + (added.Count == 0 ? "none" : string.Join(';', added)),
+        };
     }
 
     // RV-09.1: s3:GetObjectVersion allows both HEAD and GET by version (R20 on S3).

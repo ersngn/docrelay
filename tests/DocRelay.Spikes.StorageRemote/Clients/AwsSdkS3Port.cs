@@ -48,8 +48,11 @@ public sealed partial class AwsSdkS3Port : IS3Port, IDisposable
         Identity = identity;
         _owner = expectedBucketOwner;
         _hosts = buckets.Select(b => $"{b}.s3.{HarnessConstants.Region}.amazonaws.com").ToHashSet(StringComparer.OrdinalIgnoreCase);
+        _credentials = credentials;
         _client = new AmazonS3Client(credentials, HardenedConfig());
     }
+
+    private readonly AWSCredentials _credentials;
 
     /// <summary>Number of AWS SDK S3 clients constructed in this process (offline tests assert it stays 0).</summary>
     public static int ConstructedClients => Volatile.Read(ref _constructed);
@@ -157,6 +160,27 @@ public sealed partial class AwsSdkS3Port : IS3Port, IDisposable
         var count = listed.Versions?.Count ?? 0;
         return new CountResult(ProviderResponse.Ok(), listed.IsTruncated == true ? null : count);
     }, r => new CountResult(r, null));
+
+    public Task<CountResult> CountMultipartUploadsAsync(string bucket, string keyPrefix, CancellationToken ct) => Guard(async () =>
+    {
+        var listed = await _client.ListMultipartUploadsAsync(new ListMultipartUploadsRequest { BucketName = bucket, Prefix = keyPrefix, MaxUploads = 1000, ExpectedBucketOwner = _owner }, ct);
+        return new CountResult(ProviderResponse.Ok(), listed.IsTruncated == true ? null : listed.MultipartUploads?.Count ?? 0);
+    }, r => new CountResult(r, null));
+
+    public IReadOnlyList<string> SignedHeaderNamesWhenSupported(string bucket, string key, long contentLength, string checksumSha256Base64)
+    {
+        // Local presign only (SigV4 query signing makes no request); same hardened config except the checksum mode.
+        var config = HardenedConfig();
+        config.RequestChecksumCalculation = RequestChecksumCalculation.WHEN_SUPPORTED;
+        using var presigner = new AmazonS3Client(_credentials, config);
+        var request = new GetPreSignedUrlRequest
+        {
+            BucketName = bucket, Key = key, Verb = HttpVerb.PUT, Expires = DateTime.UtcNow.AddMinutes(1), Protocol = Protocol.HTTPS,
+        };
+        request.Headers["Content-Length"] = contentLength.ToString(CultureInfo.InvariantCulture);
+        request.Headers["x-amz-checksum-sha256"] = checksumSha256Base64;
+        return GrantTamper.SignedHeaderNames(new Uri(presigner.GetPreSignedURL(request)));
+    }
 
     public Task<ProviderResponse> ListObjectsAsync(string bucket, string prefix, CancellationToken ct) => Guard(async () =>
     {

@@ -120,6 +120,13 @@ public sealed class RemoteExecutionGate(IEnvironmentSource env, IFileSource file
             return Invalid(manifestProblems);
         }
 
+        // CR-RTH-05: scope structure, mechanism selection and prerequisites (readiness is checked by the harness).
+        var scopeProblems = RunScope.ValidateStructure(config);
+        if (scopeProblems.Count > 0)
+        {
+            return Invalid(scopeProblems);
+        }
+
         string hash;
         try
         {

@@ -17,6 +17,10 @@ public enum ResponseKind
 
     /// <summary>The adapter could not interpret the provider's answer (for example malformed JSON). Never evidence.</summary>
     UnexpectedResponse,
+
+    /// <summary>The request was cancelled by a stop after dispatch began: it may or may not have reached the
+    /// provider. Never evidence; its reservation stays charged.</summary>
+    Cancelled,
 }
 
 /// <summary>Denial context derived from documented AccessDenied phrasings (for example "with an explicit deny in

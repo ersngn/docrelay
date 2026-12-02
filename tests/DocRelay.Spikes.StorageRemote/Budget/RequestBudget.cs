@@ -39,6 +39,19 @@ public enum BudgetDenial
     KmsEstimateExhausted,
     ProbeCapacityExhausted,
     Overflow,
+
+    /// <summary>The write-ahead journal could not durably record the reservation: nothing is sent (fail closed).</summary>
+    JournalUnavailable,
+}
+
+/// <summary>Write-ahead record of every reservation (CR-RTH-03). <see cref="Reserved"/> runs BEFORE the counters
+/// change and before the request is dispatched; if it throws, the request is refused. Used for operator
+/// reconciliation after a crash, never to resume a run.</summary>
+public interface IBudgetJournal
+{
+    void Reserved(long sequence, OperationCost cost, bool isStopProbe);
+
+    void Adjusted(long sequence, string kind, long storedObjects, long storedBytes, long downloadRefund);
 }
 
 public sealed record BudgetSnapshot(
@@ -56,7 +69,8 @@ public sealed record BudgetSnapshot(
 /// <item>Capacity for the approved stop probes (one PUT, one 16-byte object and one KMS estimate each) is held back
 /// from ordinary operations, and probes keep a short grace period after the deadline.</item>
 /// <item>The deadline is the EARLIER of start + MaxRunMinutes and the manifest window end minus a cleanup reserve.</item>
-/// <item>Counters can be seeded from a prior snapshot of the same run (a re-invocation never starts at zero).</item>
+/// <item>There is no resume: a run attempt starts at zero exactly once (the run store refuses a second attempt
+/// with the same run identity), and every reservation is journaled before dispatch.</item>
 /// <item>Any exhaustion is reported through <see cref="Exhausted"/> so the run can stop.</item>
 /// </list>
 /// These limits are not an AWS billing cap.
@@ -80,8 +94,9 @@ public sealed class RequestBudget
     private long _probeObjects;
     private long _attempts;
     private bool _stopped;
+    private readonly IBudgetJournal? _journal;
 
-    public RequestBudget(RunLimits limits, IClock clock, DateTimeOffset? windowNotAfter = null, BudgetSnapshot? prior = null)
+    public RequestBudget(RunLimits limits, IClock clock, DateTimeOffset? windowNotAfter = null, IBudgetJournal? journal = null)
     {
         ArgumentNullException.ThrowIfNull(limits);
         if (limits.Violations(RunLimits.ApprovedPhase1Maxima).Count > 0)
@@ -93,18 +108,7 @@ public sealed class RequestBudget
         _clock = clock;
         var byDuration = clock.UtcNow.AddMinutes(limits.MaxRunMinutes);
         Deadline = windowNotAfter is { } end && end - CleanupReserve < byDuration ? end - CleanupReserve : byDuration;
-        if (prior is not null)
-        {
-            _put = prior.PutClass;
-            _get = prior.GetClass;
-            _storedObjects = prior.StoredObjects;
-            _storedBytes = prior.StoredBytes;
-            _uploaded = prior.UploadedBytes;
-            _downloaded = prior.DownloadedBytes;
-            _kms = prior.EstimatedKms;
-            _probeObjects = prior.ProbeObjects;
-            _attempts = prior.Attempts;
-        }
+        _journal = journal;
     }
 
     public DateTimeOffset Deadline { get; }
@@ -217,6 +221,16 @@ public sealed class RequestBudget
 
                     var attemptsAfter = _attempts + 1;
                     var probesAfter = _probeObjects + (isStopProbe ? cost.NewStoredObjects : 0);
+                    try
+                    {
+                        _journal?.Reserved(attemptsAfter, cost, isStopProbe);
+                    }
+#pragma warning disable CA1031 // Any journal failure must refuse the request (fail closed).
+                    catch (Exception)
+#pragma warning restore CA1031
+                    {
+                        return (null, BudgetDenial.JournalUnavailable);
+                    }
 
                     _put = putAfter;
                     _get = getAfter;
@@ -234,17 +248,50 @@ public sealed class RequestBudget
                 return (null, BudgetDenial.Overflow);
             }
 
-            return (new Reservation(this, cost), BudgetDenial.None);
+            return (new Reservation(this, cost, _attempts, isStopProbe), BudgetDenial.None);
         }
     }
 
-    private void Adjust(long storedObjects, long storedBytes, long downloadRefund)
+    private void Adjust(long sequence, string kind, long storedObjects, long storedBytes, long downloadRefund)
     {
         lock (_gate)
         {
-            _storedObjects -= storedObjects;
-            _storedBytes -= storedBytes;
-            _downloaded -= downloadRefund;
+            // Never below zero: a refund can only return what this reservation charged.
+            _storedObjects = Math.Max(0, _storedObjects - storedObjects);
+            _storedBytes = Math.Max(0, _storedBytes - storedBytes);
+            _downloaded = Math.Max(0, _downloaded - downloadRefund);
+            TryJournalAdjustment(sequence, kind, storedObjects, storedBytes, downloadRefund);
+        }
+    }
+
+    /// <summary>Full refund of a reservation whose request was provably never dispatched (refused at the final
+    /// dispatch boundary). The journal keeps both the reservation and the refund.</summary>
+    private void Unreserve(long sequence, OperationCost cost, bool isStopProbe)
+    {
+        lock (_gate)
+        {
+            _put = Math.Max(0, _put - (cost.Class is RequestClass.PutClass or RequestClass.ListClass ? 1 : 0));
+            _get = Math.Max(0, _get - (cost.Class == RequestClass.GetClass ? 1 : 0));
+            _storedObjects = Math.Max(0, _storedObjects - cost.NewStoredObjects);
+            _storedBytes = Math.Max(0, _storedBytes - cost.NewStoredBytes);
+            _downloaded = Math.Max(0, _downloaded - cost.MaxDownloadBytes);
+            _kms = Math.Max(0, _kms - cost.EstimatedKmsRequests);
+            _uploaded = Math.Max(0, _uploaded - cost.UploadBytes);
+            _probeObjects = Math.Max(0, _probeObjects - (isStopProbe ? cost.NewStoredObjects : 0));
+            TryJournalAdjustment(sequence, "not-dispatched", cost.NewStoredObjects, cost.NewStoredBytes, cost.MaxDownloadBytes);
+        }
+    }
+
+    private void TryJournalAdjustment(long sequence, string kind, long storedObjects, long storedBytes, long downloadRefund)
+    {
+        try
+        {
+            _journal?.Adjusted(sequence, kind, storedObjects, storedBytes, downloadRefund);
+        }
+#pragma warning disable CA1031 // A lost adjustment only overstates usage (conservative); it never blocks.
+        catch (Exception)
+#pragma warning restore CA1031
+        {
         }
     }
 
@@ -253,13 +300,30 @@ public sealed class RequestBudget
     {
         private readonly RequestBudget _owner;
         private readonly OperationCost _cost;
+        private readonly long _sequence;
+        private readonly bool _isStopProbe;
         private int _storageReleased;
         private int _downloadSettled;
+        private int _cancelled;
 
-        internal Reservation(RequestBudget owner, OperationCost cost)
+        internal Reservation(RequestBudget owner, OperationCost cost, long sequence, bool isStopProbe)
         {
             _owner = owner;
             _cost = cost;
+            _sequence = sequence;
+            _isStopProbe = isStopProbe;
+        }
+
+        /// <summary>Call ONLY when the request was provably never handed to the transport (the final dispatch
+        /// check refused it). Refunds the whole reservation once; excludes any later release or settlement.</summary>
+        public void CancelUndispatched()
+        {
+            if (Interlocked.Exchange(ref _cancelled, 1) == 0 && Volatile.Read(ref _storageReleased) == 0 && Volatile.Read(ref _downloadSettled) == 0)
+            {
+                Interlocked.Exchange(ref _storageReleased, 1);
+                Interlocked.Exchange(ref _downloadSettled, 1);
+                _owner.Unreserve(_sequence, _cost, _isStopProbe);
+            }
         }
 
         /// <summary>Call only when the provider definitively reports that no object version was stored: a 400 or
@@ -268,7 +332,7 @@ public sealed class RequestBudget
         {
             if (Interlocked.Exchange(ref _storageReleased, 1) == 0)
             {
-                _owner.Adjust(_cost.NewStoredObjects, _cost.NewStoredBytes, 0);
+                _owner.Adjust(_sequence, "storage-released", _cost.NewStoredObjects, _cost.NewStoredBytes, 0);
             }
         }
 
@@ -279,7 +343,7 @@ public sealed class RequestBudget
                 return;
             }
 
-            _owner.Adjust(0, 0, _cost.MaxDownloadBytes - actualBytes);
+            _owner.Adjust(_sequence, "download-settled", 0, 0, _cost.MaxDownloadBytes - actualBytes);
         }
     }
 }

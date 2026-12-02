@@ -49,6 +49,9 @@ public static class GrantTamper
             case GrantMutation.AlterSignedHeaders:
                 Set(query, "X-Amz-SignedHeaders", "host");
                 break;
+            case GrantMutation.AddUploadsSubresource:
+                Set(query, "uploads", string.Empty);
+                break;
             case GrantMutation.SwapCredentialFromDonor:
                 ArgumentNullException.ThrowIfNull(donor);
                 Set(query, "X-Amz-Credential", Get(ParseQuery(donor.Query), "X-Amz-Credential"));
@@ -57,7 +60,7 @@ public static class GrantTamper
                 throw new ArgumentOutOfRangeException(nameof(mutation));
         }
 
-        builder.Query = string.Join('&', query.Select(p => $"{p.Key}={p.Value}"));
+        builder.Query = string.Join('&', query.Select(p => p.Key == "uploads" && p.Value.Length == 0 ? p.Key : $"{p.Key}={p.Value}"));
         return builder.Uri;
     }
 

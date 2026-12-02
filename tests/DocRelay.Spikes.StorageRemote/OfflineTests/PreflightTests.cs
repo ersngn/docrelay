@@ -227,6 +227,10 @@ public sealed class PreflightTests
 
         public Task<CountResult> CountVersionsAsync(string bucket, string keyPrefix, CancellationToken ct) => throw new NotSupportedException();
 
+        public Task<CountResult> CountMultipartUploadsAsync(string bucket, string keyPrefix, CancellationToken ct) => throw new NotSupportedException();
+
+        public IReadOnlyList<string> SignedHeaderNamesWhenSupported(string bucket, string key, long contentLength, string checksumSha256Base64) => throw new NotSupportedException();
+
         public Task<ProviderResponse> ListObjectsAsync(string bucket, string prefix, CancellationToken ct) => throw new NotSupportedException();
 
         public Task<ProviderResponse> DeleteVersionAsync(string bucket, string key, string versionId, CancellationToken ct) => throw new NotSupportedException();

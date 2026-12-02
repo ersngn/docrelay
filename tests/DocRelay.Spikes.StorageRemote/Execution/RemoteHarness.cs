@@ -1,4 +1,3 @@
-using System.Text.Json;
 using DocRelay.Spikes.StorageRemote.Budget;
 using DocRelay.Spikes.StorageRemote.Clients;
 using DocRelay.Spikes.StorageRemote.Configuration;
@@ -67,12 +66,22 @@ public static class RemoteHarness
 {
     public static readonly TimeSpan VerifyWindow = StopProbe.MaxGrantAge - TimeSpan.FromMinutes(1);
 
-    /// <param name="runDirectory">Operator-owned directory OUTSIDE the repository for evidence, the budget ledger
-    /// and the stop channel; null for offline tests (no ledger, no stop channel).</param>
+    /// <param name="store">Claims the immutable run attempt and journals every reservation (CR-RTH-03).</param>
+    /// <param name="runDirectory">Operator-owned directory OUTSIDE the repository for the stop channel; null for
+    /// offline tests (no stop channel).</param>
     public static async Task<RemoteRunReport> RunPhase1Async(
-        IEnvironmentSource env, IFileSource files, IClock clock, TextWriter evidenceOutput, string commitSha, CancellationToken ct,
-        string? runDirectory = null)
+        IEnvironmentSource env, IFileSource files, IClock clock, TextWriter evidenceOutput, string commitSha, IRunStore store, CancellationToken ct,
+        string? runDirectory = null) =>
+        await RunPhase1Async(env, files, clock, evidenceOutput, commitSha, store, ct, runDirectory, statusOverride: null);
+
+    /// <param name="statusOverride">OFFLINE TESTS ONLY: substitutes implementation statuses so the network-stage
+    /// code paths can be exercised while the real registry correctly refuses every scope today. The public
+    /// overload (the remote entry point) always passes null.</param>
+    internal static async Task<RemoteRunReport> RunPhase1Async(
+        IEnvironmentSource env, IFileSource files, IClock clock, TextWriter evidenceOutput, string commitSha, IRunStore store, CancellationToken ct,
+        string? runDirectory, Func<string, ImplementationStatus>? statusOverride)
     {
+        ArgumentNullException.ThrowIfNull(store);
         var gate = new RemoteExecutionGate(env, files, clock).Evaluate();
         if (gate.State != GateState.Open || gate.Configuration is null || gate.Manifest is null)
         {
@@ -81,7 +90,20 @@ public static class RemoteHarness
 
         try
         {
-            return await RunOpenAsync(gate, clock, evidenceOutput, commitSha, runDirectory, ct);
+            // CR-RTH-05: readiness before the attempt is claimed and before any client or credential source exists.
+            var readiness = RunScope.ValidateReadiness(gate.Configuration, statusOverride);
+            if (readiness.Count > 0)
+            {
+                return new RemoteRunReport(gate, null, [], null, Failure: "scope is not executable: " + string.Join("; ", readiness));
+            }
+
+            using var attempt = store.TryClaim(gate.Configuration.RunId, gate.ManifestSha256!, clock.UtcNow, out var claimReason);
+            if (attempt is null)
+            {
+                return new RemoteRunReport(gate, null, [], null, Failure: $"run attempt refused: {claimReason}");
+            }
+
+            return await RunOpenAsync(gate, clock, evidenceOutput, commitSha, runDirectory, attempt, statusOverride, ct);
         }
 #pragma warning disable CA1031 // No exception may escape unsanitized into test output.
         catch (Exception ex)
@@ -92,17 +114,15 @@ public static class RemoteHarness
     }
 
     private static async Task<RemoteRunReport> RunOpenAsync(
-        GateDecision gate, IClock clock, TextWriter evidenceOutput, string commitSha, string? runDirectory, CancellationToken ct)
+        GateDecision gate, IClock clock, TextWriter evidenceOutput, string commitSha, string? runDirectory, RunAttempt attempt,
+        Func<string, ImplementationStatus>? statusOverride, CancellationToken ct)
     {
         var config = gate.Configuration!;
         var manifest = gate.Manifest!;
-        var ledgerPath = runDirectory is null ? null : Path.Combine(runDirectory, $"budget-{config.RunId}.json");
-        var prior = ledgerPath is not null && File.Exists(ledgerPath)
-            ? JsonSerializer.Deserialize<BudgetSnapshot>(File.ReadAllText(ledgerPath)) ?? throw new InvalidDataException("budget ledger unreadable")
-            : null;
-        var budget = new RequestBudget(config.Limits, clock, manifest.Window.NotAfter, prior);
+        var budget = new RequestBudget(config.Limits, clock, manifest.Window.NotAfter, attempt);
         var stop = new StopController(budget);
         budget.Exhausted += denial => stop.RequestStop($"budget: {denial}");
+        stop.Token.Register(() => TryRecordStop(attempt, stop));
         using var channel = runDirectory is null ? null : new OperatorStopChannel(runDirectory);
         channel?.Attach();
         var factory = new AwsRoleClientFactory(gate, new BlockedRoleCredentialSource());
@@ -132,7 +152,7 @@ public static class RemoteHarness
         var report = await preflight.RunAsync(ct);
         if (!report.AllPassed)
         {
-            SaveLedger(ledgerPath, budget);
+            attempt.Complete(budget.Snapshot());
             return new RemoteRunReport(gate, report, [], budget.Snapshot());
         }
 
@@ -150,7 +170,7 @@ public static class RemoteHarness
         var refreshing = preflight.Probe?.RunRefresherAsync(refresher.Token) ?? Task.CompletedTask;
         var context = new CaseContext(config.RunId, manifest, ports, clock, Task.Delay);
         var writer = new EvidenceWriter(evidenceOutput);
-        var coordinator = new RemoteRunCoordinator(context, stop, writer, id => Template(config.RunId, id, commitSha, gate.ManifestSha256!, budget), realProvider);
+        var coordinator = new RemoteRunCoordinator(context, stop, writer, id => Template(config.RunId, id, commitSha, gate.ManifestSha256!, budget), realProvider, statusOverride);
         var scoped = ContractCaseRegistry.ScopedIds(config.CaseScope, manifest.AuthorizedCaseIds);
         var cases = await coordinator.RunAsync(scoped, ct, () => channel?.StopRequested == true);
         await refresher.CancelAsync();
@@ -181,18 +201,24 @@ public static class RemoteHarness
 
         writer.Write(Template(config.RunId, "RUN-SUMMARY", commitSha, gate.ManifestSha256!, budget) with
         {
-            Reason = $"stop={stop.IsStopped} ({stop.Reason ?? "none"}); prefixes ws/, rv27-control/, exports/, stop-probe/ under run {config.RunId}",
+            Reason = $"stop={stop.IsStopped} ({stop.Reason ?? "none"}); in flight at stop={stop.InFlightAtStop} (may have completed at the provider); "
+                + $"prefixes ws/, rv27-control/, exports/, stop-probe/ under run {config.RunId}",
             FromRealProvider = realProvider,
         });
-        SaveLedger(ledgerPath, budget);
+        attempt.Complete(budget.Snapshot());
         return new RemoteRunReport(gate, report, cases, budget.Snapshot(), verification);
     }
 
-    private static void SaveLedger(string? path, RequestBudget budget)
+    private static void TryRecordStop(RunAttempt attempt, StopController stop)
     {
-        if (path is not null)
+        try
         {
-            File.WriteAllText(path, JsonSerializer.Serialize(budget.Snapshot()));
+            attempt.Stopped(stop.Reason ?? "stop", stop.InFlightAtStop);
+        }
+#pragma warning disable CA1031 // Recording the stop is best effort; the stop itself has already taken effect.
+        catch (Exception)
+#pragma warning restore CA1031
+        {
         }
     }
 

@@ -49,12 +49,50 @@ public sealed record CaseEntry(
     public ExecutionStatus Execution => ExecutionStatus.NotRun;
 }
 
+/// <summary>How much of a matrix row the code covers. Kept separate from the subcheck outcome and from the
+/// aggregate case outcome (CR-RTH-01).</summary>
+public enum CaseCompleteness
+{
+    /// <summary>No executable code (blocked, not yet implemented, optional, or outside Phase 1).</summary>
+    NotImplemented,
+
+    /// <summary>Some subchecks of the row are implemented; the rest are listed in the registry reason.</summary>
+    Partial,
+
+    /// <summary>Every subcheck of the row is implemented.</summary>
+    Complete,
+}
+
 /// <summary>Traceability of every matrix §2 row (91 rows: 40 M, 41 MS, 10 O) to the harness.</summary>
 public static partial class ContractCaseRegistry
 {
+    /// <summary>Runbook §6.3 stop rule: the decisive security invariants. Each must be ESTABLISHED (complete
+    /// implementation, aggregate PASSED) before any later case may spend; nothing else satisfies them.</summary>
+    public static IReadOnlySet<string> DecisiveCases { get; } =
+        new HashSet<string>(StringComparer.Ordinal) { "RV-01", "RV-26", "RV-04.2", "RV-05.2", "RV-05.3", "RV-31.1" };
+
+    /// <summary>Rows whose canonical expectation is a recorded observation (matrix §2 "Recorded" /
+    /// characterization). Only for these can CHARACTERIZED_LIMITATION be the satisfactory outcome; for every
+    /// other row it never establishes the invariant.</summary>
+    public static IReadOnlySet<string> CharacterizationCases { get; } =
+        new HashSet<string>(StringComparer.Ordinal) { "RV-13.7", "RV-14", "RV-23a", "RV-23d", "RV-23e", "RV-24b", "RV-24g.1", "RV-28", "RV-30", "RV-36.2a" };
+
     public static IReadOnlyList<CaseEntry> Entries => Generated;
 
     public static CaseEntry Get(string id) => Generated.Single(e => e.Id == id);
+
+    public static CaseEntry? Find(string id) => Generated.FirstOrDefault(e => e.Id == id);
+
+    public static CaseCompleteness CompletenessOf(ImplementationStatus status) => status switch
+    {
+        ImplementationStatus.ImplementedRemoteNotRun => CaseCompleteness.Complete,
+        ImplementationStatus.ImplementedPartialRemoteNotRun => CaseCompleteness.Partial,
+        _ => CaseCompleteness.NotImplemented,
+    };
+
+    /// <summary>Matrix "Deps" (and case-only "Positive control") references of a row; empty if none.</summary>
+    public static IReadOnlyList<string> Dependencies(string id) =>
+        GeneratedDependencies.TryGetValue(id, out var deps) ? deps : [];
 
     /// <summary>Run-configuration scope ∩ manifest authorization, implemented or not: the coordinator reports every
     /// one of these, so a scoped case that cannot run appears as BLOCKED instead of disappearing.</summary>
@@ -133,6 +171,24 @@ public static partial class ContractCaseRegistry
             {
                 problems.Add($"{entry.Id}: marked as executed");
             }
+        }
+
+        foreach (var (id, deps) in GeneratedDependencies)
+        {
+            if (Generated.All(e => e.Id != id) || deps.Any(d => Generated.All(e => e.Id != d)))
+            {
+                problems.Add($"{id}: dependency refers to an unknown case");
+            }
+        }
+
+        foreach (var id in DecisiveCases.Concat(CharacterizationCases).Where(id => Generated.All(e => e.Id != id || e.Category != "A")))
+        {
+            problems.Add($"{id}: decisive or characterization case is not a Category A row");
+        }
+
+        foreach (var id in DecisiveCases.Where(CharacterizationCases.Contains))
+        {
+            problems.Add($"{id}: a decisive case can never be satisfied by characterization");
         }
 
         return problems;

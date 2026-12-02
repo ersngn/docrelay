@@ -127,7 +127,8 @@ public static class RemoteErrorClassifier
 
     public static bool IsInfrastructure(ProviderResponse r) =>
         r.Kind is ResponseKind.Transport or ResponseKind.Dns or ResponseKind.Tls or ResponseKind.Timeout
-            or ResponseKind.Throttled or ResponseKind.CredentialFailure or ResponseKind.UnexpectedResponse;
+            or ResponseKind.Throttled or ResponseKind.CredentialFailure or ResponseKind.UnexpectedResponse
+            or ResponseKind.Cancelled;
 
     public static int Status(HttpStatusCode code) => (int)code;
 }

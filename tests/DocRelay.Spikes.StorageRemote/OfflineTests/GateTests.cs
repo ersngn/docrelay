@@ -138,7 +138,7 @@ public sealed class GateTests
         { "duplicate scope", Synthetic.Config(c => c with { CaseScope = ["RV-01", "RV-01"] }) },
         { "limits above maxima", Synthetic.Config(c => c with { Limits = c.Limits with { MaxStoredObjects = 201 } }) },
         { "non-positive limit", Synthetic.Config(c => c with { Limits = c.Limits with { MaxGetClassRequests = 0 } }) },
-        { "schema version", Synthetic.Config(c => c with { SchemaVersion = 2 }) },
+        { "schema version", Synthetic.Config(c => c with { SchemaVersion = 1 }) },
     };
 
     [Fact]

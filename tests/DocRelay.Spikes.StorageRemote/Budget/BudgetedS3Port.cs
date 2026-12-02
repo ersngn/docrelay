@@ -18,48 +18,57 @@ public sealed class BudgetedS3Port(IS3Port inner, RequestBudget budget, StopCont
     public RoleAlias Identity => inner.Identity;
 
     public Task<PutResult> PutAsync(PutRequest request, CancellationToken ct) =>
-        Run(Write(request.Body.LongLength, 1), () => inner.PutAsync(request, ct), r => new PutResult(r, null));
+        Run(Write(request.Body.LongLength, 1), t => inner.PutAsync(request, t), r => new PutResult(r, null), ct);
 
     public Task<ReadResult> GetVersionAsync(string bucket, string key, string versionId, CancellationToken ct) =>
-        Run(Read(MaxGetBytes), () => inner.GetVersionAsync(bucket, key, versionId, ct), r => new ReadResult(r, null, null), r => r.Body?.LongLength ?? 0);
+        Run(Read(MaxGetBytes), t => inner.GetVersionAsync(bucket, key, versionId, t), r => new ReadResult(r, null, null), ct, r => r.Body?.LongLength ?? 0);
 
     public Task<ReadResult> GetLatestAsync(string bucket, string key, CancellationToken ct) =>
-        Run(Read(MaxGetBytes), () => inner.GetLatestAsync(bucket, key, ct), r => new ReadResult(r, null, null), r => r.Body?.LongLength ?? 0);
+        Run(Read(MaxGetBytes), t => inner.GetLatestAsync(bucket, key, t), r => new ReadResult(r, null, null), ct, r => r.Body?.LongLength ?? 0);
 
     public Task<HeadResult> HeadAsync(string bucket, string key, string? versionId, bool checksumMode, CancellationToken ct) =>
-        Run(new OperationCost(RequestClass.GetClass, 0, 0, 0, 0, checksumMode ? 1 : 0), () => inner.HeadAsync(bucket, key, versionId, checksumMode, ct),
-            r => new HeadResult(r, null, null, null, false, null, null, null));
+        Run(new OperationCost(RequestClass.GetClass, 0, 0, 0, 0, checksumMode ? 1 : 0), t => inner.HeadAsync(bucket, key, versionId, checksumMode, t),
+            r => new HeadResult(r, null, null, null, false, null, null, null), ct);
 
     public Task<CountResult> CountVersionsAsync(string bucket, string keyPrefix, CancellationToken ct) =>
-        Run(List(), () => inner.CountVersionsAsync(bucket, keyPrefix, ct), r => new CountResult(r, null));
+        Run(List(), t => inner.CountVersionsAsync(bucket, keyPrefix, t), r => new CountResult(r, null), ct);
+
+    public Task<CountResult> CountMultipartUploadsAsync(string bucket, string keyPrefix, CancellationToken ct) =>
+        Run(List(), t => inner.CountMultipartUploadsAsync(bucket, keyPrefix, t), r => new CountResult(r, null), ct);
+
+    public IReadOnlyList<string> SignedHeaderNamesWhenSupported(string bucket, string key, long contentLength, string checksumSha256Base64)
+    {
+        ThrowIfStopped();
+        return inner.SignedHeaderNamesWhenSupported(bucket, key, contentLength, checksumSha256Base64);
+    }
 
     public Task<ProviderResponse> ListObjectsAsync(string bucket, string prefix, CancellationToken ct) =>
-        Run(List(), () => inner.ListObjectsAsync(bucket, prefix, ct), r => r);
+        Run(List(), t => inner.ListObjectsAsync(bucket, prefix, t), r => r, ct);
 
     public Task<(ProviderResponse Response, IReadOnlyList<string>? Names)> ListBucketsAsync(string namePrefix, CancellationToken ct) =>
-        Run(List(), () => inner.ListBucketsAsync(namePrefix, ct), r => (r, (IReadOnlyList<string>?)null));
+        Run(List(), t => inner.ListBucketsAsync(namePrefix, t), r => (r, (IReadOnlyList<string>?)null), ct);
 
     public Task<ProviderResponse> DeleteVersionAsync(string bucket, string key, string versionId, CancellationToken ct) =>
-        Run(Delete(0), () => inner.DeleteVersionAsync(bucket, key, versionId, ct), r => r);
+        Run(Delete(0), t => inner.DeleteVersionAsync(bucket, key, versionId, t), r => r, ct);
 
     public Task<ProviderResponse> DeleteLatestAsync(string bucket, string key, CancellationToken ct) =>
-        Run(Delete(1), () => inner.DeleteLatestAsync(bucket, key, ct), r => r);
+        Run(Delete(1), t => inner.DeleteLatestAsync(bucket, key, t), r => r, ct);
 
     public Task<ProviderResponse> PutVersionTagsAsync(string bucket, string key, string versionId, IReadOnlyDictionary<string, string> tags, CancellationToken ct) =>
-        Run(new OperationCost(RequestClass.PutClass, 0, 0, 0, 0, 0), () => inner.PutVersionTagsAsync(bucket, key, versionId, tags, ct), r => r);
+        Run(new OperationCost(RequestClass.PutClass, 0, 0, 0, 0, 0), t => inner.PutVersionTagsAsync(bucket, key, versionId, tags, t), r => r, ct);
 
     public Task<TagResult> GetVersionTagsAsync(string bucket, string key, string versionId, CancellationToken ct) =>
-        Run(new OperationCost(RequestClass.GetClass, 0, 0, 0, 0, 0), () => inner.GetVersionTagsAsync(bucket, key, versionId, ct), r => new TagResult(r, null));
+        Run(new OperationCost(RequestClass.GetClass, 0, 0, 0, 0, 0), t => inner.GetVersionTagsAsync(bucket, key, versionId, t), r => new TagResult(r, null), ct);
 
     public Task<ProviderResponse> DeleteVersionTagsAsync(string bucket, string key, string versionId, CancellationToken ct) =>
-        Run(Delete(0), () => inner.DeleteVersionTagsAsync(bucket, key, versionId, ct), r => r);
+        Run(Delete(0), t => inner.DeleteVersionTagsAsync(bucket, key, versionId, t), r => r, ct);
 
     public Task<PutResult> CopyVersionAsync(string sourceBucket, string sourceKey, string sourceVersionId, string destinationBucket, string destinationKey, CancellationToken ct) =>
         Run(new OperationCost(RequestClass.PutClass, 0, 0, 1, MaxGetBytes, 2),
-            () => inner.CopyVersionAsync(sourceBucket, sourceKey, sourceVersionId, destinationBucket, destinationKey, ct), r => new PutResult(r, null));
+            t => inner.CopyVersionAsync(sourceBucket, sourceKey, sourceVersionId, destinationBucket, destinationKey, t), r => new PutResult(r, null), ct);
 
     public Task<ConfigResult> GetBucketConfigAsync(string bucket, BucketConfigKind kind, CancellationToken ct) =>
-        Run(new OperationCost(RequestClass.GetClass, 0, 0, 0, 0, 0), () => inner.GetBucketConfigAsync(bucket, kind, ct), r => new ConfigResult(r, null));
+        Run(new OperationCost(RequestClass.GetClass, 0, 0, 0, 0, 0), t => inner.GetBucketConfigAsync(bucket, kind, t), r => new ConfigResult(r, null), ct);
 
     public SensitiveGrant PresignBoundPut(string bucket, string key, long contentLength, string checksumSha256Base64, TimeSpan lifetime)
     {
@@ -103,13 +112,13 @@ public sealed class BudgetedS3Port(IS3Port inner, RequestBudget budget, StopCont
             return Task.FromResult(new GrantResponse(ProviderResponse.NotAttempted, null, null, null, null, null));
         }
 
-        return Run(cost, () => inner.SendGrantAsync(grant, request, ct), r => new GrantResponse(r, null, null, null, null, null), r => r.BodyLength ?? 0);
+        return Run(cost, t => inner.SendGrantAsync(grant, request, t), r => new GrantResponse(r, null, null, null, null, null), ct, r => r.BodyLength ?? 0);
     }
 
     public Task<ProviderResponse> AnonymousAsync(HttpMethod method, string bucket, string? key, CancellationToken ct)
     {
         var cost = method == HttpMethod.Put ? Write(16, 1) : method == HttpMethod.Get && key is null ? List() : Read(MaxGetBytes);
-        return Run(cost, () => inner.AnonymousAsync(method, bucket, key, ct), r => r);
+        return Run(cost, t => inner.AnonymousAsync(method, bucket, key, t), r => r, ct);
     }
 
     private static OperationCost Write(long bytes, long kms) => new(RequestClass.PutClass, bytes, 0, 1, bytes, kms);
@@ -128,7 +137,11 @@ public sealed class BudgetedS3Port(IS3Port inner, RequestBudget budget, StopCont
         }
     }
 
-    private async Task<T> Run<T>(OperationCost cost, Func<Task<T>> call, Func<ProviderResponse, T> notAttempted, Func<T, long>? downloaded = null)
+    /// <summary>OFFLINE TESTS ONLY: runs after the reservation and before the final dispatch check, to
+    /// exercise a stop that arrives between them.</summary>
+    internal Action? BeforeDispatch { get; set; }
+
+    private async Task<T> Run<T>(OperationCost cost, Func<CancellationToken, Task<T>> call, Func<ProviderResponse, T> notAttempted, CancellationToken ct, Func<T, long>? downloaded = null)
     {
         if (stop.IsStopped)
         {
@@ -141,7 +154,28 @@ public sealed class BudgetedS3Port(IS3Port inner, RequestBudget budget, StopCont
             return notAttempted(ProviderResponse.NotAttempted);
         }
 
-        var result = await call();
+        BeforeDispatch?.Invoke();
+
+        // Final dispatch boundary (CR-RTH-04): the stop check and the in-flight registration are one atomic step.
+        using var ticket = stop.TryBeginDispatch();
+        if (ticket is null)
+        {
+            reservation.CancelUndispatched();
+            return notAttempted(ProviderResponse.NotAttempted);
+        }
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, stop.Token);
+        T result;
+        try
+        {
+            result = await call(linked.Token);
+        }
+        catch (OperationCanceledException) when (linked.IsCancellationRequested)
+        {
+            // Dispatched, then cancelled: it may have reached AWS. The reservation stays fully charged.
+            return notAttempted(ProviderResponse.Infrastructure(ResponseKind.Cancelled));
+        }
+
         if (downloaded is not null && cost.MaxDownloadBytes > 0)
         {
             reservation.SettleDownload(Math.Min(downloaded(result), cost.MaxDownloadBytes));
