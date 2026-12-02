@@ -18,6 +18,9 @@
   - **Amendment A1 (I01-T01, 2026-12-02):** the owner-authorized implementation decisions D1–D9 for the identity
     account grants, the T01/T04 split of `identity.outbound_messages`, and the verification-token lifecycle. See the
     section at the end of this ADR. It adds no new role, privilege class or bypass beyond §2–§3.
+  - **Amendment A2 (I01-T01 security review, 2026-12-03):** email-first account activation; the database-enforced
+    initial-activation transition; the database time authority; outbound payload binding. It supersedes named parts of
+    A1, which stays as the historical record.
 - **Owner:** product/engineering owner. A security review is required before the first production
   environment (ADR-013 deferred decisions).
 - **Impacted specs:**
@@ -635,6 +638,14 @@ evidence cites each test it owns.
   - the `docrelay_control` and `docrelay_mailer` roles.
 
 ## Amendment A1 — I01-T01 implementation decisions (owner-authorized 2026-12-02)
+> **Partly superseded by Amendment A2 (2026-12-03):**
+> - the `identity.users` INSERT and UPDATE rows of the A1.1 grant matrix;
+> - the registration request with password and display name;
+> - the application-clock token timing (A1.3);
+> - payload contract v1 (A1.4);
+> - the open pre-hijacking item (A1.5), now resolved.
+>
+> Everything else in A1 stands.
 **Status:** owner-authorized decisions D1–D9 for I01-T01 (owner messages of 2026-12-02), implemented in the I01-T01
 draft PR and subject to the owner's review of that PR. They refine §2, §3 and §8 for the identity tables; nothing
 above is rewritten. Evidence: `docs/evidence/I01-T01.md`.
@@ -781,3 +792,84 @@ above is rewritten. Evidence: `docs/evidence/I01-T01.md`.
 - **Consent and terms:** AUTH-02 (UX spec) requires terms acceptance with its version recorded, and a separate,
   optional marketing preference. `RegisterRequest` has no such fields, and none was added. The gap is recorded for
   I01-T02 and the legal review; public registration must not launch without it.
+
+## Amendment A2 — Email-first account activation (owner-authorized 2026-12-03)
+**Status:** owner-authorized correction of I01-T01 before merge readiness (I01-T01 security review, CR-I01-01..04).
+It is implemented in PR #23 and subject to the owner's review. Evidence: `docs/evidence/I01-T01.md` §15–§20.
+
+**A2.1 Lifecycle (CR-I01-01, replaces the A1 registration semantics).**
+1. Register takes only the email and the resolved application locale. It creates a **pending** global account:
+   `email_confirmed = false`, `password_hash` NULL, `display_name` NULL. It issues the single-use token and enqueues the
+   bound, encrypted message in one control-plane transaction.
+2. Registering an existing **pending** account never changes it. It reissues within the resend cooldown, so the
+   mailbox owner can always obtain a fresh token even if someone else started the registration.
+3. Registering a **confirmed** account changes nothing. Every case returns the same acknowledgement.
+4. **VerifyEmail = activation.** The mailbox owner sends the token, a display name and a password. In one transaction:
+   - lock the account, then consume the token (database time, after the locks);
+   - `UserManager.AddPasswordAsync`: framework validation and hashing, plus security-stamp rotation;
+   - one UPDATE writes the password, display name, confirmation and new stamps.
+
+   Any failure (an invalid password, an invalid/expired/replaced/replayed token, a database error) rolls back and
+   keeps the token usable. It returns 204 with no session. Login remains I02.
+5. **No credential before activation:** no pending account has a password. Nobody but the token holder can set the
+   initial password, and no pending account gets a session, workspace, membership, trial or entitlement.
+
+**A2.2 Contract (explicitly authorized pre-release breaking change).**
+- **`RegisterRequest`:** `{email, locale}`, both required, `additionalProperties: false`. `locale` is application
+  context: the frontend fills it from the F05 negotiation and the user never selects it in the form.
+- **New `VerifyEmailRequest`:** `{token (16–512), displayName (1–120), password (12–128)}`, all required. The 204 and
+  the operation's 400 `VALIDATION_FAILED` contract are unchanged.
+- **Unchanged:** `TokenRequest` (still used by AcceptInvitation) and ResendVerification.
+- **Compatibility:** oasdiff reports 2 ERR (`new-required-request-property`: `displayName` and `password` on
+  `POST /auth/email/verify`) and 2 warnings (`request-property-removed` on `POST /auth/register`).
+  - The repository has **no** exception mechanism, so none was added and the CI check is not weakened.
+  - An owner-approved, narrowly scoped exception (for example an oasdiff `--err-ignore` file listing exactly those
+    two ERR lines) is pending.
+
+**A2.3 Database (supersedes the A1.1 `identity.users` INSERT/UPDATE rows).**
+- **`display_name` becomes nullable** (the smallest refinement: pending accounts have no profile), and
+  `email_confirmed` defaults to `false`.
+- **`ck_users_activation_state`:** pending means password and name are both NULL; confirmed means both are set.
+- **`users_activation_guard`:** a BEFORE UPDATE row trigger; a plain PL/pgSQL function, **not** SECURITY DEFINER,
+  with `search_path = pg_catalog`, and no EXECUTE for any application role. It allows exactly one change to
+  confirmation, password or display name: pending → confirmed, with a password, a display name and **new** security
+  and concurrency stamps.
+  - A confirmed account cannot change, clear or revert them.
+  - A pending account cannot get a password or name without activating in the same statement.
+  - Multi-column combinations do not bypass it, because the trigger checks the whole new row against the old one.
+- **`docrelay_control` on `identity.users`:**
+  - **INSERT:** id, user_name, normalized_user_name, email, normalized_email, security_stamp, concurrency_stamp,
+    phone_number_confirmed, two_factor_enabled, lockout_enabled, access_failed_count, locale, time_zone. It cannot
+    insert confirmation, password or name, so every inserted account is pending.
+  - **UPDATE:** email_confirmed, password_hash, display_name, security_stamp, concurrency_stamp, limited by the guard.
+  - **SELECT:** unchanged; still **no** `password_hash`.
+- **The control role cannot alter, disable or drop the trigger** (not the owner), nor set `session_replication_role`
+  (tested). The catalog test compares the CHECK, trigger, function and default exactly, with negative fixtures.
+- **Residual risk (documented, accepted only in this form):**
+  - A compromised `docrelay_control` credential can still **activate a still-pending account** directly. The token
+    proof is an application-layer check and the guard cannot see it.
+  - It **cannot** change or clear any confirmed account's password, revert a confirmation, or insert a confirmed or
+    credentialed account.
+  - Future password changes and resets need their own authorization design.
+
+**A2.4 Time authority (CR-I01-02, supersedes the A1.3 clock).**
+- **One clock:** issue time, expiry, consumption and the resend cooldown use the database's `clock_timestamp()`, read
+  after the row locks (not `now()`, which is the transaction start).
+- **One expiry:** the queued message's `expires_at` is exactly the token's persisted expiry, so delivery cannot
+  outlive the token. `available_at` is the database time.
+- **Unchanged:** 24 h lifetime and 60 s cooldown. There is no grace period; only a new issuance yields a new expiry.
+
+**A2.5 Payload binding (CR-I01-03, supersedes payload contract v1).**
+- **Contract v2:** Data Protection purpose `DocRelay.Identity.OutboundMessage.v2` plus sub-purposes message id, kind,
+  recipient email, locale and expiry in ms. The payload is `{token, userId}` and `key_version = 2`.
+- **What fails to decrypt:** a ciphertext copied to another message, or a row whose recipient, kind, locale or expiry
+  differs.
+- **No new grant:** the relay verifies with values it can already read. The account is bound through the message id,
+  because the row's `user_id` is fixed by the producer under RLS and the mailer cannot change it.
+- **T04 must:** read those columns, call `OutboundMessageProtector.Unprotect(binding, payload)` before any delivery
+  attempt, and dead-letter a row that fails.
+
+**A2.6 Consent (CR-I01-04).** The account-completion step is the proposed acceptance point; see
+`docs/development/I01-T02-CONSENT-PROPOSAL.md`. Nothing is implemented, and no legal text, version, retention or
+lawful basis is chosen. The consent contract must be resolved before I01 is complete and before the final AUTH-02/03
+screens.

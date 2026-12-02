@@ -23,6 +23,60 @@ public static class IdentitySql
     /// <summary>ADR-015 §3 <c>uid</c>: the transaction-local, server-established control-plane user.</summary>
     public const string CurrentUserExpression = "NULLIF(current_setting('app.user_id', true), '')::uuid";
 
+    /// <summary>
+    /// ADR-015 Amendment A2 (email-first activation): the pending/confirmed account invariant and its single allowed
+    /// transition, enforced by the database for every role (including the migrator owner).
+    /// <list type="bullet">
+    /// <item><c>ck_users_activation_state</c>: a pending account has no password and no display name; a confirmed account
+    /// has both.</item>
+    /// <item><c>users_activation_guard</c> (BEFORE UPDATE OF the three columns, ENABLE ALWAYS so even replica mode cannot
+    /// skip it, plain trigger function, not SECURITY DEFINER): the only change to confirmation, password or display name
+    /// is the one initial activation (pending → confirmed with a password, a display name and fresh security and
+    /// concurrency stamps). Any UPDATE naming those columns on a confirmed account is rejected, even with unchanged values
+    /// (no equality oracle), and a pending account cannot receive a password or name without confirming in the same
+    /// statement.</item>
+    /// <item>New accounts are pending because <c>docrelay_control</c> cannot insert those three columns (defaults
+    /// apply).</item>
+    /// </list>
+    /// The guard is not proof of mailbox ownership: the token proof stays in the application (residual risk: a
+    /// compromised control credential could activate a still-pending account; it cannot touch a confirmed one).
+    /// </summary>
+    public static string UsersActivationGuard(string schema = Schema)
+    {
+        var s = TenantSql.Identifier(schema);
+        return $$"""
+            ALTER TABLE {{s}}."users" ALTER COLUMN "email_confirmed" SET DEFAULT false;
+            ALTER TABLE {{s}}."users" ADD CONSTRAINT "ck_users_activation_state" CHECK (
+              ("email_confirmed" AND "password_hash" IS NOT NULL AND "password_hash" <> ''
+                 AND "display_name" IS NOT NULL AND btrim("display_name") <> '')
+              OR (NOT "email_confirmed" AND "password_hash" IS NULL AND "display_name" IS NULL));
+            CREATE FUNCTION {{s}}."users_activation_guard"() RETURNS trigger
+              LANGUAGE plpgsql SET search_path = pg_catalog AS $guard$
+            BEGIN
+              IF OLD.email_confirmed THEN
+                RAISE EXCEPTION 'identity.users: a confirmed account cannot change its confirmation, password or display name'
+                  USING ERRCODE = 'check_violation';
+              ELSIF NEW.email_confirmed THEN
+                IF NEW.password_hash IS NULL OR NEW.display_name IS NULL
+                   OR NEW.security_stamp IS NOT DISTINCT FROM OLD.security_stamp
+                   OR NEW.concurrency_stamp IS NOT DISTINCT FROM OLD.concurrency_stamp THEN
+                  RAISE EXCEPTION 'identity.users: activation needs a password, a display name and new stamps'
+                    USING ERRCODE = 'check_violation';
+                END IF;
+              ELSIF NEW.password_hash IS NOT NULL OR NEW.display_name IS NOT NULL THEN
+                RAISE EXCEPTION 'identity.users: a pending account receives a password or display name only by activation'
+                  USING ERRCODE = 'check_violation';
+              END IF;
+              RETURN NEW;
+            END
+            $guard$;
+            REVOKE ALL ON FUNCTION {{s}}."users_activation_guard"() FROM PUBLIC;
+            CREATE TRIGGER "users_activation_guard" BEFORE UPDATE OF "email_confirmed", "password_hash", "display_name" ON {{s}}."users"
+              FOR EACH ROW EXECUTE FUNCTION {{s}}."users_activation_guard"();
+            ALTER TABLE {{s}}."users" ENABLE ALWAYS TRIGGER "users_activation_guard";
+            """;
+    }
+
     /// <summary>ADR-015 §3/§8: the pre-workspace email queue. No workspace_id; FK to the global account.</summary>
     public static string CreateOutboundMessages(string schema = Schema)
     {
@@ -126,9 +180,10 @@ public static class IdentitySql
     /// <item><c>users</c> SELECT: account lookup by normalized email/user name (uniqueness validation, resend) and by
     /// id (verification), confirmation state, stamps, locale. Never <c>password_hash</c>, phone, MFA, lockout, display
     /// name, time zone or timestamps.</item>
-    /// <item><c>users</c> INSERT: the columns of a new Identity account (created_at, lockout_end and phone_number
-    /// default/NULL).</item>
-    /// <item><c>users</c> UPDATE: the email-confirmation transition and its stamps only.</item>
+    /// <item><c>users</c> INSERT: the columns of a new, pending Identity account; never confirmation, password or
+    /// display name (they default to false/NULL), nor created_at, lockout_end or phone_number.</item>
+    /// <item><c>users</c> UPDATE: the one initial activation (confirmation, password, display name, stamps), restricted
+    /// to that transition by <see cref="UsersActivationGuard"/> (Amendment A2).</item>
     /// <item><c>user_tokens</c>: read, create and replace the single persistent verification-token state (UPDATE of
     /// <c>value</c> only; no DELETE, so consumption is a state change).</item>
     /// <item><c>outbound_messages</c>: ADR-015 §3 exactly.</item>
@@ -140,9 +195,11 @@ public static class IdentitySql
             [Users] = new Dictionary<string, string[]>(StringComparer.Ordinal)
             {
                 ["SELECT"] = ["id", "user_name", "normalized_user_name", "email", "normalized_email", "email_confirmed", "security_stamp", "concurrency_stamp", "locale"],
-                ["INSERT"] = ["id", "user_name", "normalized_user_name", "email", "normalized_email", "email_confirmed", "password_hash", "security_stamp",
-                    "concurrency_stamp", "phone_number_confirmed", "two_factor_enabled", "lockout_enabled", "access_failed_count", "display_name", "locale", "time_zone"],
-                ["UPDATE"] = ["email_confirmed", "security_stamp", "concurrency_stamp"],
+                // A2: no email_confirmed, password_hash or display_name, so every inserted account is pending.
+                ["INSERT"] = ["id", "user_name", "normalized_user_name", "email", "normalized_email", "security_stamp",
+                    "concurrency_stamp", "phone_number_confirmed", "two_factor_enabled", "lockout_enabled", "access_failed_count", "locale", "time_zone"],
+                // A2: the initial activation writes the password and profile; users_activation_guard limits it to that one transition.
+                ["UPDATE"] = ["email_confirmed", "password_hash", "display_name", "security_stamp", "concurrency_stamp"],
             },
             [UserTokens] = new Dictionary<string, string[]>(StringComparer.Ordinal)
             {

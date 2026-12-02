@@ -12,7 +12,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace DocRelay.Identity.Infrastructure.Persistence.Migrations
 {
     [DbContext(typeof(IdentityModuleDbContext))]
-    [Migration("20261202190140_IdentityAccounts")]
+    [Migration("20261202201055_IdentityAccounts")]
     partial class IdentityAccounts
     {
         /// <inheritdoc />
@@ -48,7 +48,6 @@ namespace DocRelay.Identity.Infrastructure.Persistence.Migrations
                         .HasDefaultValueSql("now()");
 
                     b.Property<string>("DisplayName")
-                        .IsRequired()
                         .HasMaxLength(160)
                         .HasColumnType("character varying(160)")
                         .HasColumnName("display_name");

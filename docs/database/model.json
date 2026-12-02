@@ -81,8 +81,8 @@
         ],
         [
           "display_name",
-          "varchar(160)",
-          "Görünen ad"
+          "varchar(160)?",
+          "Görünen ad; bekleyen hesapta NULL (ADR-015 A2)"
         ],
         [
           "locale",

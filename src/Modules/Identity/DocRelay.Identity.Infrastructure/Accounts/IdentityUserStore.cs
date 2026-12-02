@@ -11,9 +11,11 @@ namespace DocRelay.Identity.Infrastructure.Accounts;
 /// The narrowly scoped ASP.NET Core Identity persistence adapter (owner decision D8), on the framework's
 /// <see cref="UserStoreBase{TUser,TKey,TUserClaim,TUserLogin,TUserToken}"/> and the module's own context. It is not a
 /// replacement for the EF Identity store.
-/// <para><b>Supported (I01-T01):</b> create an account; find by id, normalized user name and normalized email; update
-/// the email-confirmation state and stamps. All other state (stamps, lockout and 2FA flags, normalized names) uses the
-/// base class's in-memory setters and is persisted by these operations only.</para>
+/// <para><b>Supported (I01-T01, ADR-015 Amendment A2):</b> create a <b>pending</b> account (no password, no display name,
+/// unconfirmed); find by id, normalized user name and normalized email; the one initial activation (pending → confirmed
+/// with the verifier's password hash, display name and new stamps, in one statement); stamp-only updates. The database
+/// enforces the same rule (<c>users_activation_guard</c>, grants). All other state uses the base class's in-memory
+/// setters and is never persisted.</para>
 /// <para><b>Rules:</b> reads project only the granted columns (never <c>password_hash</c>, never a full entity); writes
 /// are explicit parameterized statements on exactly the granted columns; everything runs in the active control-plane
 /// transaction, which only the owning command commits. Every unsupported operation (claims, logins, external
@@ -28,7 +30,9 @@ public sealed class IdentityUserStore(IdentityModuleDbContext db, IdentityErrorD
 
     // What each loaded account looked like, so UpdateAsync can refuse any change it does not persist (shared by the
     // store instances of one process; weak keys, so loaded users are never kept alive).
-    private static readonly ConditionalWeakTable<DocRelayUser, string> Loaded = new();
+    private static readonly ConditionalWeakTable<DocRelayUser, LoadedAccount> Loaded = new();
+
+    private sealed record LoadedAccount(string Unpersisted, bool Confirmed);
 
     public override IQueryable<DocRelayUser> Users => throw Unsupported();
 
@@ -38,14 +42,21 @@ public sealed class IdentityUserStore(IdentityModuleDbContext db, IdentityErrorD
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
+            // A pending account only: confirmation, password and display name are not inserted (the control role cannot
+            // insert them; they default to false/NULL). Anything else here would be a credential chosen before the mailbox
+            // owner proved control (account pre-hijacking).
+            if (user.EmailConfirmed || user.PasswordHash is not null || user.DisplayName is not null)
+            {
+                throw Unsupported();
+            }
+
             await db.Database.ExecuteSqlAsync($"""
                 INSERT INTO identity.users
-                  (id, user_name, normalized_user_name, email, normalized_email, email_confirmed, password_hash, security_stamp,
-                   concurrency_stamp, phone_number_confirmed, two_factor_enabled, lockout_enabled, access_failed_count,
-                   display_name, locale, time_zone)
-                VALUES ({user.Id}, {user.UserName}, {user.NormalizedUserName}, {user.Email}, {user.NormalizedEmail}, {user.EmailConfirmed},
-                        {user.PasswordHash}, {user.SecurityStamp}, {user.ConcurrencyStamp}, {user.PhoneNumberConfirmed}, {user.TwoFactorEnabled},
-                        {user.LockoutEnabled}, {user.AccessFailedCount}, {user.DisplayName}, {user.Locale}, {user.TimeZone})
+                  (id, user_name, normalized_user_name, email, normalized_email, security_stamp, concurrency_stamp,
+                   phone_number_confirmed, two_factor_enabled, lockout_enabled, access_failed_count, locale, time_zone)
+                VALUES ({user.Id}, {user.UserName}, {user.NormalizedUserName}, {user.Email}, {user.NormalizedEmail}, {user.SecurityStamp},
+                        {user.ConcurrencyStamp}, {user.PhoneNumberConfirmed}, {user.TwoFactorEnabled}, {user.LockoutEnabled},
+                        {user.AccessFailedCount}, {user.Locale}, {user.TimeZone})
                 """, cancellationToken).ConfigureAwait(false);
             return IdentityResult.Success;
         }
@@ -65,18 +76,45 @@ public sealed class IdentityUserStore(IdentityModuleDbContext db, IdentityErrorD
         // Only the confirmation transition and its stamps are persisted. Any other change (lockout, failed-access count,
         // email, user name, password, phone, 2FA, profile) would otherwise be reported as saved while it is dropped, so it
         // fails closed instead (independent security review S3; I02 extends this under its own privilege review).
-        if (!Loaded.TryGetValue(user, out var snapshot) || snapshot != Unpersisted(user))
+        if (!Loaded.TryGetValue(user, out var loaded) || loaded.Unpersisted != Unpersisted(user))
         {
             throw Unsupported();
         }
 
         var previous = user.ConcurrencyStamp;
         var next = Guid.NewGuid().ToString();
-        var updated = await db.Database.ExecuteSqlAsync($"""
-            UPDATE identity.users
-            SET email_confirmed = {user.EmailConfirmed}, security_stamp = {user.SecurityStamp}, concurrency_stamp = {next}
-            WHERE id = {user.Id} AND concurrency_stamp IS NOT DISTINCT FROM {previous}
-            """, cancellationToken).ConfigureAwait(false);
+        int updated;
+        if (!loaded.Confirmed && user.EmailConfirmed)
+        {
+            // The one initial activation, in one statement (users_activation_guard rejects anything else).
+            if (user.PasswordHash is null || string.IsNullOrWhiteSpace(user.DisplayName))
+            {
+                throw Unsupported();
+            }
+
+            updated = await db.Database.ExecuteSqlAsync($"""
+                UPDATE identity.users
+                SET email_confirmed = true, password_hash = {user.PasswordHash}, display_name = {user.DisplayName},
+                    security_stamp = {user.SecurityStamp}, concurrency_stamp = {next}
+                WHERE id = {user.Id} AND email_confirmed = false AND concurrency_stamp IS NOT DISTINCT FROM {previous}
+                """, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            // Stamps only. A password or profile is never written outside the activation, and never for a confirmed
+            // account (the loaded projection does not even know its password hash).
+            if (user.EmailConfirmed != loaded.Confirmed || user.PasswordHash is not null || user.DisplayName is not null)
+            {
+                throw Unsupported();
+            }
+
+            updated = await db.Database.ExecuteSqlAsync($"""
+                UPDATE identity.users
+                SET security_stamp = {user.SecurityStamp}, concurrency_stamp = {next}
+                WHERE id = {user.Id} AND concurrency_stamp IS NOT DISTINCT FROM {previous}
+                """, cancellationToken).ConfigureAwait(false);
+        }
+
         if (updated != 1)
         {
             return IdentityResult.Failed(ErrorDescriber.ConcurrencyFailure());
@@ -166,12 +204,12 @@ public sealed class IdentityUserStore(IdentityModuleDbContext db, IdentityErrorD
             ConcurrencyStamp = row.ConcurrencyStamp,
             Locale = row.Locale,
         };
-        Loaded.AddOrUpdate(user, Unpersisted(user));
+        Loaded.AddOrUpdate(user, new LoadedAccount(Unpersisted(user), user.EmailConfirmed));
         return user;
     }
 
-    /// <summary>Every field UpdateAsync does not write: it must still equal its loaded value.</summary>
+    /// <summary>Every field UpdateAsync never writes: it must still equal its loaded value.</summary>
     private static string Unpersisted(DocRelayUser u) => string.Join('\u001f',
-        u.UserName, u.NormalizedUserName, u.Email, u.NormalizedEmail, u.PasswordHash, u.PhoneNumber, u.PhoneNumberConfirmed,
-        u.TwoFactorEnabled, u.LockoutEnd?.UtcTicks, u.LockoutEnabled, u.AccessFailedCount, u.DisplayName, u.Locale, u.TimeZone);
+        u.UserName, u.NormalizedUserName, u.Email, u.NormalizedEmail, u.PhoneNumber, u.PhoneNumberConfirmed,
+        u.TwoFactorEnabled, u.LockoutEnd?.UtcTicks, u.LockoutEnabled, u.AccessFailedCount, u.Locale, u.TimeZone);
 }

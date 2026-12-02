@@ -64,18 +64,41 @@ public sealed class VerificationTokenKeys
     }
 }
 
-/// <summary>The decrypted outbound payload contract v1, shared by the API producer and the future Worker consumer.</summary>
-public sealed record OutboundPayload(string Token)
+/// <summary>The decrypted outbound payload contract v2, shared by the API producer and the future Worker consumer.</summary>
+public sealed record OutboundPayload(string Token, Guid UserId)
 {
     public override string ToString() => $"{nameof(OutboundPayload)} {{ redacted }}";
 }
 
 /// <summary>
+/// The outbound row values a protected payload is bound to (CR-I01-03): all of them are columns the relay can read
+/// (<c>docrelay_mailer</c> SELECT), so it can verify the binding without any new grant. The intended account is bound
+/// through the message id (the row's <c>user_id</c> is fixed by the producer under RLS and the relay cannot change it)
+/// and is also carried inside the payload.
+/// </summary>
+public sealed record OutboundBinding(Guid MessageId, string Kind, string RecipientEmail, string Locale, DateTimeOffset ExpiresAt)
+{
+    public override string ToString() => $"{nameof(OutboundBinding)} {{ redacted }}";
+
+    /// <summary>Data Protection sub-purposes: decryption succeeds only with exactly these values.</summary>
+    internal string[] Purposes() =>
+    [
+        MessageId.ToString("D"),
+        Kind,
+        RecipientEmail,
+        Locale,
+        ExpiresAt.ToUnixTimeMilliseconds().ToString(System.Globalization.CultureInfo.InvariantCulture),
+    ];
+}
+
+/// <summary>
 /// Encrypts outbound payloads with ASP.NET Core Data Protection under an explicit application name and purpose.
 /// <list type="bullet">
-/// <item>Contract: <see cref="ApplicationName"/> + <see cref="Purpose"/> + UTF-8 JSON <c>{"token":"…"}</c>; the
-/// <c>key_version</c> column records <see cref="PayloadVersion"/> (the contract version, not a Data Protection key
-/// id; the key ring identifies its own keys inside the protected bytes).</item>
+/// <item>Contract v2: <see cref="ApplicationName"/> + <see cref="Purpose"/> + sub-purposes from the row's
+/// <see cref="OutboundBinding"/> (message id, kind, recipient, locale, expiry in ms) + UTF-8 JSON
+/// <c>{"token":"…","userId":"…"}</c>. A payload copied to another message, or a row whose recipient, kind, locale or
+/// expiry differs, does not decrypt. The <c>key_version</c> column records <see cref="PayloadVersion"/> (the contract
+/// version, not a Data Protection key id; the key ring identifies its own keys inside the protected bytes).</item>
 /// <item>Key ring: the configured, existing directory only (<see cref="OutboundProtectionOptions"/>); a missing,
 /// relative, non-existent or unusable directory leaves the protector not ready (it is never created implicitly). There is no plaintext or ephemeral fallback.</item>
 /// <item>Rotation: Data Protection keeps retired keys for decryption, so unexpired queued payloads stay readable;
@@ -85,8 +108,8 @@ public sealed record OutboundPayload(string Token)
 public sealed class OutboundMessageProtector
 {
     public const string ApplicationName = "DocRelay.Identity.OutboundMessages";
-    public const string Purpose = "DocRelay.Identity.OutboundMessage.v1";
-    public const int PayloadVersion = 1;
+    public const string Purpose = "DocRelay.Identity.OutboundMessage.v2";
+    public const int PayloadVersion = 2;
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly Lazy<IDataProtector?> _protector;
@@ -99,19 +122,25 @@ public sealed class OutboundMessageProtector
 
     public bool IsReady => _protector.Value is not null;
 
-    public byte[] Protect(OutboundPayload payload)
+    public byte[] Protect(OutboundBinding binding, OutboundPayload payload)
     {
+        ArgumentNullException.ThrowIfNull(binding);
         ArgumentNullException.ThrowIfNull(payload);
         var protector = _protector.Value ?? throw new InvalidOperationException("Outbound payload protection is not configured.");
-        return protector.Protect(JsonSerializer.SerializeToUtf8Bytes(payload, Json));
+        return protector.CreateProtector(binding.Purposes()).Protect(JsonSerializer.SerializeToUtf8Bytes(payload, Json));
     }
 
-    /// <summary>For the relay (I01-T04) and tests: fails (CryptographicException) on a wrong purpose, key ring or tampering.</summary>
-    public OutboundPayload Unprotect(byte[] protectedPayload)
+    /// <summary>
+    /// For the relay (I01-T04) and tests, with the binding read from the row being delivered: fails
+    /// (CryptographicException) for a payload of another message, a changed recipient, kind, locale or expiry, a wrong
+    /// purpose or key ring, or tampering.
+    /// </summary>
+    public OutboundPayload Unprotect(OutboundBinding binding, byte[] protectedPayload)
     {
+        ArgumentNullException.ThrowIfNull(binding);
         ArgumentNullException.ThrowIfNull(protectedPayload);
         var protector = _protector.Value ?? throw new InvalidOperationException("Outbound payload protection is not configured.");
-        return JsonSerializer.Deserialize<OutboundPayload>(protector.Unprotect(protectedPayload), Json)
+        return JsonSerializer.Deserialize<OutboundPayload>(protector.CreateProtector(binding.Purposes()).Unprotect(protectedPayload), Json)
             ?? throw new CryptographicException("The outbound payload is empty.");
     }
 

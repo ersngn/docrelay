@@ -65,6 +65,38 @@ public sealed class IdentityCatalogInvariantTests(PostgresFixture fixture) : IAs
     [InlineData("""
         GRANT SELECT (id) ON identity.users TO docrelay_mailer;
         """, "identity.users: docrelay_mailer SELECT columns")]
+    // Amendment A2: the activation guard cannot be switched off, weakened, replaced or bypassed by an extra trigger.
+    [InlineData("""
+        ALTER TABLE identity.users DISABLE TRIGGER users_activation_guard;
+        """, "identity.users: users_activation_guard trigger (ENABLE ALWAYS, BEFORE UPDATE OF) is missing or altered")]
+    [InlineData("""
+        ALTER TABLE identity.users ENABLE TRIGGER users_activation_guard;
+        """, "identity.users: users_activation_guard trigger (ENABLE ALWAYS, BEFORE UPDATE OF) is missing or altered")]
+    [InlineData("""
+        GRANT SET ON PARAMETER session_replication_role TO docrelay_control;
+        """, "role(s) docrelay_control may set session_replication_role")]
+    [InlineData("""
+        DROP TRIGGER users_activation_guard ON identity.users;
+        """, "identity.users: users_activation_guard trigger (ENABLE ALWAYS, BEFORE UPDATE OF) is missing or altered")]
+    [InlineData("""
+        CREATE OR REPLACE FUNCTION identity.users_activation_guard() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $g$ BEGIN RETURN NEW; END $g$;
+        """, "identity.users: users_activation_guard function is missing or altered")]
+    [InlineData("""
+        ALTER FUNCTION identity.users_activation_guard() SECURITY DEFINER;
+        """, "identity.users: users_activation_guard function is missing or altered")]
+    [InlineData("""
+        ALTER TABLE identity.users DROP CONSTRAINT ck_users_activation_state;
+        """, "identity.users: ck_users_activation_state is missing or altered")]
+    [InlineData("""
+        ALTER TABLE identity.users ALTER COLUMN email_confirmed SET DEFAULT true;
+        """, "identity.users: email_confirmed default is missing or altered")]
+    [InlineData("""
+        CREATE FUNCTION identity.noop() RETURNS trigger LANGUAGE plpgsql AS $n$ BEGIN RETURN NEW; END $n$;
+        CREATE TRIGGER a_first BEFORE UPDATE ON identity.users FOR EACH ROW EXECUTE FUNCTION identity.noop();
+        """, "identity.users: triggers on identity.users is missing or altered")]
+    [InlineData("""
+        GRANT EXECUTE ON FUNCTION identity.users_activation_guard() TO docrelay_control;
+        """, "identity.users: EXECUTE by an application role is missing or altered")]
     public async Task Each_identity_rule_detects_a_matching_violation(string mutation, string expected)
     {
         var violations = await ViolationsAfterAsync(mutation);

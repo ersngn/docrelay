@@ -16,26 +16,32 @@ public sealed class Acknowledgement
 }
 
 /// <summary>
-/// Register (POST /auth/register). Public: there is no actor and no workspace. The values are not printed by
-/// <see cref="ToString"/>, so a logged command can never leak the email address or the password.
+/// Register (POST /auth/register), email-first (ADR-015 Amendment A2): only the email address and the resolved
+/// application locale. No password or profile is accepted here, so whoever starts a registration can never choose the
+/// credentials of the account; the mailbox owner sets them at verification. Public: no actor, no workspace. Values are
+/// never printed by <see cref="ToString"/>.
 /// </summary>
-public sealed class RegisterCommand(string? email, string? password, string? displayName, string? locale) : ICommand<Acknowledgement>, IPublicRequest
+public sealed class RegisterCommand(string? email, string? locale) : ICommand<Acknowledgement>, IPublicRequest
 {
     public string? Email { get; } = email;
 
-    public string? Password { get; } = password;
-
-    public string? DisplayName { get; } = displayName;
-
+    /// <summary>The resolved application locale (from the F05 negotiation), not a user-entered field.</summary>
     public string? Locale { get; } = locale;
 
     public override string ToString() => $"{nameof(RegisterCommand)} {{ values redacted }}";
 }
 
-/// <summary>VerifyEmail (POST /auth/email/verify): consumes a single-use verification token. Values are never printed.</summary>
-public sealed class VerifyEmailCommand(string? token) : ICommand<Acknowledgement>, IPublicRequest
+/// <summary>
+/// VerifyEmail (POST /auth/email/verify): the mailbox owner proves control with the single-use token and, in the same
+/// step, sets the account's initial password and display name (activation). No sign-in. Values are never printed.
+/// </summary>
+public sealed class VerifyEmailCommand(string? token, string? displayName, string? password) : ICommand<Acknowledgement>, IPublicRequest
 {
     public string? Token { get; } = token;
+
+    public string? DisplayName { get; } = displayName;
+
+    public string? Password { get; } = password;
 
     public override string ToString() => $"{nameof(VerifyEmailCommand)} {{ values redacted }}";
 }

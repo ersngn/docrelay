@@ -30,17 +30,28 @@ public sealed class IdentityUnitTests
         await new FluentRequestValidator<T>(validator).ValidateAsync(command, Ct);
 
     [Theory]
-    [InlineData("a@b", "x234567890ab", "N", "en", null, null)]
-    [InlineData("a@b", "x234567890a", "N", "en", "password", FieldErrorCodes.TooShort)]
-    [InlineData("a@b", null, "N", "en", "password", FieldErrorCodes.Required)]
-    [InlineData("a@", "x234567890ab", "N", "en", "email", FieldErrorCodes.TooShort)]
-    [InlineData("a@@b.c", "x234567890ab", "N", "en", "email", FieldErrorCodes.InvalidFormat)]
-    [InlineData("a@b", "x234567890ab", "", "tr", "displayName", FieldErrorCodes.Required)]
-    [InlineData("a@b", "x234567890ab", "N", "EN", "locale", FieldErrorCodes.Invalid)]
-    [InlineData("a@b", "x234567890ab", "N", null, "locale", FieldErrorCodes.Required)]
-    public async Task Register_request_boundaries_follow_the_contract(string? email, string? password, string? displayName, string? locale, string? field, string? code)
+    [InlineData("a@b", "en", null, null)]
+    [InlineData("a@", "en", "email", FieldErrorCodes.TooShort)]
+    [InlineData("a@@b.c", "en", "email", FieldErrorCodes.InvalidFormat)]
+    [InlineData(null, "tr", "email", FieldErrorCodes.Required)]
+    [InlineData("a@b", "EN", "locale", FieldErrorCodes.Invalid)]
+    [InlineData("a@b", null, "locale", FieldErrorCodes.Required)]
+    public async Task Register_request_boundaries_follow_the_email_first_contract(string? email, string? locale, string? field, string? code)
     {
-        var errors = await ValidateAsync(new RegisterCommandValidator(), new RegisterCommand(email, password, displayName, locale));
+        var errors = await ValidateAsync(new RegisterCommandValidator(), new RegisterCommand(email, locale));
+
+        Assert.Equal(field is null ? [] : [new FieldError(field, code!)], errors);
+    }
+
+    [Theory]
+    [InlineData("x234567890ab", "N", null, null)]
+    [InlineData("x234567890a", "N", "password", FieldErrorCodes.TooShort)]
+    [InlineData(null, "N", "password", FieldErrorCodes.Required)]
+    [InlineData("x234567890ab", "", "displayName", FieldErrorCodes.Required)]
+    [InlineData("x234567890ab", "   ", "displayName", FieldErrorCodes.Required)]
+    public async Task Activation_request_boundaries_follow_the_contract(string? password, string? displayName, string? field, string? code)
+    {
+        var errors = await ValidateAsync(new VerifyEmailCommandValidator(), new VerifyEmailCommand(new string('t', 64), displayName, password));
 
         Assert.Equal(field is null ? [] : [new FieldError(field, code!)], errors);
     }
@@ -49,13 +60,13 @@ public sealed class IdentityUnitTests
     public async Task Upper_bounds_are_inclusive_and_one_more_is_too_long()
     {
         var local = new string('a', 254 - "@b.example".Length);
-        var ok = new RegisterCommand(local + "@b.example", new string('p', 128), new string('n', 120), "en");
-        var tooLong = new RegisterCommand(local + "x@b.example", new string('p', 129), new string('n', 121), "en");
+        Assert.Empty(await ValidateAsync(new RegisterCommandValidator(), new RegisterCommand(local + "@b.example", "en")));
+        Assert.Equal([new FieldError("email", FieldErrorCodes.TooLong)],
+            await ValidateAsync(new RegisterCommandValidator(), new RegisterCommand(local + "x@b.example", "en")));
 
-        Assert.Empty(await ValidateAsync(new RegisterCommandValidator(), ok));
-        Assert.Equal(
-            [new FieldError("email", FieldErrorCodes.TooLong), new FieldError("password", FieldErrorCodes.TooLong), new FieldError("displayName", FieldErrorCodes.TooLong)],
-            await ValidateAsync(new RegisterCommandValidator(), tooLong));
+        Assert.Empty(await ValidateAsync(new VerifyEmailCommandValidator(), new VerifyEmailCommand(new string('t', 64), new string('n', 120), new string('p', 128))));
+        Assert.Equal([new FieldError("displayName", FieldErrorCodes.TooLong), new FieldError("password", FieldErrorCodes.TooLong)],
+            await ValidateAsync(new VerifyEmailCommandValidator(), new VerifyEmailCommand(new string('t', 64), new string('n', 121), new string('p', 129))));
     }
 
     /// <summary>
@@ -86,7 +97,7 @@ public sealed class IdentityUnitTests
     public async Task Non_ascii_addresses_are_rejected_so_no_address_can_fold_onto_another(string email)
     {
         Assert.Equal([new FieldError("email", FieldErrorCodes.InvalidFormat)],
-            await ValidateAsync(new RegisterCommandValidator(), new RegisterCommand(email, "correct horse battery", "N", "en")));
+            await ValidateAsync(new RegisterCommandValidator(), new RegisterCommand(email, "en")));
         Assert.Equal([new FieldError("email", FieldErrorCodes.InvalidFormat)],
             await ValidateAsync(new ResendVerificationCommandValidator(), new ResendVerificationCommand(email, null)));
     }
@@ -98,7 +109,7 @@ public sealed class IdentityUnitTests
     [InlineData(513, FieldErrorCodes.TooLong)]
     public async Task Token_request_length_follows_the_committed_16_to_512_bound(int length, string? code)
     {
-        var errors = await ValidateAsync(new VerifyEmailCommandValidator(), new VerifyEmailCommand(new string('t', length)));
+        var errors = await ValidateAsync(new VerifyEmailCommandValidator(), new VerifyEmailCommand(new string('t', length), "Owner", "owner chosen password"));
 
         Assert.Equal(code is null ? [] : [new FieldError("token", code)], errors);
     }
@@ -158,6 +169,9 @@ public sealed class IdentityUnitTests
         Assert.Equal(ready, new VerificationTokenKeys(Options.Create(options)).IsReady);
     }
 
+    private static readonly OutboundBinding Bound = new(Guid.CreateVersion7(), "email_verification", "owner@example.test", "tr",
+        DateTimeOffset.FromUnixTimeMilliseconds(1_800_000_000_123));
+
     [Fact]
     public void Payloads_round_trip_across_instances_and_restarts_on_the_shared_key_ring()
     {
@@ -165,23 +179,61 @@ public sealed class IdentityUnitTests
         try
         {
             var options = Options.Create(new OutboundProtectionOptions { KeyDirectory = directory });
-            var producer = new OutboundMessageProtector(options);
-            var protectedPayload = producer.Protect(new OutboundPayload("synthetic-token"));
+            var userId = Guid.CreateVersion7();
+            var protectedPayload = new OutboundMessageProtector(options).Protect(Bound, new OutboundPayload("synthetic-token", userId));
 
             // A second instance (another process or a restart) with the same directory and application name reads it.
-            Assert.Equal("synthetic-token", new OutboundMessageProtector(options).Unprotect(protectedPayload).Token);
+            Assert.Equal(new OutboundPayload("synthetic-token", userId), new OutboundMessageProtector(options).Unprotect(Bound, protectedPayload));
             Assert.DoesNotContain("synthetic-token", System.Text.Encoding.UTF8.GetString(protectedPayload), StringComparison.Ordinal);
-
-            // Wrong purpose and tampering fail.
-            var otherPurpose = DataProtectionProvider.Create(new DirectoryInfo(directory), b => b.SetApplicationName(OutboundMessageProtector.ApplicationName))
-                .CreateProtector("DocRelay.Identity.SomethingElse.v1");
-            Assert.ThrowsAny<CryptographicException>(() => otherPurpose.Unprotect(protectedPayload));
-            protectedPayload[^1] ^= 0x01;
-            Assert.ThrowsAny<CryptographicException>(() => producer.Unprotect(protectedPayload));
         }
         finally
         {
             Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// CR-I01-03: the payload decrypts only for the row it was written for. Every value is one the relay can read with
+    /// its existing grants (id, kind, recipient, locale, expiry); no new grant is needed to verify the binding.
+    /// </summary>
+    [Theory]
+    [InlineData("copied-to-another-message")]
+    [InlineData("recipient")]
+    [InlineData("kind")]
+    [InlineData("locale")]
+    [InlineData("expiry")]
+    [InlineData("tampered")]
+    [InlineData("wrong-purpose")]
+    [InlineData("wrong-key-ring")]
+    public void A_payload_does_not_decrypt_outside_its_binding(string mismatch)
+    {
+        var directory = Directory.CreateTempSubdirectory("docrelay-dp-unit-").FullName;
+        var otherRing = Directory.CreateTempSubdirectory("docrelay-dp-unit-").FullName;
+        try
+        {
+            var protector = new OutboundMessageProtector(Options.Create(new OutboundProtectionOptions { KeyDirectory = directory }));
+            var payload = protector.Protect(Bound, new OutboundPayload("synthetic-token", Guid.CreateVersion7()));
+
+            Action attempt = mismatch switch
+            {
+                "copied-to-another-message" => () => protector.Unprotect(Bound with { MessageId = Guid.CreateVersion7() }, payload),
+                "recipient" => () => protector.Unprotect(Bound with { RecipientEmail = "attacker@example.test" }, payload),
+                "kind" => () => protector.Unprotect(Bound with { Kind = "password_reset" }, payload),
+                "locale" => () => protector.Unprotect(Bound with { Locale = "en" }, payload),
+                "expiry" => () => protector.Unprotect(Bound with { ExpiresAt = Bound.ExpiresAt.AddMilliseconds(1) }, payload),
+                "tampered" => () => protector.Unprotect(Bound, [.. payload[..^1], (byte)(payload[^1] ^ 0x01)]),
+                "wrong-purpose" => () => DataProtectionProvider.Create(new DirectoryInfo(directory), b => b.SetApplicationName(OutboundMessageProtector.ApplicationName))
+                    .CreateProtector("DocRelay.Identity.SomethingElse.v1").Unprotect(payload),
+                _ => () => new OutboundMessageProtector(Options.Create(new OutboundProtectionOptions { KeyDirectory = otherRing })).Unprotect(Bound, payload),
+            };
+
+            Assert.ThrowsAny<CryptographicException>(attempt);
+            Assert.Equal("synthetic-token", protector.Unprotect(Bound, payload).Token); // the right binding still works
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+            Directory.Delete(otherRing, recursive: true);
         }
     }
 
@@ -194,7 +246,7 @@ public sealed class IdentityUnitTests
         var protector = new OutboundMessageProtector(Options.Create(new OutboundProtectionOptions { KeyDirectory = directory }));
 
         Assert.False(protector.IsReady);
-        Assert.Throws<InvalidOperationException>(() => protector.Protect(new OutboundPayload("synthetic-token")));
+        Assert.Throws<InvalidOperationException>(() => protector.Protect(Bound, new OutboundPayload("synthetic-token", Guid.Empty)));
     }
 
     [Fact]
@@ -270,12 +322,13 @@ public sealed class IdentityUnitTests
     public void Commands_and_requests_never_print_their_values()
     {
         var printed = string.Join(' ',
-            new RegisterCommand("canary@example.test", "canary-password", "Canary", "en"),
-            new VerifyEmailCommand("canary-token-canary-token"),
+            new RegisterCommand("canary@example.test", "en"),
+            new VerifyEmailCommand("canary-token-canary-token", "Canary", "canary-password"),
             new ResendVerificationCommand("canary@example.test", "en"),
-            new RegisterRequest("canary@example.test", "canary-password", "Canary", "en"),
-            new TokenRequest("canary-token-canary-token"),
-            new OutboundPayload("canary-token-canary-token"));
+            new RegisterRequest("canary@example.test", "en"),
+            new VerifyEmailRequest("canary-token-canary-token", "Canary", "canary-password"),
+            new OutboundPayload("canary-token-canary-token", Guid.Empty),
+            Bound with { RecipientEmail = "canary@example.test" });
 
         Assert.DoesNotContain("canary", printed, StringComparison.OrdinalIgnoreCase);
     }

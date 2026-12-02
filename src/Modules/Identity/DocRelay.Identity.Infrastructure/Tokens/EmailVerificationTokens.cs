@@ -16,7 +16,9 @@ namespace DocRelay.Identity.Infrastructure.Tokens;
 /// The persisted state of the one active email-verification token of an account (owner decision D6), stored in the
 /// canonical <c>identity.user_tokens</c> row <c>(user_id, 'DocRelay', 'EmailVerification')</c>. It never holds the raw
 /// token: only a versioned HMAC-SHA256 digest over the purpose, user, key version, issue time, expiry and the secret,
-/// so the security-relevant metadata cannot be altered without invalidating the digest.
+/// so issue time and expiry cannot be altered without invalidating the digest. The active/consumed flag is not covered
+/// by the digest (a compromised control credential could flip it back); replay is still harmless because the account
+/// is confirmed by then and <c>users_activation_guard</c> rejects any further activation.
 /// Wire format of <c>value</c>: <c>v1.{keyVersion}.{issuedUnixMs}.{expiresUnixMs}.{a|c}.{digest base64url}</c>.
 /// </summary>
 internal sealed record VerificationTokenState(int KeyVersion, long IssuedAtMs, long ExpiresAtMs, bool Consumed, string Digest)
@@ -49,16 +51,22 @@ internal sealed record VerificationTokenState(int KeyVersion, long IssuedAtMs, l
 /// committed 16–512 bound. The user id is not secret; the random part provides the strength.</item>
 /// <item><b>One active token per account and purpose:</b> issuing replaces the row's state, so any previous token stops
 /// validating (owner decision D5).</item>
+/// <item><b>Time:</b> issue, expiry and consumption use <see cref="IVerificationClock"/> (the database clock, read after
+/// the row locks); the queued message's expiry is this token's exact expiry (CR-I01-02).</item>
 /// <item><b>Consumption:</b> the row is locked, the digest compared in constant time, expiry checked against the
-/// application clock, then a conditional UPDATE from exactly the read state to the consumed state; it affects one row
+/// database clock read after the lock, then a conditional UPDATE from exactly the read state to the consumed state; it affects one row
 /// at most once, so exactly one concurrent confirmation can succeed. The caller commits it with the email
 /// confirmation, in one transaction.</item>
 /// </list>
 /// Neither the raw token, the digest nor key material is ever logged.
 /// </summary>
 public sealed class EmailVerificationTokens(
-    IdentityModuleDbContext db, VerificationTokenKeys keys, TimeProvider clock, IOptions<EmailVerificationOptions> options)
+    IdentityModuleDbContext db, VerificationTokenKeys keys, IVerificationClock clock, IOptions<EmailVerificationOptions> options)
 {
+    // Exact expiry of each token issued in this scope, for the outbound message (the Identity provider API returns only
+    // the token string; this is the smallest internal contract that carries the persisted expiry to the producer).
+    private readonly Dictionary<string, DateTimeOffset> _issued = new(StringComparer.Ordinal);
+
     public const string LoginProvider = "DocRelay";
     public const string TokenName = "EmailVerification";
     public const int TokenLength = 64;
@@ -90,14 +98,22 @@ public sealed class EmailVerificationTokens(
         return values.Count == 0 ? null : VerificationTokenState.Parse(values[0]);
     }
 
+    /// <summary>The current database time (after the caller's row locks), for the resend cooldown.</summary>
+    public Task<DateTimeOffset> NowAsync(CancellationToken cancellationToken) => clock.UtcNowAsync(cancellationToken);
+
+    /// <summary>The persisted expiry of a token issued in this scope.</summary>
+    public DateTimeOffset ExpiryOf(string token) =>
+        _issued.TryGetValue(token, out var expiresAt) ? expiresAt : throw new InvalidOperationException("The token was not issued in this scope.");
+
     /// <summary>Creates a new token for the account, replacing (and so invalidating) any previous one.</summary>
     public async Task<(string Token, DateTimeOffset ExpiresAt)> IssueAsync(Guid userId, string purpose, CancellationToken cancellationToken)
     {
         var raw = new byte[16 + SecretBytes];
         userId.TryWriteBytes(raw.AsSpan(0, 16), bigEndian: true, out _);
         RandomNumberGenerator.Fill(raw.AsSpan(16));
-        var issuedAt = clock.GetUtcNow();
-        var expiresAt = issuedAt + options.Value.TokenLifetime;
+        var issuedAt = await clock.UtcNowAsync(cancellationToken).ConfigureAwait(false);
+        // Whole milliseconds everywhere (state, outbound expires_at, payload binding), whatever the configured lifetime.
+        var expiresAt = DateTimeOffset.FromUnixTimeMilliseconds((issuedAt + options.Value.TokenLifetime).ToUnixTimeMilliseconds());
         var keyVersion = keys.ActiveVersion;
         var state = new VerificationTokenState(keyVersion, issuedAt.ToUnixTimeMilliseconds(), expiresAt.ToUnixTimeMilliseconds(), false,
             Digest(keys.Active, purpose, userId, keyVersion, issuedAt.ToUnixTimeMilliseconds(), expiresAt.ToUnixTimeMilliseconds(), raw.AsSpan(16)));
@@ -111,6 +127,7 @@ public sealed class EmailVerificationTokens(
 
         var token = Base64Url.EncodeToString(raw);
         CryptographicOperations.ZeroMemory(raw);
+        _issued[token] = expiresAt;
         return (token, expiresAt);
     }
 
@@ -130,7 +147,7 @@ public sealed class EmailVerificationTokens(
                 FOR UPDATE
                 """).ToListAsync(cancellationToken).ConfigureAwait(false);
             if (values is not [var current] || VerificationTokenState.Parse(current) is not { Consumed: false } state
-                || clock.GetUtcNow().ToUnixTimeMilliseconds() >= state.ExpiresAtMs
+                || (await clock.UtcNowAsync(cancellationToken).ConfigureAwait(false)).ToUnixTimeMilliseconds() >= state.ExpiresAtMs
                 || !keys.TryGet(state.KeyVersion, out var key))
             {
                 return false;

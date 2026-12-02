@@ -44,7 +44,9 @@ public sealed class IdentityModule : IModule
         services.AddSingleton<OutboundMessageProtector>();
         services.AddSingleton<IdentityReadiness>();
         services.AddSingleton<VerificationTimingDecoy>();
+        services.AddScoped<IVerificationClock, DatabaseVerificationClock>();
         services.AddScoped<EmailVerificationTokens>();
+        services.AddScoped<VerificationReissue>();
         services.AddScoped<OutboundMessageWriter>();
         services.AddScoped<IdentityUserStore>();
 

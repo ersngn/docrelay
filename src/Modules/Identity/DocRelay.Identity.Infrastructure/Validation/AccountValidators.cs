@@ -40,28 +40,32 @@ internal static class AccountRules
 
 public sealed class RegisterCommandValidator : AbstractValidator<RegisterCommand>
 {
+    // Email-first (ADR-015 Amendment A2): only the email address and the resolved application locale.
     public RegisterCommandValidator()
     {
         AccountRules.Email(RuleFor(c => c.Email));
-        // The password is never trimmed or echoed; composition rules are not part of the contract (12–128 characters).
-        RuleFor(c => c.Password).Cascade(CascadeMode.Stop)
-            .NotEmpty().WithErrorCode(FieldErrorCodes.Required)
-            .MinimumLength(12).WithErrorCode(FieldErrorCodes.TooShort)
-            .MaximumLength(128).WithErrorCode(FieldErrorCodes.TooLong);
-        RuleFor(c => c.DisplayName).Cascade(CascadeMode.Stop)
-            .NotEmpty().WithErrorCode(FieldErrorCodes.Required)
-            .MaximumLength(120).WithErrorCode(FieldErrorCodes.TooLong);
         AccountRules.Locale(RuleFor(c => c.Locale));
     }
 }
 
 public sealed class VerifyEmailCommandValidator : AbstractValidator<VerifyEmailCommand>
 {
-    public VerifyEmailCommandValidator() =>
+    // VerifyEmailRequest (ADR-015 Amendment A2): the token plus the mailbox owner's initial display name and password.
+    public VerifyEmailCommandValidator()
+    {
         RuleFor(c => c.Token).Cascade(CascadeMode.Stop)
             .NotEmpty().WithErrorCode(FieldErrorCodes.Required)
             .MinimumLength(16).WithErrorCode(FieldErrorCodes.TooShort)
             .MaximumLength(512).WithErrorCode(FieldErrorCodes.TooLong);
+        RuleFor(c => c.DisplayName).Cascade(CascadeMode.Stop)
+            .NotEmpty().WithErrorCode(FieldErrorCodes.Required)
+            .MaximumLength(120).WithErrorCode(FieldErrorCodes.TooLong);
+        // The password is never trimmed or echoed; composition rules are not part of the contract (12–128 characters).
+        RuleFor(c => c.Password).Cascade(CascadeMode.Stop)
+            .NotEmpty().WithErrorCode(FieldErrorCodes.Required)
+            .MinimumLength(12).WithErrorCode(FieldErrorCodes.TooShort)
+            .MaximumLength(128).WithErrorCode(FieldErrorCodes.TooLong);
+    }
 }
 
 public sealed class ResendVerificationCommandValidator : AbstractValidator<ResendVerificationCommand>

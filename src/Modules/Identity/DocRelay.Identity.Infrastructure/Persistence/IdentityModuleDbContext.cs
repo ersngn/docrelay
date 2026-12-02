@@ -45,7 +45,8 @@ public sealed class IdentityModuleDbContext(DbContextOptions<IdentityModuleDbCon
             user.Property(u => u.LockoutEnd).HasColumnName("lockout_end");
             user.Property(u => u.LockoutEnabled).HasColumnName("lockout_enabled");
             user.Property(u => u.AccessFailedCount).HasColumnName("access_failed_count");
-            user.Property(u => u.DisplayName).HasColumnName("display_name").HasMaxLength(160).IsRequired();
+            // Pending accounts have no profile yet (Amendment A2: email-first activation sets it).
+            user.Property(u => u.DisplayName).HasColumnName("display_name").HasMaxLength(160);
             user.Property(u => u.Locale).HasColumnName("locale").HasMaxLength(10).IsRequired();
             user.Property(u => u.TimeZone).HasColumnName("time_zone").HasMaxLength(80).IsRequired();
             user.Property(u => u.CreatedAt).HasColumnName("created_at").HasDefaultValueSql("now()");

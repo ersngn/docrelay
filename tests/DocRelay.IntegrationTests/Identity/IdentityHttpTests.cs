@@ -77,8 +77,12 @@ public sealed class IdentityHttpTests(PostgresFixture fixture) : IAsyncLifetime
     private static Task<HttpResponseMessage> PostAsync(HttpClient client, string path, string json) =>
         client.PostAsync(new Uri("/api/v1" + path, UriKind.Relative), new StringContent(json, Encoding.UTF8, "application/json"), Ct);
 
-    private static string Register(string email, string password = "correct horse battery") =>
-        JsonSerializer.Serialize(new { email, password, displayName = "Synthetic User", locale = "en" });
+    /// <summary>Email-first RegisterRequest (ADR-015 A2): the email and the client's resolved locale only.</summary>
+    private static string Register(string email, string locale = "en") => JsonSerializer.Serialize(new { email, locale });
+
+    /// <summary>VerifyEmailRequest: the token plus the mailbox owner's initial display name and password.</summary>
+    private static string Verify(string token, string password = "owner chosen password", string displayName = "Real Owner") =>
+        JsonSerializer.Serialize(new { token, displayName, password });
 
     private static string NewEmail() => $"user-{Guid.NewGuid():N}@example.test";
 
@@ -111,7 +115,7 @@ public sealed class IdentityHttpTests(PostgresFixture fixture) : IAsyncLifetime
         using var turkish = await BrowserAsync(host, "tr");
 
         using var created = await PostAsync(english, "/auth/register", Register(email));
-        using var duplicate = await PostAsync(english, "/auth/register", Register(email.ToUpperInvariant(), "another password!"));
+        using var duplicate = await PostAsync(english, "/auth/register", Register(email.ToUpperInvariant(), "tr"));
         using var duplicateTr = await PostAsync(turkish, "/auth/register", Register(email));
 
         Assert.Equal(HttpStatusCode.OK, created.StatusCode);
@@ -150,7 +154,7 @@ public sealed class IdentityHttpTests(PostgresFixture fixture) : IAsyncLifetime
         var body = path switch
         {
             "/auth/register" => Register(NewEmail()),
-            "/auth/email/verify" => JsonSerializer.Serialize(new { token = new string('A', 64) }),
+            "/auth/email/verify" => Verify(new string('A', 64)),
             _ => JsonSerializer.Serialize(new { email = NewEmail() }),
         };
 
@@ -163,9 +167,12 @@ public sealed class IdentityHttpTests(PostgresFixture fixture) : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData("""{"email":"a@example.test","password":"correct horse battery","displayName":"A","locale":"en","role":"admin"}""", null)]
-    [InlineData("""{"email":"a@example.test","password":"Qx7-canary","displayName":"A","locale":"en"}""", "password")]
-    [InlineData("""{"email":"a@example.test","password":"correct horse battery","displayName":"A"}""", "locale")]
+    // Email-first contract (ADR-015 A2): a requester-chosen password or display name is an unknown member and rejected.
+    [InlineData("""{"email":"a@example.test","locale":"en","password":"Qx7-canary-password"}""", null)]
+    [InlineData("""{"email":"a@example.test","locale":"en","displayName":"Qx7-canary"}""", null)]
+    [InlineData("""{"email":"a@example.test","locale":"en","role":"admin"}""", null)]
+    [InlineData("""{"email":"a@example.test"}""", "locale")]
+    [InlineData("""{"email":"Qx7-canary","locale":"en"}""", "email")]
     public async Task Invalid_registration_bodies_are_validation_problems_without_side_effects(string json, string? field)
     {
         await using var host = await StartAsync();
@@ -182,6 +189,7 @@ public sealed class IdentityHttpTests(PostgresFixture fixture) : IAsyncLifetime
         }
 
         Assert.DoesNotContain("Qx7-canary", await response.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+        Assert.Equal(0L, await Admin.CountAsync(db, "identity.outbound_messages"));
         Assert.Equal(0L, await Admin.CountAsync(db, "identity.users"));
     }
 
@@ -198,19 +206,43 @@ public sealed class IdentityHttpTests(PostgresFixture fixture) : IAsyncLifetime
         Assert.False(get.IsSuccessStatusCode);
         Assert.False(await Admin.ScalarAsync<bool>(db, "SELECT email_confirmed FROM identity.users"));
 
-        using var verified = await PostAsync(client, "/auth/email/verify", JsonSerializer.Serialize(new { token }));
+        using var verified = await PostAsync(client, "/auth/email/verify", Verify(token));
         Assert.Equal(HttpStatusCode.NoContent, verified.StatusCode);
         Assert.Empty(await verified.Content.ReadAsByteArrayAsync(Ct));
         Assert.DoesNotContain(verified.Headers, h => h.Key == "Set-Cookie"); // no sign-in
         Assert.True(await Admin.ScalarAsync<bool>(db, "SELECT email_confirmed FROM identity.users"));
 
-        using var replay = await PostAsync(client, "/auth/email/verify", JsonSerializer.Serialize(new { token }));
+        using var replay = await PostAsync(client, "/auth/email/verify", Verify(token));
         Assert.Equal(HttpStatusCode.BadRequest, replay.StatusCode);
         var problem = await replay.Content.ReadFromJsonAsync<JsonElement>(Ct);
         Assert.Equal("VALIDATION_FAILED", problem.GetProperty("code").GetString());
         var error = Assert.Single(problem.GetProperty("errors").EnumerateArray());
         Assert.Equal(("token", "INVALID"), (error.GetProperty("field").GetString(), error.GetProperty("code").GetString()));
         Assert.DoesNotContain(token, await replay.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("password")]
+    [InlineData("displayName")]
+    public async Task Activation_requires_the_owner_password_and_display_name_and_a_rejected_request_consumes_nothing(string missing)
+    {
+        await using var host = await StartAsync();
+        using var client = await BrowserAsync(host);
+        var email = NewEmail();
+        (await PostAsync(client, "/auth/register", Register(email))).Dispose();
+        var token = await OnlyTokenAsync(email);
+        var body = missing == "password"
+            ? JsonSerializer.Serialize(new { token, displayName = "Real Owner" })
+            : JsonSerializer.Serialize(new { token, password = "owner chosen password" });
+
+        using var rejected = await PostAsync(client, "/auth/email/verify", body);
+        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+        Assert.Contains((await rejected.Content.ReadFromJsonAsync<JsonElement>(Ct)).GetProperty("errors").EnumerateArray(),
+            e => e.GetProperty("field").GetString() == missing);
+        Assert.Equal("false|true", await Admin.ScalarAsync<string>(db, "SELECT email_confirmed || '|' || (password_hash IS NULL) FROM identity.users"));
+
+        using var activated = await PostAsync(client, "/auth/email/verify", Verify(token));
+        Assert.Equal(HttpStatusCode.NoContent, activated.StatusCode);
     }
 
     [Fact]
@@ -222,7 +254,7 @@ public sealed class IdentityHttpTests(PostgresFixture fixture) : IAsyncLifetime
         var verified = NewEmail();
         (await PostAsync(client, "/auth/register", Register(unverified))).Dispose();
         (await PostAsync(client, "/auth/register", Register(verified))).Dispose();
-        (await PostAsync(client, "/auth/email/verify", JsonSerializer.Serialize(new { token = await OnlyTokenAsync(verified) }))).Dispose();
+        (await PostAsync(client, "/auth/email/verify", Verify(await OnlyTokenAsync(verified)))).Dispose();
 
         var bodies = new List<string>();
         foreach (var email in new[] { NewEmail(), unverified, verified })
@@ -281,10 +313,10 @@ public sealed class IdentityHttpTests(PostgresFixture fixture) : IAsyncLifetime
         await using (var host = await StartAsync())
         {
             using var client = await BrowserAsync(host);
-            (await PostAsync(client, "/auth/register", Register(email, password))).Dispose();
+            (await PostAsync(client, "/auth/register", Register(email))).Dispose();
             token = await OnlyTokenAsync(email);
-            (await PostAsync(client, "/auth/email/verify", JsonSerializer.Serialize(new { token }))).Dispose();
-            (await PostAsync(client, "/auth/email/verify", JsonSerializer.Serialize(new { token }))).Dispose();
+            (await PostAsync(client, "/auth/email/verify", Verify(token, password))).Dispose();
+            (await PostAsync(client, "/auth/email/verify", Verify(token, password))).Dispose();
             (await PostAsync(client, "/auth/email/resend", JsonSerializer.Serialize(new { email }))).Dispose();
         }
 

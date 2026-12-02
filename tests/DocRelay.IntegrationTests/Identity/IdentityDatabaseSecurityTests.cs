@@ -35,9 +35,9 @@ public sealed class IdentityDatabaseSecurityTests(PostgresFixture fixture) : IAs
     {
         var id = Guid.CreateVersion7();
         await Admin.ExecAsync(db, """
-            INSERT INTO identity.users (id, user_name, normalized_user_name, email, normalized_email, email_confirmed, password_hash,
-                                        phone_number_confirmed, two_factor_enabled, lockout_enabled, access_failed_count, display_name, locale, time_zone)
-            VALUES ($1, $2, upper($2), $2, upper($2), false, 'synthetic-hash', false, false, true, 0, 'Synthetic', 'en', 'UTC')
+            INSERT INTO identity.users (id, user_name, normalized_user_name, email, normalized_email, security_stamp, concurrency_stamp,
+                                        phone_number_confirmed, two_factor_enabled, lockout_enabled, access_failed_count, locale, time_zone)
+            VALUES ($1, $2, upper($2), $2, upper($2), 's0', 'c0', false, false, true, 0, 'en', 'UTC')
             """, id, $"{name}-{id:N}@example.test");
         return id;
     }
@@ -101,9 +101,9 @@ public sealed class IdentityDatabaseSecurityTests(PostgresFixture fixture) : IAs
     }
 
     [Theory]
-    [InlineData("UPDATE identity.users SET password_hash = 'x' WHERE id = $1")]
     [InlineData("UPDATE identity.users SET email = 'x@example.test' WHERE id = $1")]
-    [InlineData("UPDATE identity.users SET display_name = 'x' WHERE id = $1")]
+    [InlineData("UPDATE identity.users SET normalized_email = 'X@EXAMPLE.TEST' WHERE id = $1")]
+    [InlineData("UPDATE identity.users SET lockout_end = now() WHERE id = $1")]
     [InlineData("DELETE FROM identity.users WHERE id = $1")]
     [InlineData("DELETE FROM identity.user_tokens WHERE user_id = $1")]
     [InlineData("UPDATE identity.user_tokens SET user_id = $1")]
@@ -115,11 +115,87 @@ public sealed class IdentityDatabaseSecurityTests(PostgresFixture fixture) : IAs
         await AssertDeniedAsync(db.ControlConnectionString, sql, _a, null, _a);
     }
 
-    [Fact]
-    public async Task The_control_role_may_only_confirm_an_email_and_rotate_stamps()
+    private const string Activate =
+        "UPDATE identity.users SET email_confirmed = true, password_hash = 'h1', display_name = 'Owner', security_stamp = 's1', concurrency_stamp = 'c1' WHERE id = $1";
+
+    private const string CheckViolation = "23514";
+
+    private static async Task AssertGuardRejectsAsync(string login, string sql, params object[] values)
     {
-        Assert.Equal(1, await AsRoleAsync(db.ControlConnectionString,
-            "UPDATE identity.users SET email_confirmed = true, security_stamp = 's', concurrency_stamp = 'c' WHERE id = $1", null, null, _a));
+        var error = await Assert.ThrowsAsync<PostgresException>(() => AsRoleAsync(login, sql, null, null, values));
+        Assert.Equal(CheckViolation, error.SqlState);
+    }
+
+    /// <summary>
+    /// The one transition the database allows (pending to confirmed with password, name and new stamps). Shown with the
+    /// raw control credential on purpose: this is the documented residual risk (A2), a compromised control credential
+    /// can activate a still-pending account; the token proof lives in the application.
+    /// </summary>
+    [Fact]
+    public async Task The_control_role_can_perform_only_the_initial_activation()
+    {
+        Assert.Equal(1, await AsRoleAsync(db.ControlConnectionString, Activate, null, null, _a));
+        Assert.Equal("true|Owner", await Admin.ScalarAsync<string>(db, "SELECT email_confirmed || '|' || display_name FROM identity.users WHERE id = $1", _a));
+    }
+
+    [Theory]
+    // 12: direct overwrite of a confirmed account's password (also combined with the name and new stamps).
+    [InlineData("UPDATE identity.users SET password_hash = 'h2' WHERE id = $1")]
+    [InlineData("UPDATE identity.users SET password_hash = 'h2', display_name = 'Attacker', security_stamp = 's2', concurrency_stamp = 'c2' WHERE id = $1")]
+    // 13: clearing the password or reverting confirmation to reopen activation.
+    [InlineData("UPDATE identity.users SET password_hash = NULL WHERE id = $1")]
+    [InlineData("UPDATE identity.users SET email_confirmed = false WHERE id = $1")]
+    // 14: everything at once (revert + clear), still rejected.
+    [InlineData("UPDATE identity.users SET email_confirmed = false, password_hash = NULL, display_name = NULL, security_stamp = 's3', concurrency_stamp = 'c3' WHERE id = $1")]
+    [InlineData("UPDATE identity.users SET display_name = 'Renamed' WHERE id = $1")]
+    // No equality oracle: naming a protected column is rejected even with the unchanged value.
+    [InlineData("UPDATE identity.users SET display_name = 'Owner' WHERE id = $1")]
+    [InlineData("UPDATE identity.users SET email_confirmed = true WHERE id = $1")]
+    // Other write paths fire the same guard.
+    [InlineData("INSERT INTO identity.users (id, user_name, normalized_user_name, email, normalized_email, phone_number_confirmed, two_factor_enabled, lockout_enabled, access_failed_count, locale, time_zone) SELECT gen_random_uuid(), user_name, normalized_user_name, email, normalized_email, false, false, true, 0, 'en', 'UTC' FROM identity.users WHERE id = $1 ON CONFLICT (normalized_email) DO UPDATE SET password_hash = 'h9'")]
+    [InlineData("MERGE INTO identity.users u USING (SELECT $1::uuid AS id) s ON u.id = s.id WHEN MATCHED THEN UPDATE SET password_hash = 'h9'")]
+    public async Task A_confirmed_account_cannot_have_its_credentials_or_confirmation_changed(string sql)
+    {
+        Assert.Equal(1, await AsRoleAsync(db.ControlConnectionString, Activate, null, null, _a));
+
+        await AssertGuardRejectsAsync(db.ControlConnectionString, sql, _a);
+        Assert.Equal("true|h1|Owner", await Admin.ScalarAsync<string>(db,
+            "SELECT email_confirmed || '|' || password_hash || '|' || display_name FROM identity.users WHERE id = $1", _a));
+    }
+
+    [Theory]
+    // A pending account gets a password or name only by activating in the same statement, with fresh stamps.
+    [InlineData("UPDATE identity.users SET password_hash = 'h' WHERE id = $1")]
+    [InlineData("UPDATE identity.users SET display_name = 'x' WHERE id = $1")]
+    [InlineData("UPDATE identity.users SET email_confirmed = true, security_stamp = 's1', concurrency_stamp = 'c1' WHERE id = $1")]
+    [InlineData("UPDATE identity.users SET email_confirmed = true, password_hash = 'h', display_name = 'x' WHERE id = $1")]
+    [InlineData("UPDATE identity.users SET email_confirmed = true, password_hash = 'h', display_name = 'x', concurrency_stamp = 'c1' WHERE id = $1")]
+    // Empty credentials are rejected by the CHECK even in an otherwise valid activation.
+    [InlineData("UPDATE identity.users SET email_confirmed = true, password_hash = '', display_name = 'x', security_stamp = 's1', concurrency_stamp = 'c1' WHERE id = $1")]
+    [InlineData("UPDATE identity.users SET email_confirmed = true, password_hash = 'h', display_name = '   ', security_stamp = 's1', concurrency_stamp = 'c1' WHERE id = $1")]
+    public async Task A_pending_account_cannot_receive_credentials_outside_the_activation(string sql)
+    {
+        await AssertGuardRejectsAsync(db.ControlConnectionString, sql, _a);
+        Assert.Equal("false|<null>", await Admin.ScalarAsync<string>(db,
+            "SELECT email_confirmed || '|' || coalesce(password_hash, '<null>') FROM identity.users WHERE id = $1", _a));
+    }
+
+    private const string InsertColumns =
+        "INSERT INTO identity.users (id, user_name, normalized_user_name, email, normalized_email, phone_number_confirmed, two_factor_enabled, lockout_enabled, access_failed_count, locale, time_zone";
+
+    private const string InsertValues = " VALUES (gen_random_uuid(), 'n@example.test', 'N@EXAMPLE.TEST', 'n@example.test', 'N@EXAMPLE.TEST', false, false, true, 0, 'en', 'UTC'";
+
+    [Theory]
+    [InlineData(InsertColumns + ", password_hash)" + InsertValues + ", 'h')")]
+    [InlineData(InsertColumns + ", email_confirmed)" + InsertValues + ", true)")]
+    [InlineData(InsertColumns + ", display_name)" + InsertValues + ", 'x')")]
+    [InlineData("ALTER TABLE identity.users DISABLE TRIGGER users_activation_guard")]
+    [InlineData("DROP TRIGGER users_activation_guard ON identity.users")]
+    [InlineData("SET session_replication_role = replica")]
+    [InlineData("CREATE OR REPLACE FUNCTION identity.users_activation_guard() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RETURN NEW; END $f$")]
+    public async Task The_control_role_cannot_insert_credentials_or_switch_off_the_guard(string sql)
+    {
+        await AssertDeniedAsync(db.ControlConnectionString, sql);
     }
 
     [Fact]

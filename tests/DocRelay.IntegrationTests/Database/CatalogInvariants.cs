@@ -477,11 +477,44 @@ internal static class CatalogInvariants
         await ExecuteAsync(connection, transaction, string.Join('\n',
             "SAVEPOINT canonical_identity;",
             "CREATE SCHEMA invariant_identity;",
-            "CREATE TABLE invariant_identity.users (id uuid PRIMARY KEY);",
+            "CREATE TABLE invariant_identity.users (id uuid PRIMARY KEY, email_confirmed boolean NOT NULL, password_hash text, " +
+            "display_name varchar(160), security_stamp text, concurrency_stamp text);",
+            IdentitySql.UsersActivationGuard("invariant_identity"),
             IdentitySql.CreateOutboundMessages("invariant_identity"),
             IdentitySql.OutboundMessagePolicies("invariant_identity")));
         var expected = await QueuePoliciesAsync(connection, transaction, "invariant_identity", IdentitySql.OutboundMessages);
+        var expectedGuard = await ActivationGuardAsync(connection, transaction, "invariant_identity");
         await ExecuteAsync(connection, transaction, "ROLLBACK TO SAVEPOINT canonical_identity;");
+
+        // Amendment A2: the activation invariant (CHECK, the single guard trigger, its exact function, the default) and
+        // no application role able to execute the function.
+        var actualGuard = await ActivationGuardAsync(connection, transaction, IdentitySql.Schema);
+        string[] guardParts = ["ck_users_activation_state", "users_activation_guard trigger (ENABLE ALWAYS, BEFORE UPDATE OF)", "users_activation_guard function", "email_confirmed default", "triggers on identity.users", "EXECUTE by an application role"];
+        for (var i = 0; i < guardParts.Length; i++)
+        {
+            if (expectedGuard[i] is null && i < 4)
+            {
+                violations.Add($"identity.users: canonical {guardParts[i]} could not be built");
+            }
+
+            if (!string.Equals(actualGuard[i], expectedGuard[i], StringComparison.Ordinal))
+            {
+                violations.Add($"identity.users: {guardParts[i]} is missing or altered");
+            }
+        }
+
+        // The guard must not be skippable through replication mode: no restricted role may set that parameter.
+        await using (var replication = new NpgsqlCommand("""
+            SELECT string_agg(r.rolname, ',' ORDER BY r.rolname) FROM pg_roles r
+            WHERE r.rolname IN ('docrelay_app', 'docrelay_control', 'docrelay_mailer', 'docrelay_scheduler')
+              AND has_parameter_privilege(r.oid, 'session_replication_role', 'SET')
+            """, connection, transaction))
+        {
+            if (await replication.ExecuteScalarAsync(Ct) is string roles)
+            {
+                violations.Add($"role(s) {roles} may set session_replication_role");
+            }
+        }
         var actual = await QueuePoliciesAsync(connection, transaction, IdentitySql.Schema, IdentitySql.OutboundMessages);
         foreach (var policy in actual.Except(expected))
         {
@@ -556,6 +589,29 @@ internal static class CatalogInvariants
         }
 
         return violations;
+    }
+
+    private static async Task<string?[]> ActivationGuardAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string schema)
+    {
+        await using var command = new NpgsqlCommand("""
+            WITH t AS (SELECT format('%I.users', $1::text)::regclass AS rel)
+            SELECT
+              (SELECT pg_get_constraintdef(k.oid) FROM pg_constraint k, t WHERE k.conrelid = t.rel AND k.conname = 'ck_users_activation_state'),
+              (SELECT replace(pg_get_triggerdef(g.oid), $1 || '.', '') || '|enabled=' || g.tgenabled::text FROM pg_trigger g, t
+               WHERE g.tgrelid = t.rel AND g.tgname = 'users_activation_guard'),
+              (SELECT p.prosrc || '|secdef=' || p.prosecdef || '|' || coalesce(array_to_string(p.proconfig, ','), '')
+               FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1 AND p.proname = 'users_activation_guard'),
+              (SELECT pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum, t
+               WHERE d.adrelid = t.rel AND a.attname = 'email_confirmed'),
+              (SELECT count(*)::text FROM pg_trigger g, t WHERE g.tgrelid = t.rel AND NOT g.tgisinternal),
+              (SELECT string_agg(r.rolname, ',' ORDER BY r.rolname) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+               JOIN pg_roles r ON r.rolname IN ('docrelay_app', 'docrelay_control', 'docrelay_mailer', 'docrelay_scheduler')
+               WHERE n.nspname = $1 AND p.proname = 'users_activation_guard' AND has_function_privilege(r.oid, p.oid, 'EXECUTE'))
+            """, connection, transaction);
+        command.Parameters.Add(new NpgsqlParameter { Value = schema });
+        await using var reader = await command.ExecuteReaderAsync(Ct);
+        await reader.ReadAsync(Ct);
+        return Enumerable.Range(0, 6).Select(i => reader.IsDBNull(i) ? null : reader.GetString(i)).ToArray();
     }
 
     private static async Task<bool> ExistsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string qualified)

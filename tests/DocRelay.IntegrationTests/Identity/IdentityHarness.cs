@@ -8,6 +8,7 @@ using DocRelay.Identity.Application.Accounts;
 using DocRelay.Identity.Infrastructure;
 using DocRelay.Identity.Infrastructure.Accounts;
 using DocRelay.Identity.Infrastructure.Configuration;
+using DocRelay.Identity.Infrastructure.Tokens;
 using DocRelay.IntegrationTests.Database;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Configuration;
@@ -28,7 +29,33 @@ internal sealed class ManualClock(DateTimeOffset start) : TimeProvider
     public void Advance(TimeSpan by) => Interlocked.Add(ref _ticks, by.Ticks);
 }
 
-/// <summary>Counts password hashing so tests can show the duplicate-account path still hashes.</summary>
+/// <summary>
+/// Controls the verification time authority in tests (CR-I01-02): production reads PostgreSQL's clock_timestamp();
+/// tests keep that database clock as the base and add a settable offset, or pin an exact instant for boundary tests.
+/// </summary>
+internal sealed class VerificationTime
+{
+    private long _offsetTicks;
+    private long? _fixedMs;
+
+    public TimeSpan Offset => TimeSpan.FromTicks(Interlocked.Read(ref _offsetTicks));
+
+    public long? FixedMs => _fixedMs;
+
+    public void Advance(TimeSpan by) => Interlocked.Add(ref _offsetTicks, by.Ticks);
+
+    public void Pin(DateTimeOffset instant) => _fixedMs = instant.ToUnixTimeMilliseconds();
+}
+
+internal sealed class TestVerificationClock(DatabaseVerificationClock database, VerificationTime time) : IVerificationClock
+{
+    public async Task<DateTimeOffset> UtcNowAsync(CancellationToken cancellationToken) =>
+        time.FixedMs is { } pinned
+            ? DateTimeOffset.FromUnixTimeMilliseconds(pinned)
+            : await database.UtcNowAsync(cancellationToken) + time.Offset;
+}
+
+/// <summary>Counts password hashing (registration must never hash; activation hashes once).</summary>
 internal sealed class CountingPasswordHasher : IPasswordHasher<DocRelayUser>
 {
     private readonly PasswordHasher<DocRelayUser> _inner = new();
@@ -78,8 +105,9 @@ internal sealed class IdentityHarness : IAsyncDisposable
     private readonly ServiceProvider _services;
     private readonly bool _ownsKeyDirectory;
 
-    private IdentityHarness(ServiceProvider services, IDatabaseEndpoints db, string keyDirectory, bool ownsKeyDirectory, ManualClock clock, CountingPasswordHasher hasher, CapturingLoggerProvider logs)
+    private IdentityHarness(ServiceProvider services, IDatabaseEndpoints db, string keyDirectory, bool ownsKeyDirectory, ManualClock clock, CountingPasswordHasher hasher, CapturingLoggerProvider logs, VerificationTime time)
     {
+        Time = time;
         _services = services;
         _ownsKeyDirectory = ownsKeyDirectory;
         Db = db;
@@ -93,7 +121,11 @@ internal sealed class IdentityHarness : IAsyncDisposable
 
     public string KeyDirectory { get; }
 
+    /// <summary>The application clock (TimeProvider). Persisted verification state must not depend on it.</summary>
     public ManualClock Clock { get; }
+
+    /// <summary>The verification time authority (database clock + test offset).</summary>
+    public VerificationTime Time { get; }
 
     public CountingPasswordHasher Hasher { get; }
 
@@ -104,7 +136,7 @@ internal sealed class IdentityHarness : IAsyncDisposable
     public static string NewKey() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
 
     public static IdentityHarness Create(IDatabaseEndpoints db, bool withTokenKeys = true, bool withKeyDirectory = true,
-        string? keyDirectory = null, IDictionary<string, string?>? settings = null)
+        string? keyDirectory = null, IDictionary<string, string?>? settings = null, Action<IServiceCollection>? configure = null)
     {
         var ownsKeyDirectory = keyDirectory is null;
         keyDirectory ??= Directory.CreateTempSubdirectory("docrelay-dp-").FullName;
@@ -138,8 +170,13 @@ internal sealed class IdentityHarness : IAsyncDisposable
         new IdentityModule().AddServices(services, configuration);
         services.AddDocRelayCqrs();
         services.Replace(ServiceDescriptor.Singleton<IPasswordHasher<DocRelayUser>>(hasher));
+        var time = new VerificationTime();
+        services.AddSingleton(time);
+        services.AddScoped<DatabaseVerificationClock>();
+        services.Replace(ServiceDescriptor.Scoped<IVerificationClock, TestVerificationClock>());
+        configure?.Invoke(services);
         return new IdentityHarness(services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true }),
-            db, keyDirectory, ownsKeyDirectory, clock, hasher, logs);
+            db, keyDirectory, ownsKeyDirectory, clock, hasher, logs, time);
     }
 
     /// <summary>Each command in its own DI scope, like one HTTP request.</summary>
@@ -149,23 +186,41 @@ internal sealed class IdentityHarness : IAsyncDisposable
         return await scope.ServiceProvider.GetRequiredService<IDispatcher>().SendAsync(command, TestContext.Current.CancellationToken);
     }
 
-    public Task<Result<Acknowledgement>> RegisterAsync(string email, string password = "correct horse battery", string displayName = "Synthetic User", string locale = "en") =>
-        SendAsync(new RegisterCommand(email, password, displayName, locale));
+    public Task<Result<Acknowledgement>> RegisterAsync(string email, string locale = "en") => SendAsync(new RegisterCommand(email, locale));
 
-    public Task<Result<Acknowledgement>> VerifyAsync(string token) => SendAsync(new VerifyEmailCommand(token));
+    public Task<Result<Acknowledgement>> VerifyAsync(string token, string displayName = "Synthetic Owner", string password = "owner chosen password") =>
+        SendAsync(new VerifyEmailCommand(token, displayName, password));
 
     public Task<Result<Acknowledgement>> ResendAsync(string email, string? locale = null) => SendAsync(new ResendVerificationCommand(email, locale));
 
     public OutboundMessageProtector Protector => _services.GetRequiredService<OutboundMessageProtector>();
 
-    /// <summary>The raw tokens of the user's queued messages, oldest first (decrypted from the payloads, test only).</summary>
+    /// <summary>The raw tokens of the user's queued messages, oldest first (decrypted with each row's binding, test only).</summary>
     public async Task<List<string>> QueuedTokensAsync(string email)
     {
-        var payloads = await Admin.ColumnAsync<byte[]>(Db, """
-            SELECT o.payload FROM identity.outbound_messages o JOIN identity.users u ON u.id = o.user_id
+        var rows = await QueuedMessagesAsync(email);
+        return rows.Select(r => Protector.Unprotect(r.Binding, r.Payload).Token).ToList();
+    }
+
+    public async Task<List<(OutboundBinding Binding, byte[] Payload, Guid UserId)>> QueuedMessagesAsync(string email)
+    {
+        await using var connection = new NpgsqlConnection(Db.AdminConnectionString);
+        await connection.OpenAsync(TestContext.Current.CancellationToken);
+        await using var command = new NpgsqlCommand("""
+            SELECT o.id, o.kind, o.recipient_email, o.locale, o.expires_at, o.payload, o.user_id
+            FROM identity.outbound_messages o JOIN identity.users u ON u.id = o.user_id
             WHERE u.normalized_email = upper($1) ORDER BY o.created_at, o.id
-            """, email);
-        return payloads.Select(p => Protector.Unprotect(p).Token).ToList();
+            """, connection);
+        command.Parameters.Add(new NpgsqlParameter { Value = email });
+        var rows = new List<(OutboundBinding, byte[], Guid)>();
+        await using var reader = await command.ExecuteReaderAsync(TestContext.Current.CancellationToken);
+        while (await reader.ReadAsync(TestContext.Current.CancellationToken))
+        {
+            rows.Add((new OutboundBinding(reader.GetGuid(0), reader.GetString(1), reader.GetString(2), reader.GetString(3),
+                reader.GetFieldValue<DateTimeOffset>(4)), reader.GetFieldValue<byte[]>(5), reader.GetGuid(6)));
+        }
+
+        return rows;
     }
 
     public async ValueTask DisposeAsync()

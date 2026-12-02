@@ -15,14 +15,16 @@ using Microsoft.Extensions.DependencyInjection;
 namespace DocRelay.Identity.Endpoints;
 
 /// <summary>Request bodies of the committed contract; unknown members are rejected by the API JSON options.</summary>
-public sealed record RegisterRequest(string? Email, string? Password, string? DisplayName, string? Locale)
+/// <summary>Email-first registration (ADR-015 Amendment A2): the email and the client's resolved application locale.</summary>
+public sealed record RegisterRequest(string? Email, string? Locale)
 {
     public override string ToString() => $"{nameof(RegisterRequest)} {{ redacted }}";
 }
 
-public sealed record TokenRequest(string? Token)
+/// <summary>Activation (ADR-015 Amendment A2): the verification token and the mailbox owner's initial profile and password.</summary>
+public sealed record VerifyEmailRequest(string? Token, string? DisplayName, string? Password)
 {
-    public override string ToString() => $"{nameof(TokenRequest)} {{ redacted }}";
+    public override string ToString() => $"{nameof(VerifyEmailRequest)} {{ redacted }}";
 }
 
 public sealed record EmailRequest(string? Email, string? Locale)
@@ -65,12 +67,12 @@ public sealed class IdentityEndpoints : IEndpointModule
             .RequireClientRateLimit("GetBusinessCsrf", Limit("GetBusinessCsrf", 30, TimeSpan.FromMinutes(1)));
 
         auth.MapPost("/register", static async (RegisterRequest body, HttpContext http, IDispatcher dispatcher, CancellationToken ct) =>
-                (await dispatcher.SendAsync(new RegisterCommand(body.Email?.Trim(), body.Password, body.DisplayName?.Trim(), body.Locale), ct).ConfigureAwait(false))
+                (await dispatcher.SendAsync(new RegisterCommand(body.Email?.Trim(), body.Locale), ct).ConfigureAwait(false))
                     .ToHttpResult(_ => TypedResults.Ok(Acknowledged(http))))
             .RequireClientRateLimit("Register", Limit("Register", 5, TimeSpan.FromMinutes(15)));
 
-        auth.MapPost("/email/verify", static async (TokenRequest body, IDispatcher dispatcher, CancellationToken ct) =>
-                (await dispatcher.SendAsync(new VerifyEmailCommand(body.Token), ct).ConfigureAwait(false))
+        auth.MapPost("/email/verify", static async (VerifyEmailRequest body, IDispatcher dispatcher, CancellationToken ct) =>
+                (await dispatcher.SendAsync(new VerifyEmailCommand(body.Token, body.DisplayName?.Trim(), body.Password), ct).ConfigureAwait(false))
                     .ToHttpResult(static _ => TypedResults.NoContent()))
             .RequireClientRateLimit("VerifyEmail", Limit("VerifyEmail", 10, TimeSpan.FromMinutes(1)));
 

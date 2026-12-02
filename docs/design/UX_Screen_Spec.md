@@ -115,11 +115,11 @@ Route: /login  •  Rol: İşletme kullanıcısı  •  PRD: FR-001,005
 
 Route: /signup  •  Rol: Yeni Owner  •  PRD: FR-001,002,063
 
-**Bileşen ve alanlar** — Ad, e-posta, parola, şartlar bağlantısı ve gerekli kabul; gizlilik bilgilendirmesi ayrı; dil seçimi; varsa davet bağlamı.
+**Bileşen ve alanlar** — Yalnız e-posta (ADR-015 Amendment A2, e-posta-önce kayıt). Ad ve parola bu adımda **istenmez**; doğrulama sonrasında AUTH-03'te belirlenir. Dil formda sorulmaz: `locale`, F05 dil algılama ve yerelleştirilmiş rota altyapısından (ilk ziyarette Accept-Language, etkin `/tr`·`/en` rotası, açık kullanıcı tercihi; desteklenmeyen dilde `en`) otomatik doldurulur; form dışındaki mevcut dil seçici korunur. Şartlar/gizlilik/pazarlama onayı tasarımı I01-T02 önerisinde (hesap tamamlama adımı), yasal onay alınmadan uygulanmaz; varsa davet bağlamı.
 
-**Aksiyon ve akış** — Kayıt → doğrulama e-postası → AUTH-03; mevcut üyelik daveti varsa yetkili kabul akışına yönlenir.
+**Aksiyon ve akış** — Kayıt → doğrulama e-postası → AUTH-03 (hesap tamamlama); mevcut üyelik daveti varsa yetkili kabul akışına yönlenir.
 
-**Validasyon / durumlar** — E-posta ve parola politikası; tekrarlı kayıt için güvenli genel yanıt; pazarlama tercihi ayrı ve isteğe bağlı; bağlantı gönderim hatasında tekrar dene.
+**Validasyon / durumlar** — E-posta politikası (ASCII adres); tekrarlı kayıt için güvenli genel yanıt (bekleyen hesap için yeniden gönderim, bekleme süresi içinde); bağlantı gönderim hatasında tekrar dene. Locale kullanıcı girdisi değildir; ülke, fatura para birimi, veri bölgesi veya saat dilimi locale'den çıkarılmaz (saat dilimi UTC). I01-T02 doğrular: kayıt elle dil seçimi gerektirmez.
 
 **Kabul kriteri** — Hesap doğrulanmadan talep gönderilmez; şartların sürümü kaydedilir; ücretli abonelik kendiliğinden başlamaz.
 
@@ -129,9 +129,9 @@ Route: /signup  •  Rol: Yeni Owner  •  PRD: FR-001,002,063
 
 Route: /verify-email, /forgot-password, /reset-password  •  Rol: Hesap sahibi  •  PRD: FR-001,005
 
-**Bileşen ve alanlar** — E-posta doğrulama durumu, yeniden gönder; parola sıfırlama e-postası, yeni parola ve doğrulama; MFA challenge (varsa).
+**Bileşen ve alanlar** — E-posta doğrulama ve hesap tamamlama: doğrulama sayfası tokenı URL'den alır (GET yan etkisizdir), kullanıcı **ad ve parola** belirler ve POST ile gönderir (VerifyEmailRequest); yeniden gönder; parola sıfırlama e-postası, yeni parola ve doğrulama; MFA challenge (varsa).
 
-**Aksiyon ve akış** — Geçerli token → doğrula veya parolayı değiştir → giriş/onboarding; yeniden gönder bekleme süresi; geçersiz token için yeni bağlantı talep et.
+**Aksiyon ve akış** — Geçerli token + ad + parola → hesap etkinleşir (oturum açılmaz) → giriş (I02)/onboarding; yeniden gönder bekleme süresi; geçersiz/süresi dolmuş/kullanılmış token için yeni bağlantı talep et; geçersiz parola tokenı tüketmez.
 
 **Validasyon / durumlar** — Token süreli ve tek amaçlı; eski/kullanılmış bağlantı için güvenli hata; reset talebinde hesap varlığı ifşa edilmez; rate limit; MFA recovery destek yolu.
 

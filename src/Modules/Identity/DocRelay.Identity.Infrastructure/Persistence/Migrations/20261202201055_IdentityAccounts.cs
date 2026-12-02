@@ -4,11 +4,12 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace DocRelay.Identity.Infrastructure.Persistence.Migrations;
 
 /// <summary>
-/// I01-T01 (ADR-015 §2/§3/§8 and its I01-T01 amendment): the global Identity accounts (<c>identity.users</c>,
-/// <c>identity.user_tokens</c>, Database Design §08; no tenant RLS, owner decision D1) and the complete
-/// <c>identity.outbound_messages</c> boundary brought forward from I01-T04 (owner decision D2), with the exact
-/// column grants of <c>docrelay_control</c> and <c>docrelay_mailer</c>. The runtime role loses all identity access.
-/// Additive: no existing table or column changes.
+/// I01-T01 (ADR-015 §2/§3/§8, Amendments A1 and A2): the global Identity accounts (<c>identity.users</c>,
+/// <c>identity.user_tokens</c>, Database Design §08; no tenant RLS) with the email-first activation invariant (a pending
+/// account has no password and no display name; <c>users_activation_guard</c> allows only the one initial activation),
+/// and the complete <c>identity.outbound_messages</c> boundary brought forward from I01-T04, with the exact column
+/// grants of <c>docrelay_control</c> and <c>docrelay_mailer</c>. The runtime role loses all identity access. Additive:
+/// no existing table or column changes.
 /// </summary>
 public partial class IdentityAccounts : Migration
 {
@@ -17,13 +18,16 @@ public partial class IdentityAccounts : Migration
     {
         ArgumentNullException.ThrowIfNull(migrationBuilder);
 
+        migrationBuilder.EnsureSchema(
+            name: "identity");
+
         migrationBuilder.CreateTable(
             name: "users",
             schema: "identity",
             columns: table => new
             {
                 id = table.Column<Guid>(type: "uuid", nullable: false),
-                display_name = table.Column<string>(type: "character varying(160)", maxLength: 160, nullable: false),
+                display_name = table.Column<string>(type: "character varying(160)", maxLength: 160, nullable: true),
                 locale = table.Column<string>(type: "character varying(10)", maxLength: 10, nullable: false),
                 time_zone = table.Column<string>(type: "character varying(80)", maxLength: 80, nullable: false),
                 created_at = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false, defaultValueSql: "now()"),
@@ -83,7 +87,9 @@ public partial class IdentityAccounts : Migration
             column: "normalized_user_name",
             unique: true);
 
-        // Reviewed SQL (IdentitySql): the outbound table, its ADR-015 policies, then schema access and exact grants.
+        // Reviewed SQL (IdentitySql): the activation invariant, the outbound table and its ADR-015 policies, then schema
+        // access and exact grants.
+        migrationBuilder.Sql(IdentitySql.UsersActivationGuard());
         migrationBuilder.Sql(IdentitySql.CreateOutboundMessages());
         migrationBuilder.Sql(IdentitySql.OutboundMessagePolicies());
         migrationBuilder.Sql(IdentitySql.SchemaAccess());
@@ -106,5 +112,7 @@ public partial class IdentityAccounts : Migration
         migrationBuilder.DropTable(
             name: "users",
             schema: "identity");
+
+        migrationBuilder.Sql("DROP FUNCTION \"identity\".\"users_activation_guard\"();");
     }
 }

@@ -74,7 +74,7 @@ public sealed class EmailVerificationTests(PostgresFixture fixture) : IAsyncLife
     {
         var (email, token) = await RegisteredAsync();
 
-        _h.Clock.Advance(TimeSpan.FromHours(24));
+        _h.Time.Advance(TimeSpan.FromHours(24));
 
         AssertInvalidToken(await _h.VerifyAsync(token));
         Assert.False(await ConfirmedAsync(email));
@@ -182,7 +182,7 @@ public sealed class EmailVerificationTests(PostgresFixture fixture) : IAsyncLife
     public async Task Resend_replaces_the_token_so_only_the_newest_one_confirms()
     {
         var (email, first) = await RegisteredAsync();
-        _h.Clock.Advance(TimeSpan.FromSeconds(61));
+        _h.Time.Advance(TimeSpan.FromSeconds(61));
 
         Assert.True((await _h.ResendAsync(email, "tr")).IsSuccess);
 
@@ -199,7 +199,7 @@ public sealed class EmailVerificationTests(PostgresFixture fixture) : IAsyncLife
     {
         var email = NewEmail();
         Assert.True((await _h.RegisterAsync(email, locale: "tr")).IsSuccess);
-        _h.Clock.Advance(TimeSpan.FromSeconds(61));
+        _h.Time.Advance(TimeSpan.FromSeconds(61));
 
         Assert.True((await _h.ResendAsync(email)).IsSuccess);
 
@@ -212,13 +212,13 @@ public sealed class EmailVerificationTests(PostgresFixture fixture) : IAsyncLife
         var (email, _) = await RegisteredAsync();
 
         var early = await _h.ResendAsync(email);
-        _h.Clock.Advance(TimeSpan.FromSeconds(59));
+        _h.Time.Advance(TimeSpan.FromSeconds(59));
         var stillEarly = await _h.ResendAsync(email);
 
         Assert.Same(early.Value, stillEarly.Value);
         Assert.Equal(1L, await Admin.CountAsync(db, "identity.outbound_messages"));
 
-        _h.Clock.Advance(TimeSpan.FromSeconds(2));
+        _h.Time.Advance(TimeSpan.FromSeconds(2));
         Assert.True((await _h.ResendAsync(email)).IsSuccess);
         Assert.Equal(2L, await Admin.CountAsync(db, "identity.outbound_messages"));
     }
@@ -227,7 +227,7 @@ public sealed class EmailVerificationTests(PostgresFixture fixture) : IAsyncLife
     public async Task Concurrent_resends_cannot_bypass_the_cooldown_or_create_competing_tokens()
     {
         var (email, _) = await RegisteredAsync();
-        _h.Clock.Advance(TimeSpan.FromSeconds(61));
+        _h.Time.Advance(TimeSpan.FromSeconds(61));
 
         var results = await Task.WhenAll(Enumerable.Range(0, 12).Select(_ => Task.Run(() => _h.ResendAsync(email))));
 
@@ -243,7 +243,7 @@ public sealed class EmailVerificationTests(PostgresFixture fixture) : IAsyncLife
     {
         var (verified, token) = await RegisteredAsync();
         Assert.True((await _h.VerifyAsync(token)).IsSuccess);
-        _h.Clock.Advance(TimeSpan.FromSeconds(61));
+        _h.Time.Advance(TimeSpan.FromSeconds(61));
 
         var unknown = await _h.ResendAsync(NewEmail());
         var confirmed = await _h.ResendAsync(verified);
@@ -256,7 +256,7 @@ public sealed class EmailVerificationTests(PostgresFixture fixture) : IAsyncLife
     public async Task A_failed_resend_keeps_the_previous_token_valid()
     {
         var (email, first) = await RegisteredAsync();
-        _h.Clock.Advance(TimeSpan.FromSeconds(61));
+        _h.Time.Advance(TimeSpan.FromSeconds(61));
         await Admin.ExecAsync(db, """
             CREATE FUNCTION identity.fail_insert() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic failure'; END $$;
             CREATE TRIGGER fail_insert BEFORE INSERT ON identity.outbound_messages FOR EACH ROW EXECUTE FUNCTION identity.fail_insert();
