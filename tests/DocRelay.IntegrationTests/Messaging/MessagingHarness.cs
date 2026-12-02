@@ -172,9 +172,9 @@ internal sealed class MemberActor(string subject) : ICurrentActor
 /// </summary>
 internal sealed class MessagingHarness : IAsyncDisposable
 {
-    private readonly PostgresFixture _db;
+    private readonly IDatabaseEndpoints _db;
 
-    private MessagingHarness(PostgresFixture db, ServiceProvider api, ServiceProvider worker, Faults faults)
+    private MessagingHarness(IDatabaseEndpoints db, ServiceProvider api, ServiceProvider worker, Faults faults)
     {
         _db = db;
         Api = api;
@@ -190,7 +190,7 @@ internal sealed class MessagingHarness : IAsyncDisposable
 
     public JobOrchestrator Orchestrator => Worker.GetRequiredService<JobOrchestrator>();
 
-    public static MessagingHarness Create(PostgresFixture db, string subject = "member", JobRuntimeOptions? options = null,
+    public static MessagingHarness Create(IDatabaseEndpoints db, string subject = "member", JobRuntimeOptions? options = null,
         Action<NpgsqlConnectionStringBuilder>? runtime = null, bool faultingStore = false, ScriptedLeases? leases = null)
     {
         var faults = new Faults { Admin = () => new NpgsqlConnection(db.AdminConnectionString) };

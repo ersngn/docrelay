@@ -14,18 +14,27 @@ namespace DocRelay.IntegrationTests.Messaging;
 
 /// <summary>Regression tests for the F04 independent security review (M1–M3, L1–L4, L6).</summary>
 [Collection(RegistryDdlCollection.Name)]
-public sealed class ReviewRegressionTests(PostgresFixture db) : IAsyncLifetime
+public sealed class ReviewRegressionTests(PostgresFixture fixture) : IAsyncLifetime
 {
+    // Per-class database: the dispatch queue is global by design (ADR-016), so classes running in parallel must
+    // not share one (D01 test infrastructure reliability). All tests of this class share it, sequentially.
+    private IsolatedDatabase db = null!;
+
     private readonly Guid _wa = Guid.CreateVersion7();
     private MessagingHarness _h = null!;
 
     public async ValueTask InitializeAsync()
     {
+        db = await IsolatedDatabase.CreateAsync(fixture, nameof(ReviewRegressionTests));
         _h = MessagingHarness.Create(db);
         await _h.SeedWorkspaceAsync(_wa);
     }
 
-    public async ValueTask DisposeAsync() => await _h.DisposeAsync();
+    public async ValueTask DisposeAsync()
+    {
+        await _h.DisposeAsync();
+        await db.DisposeAsync();
+    }
 
     [Fact]
     public async Task M1_a_slow_job_does_not_consume_other_pointers_attempts()

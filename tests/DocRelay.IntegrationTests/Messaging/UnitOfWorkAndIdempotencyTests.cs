@@ -18,18 +18,27 @@ namespace DocRelay.IntegrationTests.Messaging;
 /// and durable idempotency with transaction integration (U5–U12, U14), with the real runtime role.
 /// </summary>
 [Collection(RegistryDdlCollection.Name)]
-public sealed class UnitOfWorkAndIdempotencyTests(PostgresFixture db) : IAsyncLifetime
+public sealed class UnitOfWorkAndIdempotencyTests(PostgresFixture fixture) : IAsyncLifetime
 {
+    // Per-class database: the dispatch queue is global by design (ADR-016), so classes running in parallel must
+    // not share one (D01 test infrastructure reliability). All tests of this class share it, sequentially.
+    private IsolatedDatabase db = null!;
+
     private readonly Guid _wa = Guid.CreateVersion7();
     private MessagingHarness _h = null!;
 
     public async ValueTask InitializeAsync()
     {
+        db = await IsolatedDatabase.CreateAsync(fixture, nameof(UnitOfWorkAndIdempotencyTests));
         _h = MessagingHarness.Create(db, faultingStore: true);
         await _h.SeedWorkspaceAsync(_wa);
     }
 
-    public async ValueTask DisposeAsync() => await _h.DisposeAsync();
+    public async ValueTask DisposeAsync()
+    {
+        await _h.DisposeAsync();
+        await db.DisposeAsync();
+    }
 
     private Task<long> Parents(string name) =>
         _h.AdminScalarAsync("SELECT count(*) FROM tenancy_probe.parents WHERE workspace_id = $1 AND name = $2", _wa, name);

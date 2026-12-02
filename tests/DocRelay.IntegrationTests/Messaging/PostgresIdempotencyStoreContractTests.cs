@@ -15,20 +15,29 @@ namespace DocRelay.IntegrationTests.Messaging;
 /// PostgreSQL as the runtime role. Each "request" is its own DI scope + tenant unit of work.
 /// </summary>
 [Collection(RegistryDdlCollection.Name)]
-public sealed class PostgresIdempotencyStoreContractTests(PostgresFixture db) : IAsyncLifetime
+public sealed class PostgresIdempotencyStoreContractTests(PostgresFixture fixture) : IAsyncLifetime
 {
+    // Per-class database: the dispatch queue is global by design (ADR-016), so classes running in parallel must
+    // not share one (D01 test infrastructure reliability). All tests of this class share it, sequentially.
+    private IsolatedDatabase db = null!;
+
     private readonly Guid _wa = Guid.CreateVersion7();
     private readonly Guid _wb = Guid.CreateVersion7();
     private MessagingHarness _h = null!;
 
     public async ValueTask InitializeAsync()
     {
+        db = await IsolatedDatabase.CreateAsync(fixture, nameof(PostgresIdempotencyStoreContractTests));
         _h = MessagingHarness.Create(db);
         await _h.SeedWorkspaceAsync(_wa);
         await _h.SeedWorkspaceAsync(_wb);
     }
 
-    public async ValueTask DisposeAsync() => await _h.DisposeAsync();
+    public async ValueTask DisposeAsync()
+    {
+        await _h.DisposeAsync();
+        await db.DisposeAsync();
+    }
 
     private static byte[] Fingerprint(string payload) => SHA256.HashData(Encoding.UTF8.GetBytes(payload));
 
