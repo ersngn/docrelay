@@ -6,27 +6,49 @@ namespace DocRelay.Spikes.StorageRemote.Clients;
 /// <summary>Where the SDK reads the operator's shared profile files from.</summary>
 public interface IProfileStoreLocation
 {
-    /// <summary>The SDK profile source. Production: the SDK default shared files of the operator account (the
-    /// gate refuses <c>AWS_CONFIG_FILE</c> / <c>AWS_SHARED_CREDENTIALS_FILE</c> overrides). Offline tests: a
-    /// synthetic directory, never the real workstation files.</summary>
+    /// <summary>The SDK profile source. Only <see cref="SyntheticProfileStoreLocation"/> exists: there is NO
+    /// location for the workstation's default shared files (credential containment, evidence §16; the remote entry
+    /// point's credentials are blocked in <c>AdapterEnvironment.Production</c>).</summary>
     ICredentialProfileSource Open();
 }
 
-public sealed class DefaultProfileStoreLocation : IProfileStoreLocation
+/// <summary>
+/// OFFLINE TESTS ONLY: profiles from a synthetic credentials file and its sibling <c>config</c>. The path must be a
+/// fully qualified file inside the system temporary directory (where the offline tests create their synthetic
+/// files). Anything else, including the default <c>~/.aws</c> location, is refused when the location is created,
+/// before any file is opened.
+/// </summary>
+public sealed class SyntheticProfileStoreLocation : IProfileStoreLocation
 {
-    public ICredentialProfileSource Open() => new SharedCredentialsFile();
-}
+    private readonly string _credentialsFilePath;
 
-/// <summary>OFFLINE TESTS ONLY: profiles from a synthetic credentials file and its sibling <c>config</c>.</summary>
-public sealed class SyntheticProfileStoreLocation(string credentialsFilePath) : IProfileStoreLocation
-{
-    public ICredentialProfileSource Open() => new SharedCredentialsFile(credentialsFilePath);
+    public SyntheticProfileStoreLocation(string credentialsFilePath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(credentialsFilePath);
+        if (!Path.IsPathFullyQualified(credentialsFilePath))
+        {
+            throw new ArgumentException("A synthetic profile location must be a fully qualified path.", nameof(credentialsFilePath));
+        }
+
+        var full = Path.GetFullPath(credentialsFilePath);
+        if (!full.StartsWith(Path.GetFullPath(Path.GetTempPath()), StringComparison.Ordinal))
+        {
+            throw new ArgumentException("A synthetic profile location must be inside the temporary directory.", nameof(credentialsFilePath));
+        }
+
+        _credentialsFilePath = full;
+    }
+
+    public ICredentialProfileSource Open() => new SharedCredentialsFile(_credentialsFilePath);
 }
 
 public sealed record OperatorCredentialResult(AWSCredentials? Credentials, string Reason);
 
 /// <summary>
-/// Resolves the operator's IAM Identity Center session for the approved profile with the official SDK credential
+/// REVIEWED, NOT CONNECTED: the remote entry point never constructs this resolver (its production credentials are
+/// blocked; evidence §16). It is exercised only by offline tests over synthetic profile files, until a separately
+/// authorized credential architecture is accepted.
+/// <para>Resolves the operator's IAM Identity Center session for the approved profile with the official SDK credential
 /// classes only (<see cref="AWSCredentialsFactory"/> → <c>SSOAWSCredentials</c>). The harness never parses
 /// tokens, never reads the SSO cache itself, never signs requests itself and never starts an interactive login
 /// (the operator signs in beforehand, outside the harness).
@@ -36,7 +58,7 @@ public sealed record OperatorCredentialResult(AWSCredentials? Credentials, strin
 /// permission set; static keys, credential processes, role chaining and web identity are refused.</item>
 /// <item>Its Region, if set, and the SSO Region must be eu-central-1.</item>
 /// </list>
-/// Resolution is lazy: no request is made here. The first request (X-01) goes through <see cref="ControlPlane"/>.
+/// Resolution is lazy: no request is made here.</para>
 /// </summary>
 public sealed class OperatorCredentialResolver(IProfileStoreLocation location)
 {

@@ -10,8 +10,9 @@ namespace DocRelay.Spikes.StorageRemote.Execution;
 
 /// <summary>
 /// Where the real adapters get their network transport and the operator's credentials. <see cref="Production"/>
-/// is the only environment the remote entry point uses. Offline tests use a synthetic transport and synthetic
-/// credentials, so they never read the workstation's AWS profiles or caches and never reach the network.
+/// is the only environment the remote entry point uses; its operator credentials are UNCONDITIONALLY BLOCKED
+/// (<see cref="BlockedOperatorCredentials"/>). Offline tests use a synthetic transport and synthetic credentials, so
+/// they never read the workstation's AWS profiles or caches and never reach the network.
 /// </summary>
 public sealed record AdapterEnvironment(
     AwsTransport Transport,
@@ -30,10 +31,23 @@ public sealed record AdapterEnvironment(
     public const string UncontrolledCredentialRetrieval =
         "BLOCKED: the SDK's internal Identity Center credential retrieval and refresh (SSO GetRoleCredentials, SSOOIDC token refresh) run outside the harness transport, deadline and accounting controls; remote execution stays blocked pending an operator-safe solution";
 
+    /// <summary>Why the production delegate itself yields nothing (credential containment, evidence §16).</summary>
+    public const string ProductionCredentialResolutionBlocked =
+        "BLOCKED: production operator credential resolution is disabled in this harness (no profile store, resolver or SDK credential provider is reachable from the remote entry point); a separately authorized credential architecture is required";
+
     public static AdapterEnvironment Production { get; } = new(
         AwsTransport.Production,
-        (config, manifest) => new OperatorCredentialResolver(new DefaultProfileStoreLocation()).Resolve(config.OperatorProfile, manifest.AccountId),
+        BlockedOperatorCredentials,
         OperatorCredentialsControlled: false);
+
+    /// <summary>
+    /// The ONLY production operator-credential source, unconditionally blocked: it reads no profile, builds no
+    /// resolver and creates no SDK credentials. The <see cref="OperatorCredentialsControlled"/> guard stays, but
+    /// removing or breaking it still yields no credentials (CredentialContainmentTests). Two independent controls,
+    /// not one.
+    /// </summary>
+    private static OperatorCredentialResult BlockedOperatorCredentials(RemoteRunConfiguration _, ResourceManifest __) =>
+        new(null, ProductionCredentialResolutionBlocked);
 }
 
 /// <summary>

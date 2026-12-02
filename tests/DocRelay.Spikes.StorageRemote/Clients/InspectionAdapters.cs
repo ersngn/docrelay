@@ -69,7 +69,7 @@ public sealed class KmsKeyInspector(CredentialSupplier observer, ControlPlane co
             return InspectionResult.Blocked("observer session unavailable");
         }
 
-        using var client = new AmazonKeyManagementServiceClient(credentials, transport.Configure(new AmazonKeyManagementServiceConfig()));
+        using var client = new AmazonKeyManagementServiceClient(ExplicitCredentials.Require(credentials), transport.Configure(new AmazonKeyManagementServiceConfig()));
         foreach (var key in manifest.Keys)
         {
             var problem = await CheckKeyAsync(client, manifest.AccountId, key, ct);
@@ -90,7 +90,7 @@ public sealed class KmsKeyInspector(CredentialSupplier observer, ControlPlane co
             return (ProviderResponse.NotAttempted, null);
         }
 
-        using var client = new AmazonKeyManagementServiceClient(credentials, transport.Configure(new AmazonKeyManagementServiceConfig()));
+        using var client = new AmazonKeyManagementServiceClient(ExplicitCredentials.Require(credentials), transport.Configure(new AmazonKeyManagementServiceConfig()));
         var described = await control.CallAsync(true, t => client.DescribeKeyAsync(new DescribeKeyRequest { KeyId = keyArn }, t), ct);
         if (!described.Succeeded || described.Value!.KeyMetadata is not { } m)
         {
@@ -195,7 +195,7 @@ public sealed class IamRoleInspector(CredentialSupplier operatorSession, Control
         }
 
         // IAM is a global service: its endpoint is iam.amazonaws.com whatever the configured Region.
-        using var client = new AmazonIdentityManagementServiceClient(credentials, transport.Configure(new AmazonIdentityManagementServiceConfig()));
+        using var client = new AmazonIdentityManagementServiceClient(ExplicitCredentials.Require(credentials), transport.Configure(new AmazonIdentityManagementServiceConfig()));
         var listedRoles = new List<string>();
         string? marker = null;
         for (var page = 0; ; page++)
@@ -370,7 +370,7 @@ public sealed class TagInventoryInspector(CredentialSupplier observer, ControlPl
             return InspectionResult.Blocked("observer session unavailable");
         }
 
-        using var client = new AmazonResourceGroupsTaggingAPIClient(credentials, transport.Configure(new AmazonResourceGroupsTaggingAPIConfig()));
+        using var client = new AmazonResourceGroupsTaggingAPIClient(ExplicitCredentials.Require(credentials), transport.Configure(new AmazonResourceGroupsTaggingAPIConfig()));
         var found = new HashSet<string>(StringComparer.Ordinal);
         string? token = null;
         for (var page = 0; ; page++)
@@ -428,7 +428,7 @@ public sealed class AccessAnalyzerInspector(CredentialSupplier observer, Control
             return InspectionResult.Blocked("observer session unavailable");
         }
 
-        using var client = new AmazonAccessAnalyzerClient(credentials, transport.Configure(new AmazonAccessAnalyzerConfig()));
+        using var client = new AmazonAccessAnalyzerClient(ExplicitCredentials.Require(credentials), transport.Configure(new AmazonAccessAnalyzerConfig()));
         var analyzer = await control.CallAsync(false, t => client.GetAnalyzerAsync(new GetAnalyzerRequest { AnalyzerName = AnalyzerName }, t), ct);
         if (!analyzer.Succeeded || analyzer.Value!.Analyzer is not { } a)
         {
@@ -509,7 +509,7 @@ public sealed class S3ControlAccountPrivacyReader(CredentialSupplier observer, s
             return (ProviderResponse.NotAttempted, null);
         }
 
-        using var client = new AmazonS3ControlClient(credentials, transport.Configure(new AmazonS3ControlConfig()));
+        using var client = new AmazonS3ControlClient(ExplicitCredentials.Require(credentials), transport.Configure(new AmazonS3ControlConfig()));
         var result = await control.CallAsync(false, t => client.GetPublicAccessBlockAsync(new Amazon.S3Control.Model.GetPublicAccessBlockRequest { AccountId = accountId }, t), ct);
         if (!result.Succeeded)
         {

@@ -14,7 +14,7 @@ public sealed class StsIdentityVerifier(AWSCredentials operatorCredentials, Cont
 {
     public async Task<IdentityResult> GetCallerIdentityAsync(CancellationToken ct)
     {
-        using var client = new AmazonSecurityTokenServiceClient(operatorCredentials, transport.Configure(new AmazonSecurityTokenServiceConfig()));
+        using var client = new AmazonSecurityTokenServiceClient(ExplicitCredentials.Require(operatorCredentials), transport.Configure(new AmazonSecurityTokenServiceConfig()));
         var result = await control.CallAsync(false, t => client.GetCallerIdentityAsync(new GetCallerIdentityRequest(), t), ct);
         if (!result.Succeeded || string.IsNullOrEmpty(result.Value!.Account) || string.IsNullOrEmpty(result.Value.Arn))
         {
@@ -76,7 +76,7 @@ public sealed partial class StsRoleCredentialSource(
             return new(true, "invalid session name", null);
         }
 
-        using var client = new AmazonSecurityTokenServiceClient(operatorCredentials, transport.Configure(new AmazonSecurityTokenServiceConfig()));
+        using var client = new AmazonSecurityTokenServiceClient(ExplicitCredentials.Require(operatorCredentials), transport.Configure(new AmazonSecurityTokenServiceConfig()));
         var request = new AssumeRoleRequest
         {
             RoleArn = expectedArn,

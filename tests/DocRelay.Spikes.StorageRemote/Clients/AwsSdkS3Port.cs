@@ -50,7 +50,7 @@ public sealed partial class AwsSdkS3Port : IS3Port, IDisposable
         _hosts = buckets.Select(b => $"{b}.s3.{HarnessConstants.Region}.amazonaws.com").ToHashSet(StringComparer.OrdinalIgnoreCase);
         _credentials = credentials;
         _transport = transport ?? AwsTransport.Production;
-        _client = new AmazonS3Client(credentials, HardenedConfig(_transport));
+        _client = new AmazonS3Client(ExplicitCredentials.Require(credentials), HardenedConfig(_transport));
     }
 
     private readonly AWSCredentials _credentials;
@@ -213,7 +213,7 @@ public sealed partial class AwsSdkS3Port : IS3Port, IDisposable
         // Local presign only (SigV4 query signing makes no request); same hardened config except the checksum mode.
         var config = HardenedConfig(_transport);
         config.RequestChecksumCalculation = RequestChecksumCalculation.WHEN_SUPPORTED;
-        using var presigner = new AmazonS3Client(_credentials, config);
+        using var presigner = new AmazonS3Client(ExplicitCredentials.Require(_credentials), config);
         var request = new GetPreSignedUrlRequest
         {
             BucketName = bucket, Key = key, Verb = HttpVerb.PUT, Expires = DateTime.UtcNow.AddMinutes(1), Protocol = Protocol.HTTPS,

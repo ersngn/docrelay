@@ -12,6 +12,7 @@ Harness Implementation".
   - SDK integration and harness completion (§14), after the owner approved the exact test-only package pins on
     2026-12-02. That approval covers implementation and offline CI only; it does not authorize remote execution.
   - Final offline completion and operator evidence handoff (§15): the offline scope is frozen.
+  - Final integration with merged `main` (PR #22) and credential containment (§16).
 - **Four separate states** are kept apart throughout:
   1. offline implementation completeness (this PR);
   2. future operator-dependent verification (operator evidence);
@@ -89,9 +90,9 @@ Harness Implementation".
 | H-02 zero remote requests by default | Explicit + trait + gate; `AwsTransport.ProductionClients` counts every real-network SDK client | default, CI-equivalent and direct runs (§8c); `Offline_tests_never_configure_a_production_transport` | Implemented |
 | H-03 ordered checks | gate (structure) → harness readiness → run claim → credential resolution → `ExecutionPreflight` X-01..X-08 | `PreflightTests`; synthetic opted-in run reaching X-03 | Implemented |
 | H-04 refuse non-AWS targets | `AwsTransport.Configure` (Region, FIPS/dualstack off, configured endpoints ignored, no proxy or redirects, no retries); `TargetValidator`; manifest-bucket hosts | adapter host assertions; endpoint theories | Implemented |
-| H-05 refuse unauthorized accounts and credential sources | `TargetValidator.CheckEnvironment`; `OperatorCredentialResolver`; X-01 identity match; `StsRoleCredentialSource` | profile theories; AssumeRole refusals | Implemented; the **production operator-credential path is BLOCKED** (SDK-internal Identity Center retrieval is uncontrolled, §15) |
+| H-05 refuse unauthorized accounts and credential sources | `TargetValidator.CheckEnvironment`; `OperatorCredentialResolver` (reviewed, not connected); X-01 identity match; `StsRoleCredentialSource`; `ExplicitCredentials` | profile theories; AssumeRole refusals; `CredentialContainmentTests` | Implemented; the **production operator-credential path is BLOCKED** twice: uncontrolled-flag guard (§15) and an unconditional blocked delegate (§16) |
 | H-06 attributable negatives | `CaseEvaluator`, `RemoteErrorClassifier` (+ control-plane codes), paired controls | `BudgetAndResultTests` | Implemented |
-| H-07 offline tests of gating | `OfflineTests/*` | 376 tests | Implemented |
+| H-07 offline tests of gating | `OfflineTests/*` | 386 tests (376 + 10 containment, §16) | Implemented |
 | H-08 no remote in CI | Explicit + trait + `ci.yml` filter; no credentials or OIDC | CI isolation tests | Implemented |
 | H-09 caches stay with the operator | the harness never reads `~/.aws` itself; the SDK resolves the operator's sign-in cache; tests use synthetic profile files only | profile tests (temp files) | Implemented (residual: SDK SSO portal client, README) |
 | H-10 no secrets in evidence or logs | `EvidenceWriter`, `EvidenceSanitizer`, sanitized `ControlPlane` reasons | sanitizer theories; adapter error tests (no ARN in reasons) | Implemented |
@@ -104,7 +105,7 @@ Harness Implementation".
 | Gate | Implementation | Adapter status |
 |---|---|---|
 | X-00 offline | gate, configuration, manifest, scope structure | Implemented, offline |
-| X-01 identity | `OperatorCredentialResolver` + credential resolution through `ControlPlane` + `StsIdentityVerifier` (GetCallerIdentity) | Implemented and offline-verified with synthetic credentials; **production path BLOCKED before any profile read** (§15.3) |
+| X-01 identity | `OperatorCredentialResolver` + credential resolution through `ControlPlane` + `StsIdentityVerifier` (GetCallerIdentity) | Implemented and offline-verified with synthetic credentials; **production path BLOCKED before any profile read** (§15.3), and the production delegate is an unconditional blocked result (§16) |
 | X-02 Region | by construction (`AwsTransport`) | Implemented |
 | X-03 buckets | `StorageInspector` through an `obs` session (`StsRoleCredentialSource` AssumeRole) | **Implemented** |
 | X-04 keys | `KmsKeyInspector` (DescribeKey, GetKeyRotationStatus, paginated ListResourceTags, GetKeyPolicy hash) | **Implemented** |
@@ -605,6 +606,10 @@ browser run):**
 - **The HTTPS-only rule is unchanged.**
 
 ## 13. Test infrastructure reliability
+> **Superseded (§16):** the reliability work item was authorized separately, implemented and merged as PR #22
+> (`74d0f5e`). Its corrected root cause for the messaging failures is app/database clock skew, not cross-class
+> claiming. The text below is kept as the historical record.
+
 The two issues (Docker host-port publication failures; intermittent messaging integration-test failures) are
 **not** classified as unrelated to this branch.
 - A proposed, separate work item (no backlog id) is in
@@ -850,3 +855,150 @@ deny. It is never live rejection evidence. Simulation would be a third, separate
 - **No reclassification:** the failures are not classified as unrelated to this branch.
 - **Untouched:** fixtures, messaging isolation and the job runtime are unchanged.
 - **Next:** the staged reliability proposal awaits authorization and has not started.
+
+## 16. Final integration and credential containment (frozen head `adc1550`)
+This is the final integration and containment round. The offline scope stays frozen: no new contract case, package,
+provider research or credential architecture.
+
+**16.1 Base.**
+- **Merged `main`:** `74d0f5e8152c8e38d520e040a525ee686a63c321`, the PR #22 merge commit (test infrastructure
+  reliability; reviewed head `7edc4b4`).
+- **Pre-merge full-tier CI:** 46907960547.
+- **Post-merge `main` CI 46911479930:** 7/7 jobs green.
+  - backend 857/857; Python 79;
+  - Storybook 103/103;
+  - visual baselines 528 present / 528 expected; visual matrix 755/755 with `FULL_MATRIX: true`.
+- **Backlog on `main`:** `backlog.py validate` and `check_dependency_plan.py` are OK.
+  - F01–F05 are completed; W00 and F04-T04 amendment completions and GATE-ADR015 are unchanged.
+  - D01 is not completed; ADR-017 is Proposed.
+
+**16.2 Integration with `main`.**
+- **Merge:** a normal merge commit, `832aebd`. No rebase and no force push.
+- **Textual conflicts:** none. No file was changed on both sides: PR #21 changed 77 files and PR #22 changed 24,
+  with no overlap.
+- **Semantic checks:**
+  - the harness project uses none of PR #22's fixtures (`PostgresFixture`, `IsolatedDatabase`,
+    `DatabaseAlignedClock`, `ProviderClock`, `TransientPortPublicationRetry`);
+  - PR #22's tests carry no traits, so the CI filter `--filter-not-trait "Category=RemoteAws"` cannot exclude
+    them;
+  - `DocRelay.slnx` keeps all five test projects;
+  - the PR #21 `ci.yml` steps (trait filter, offline browser regression) are unaffected by PR #22, which changed
+    no workflow.
+- **Inheritance:** PR #22's changes come from `main`. No PR #22 file differs between this branch and `main`.
+- **Nothing lost:** all 857 tests of `main` run in the integrated suite.
+
+**16.3 Credential containment.** The incident record in §15.3 is preserved unchanged. Real AWS profile files were
+not read to investigate it.
+- **Before:**
+  - `AdapterEnvironment.Production` declared `OperatorCredentialsControlled: false`;
+  - it still held a delegate that built `OperatorCredentialResolver(new DefaultProfileStoreLocation())`, which
+    opens the SDK default `SharedCredentialsFile()`;
+  - so one broken guard exposed the real resolver.
+- **Changes** (test project only; no production code):
+  - **Production delegate:** it is now `BlockedOperatorCredentials`, a static method that only returns
+    `OperatorCredentialResult(null, ProductionCredentialResolutionBlocked)`. It reads no profile, builds no
+    resolver and creates no SDK credentials. The `OperatorCredentialsControlled: false` guard stays, giving two
+    independent controls.
+  - **Default location removed:** `DefaultProfileStoreLocation` is deleted, so no code in the harness assembly can
+    open the default profile files.
+  - **Synthetic location:** `SyntheticProfileStoreLocation` accepts only a fully qualified path inside the system
+    temporary directory. Anything else (null, empty, relative, `~/.aws/…`, the home directory) is refused when the
+    location is created, before anything is opened.
+  - **Explicit credentials:** `ExplicitCredentials.Require` guards all 10 SDK client constructions (S3, S3
+    presigner, STS ×2, KMS ×2, IAM, tagging, Access Analyzer, S3 Control). A null credential would otherwise make
+    the SDK fall back to its default chain: environment, profile files, SSO cache, instance metadata.
+  - **Resolver kept but isolated:** `OperatorCredentialResolver` remains as a reviewed implementation, unreachable
+    from the remote entry point and exercised only by offline tests over synthetic files.
+  - **Limitation still a blocker:** the Identity Center refresh limitation (§15.3) remains an explicit blocker. No
+    new authentication mechanism was introduced.
+
+**16.4 Containment regression tests** (`OfflineTests/CredentialContainmentTests`, 10 tests).
+- **Method:** containment is proven **structurally** by reading the harness assembly's compiled IL through
+  reflection, with no new dependency. No test invokes a credential delegate whose containment is unproven.
+- **Tests:**
+
+| Test | Guards |
+|---|---|
+| `The_production_credential_delegate_is_an_unconditional_blocked_result` | the production delegate is static (no captured state) and its IL references only the `OperatorCredentialResult` constructor |
+| `No_harness_code_can_open_default_or_ambient_aws_credential_sources` | no default `SharedCredentialsFile()` and no profile chain, fallback, environment, instance, ECS, process or web-identity credentials anywhere in the assembly; every IL operand resolves; the only profile location is `SyntheticProfileStoreLocation` |
+| `Every_aws_service_client_is_constructed_with_explicit_required_credentials` | every SDK client constructor takes `AWSCredentials` first, and its method calls `ExplicitCredentials.Require` (at least 8 constructions found) |
+| `Explicit_credentials_are_required_and_passed_through_unchanged` | null is refused; synthetic credentials pass through |
+| `A_synthetic_profile_location_outside_the_temporary_directory_is_refused_before_anything_is_opened` (5 cases) | null, empty, relative, `~/.aws/credentials`, home `.aws/credentials` |
+| `With_the_credential_control_flag_removed_production_still_resolves_nothing_and_X01_blocks` | **tripwire first:** it proves the delegate structurally, then runs the harness with `Production` and the flag forced to `true` over a synthetic transport: X-01 BLOCKED with the production reason, zero requests |
+
+- **Before the fix (RED):** the first 9 tests failed for the intended reasons. The behavioral test **refused to
+  invoke** the delegate (failed in 0 ms, "not contained; not invoking it").
+- **Safe guard mutations,** each applied alone and then restored; none reintroduces a real resolver:
+
+| Mutation | Result |
+|---|---|
+| M1: `OperatorCredentialsControlled: true` in `Production` | whole offline harness project: 385/386 passed. The only failure is the existing test asserting the flag, so the mutation is detected; the containment test passed, and no credentials were obtained |
+| M2: `Require` removed at one STS client | `Every_aws_service_client…` fails |
+| M3: temporary-directory check removed | the home-directory case of the synthetic-location theory fails |
+
+**16.5 Integrated verification** (local, final tree, one run each; nothing rerun).
+
+| Check | Result |
+|---|---|
+| Locked restore | OK, no lockfile change |
+| Release build (`--no-incremental`) | 0 warnings, 0 errors |
+| Vulnerability check (72 projects, including transitive) | no vulnerable packages |
+| Architecture tests | 68/68 |
+| Harness, default invocation | 387 total: 386 passed, 1 skipped (the Explicit remote test) |
+| Harness, CI filter | 386/386, 0 skipped |
+| Remote entry, direct and not opted in (`--filter-trait "Category=RemoteAws" --explicit only`) | 1 skipped: "remote AWS execution is not authorized in this invocation (no opt-in); zero AWS requests were made" |
+| Containment tests | 10/10 |
+| Offline browser regression (`origin-evaluation.mjs`) | passed (exit 0, `"passed":true`) |
+| **Full backend suite, CI filter, normal parallelism** | **1243/1243 passed, 0 failed, 0 skipped**; integration 19.4 s; 0 `[fixture-retry]` records |
+| Python script tests | 79 OK |
+| Backlog, dependency plan, hygiene, `git diff --check` | OK |
+
+- **Counts:**
+  - existing tests: 838 from the original suite plus 19 reliability tests (PR #22, inherited);
+  - harness offline tests: 376 plus 10 containment tests (new this round); 1243 in total;
+  - explicit remote tests: 1, excluded by CI and skipped by the gate.
+- **Messaging tests under the combined load:** the messaging tests (isolated per-test databases, aligned clock,
+  ADR-016 global claim, lease and fencing tests), provider-clock expiry tests (first-request rejection), fixture
+  cleanup, retry tests and harness safety tests all passed in that run. The PR #21 sessions that previously had
+  15–23 messaging failures per run did not recur.
+- **Every ordinary test stays offline with respect to AWS:**
+  - `AwsTransport.ProductionClients` stays at 0, asserted by the existing tests;
+  - no AWS credentials, profile or network were used.
+
+**16.6 Unchanged scope.**
+- **Case registry:** 59 implemented (remote not run), 2 operator-dependent, 5 partial, 3 blocked, 4 not
+  implemented, 5 optional or unselected, 13 outside Phase 1, for 91 in total. This is enforced by
+  `Implementation_counts_reconcile_with_the_registry`.
+- **H-01..H-14:** as §3, with the H-05 and H-07 notes above.
+- **X-00..X-08:** as §4. X-01 production is BLOCKED by two independent controls.
+- **Unchanged features:** RV-01 operator evidence, RV-07.3 simulation-evidence separation, the browser bridge,
+  budgets, durable run accounting, no automatic resume, stop controls, sanitization and prerequisite-outcome
+  enforcement.
+- **Dependencies:** unchanged. These are the owner-approved test-only AWS SDK pins of §6 (implementation and
+  offline CI only; not remote execution, not production).
+
+**16.7 Readiness (kept apart).**
+
+| State | Status |
+|---|---|
+| 1. Offline implementation | **accepted scope, frozen; proposed for merge** |
+| 2. Operator prerequisites | **not performed** (RV-01 and RV-07.3 evidence; CORS rule; RV-07.4, RV-23a, RV-24e and RV-25.1 policy variants and roles) |
+| 3. AWS provider verification | **not performed**: every case is NOT_TESTED or BLOCKED; nothing has run against AWS |
+| 4. Full Phase 1 acceptance | **not achieved** (RV-12 blocked, RV-07.4 blocked, RV-25.1 partial) |
+| 5. D01 parent story | **incomplete**; ADR-017 Proposed |
+
+- **Execution blockers (unchanged from §10):**
+  1. an operator-safe, separately authorized credential architecture;
+  2. operator evidence;
+  3. the operator CORS rule and a remote-browser authorization;
+  4. operator policy variants and roles;
+  5. the separate Phase 1 execution authorization.
+- **Remote execution:** it **remains disabled**. Real credential retrieval is blocked, RV-12 is blocked, and no
+  narrower remote scope is authorized.
+- **Remaining reliability risks (inherited from PR #22):**
+  - the Docker port-publication root cause is unresolved;
+  - historical Docker VM clock lag was not measured during the incidents;
+  - production app/database clock behavior is unchanged;
+  - presigned grant expiry rounding is a future D01/D02 consideration.
+- **Gates:** human gates, R1–R22 and F1–F3, and the KVKK, DPA and legal gates remain open.
+- **Not production readiness:** offline harness acceptance is not production readiness.

@@ -32,7 +32,7 @@ dotnet test --project tests/DocRelay.Spikes.StorageRemote -c Release --filter-tr
 | Target and credential checks | `TargetValidator` | H-04, H-05 |
 | Manifest | `ResourceManifest`, `ManifestValidator`, `CanonicalJson` | H-13, X-00 |
 | Preflight | `ExecutionPreflight` (X-00..X-08), `StorageInspector` (X-03, S3 part of X-05) | H-03, H-13 |
-| Clients | `IS3Port`; `AwsSdkS3Port`; `AwsTransport` (the single hardened SDK configuration; production clients are counted); `ControlPlane` (stop, deadline, budget, journal, cancellation and sanitized errors for every control-plane call); `OperatorCredentialResolver` (Identity Center profile, SDK `SSOAWSCredentials`, no interactive login); `StsIdentityVerifier`, `StsRoleCredentialSource` (manifest-bound AssumeRole, Allow-only session policies); `KmsKeyInspector`, `IamRoleInspector`, `TagInventoryInspector`, `AccessAnalyzerInspector`, `S3ControlAccountPrivacyReader`; `RoleSessionPool`, `CachedRoleCredentials`; `Blocked*` fail-closed placeholders | H-04, H-05, H-12, H-13 |
+| Clients | `IS3Port`; `AwsSdkS3Port`; `AwsTransport` (the single hardened SDK configuration; production clients are counted); `ControlPlane` (stop, deadline, budget, journal, cancellation and sanitized errors for every control-plane call); `OperatorCredentialResolver` (Identity Center profile, SDK `SSOAWSCredentials`, no interactive login; reviewed but **not connected** to the remote entry point, offline synthetic tests only); `ExplicitCredentials` (no client without explicit credentials, so no default-chain fallback); `StsIdentityVerifier`, `StsRoleCredentialSource` (manifest-bound AssumeRole, Allow-only session policies); `KmsKeyInspector`, `IamRoleInspector`, `TagInventoryInspector`, `AccessAnalyzerInspector`, `S3ControlAccountPrivacyReader`; `RoleSessionPool`, `CachedRoleCredentials`; `Blocked*` fail-closed placeholders | H-04, H-05, H-12, H-13 |
 | Budget | `RequestBudget`, `BudgetedS3Port`; `IRunStore`/`FileRunStore` (immutable run attempt, write-ahead journal) | H-11 |
 | Results | `RemoteErrorClassifier`, `CaseEvaluator`, `ProviderResponse`, `ErrorCodes` | H-06 |
 | Evidence | `EvidenceWriter`, `EvidenceSanitizer` | H-10 |
@@ -218,8 +218,12 @@ Identity Center credential retrieval cannot be constrained by the harness ("Know
   not follow redirects.
 - **Bucket owner:** every SDK request carries `ExpectedBucketOwner` = the manifest account.
 - **Hosts:** grants and raw requests may target only the three manifest bucket hosts.
-- **Shared config file:** the operator profile is read through the SDK's profile model (`SharedCredentialsFile`)
-  to validate it. The SDK's own SSO client then resolves the session from the operator's sign-in cache.
+- **Shared config file (design, not connected):** the reviewed resolver reads a profile through the SDK's profile
+  model (`SharedCredentialsFile`) to validate it, and the SDK's own SSO client would then resolve the session from
+  the operator's sign-in cache. **Today no code path can open the default profile files:** the production
+  delegate returns an unconditional BLOCKED result, no default profile location exists, and the only location
+  (`SyntheticProfileStoreLocation`) refuses anything outside the temporary directory (credential containment,
+  evidence §16).
   - The harness overrides every endpoint-relevant setting in code and never reads, copies or logs credential
     caches itself.
   - **Residual:** the SDK's internal SSO portal client does not use the harness transport (no-proxy factory).
@@ -235,6 +239,9 @@ Identity Center credential retrieval cannot be constrained by the harness ("Know
     and a refresh can happen inside any later STS call.
   - A custom credential provider is not allowed, so the production adapter environment declares the operator
     credentials uncontrolled. **X-01 is BLOCKED before any profile is read**, pending an operator-safe solution.
+  - **Second, independent control (evidence §16):** the production credential delegate itself is an unconditional
+    BLOCKED result. Removing or breaking the `OperatorCredentialsControlled` guard still yields no credentials.
+    `CredentialContainmentTests` prove this structurally from the compiled IL, without invoking any resolver.
 
 ## Cleanup handoff
 - **Prefixes:** the harness writes only under these prefixes in the manifest buckets:

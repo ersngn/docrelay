@@ -1,6 +1,11 @@
 # Proposed work item: test infrastructure reliability (no backlog id)
 
-**Status: proposal for owner triage.**
+**Status: superseded.** It was authorized as a separate work item and merged as PR #22 (`74d0f5e`); see
+`docs/evidence/D01-TEST-INFRASTRUCTURE-RELIABILITY.md`. That work found that the messaging failures came from
+app/database clock skew, not from the suspected cross-class claiming. This proposal is kept as the historical
+record.
+
+**Original status: proposal for owner triage.**
 - This is not an official backlog story, and no id is assigned. If the owner accepts it, they assign one in the
   backlog.
 - It changes nothing by itself.
