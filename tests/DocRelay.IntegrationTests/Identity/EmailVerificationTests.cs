@@ -96,7 +96,7 @@ public sealed class EmailVerificationTests(PostgresFixture fixture) : IAsyncLife
         AssertInvalidToken(await _h.VerifyAsync(token[..40]));
 
         // Tampering with the persisted expiry breaks the digest, so a far-future expiry cannot be forged.
-        await Admin.ExecAsync(db, "UPDATE identity.user_tokens SET value = regexp_replace(value, '^(v1\\.[0-9]+\\.[0-9]+\\.)[0-9]+', '\\1' || '99999999999999')");
+        await Admin.ExecAsync(db, "UPDATE identity.user_tokens SET value = regexp_replace(value, '^(v2\\.[0-9]+\\.[0-9]+\\.)[0-9]+', '\\1' || '99999999999999')");
         AssertInvalidToken(await _h.VerifyAsync(token));
         Assert.False(await ConfirmedAsync(email));
     }
@@ -163,7 +163,7 @@ public sealed class EmailVerificationTests(PostgresFixture fixture) : IAsyncLife
     {
         var (_, token) = await RegisteredAsync();
         var v1 = await Admin.ScalarAsync<string>(db, "SELECT value FROM identity.user_tokens");
-        Assert.StartsWith("v1.1.", v1, StringComparison.Ordinal);
+        Assert.StartsWith("v2.1.", v1, StringComparison.Ordinal); // state format v2, key version 1
 
         // A harness whose key ring lacks version 1 (as after removing a retired key): the token no longer validates.
         await using (var withoutOldKey = IdentityHarness.Create(db, withTokenKeys: false, keyDirectory: _h.KeyDirectory, settings: new Dictionary<string, string?>

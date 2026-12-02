@@ -56,7 +56,7 @@ public sealed class RegistrationTests(PostgresFixture fixture) : IAsyncLifetime
         var decrypted = _h.Protector.Unprotect(binding, payload);
         Assert.Equal(userId, decrypted.UserId);
         Assert.Equal(EmailVerificationTokens.TokenLength, decrypted.Token.Length);
-        Assert.StartsWith("v1.1.", tokenState, StringComparison.Ordinal);
+        Assert.StartsWith("v2.1.", tokenState, StringComparison.Ordinal);
         Assert.DoesNotContain(decrypted.Token, tokenState, StringComparison.Ordinal);
         Assert.DoesNotContain(decrypted.Token, Encoding.UTF8.GetString(payload), StringComparison.Ordinal);
         Assert.DoesNotContain(decrypted.Token, Encoding.Latin1.GetString(payload), StringComparison.Ordinal);
@@ -78,21 +78,24 @@ public sealed class RegistrationTests(PostgresFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Registering_a_pending_account_never_changes_it_and_reissues_only_outside_the_cooldown()
+    public async Task Registering_a_pending_account_never_changes_it_and_reissues_only_after_its_token_expired()
     {
         var email = NewEmail();
         Assert.True((await _h.RegisterAsync(email, locale: "en")).IsSuccess);
         var account = await AccountAsync();
 
+        // CR-I01-06: while the token is valid, registration replaces nothing and queues nothing (A2 reissued here).
         var early = await _h.RegisterAsync(email, locale: "tr");
         Assert.Same(Acknowledgement.Instance, early.Value);
+        _h.Time.Advance(TimeSpan.FromHours(1));
+        Assert.Same(Acknowledgement.Instance, (await _h.RegisterAsync(email, locale: "tr")).Value);
         Assert.Equal(1L, await Admin.CountAsync(db, "identity.outbound_messages"));
 
-        _h.Time.Advance(TimeSpan.FromSeconds(60));
+        _h.Time.Advance(TimeSpan.FromHours(23));
         Assert.True((await _h.RegisterAsync(email.ToUpperInvariant(), locale: "tr")).IsSuccess);
 
-        // A mailbox owner can obtain a fresh token even if someone else started the registration; the account itself
-        // (identity, locale, pending state) is unchanged and still has no password.
+        // A mailbox owner can recover with a fresh token after expiry even if someone else started the registration;
+        // the account itself (identity, locale, pending state) is unchanged and still has no password.
         Assert.Equal(account, await AccountAsync());
         Assert.Equal(["en", "tr"], await Admin.ColumnAsync<string>(db, "SELECT locale FROM identity.outbound_messages ORDER BY created_at, id"));
         Assert.Equal(0, _h.Hasher.Hashes);

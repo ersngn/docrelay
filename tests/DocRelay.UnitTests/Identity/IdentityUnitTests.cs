@@ -156,6 +156,25 @@ public sealed class IdentityUnitTests
     }
 
     [Theory]
+    [InlineData(3, 15, true)]    // CR-I01-06 initial default: 3 issuances per rolling 15 minutes
+    [InlineData(1, 1, true)]
+    [InlineData(10, 1440, true)]
+    [InlineData(0, 15, false)]
+    [InlineData(11, 15, false)]  // bounded: the issuance history lives in one token-state row
+    [InlineData(3, 0, false)]
+    [InlineData(3, 1441, false)]
+    public void The_issuance_cap_is_configurable_within_bounds(int limit, int windowMinutes, bool valid)
+    {
+        var defaults = new EmailVerificationOptions();
+        Assert.Equal((3, TimeSpan.FromMinutes(15)), (defaults.IssuanceLimit, defaults.IssuanceWindow));
+
+        var result = new EmailVerificationOptionsValidator().Validate(null,
+            new EmailVerificationOptions { IssuanceLimit = limit, IssuanceWindow = TimeSpan.FromMinutes(windowMinutes) });
+
+        Assert.Equal(valid, result.Succeeded);
+    }
+
+    [Theory]
     [InlineData(1, "1", 32, true)]
     [InlineData(2, "1", 32, false)]   // active version missing
     [InlineData(1, "1", 31, false)]   // too short

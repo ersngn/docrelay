@@ -19,17 +19,22 @@ namespace DocRelay.Identity.Infrastructure.Tokens;
 /// so issue time and expiry cannot be altered without invalidating the digest. The active/consumed flag is not covered
 /// by the digest (a compromised control credential could flip it back); replay is still harmless because the account
 /// is confirmed by then and <c>users_activation_guard</c> rejects any further activation.
-/// Wire format of <c>value</c>: <c>v1.{keyVersion}.{issuedUnixMs}.{expiresUnixMs}.{a|c}.{digest base64url}</c>.
+/// The same row also carries the account's recent issuance times (CR-I01-06): the persistent, per-account issuance cap
+/// needs no new table, column or privilege. They are abuse-control bookkeeping, not a security boundary, so they are
+/// not covered by the digest.
+/// Wire format of <c>value</c>:
+/// <c>v2.{keyVersion}.{issuedUnixMs}.{expiresUnixMs}.{a|c}.{digest base64url}.{issuedUnixMs-…}</c>, the last field
+/// listing the issuances inside the window (oldest first, the current one last, at most the configured limit).
 /// </summary>
-internal sealed record VerificationTokenState(int KeyVersion, long IssuedAtMs, long ExpiresAtMs, bool Consumed, string Digest)
+internal sealed record VerificationTokenState(int KeyVersion, long IssuedAtMs, long ExpiresAtMs, bool Consumed, string Digest, IReadOnlyList<long> Issuances)
 {
     public string Format() => string.Create(CultureInfo.InvariantCulture,
-        $"v1.{KeyVersion}.{IssuedAtMs}.{ExpiresAtMs}.{(Consumed ? 'c' : 'a')}.{Digest}");
+        $"v2.{KeyVersion}.{IssuedAtMs}.{ExpiresAtMs}.{(Consumed ? 'c' : 'a')}.{Digest}.{string.Join('-', Issuances)}");
 
     public static VerificationTokenState? Parse(string? value)
     {
         var parts = value?.Split('.');
-        if (parts is not ["v1", var kv, var issued, var expires, var state, var digest]
+        if (parts is not ["v2", var kv, var issued, var expires, var state, var digest, var history]
             || !int.TryParse(kv, NumberStyles.None, CultureInfo.InvariantCulture, out var keyVersion)
             || !long.TryParse(issued, NumberStyles.None, CultureInfo.InvariantCulture, out var issuedAt)
             || !long.TryParse(expires, NumberStyles.None, CultureInfo.InvariantCulture, out var expiresAt)
@@ -38,11 +43,37 @@ internal sealed record VerificationTokenState(int KeyVersion, long IssuedAtMs, l
             return null;
         }
 
-        return new VerificationTokenState(keyVersion, issuedAt, expiresAt, state == "c", digest);
+        var issuances = new List<long>();
+        foreach (var item in history.Split('-'))
+        {
+            if (!long.TryParse(item, NumberStyles.None, CultureInfo.InvariantCulture, out var at))
+            {
+                return null;
+            }
+
+            issuances.Add(at);
+        }
+
+        return new VerificationTokenState(keyVersion, issuedAt, expiresAt, state == "c", digest, issuances);
     }
+
+    /// <summary>Whether the token can still be consumed at <paramref name="nowMs"/> (active and unexpired).</summary>
+    public bool IsValidAt(long nowMs) => !Consumed && nowMs < ExpiresAtMs;
 
     public override string ToString() => $"{nameof(VerificationTokenState)} {{ redacted }}";
 }
+
+/// <summary>
+/// The locked token row of an account: <see cref="State"/> is null when the stored value cannot be read (for example a
+/// pre-v2 value). An unreadable row allows no issuance (fail closed): it is never treated as "no history".
+/// </summary>
+internal sealed record StoredVerificationToken(VerificationTokenState? State)
+{
+    public override string ToString() => $"{nameof(StoredVerificationToken)} {{ redacted }}";
+}
+
+/// <summary>The issuance policy refused an issuance at its re-check under the lock (for example after a clock step).</summary>
+internal sealed class VerificationIssuanceDeniedException() : InvalidOperationException("The verification issuance policy does not allow a new token now.");
 
 /// <summary>
 /// Issues and consumes single-use email-verification tokens inside the active control-plane transaction.
@@ -51,6 +82,9 @@ internal sealed record VerificationTokenState(int KeyVersion, long IssuedAtMs, l
 /// committed 16–512 bound. The user id is not secret; the random part provides the strength.</item>
 /// <item><b>One active token per account and purpose:</b> issuing replaces the row's state, so any previous token stops
 /// validating (owner decision D5).</item>
+/// <item><b>Issuance policy (CR-I01-06):</b> a new issuance needs the cooldown since the last one to have passed and
+/// fewer than the configured number of issuances inside the rolling window; <see cref="IssueAsync"/> enforces it under
+/// the row lock for every issuer, so no path, concurrent request or application instance can bypass it.</item>
 /// <item><b>Time:</b> issue, expiry and consumption use <see cref="IVerificationClock"/> (the database clock, read after
 /// the row locks); the queued message's expiry is this token's exact expiry (CR-I01-02).</item>
 /// <item><b>Consumption:</b> the row is locked, the digest compared in constant time, expiry checked against the
@@ -87,36 +121,66 @@ public sealed class EmailVerificationTokens(
         return userId != Guid.Empty;
     }
 
-    /// <summary>The issue time of the current token state, if any (resend cooldown); locks the row.</summary>
-    internal async Task<VerificationTokenState?> ReadForUpdateAsync(Guid userId, CancellationToken cancellationToken)
+    /// <summary>The current token row, if any (validity, cooldown, issuance window); locks the row.</summary>
+    internal async Task<StoredVerificationToken?> ReadForUpdateAsync(Guid userId, CancellationToken cancellationToken)
     {
         var values = await db.Database.SqlQuery<string?>($"""
             SELECT value AS "Value" FROM identity.user_tokens
             WHERE user_id = {userId} AND login_provider = {LoginProvider} AND name = {TokenName}
             FOR UPDATE
             """).ToListAsync(cancellationToken).ConfigureAwait(false);
-        return values.Count == 0 ? null : VerificationTokenState.Parse(values[0]);
+        return values.Count == 0 ? null : new StoredVerificationToken(VerificationTokenState.Parse(values[0]));
     }
 
     /// <summary>The current database time (after the caller's row locks), for the resend cooldown.</summary>
     public Task<DateTimeOffset> NowAsync(CancellationToken cancellationToken) => clock.UtcNowAsync(cancellationToken);
 
+    /// <summary>
+    /// Whether a new token may be issued at <paramref name="now"/> after <paramref name="previous"/>: the cooldown since
+    /// the last issuance has passed and the rolling window holds fewer than the limit (issuances strictly newer than
+    /// <c>now − window</c> count). No row: the first issuance. An unreadable row: never (fail closed).
+    /// </summary>
+    internal bool MayIssue(StoredVerificationToken? stored, DateTimeOffset now) =>
+        stored is null
+        || (stored.State is { } previous
+            && now.ToUnixTimeMilliseconds() - previous.IssuedAtMs >= (long)options.Value.ResendCooldown.TotalMilliseconds
+            && InWindow(previous, now.ToUnixTimeMilliseconds()).Count < options.Value.IssuanceLimit);
+
+    private List<long> InWindow(VerificationTokenState? previous, long nowMs)
+    {
+        var windowStart = nowMs - (long)options.Value.IssuanceWindow.TotalMilliseconds;
+        return previous is null ? [] : previous.Issuances.Where(at => at > windowStart).ToList();
+    }
+
     /// <summary>The persisted expiry of a token issued in this scope.</summary>
     public DateTimeOffset ExpiryOf(string token) =>
         _issued.TryGetValue(token, out var expiresAt) ? expiresAt : throw new InvalidOperationException("The token was not issued in this scope.");
 
-    /// <summary>Creates a new token for the account, replacing (and so invalidating) any previous one.</summary>
+    /// <summary>
+    /// Creates a new token for the account, replacing (and so invalidating) any previous one, and records the issuance.
+    /// It locks the token row and refuses (an invariant violation, never reached through the handlers, which check
+    /// <see cref="MayIssue"/> first under the same locks) an issuance the policy does not allow.
+    /// </summary>
     public async Task<(string Token, DateTimeOffset ExpiresAt)> IssueAsync(Guid userId, string purpose, CancellationToken cancellationToken)
     {
+        var previous = await ReadForUpdateAsync(userId, cancellationToken).ConfigureAwait(false);
+        var issuedAt = await clock.UtcNowAsync(cancellationToken).ConfigureAwait(false);
+        if (!MayIssue(previous, issuedAt))
+        {
+            throw new VerificationIssuanceDeniedException();
+        }
+
+        var issuances = InWindow(previous?.State, issuedAt.ToUnixTimeMilliseconds());
+        issuances.Add(issuedAt.ToUnixTimeMilliseconds());
         var raw = new byte[16 + SecretBytes];
         userId.TryWriteBytes(raw.AsSpan(0, 16), bigEndian: true, out _);
         RandomNumberGenerator.Fill(raw.AsSpan(16));
-        var issuedAt = await clock.UtcNowAsync(cancellationToken).ConfigureAwait(false);
         // Whole milliseconds everywhere (state, outbound expires_at, payload binding), whatever the configured lifetime.
         var expiresAt = DateTimeOffset.FromUnixTimeMilliseconds((issuedAt + options.Value.TokenLifetime).ToUnixTimeMilliseconds());
         var keyVersion = keys.ActiveVersion;
         var state = new VerificationTokenState(keyVersion, issuedAt.ToUnixTimeMilliseconds(), expiresAt.ToUnixTimeMilliseconds(), false,
-            Digest(keys.Active, purpose, userId, keyVersion, issuedAt.ToUnixTimeMilliseconds(), expiresAt.ToUnixTimeMilliseconds(), raw.AsSpan(16)));
+            Digest(keys.Active, purpose, userId, keyVersion, issuedAt.ToUnixTimeMilliseconds(), expiresAt.ToUnixTimeMilliseconds(), raw.AsSpan(16)),
+            issuances);
         var value = state.Format();
 
         await db.Database.ExecuteSqlAsync($"""

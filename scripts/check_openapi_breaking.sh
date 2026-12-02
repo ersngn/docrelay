@@ -2,14 +2,22 @@
 # Fail on breaking changes to docs/api/openapi.yaml versus a base revision (ADR-014 §5).
 #
 #   scripts/check_openapi_breaking.sh [BASE_REF]      # default: origin/main
+#   scripts/check_openapi_breaking.sh --binary-into DIR   # only print the path of a verified oasdiff in DIR
+#
+# The unfiltered comparison is always printed first. An owner-approved compatibility exception
+# (docs/api/compatibility-exceptions/*.json, scripts/openapi_compat_exceptions.py) applies only when the SHA-256 of the
+# base spec and of the candidate spec both equal the approved comparison; it then passes exactly its listed ERR changes
+# to oasdiff --err-ignore, and every other ERR change still fails. Warnings are never ignored.
+# Test overrides (used by scripts/openapi_exception_controls.py): OPENAPI_BASE_FILE, OPENAPI_CANDIDATE,
+# OPENAPI_EXCEPTIONS_DIR.
 #
 # oasdiff (Apache-2.0) is downloaded from its GitHub release at a pinned version, verified against the
-# SHA-256 below and cached outside the repository. It is never committed or installed system-wide.
+# SHA-256 below and cached outside the repository. It is never committed or installed system-wide. The cached archive is
+# re-verified on every run and extracted into a fresh directory, so a modified cache is never executed.
 set -euo pipefail
 
 OASDIFF_VERSION="1.41.0"
 
-base_ref="${1:-origin/main}"
 root="$(git rev-parse --show-toplevel)"
 spec="docs/api/openapi.yaml"
 
@@ -19,32 +27,71 @@ case "$(uname -s)-$(uname -m)" in
   *) echo "Unsupported platform $(uname -s)-$(uname -m); add a pinned checksum first." >&2; exit 2 ;;
 esac
 
-cache="${OASDIFF_CACHE:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/oasdiff-${OASDIFF_VERSION}}"
-binary="${cache}/oasdiff"
-if [[ ! -x "${binary}" ]]; then
-  mkdir -p "${cache}"
+sha256_of() { (command -v sha256sum >/dev/null && sha256sum "$1" || shasum -a 256 "$1") | cut -d' ' -f1; }
+
+# Verified oasdiff extracted into $1: the cached archive is checked against the pinned SHA-256 on every use.
+verified_oasdiff() {
+  local cache archive
+  cache="${OASDIFF_CACHE:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/oasdiff-${OASDIFF_VERSION}}"
   archive="${cache}/oasdiff_${OASDIFF_VERSION}_${platform}.tar.gz"
-  curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
-    --output "${archive}" \
-    "https://github.com/oasdiff/oasdiff/releases/download/v${OASDIFF_VERSION}/oasdiff_${OASDIFF_VERSION}_${platform}.tar.gz"
-  actual="$( (command -v sha256sum >/dev/null && sha256sum "${archive}" || shasum -a 256 "${archive}") | cut -d' ' -f1)"
-  if [[ "${actual}" != "${sha256}" ]]; then
-    echo "oasdiff checksum mismatch for ${platform}: ${actual}" >&2
+  mkdir -p "${cache}"
+  if [[ ! -f "${archive}" || "$(sha256_of "${archive}")" != "${sha256}" ]]; then
     rm -f "${archive}"
-    exit 2
+    curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+      --output "${archive}" \
+      "https://github.com/oasdiff/oasdiff/releases/download/v${OASDIFF_VERSION}/oasdiff_${OASDIFF_VERSION}_${platform}.tar.gz"
+    if [[ "$(sha256_of "${archive}")" != "${sha256}" ]]; then
+      echo "oasdiff checksum mismatch for ${platform}" >&2
+      rm -f "${archive}"
+      exit 2
+    fi
   fi
-  tar -xzf "${archive}" -C "${cache}" oasdiff
+  tar -xzf "${archive}" -C "$1" oasdiff
+  echo "$1/oasdiff"
+}
+
+if [[ "${1:-}" == "--binary-into" ]]; then
+  verified_oasdiff "${2:?directory required}"
+  exit 0
 fi
+base_ref="${1:-origin/main}"
 
 workdir="$(mktemp -d)"
 trap 'rm -rf "${workdir}"' EXIT
+binary="$(verified_oasdiff "${workdir}")"
 
-if ! git -C "${root}" cat-file -e "${base_ref}:${spec}" 2>/dev/null; then
+candidate="${OPENAPI_CANDIDATE:-${root}/${spec}}"
+exceptions="${OPENAPI_EXCEPTIONS_DIR:-${root}/docs/api/compatibility-exceptions}"
+if [[ -n "${OPENAPI_BASE_FILE:-}" ]]; then
+  cp "${OPENAPI_BASE_FILE}" "${workdir}/base.yaml"
+  base_ref="${OPENAPI_BASE_FILE}"
+elif ! git -C "${root}" rev-parse --quiet --verify "${base_ref}^{commit}" >/dev/null; then
+  echo "Base ${base_ref} is not a commit in this checkout; refusing to skip the comparison." >&2
+  exit 2
+elif ! git -C "${root}" cat-file -e "${base_ref}:${spec}" 2>/dev/null; then
   echo "Base ${base_ref} has no ${spec}; nothing to compare." >&2
   exit 0
+else
+  git -C "${root}" show "${base_ref}:${spec}" > "${workdir}/base.yaml"
 fi
-git -C "${root}" show "${base_ref}:${spec}" > "${workdir}/base.yaml"
 
 echo "oasdiff ${OASDIFF_VERSION}: ${spec} (${base_ref} → working tree)"
-"${binary}" breaking "${workdir}/base.yaml" "${root}/${spec}" --fail-on ERR --format "${OASDIFF_FORMAT:-text}"
-echo "No breaking changes at ERR level."
+echo "--- Unfiltered comparison (all levels, evidence) ---"
+"${binary}" breaking "${workdir}/base.yaml" "${candidate}" --format text
+"${binary}" breaking "${workdir}/base.yaml" "${candidate}" --format json > "${workdir}/raw.json"
+echo "--- End of unfiltered comparison ---"
+
+manifest="$(python3 "${root}/scripts/openapi_compat_exceptions.py" select "${workdir}/base.yaml" "${candidate}" "${exceptions}")"
+if [[ -z "${manifest}" ]]; then
+  "${binary}" breaking "${workdir}/base.yaml" "${candidate}" --fail-on ERR --format "${OASDIFF_FORMAT:-text}"
+  echo "No breaking changes at ERR level."
+  exit 0
+fi
+
+python3 "${root}/scripts/openapi_compat_exceptions.py" ignore-file "${manifest}" "${workdir}/raw.json" "${workdir}/err-ignore.txt"
+echo "Owner-approved compatibility exception ${manifest#"${root}"/} applies to exactly this base and candidate spec."
+echo "Ignored ERR changes (each matches exactly one change above):"
+sed 's/^/  /' "${workdir}/err-ignore.txt"
+"${binary}" breaking "${workdir}/base.yaml" "${candidate}" --fail-on ERR --err-ignore "${workdir}/err-ignore.txt" \
+  --format "${OASDIFF_FORMAT:-text}"
+echo "No breaking changes at ERR level beyond the approved exception."

@@ -10,7 +10,6 @@ using DocRelay.Identity.Infrastructure.Outbound;
 using DocRelay.Identity.Infrastructure.Persistence;
 using DocRelay.Identity.Infrastructure.Tokens;
 using Microsoft.AspNetCore.Identity;
-using Microsoft.Extensions.Options;
 
 namespace DocRelay.Identity.Infrastructure.Handlers;
 
@@ -69,11 +68,23 @@ internal static class AccountErrors
     }
 }
 
+/// <summary>What asked for a verification reissue (CR-I01-06).</summary>
+public enum VerificationReissueTrigger
+{
+    /// <summary>Register for an existing account: never replaces a still-valid token.</summary>
+    Registration,
+
+    /// <summary>Explicit ResendVerification: replaces the token, within the cooldown and issuance cap.</summary>
+    Resend,
+}
+
 /// <summary>
 /// The shared, enumeration-safe verification issuance of Register (for an existing account) and ResendVerification
-/// (ADR-015 Amendment A2). For a pending account outside the persistent cooldown it replaces the verification token (the
-/// previous one stops validating) and enqueues a new encrypted message, atomically, under the account's row lock.
-/// Unknown, confirmed and cooling-down accounts get no state change. The second transaction always runs with the same
+/// (ADR-015 Amendments A2/A3). For a pending account it replaces the verification token (the previous one stops
+/// validating) and enqueues a new encrypted message, atomically, under the account's row lock, when the policy allows it:
+/// the cooldown has passed, the persistent per-account issuance cap is not reached and, for registration, the current
+/// token is no longer valid. Unknown, confirmed, valid-token (registration), cooling-down and capped accounts get no
+/// state change. The second transaction always runs with the same
 /// shape: for an unknown or confirmed email it runs on a fresh server-generated id that matches no row and rolls back
 /// (no obvious existence short circuit; not a constant-time claim). It never changes a confirmed account and never sets
 /// a password.
@@ -86,8 +97,7 @@ public sealed class VerificationReissue(
     ControlPlaneScope scope,
     IdentityModuleDbContext db,
     OutboundMessageWriter outbound,
-    VerificationTimingDecoy decoy,
-    IOptions<EmailVerificationOptions> options)
+    VerificationTimingDecoy decoy)
 {
     /// <summary>1. Server-side lookup: a restricted global control-plane read, without a user scope or actor.</summary>
     public async Task<DocRelayUser?> FindAsync(string email, CancellationToken cancellationToken)
@@ -104,8 +114,9 @@ public sealed class VerificationReissue(
         }
     }
 
-    /// <summary>2. Reissue for <paramref name="found"/> if it is pending and outside the cooldown; always acknowledges.</summary>
-    public async Task<Acknowledgement> ReissueAsync(DocRelayUser? found, string? requestedLocale, CancellationToken cancellationToken)
+    /// <summary>2. Reissue for <paramref name="found"/> if it is pending and the policy allows it; always acknowledges.</summary>
+    public async Task<Acknowledgement> ReissueAsync(
+        DocRelayUser? found, string? requestedLocale, VerificationReissueTrigger trigger, CancellationToken cancellationToken)
     {
         var eligible = found is { EmailConfirmed: false };
         var target = eligible ? found!.Id : Guid.CreateVersion7();
@@ -116,12 +127,14 @@ public sealed class VerificationReissue(
             await unitOfWork.EnlistAsync(db, cancellationToken).ConfigureAwait(false);
             var locked = await store.LockAsync(target, cancellationToken).ConfigureAwait(false);
             var user = await users.FindByIdAsync(target.ToString()).ConfigureAwait(false);
-            var state = await tokens.ReadForUpdateAsync(target, cancellationToken).ConfigureAwait(false);
-            // Database time, read after both row locks (CR-I01-02).
+            var stored = await tokens.ReadForUpdateAsync(target, cancellationToken).ConfigureAwait(false);
+            var state = stored?.State;
+            // Database time, read after both row locks (CR-I01-02); the policy is re-checked by IssueAsync under the same locks.
             var now = await tokens.NowAsync(cancellationToken).ConfigureAwait(false);
-            var coolingDown = state is not null
-                && now.ToUnixTimeMilliseconds() - state.IssuedAtMs < (long)options.Value.ResendCooldown.TotalMilliseconds;
-            if (!eligible || !locked || user is null || user.EmailConfirmed || state is { Consumed: true } || coolingDown)
+            var keepsValidToken = trigger == VerificationReissueTrigger.Registration
+                && state is not null && state.IsValidAt(now.ToUnixTimeMilliseconds());
+            if (!eligible || !locked || user is null || user.EmailConfirmed || state is { Consumed: true } || keepsValidToken
+                || !tokens.MayIssue(stored, now))
             {
                 await unitOfWork.RollbackAsync().ConfigureAwait(false);
                 decoy.Run();
@@ -132,6 +145,14 @@ public sealed class VerificationReissue(
             var locale = AccountDefaults.IsSupportedLocale(requestedLocale) ? requestedLocale! : user.Locale;
             await outbound.EnqueueEmailVerificationAsync(user.Id, user.Email!, locale, token, tokens.ExpiryOf(token), cancellationToken).ConfigureAwait(false);
             await unitOfWork.CommitAsync(CancellationToken.None).ConfigureAwait(false); // never abandon a started commit
+            return Acknowledgement.Instance;
+        }
+        catch (VerificationIssuanceDeniedException)
+        {
+            // The re-check under the lock refused (e.g. the database clock stepped back between the two reads): the
+            // same outcome as any other denied issuance, never a distinguishable error.
+            await unitOfWork.RollbackAsync().ConfigureAwait(false);
+            decoy.Run();
             return Acknowledgement.Instance;
         }
         catch
@@ -145,9 +166,10 @@ public sealed class VerificationReissue(
 /// <summary>
 /// Register, email-first (ADR-015 Amendment A2): only an email address and the resolved locale. A new email creates a
 /// <b>pending</b> global account (no password, no display name, unconfirmed) through <see cref="UserManager{TUser}"/>,
-/// issues its verification token and enqueues the encrypted message in one control-plane transaction. An existing
-/// pending account gets the resend behaviour (cooldown-limited reissue), so a mailbox owner can always obtain a fresh
-/// token even if someone else started the registration; a confirmed account is never changed. Every outcome is the same
+/// issues its verification token and enqueues the encrypted message in one control-plane transaction. For an existing
+/// pending account registration never replaces a still-valid token or queues another message (CR-I01-06); once the
+/// token has expired it reissues within the cooldown and issuance cap, so the mailbox owner can recover. A confirmed
+/// account is never changed. Every outcome is the same
 /// generic acknowledgement. Nobody can choose credentials here (account pre-hijacking is closed).
 /// </summary>
 public sealed class RegisterHandler(
@@ -172,7 +194,7 @@ public sealed class RegisterHandler(
         var found = await reissue.FindAsync(command.Email!, cancellationToken).ConfigureAwait(false);
         if (found is not null)
         {
-            return await reissue.ReissueAsync(found, command.Locale, cancellationToken).ConfigureAwait(false);
+            return await reissue.ReissueAsync(found, command.Locale, VerificationReissueTrigger.Registration, cancellationToken).ConfigureAwait(false);
         }
 
         // The id of the account this command may create, generated by the server: the only value app.user_id can take.
@@ -285,7 +307,7 @@ public sealed class VerifyEmailHandler(
     }
 }
 
-/// <summary>ResendVerification: the shared reissue (unchanged contract and semantics, ADR-015 Amendment A2).</summary>
+/// <summary>ResendVerification: the shared reissue (unchanged contract; cooldown and issuance cap, ADR-015 Amendment A3).</summary>
 public sealed class ResendVerificationHandler(IdentityReadiness readiness, VerificationReissue reissue)
     : ICommandHandler<ResendVerificationCommand, Acknowledgement>
 {
@@ -298,6 +320,6 @@ public sealed class ResendVerificationHandler(IdentityReadiness readiness, Verif
         }
 
         var found = await reissue.FindAsync(command.Email!, cancellationToken).ConfigureAwait(false);
-        return await reissue.ReissueAsync(found, command.Locale, cancellationToken).ConfigureAwait(false);
+        return await reissue.ReissueAsync(found, command.Locale, VerificationReissueTrigger.Resend, cancellationToken).ConfigureAwait(false);
     }
 }

@@ -1,0 +1,20 @@
+{
+  "id": "CR-I01-05",
+  "story": "I01-T01",
+  "pullRequest": 23,
+  "approvedBy": "owner (PR #23 final identity backend readiness brief)",
+  "approvedOn": "2026-12-03",
+  "reason": "Pre-release breaking change of the email-first account activation correction (ADR-015 Amendments A2/A3): VerifyEmail now takes the initial display name and password; Register no longer accepts them. No client of these operations has been released.",
+  "baseRef": "c553556d90b5f6477ae9dc59179af9f56b878905",
+  "baseSpecSha256": "3c7d94af6d70386f424c2313b1abbbf99018cf96360d83d1f09cfc52a10a2cb5",
+  "candidateSpecSha256": "f5a16811bbd33e2dcff282d691c2c1ab33b081fbcd894936e6bc8695d09f99de",
+  "allowedErrors": [
+    "POST /auth/email/verify added the new required request property `displayName`",
+    "POST /auth/email/verify added the new required request property `password`"
+  ],
+  "knownWarnings": [
+    "POST /auth/register removed the request property `displayName`",
+    "POST /auth/register removed the request property `password`"
+  ],
+  "lifecycle": "Applies only while the base spec equals main at baseRef and the candidate spec equals the reviewed PR #23 content. Any further change to docs/api/openapi.yaml in the PR, or any change to it on main, makes it inapplicable (the check then fails until re-approved). After PR #23 merges the base differs, so it can never apply again; remove this file in the next change to the API contract (explicit follow-up)."
+}

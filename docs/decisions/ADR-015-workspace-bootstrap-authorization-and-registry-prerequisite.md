@@ -21,6 +21,9 @@
   - **Amendment A2 (I01-T01 security review, 2026-12-03):** email-first account activation; the database-enforced
     initial-activation transition; the database time authority; outbound payload binding. It supersedes named parts of
     A1, which stays as the historical record.
+  - **Amendment A3 (I01-T01 final readiness, 2026-12-03):** verification reissue abuse resistance (registration never
+    replaces a valid token; persistent per-account issuance cap), the scoped OpenAPI compatibility exception CR-I01-05,
+    the timing review, and the T04 and consent handoffs. It supersedes named statements of A2.
 - **Owner:** product/engineering owner. A security review is required before the first production
   environment (ADR-013 deferred decisions).
 - **Impacted specs:**
@@ -794,6 +797,14 @@ above is rewritten. Evidence: `docs/evidence/I01-T01.md`.
   I01-T02 and the legal review; public registration must not launch without it.
 
 ## Amendment A2 — Email-first account activation (owner-authorized 2026-12-03)
+> **Refined by Amendment A3 (2026-12-03):**
+> - A2.1 item 2 (registering an existing pending account reissues within the cooldown) is superseded: registration
+>   never replaces a still-valid token, and reissues only after expiry, within the cooldown and the new issuance cap.
+> - The pending OpenAPI exception in A2.2 is resolved by the scoped exception CR-I01-05.
+>
+> A2's lifecycle, database guard, residual risk, time authority and payload binding otherwise stand. The database
+> guard protects confirmed accounts from credential changes; it is **not** independent proof of mailbox ownership, which
+> remains the application-layer token check.
 **Status:** owner-authorized correction of I01-T01 before merge readiness (I01-T01 security review, CR-I01-01..04).
 It is implemented in PR #23 and subject to the owner's review. Evidence: `docs/evidence/I01-T01.md` §15–§20.
 
@@ -873,3 +884,104 @@ It is implemented in PR #23 and subject to the owner's review. Evidence: `docs/e
 `docs/development/I01-T02-CONSENT-PROPOSAL.md`. Nothing is implemented, and no legal text, version, retention or
 lawful basis is chosen. The consent contract must be resolved before I01 is complete and before the final AUTH-02/03
 screens.
+
+## Amendment A3 — Verification reissue limits and final contract review (owner-authorized 2026-12-03)
+**Status:** owner-authorized refinements for I01-T01 merge readiness (CR-I01-05..07). They are implemented in PR #23
+and subject to the owner's review. Evidence: `docs/evidence/I01-T01.md` §21–§25.
+
+**A3.1 Register and resend semantics (CR-I01-06, supersedes A2.1 item 2).**
+
+| Request and state | Behaviour |
+|---|---|
+| Register, new email | pending account, token, bound encrypted message, in one transaction (unchanged) |
+| Register, pending account with a valid (active, unexpired) token | generic acknowledgement; no token replacement, no account change, no message |
+| Register, pending account whose token expired | new issuance, within the 60 s cooldown and the issuance cap |
+| Register or resend, confirmed account | generic acknowledgement; nothing changes |
+| Explicit resend, pending account | replaces the single active token and enqueues atomically, within the cooldown and the issuance cap |
+
+- **Unchanged:** 24 h token lifetime, 60 s cooldown, exactly one active token, a resend that replaces it, database time
+  after the account and token row locks.
+
+**A3.2 Persistent per-account issuance cap.**
+- **Policy:** at most `Identity:EmailVerification:IssuanceLimit` issuances (default **3**, bounds 1–10) within a
+  rolling `IssuanceWindow` (default **15 minutes**, bounds 1 minute–24 hours). Registration and explicit resend count
+  together.
+- **Persistence:** the issuance times inside the window live in the same canonical `identity.user_tokens` row as the
+  token state (state format v2). There is no new table, column, grant, dependency or schema change. The history is
+  abuse-control bookkeeping, not covered by the digest; a compromised control credential could reset it, which is no
+  worse than the A2.3 residual.
+- **Enforcement:** the reissue handler checks the policy after the locks, and `EmailVerificationTokens.IssueAsync`
+  re-checks it under the same lock for every issuer. A refusal at the re-check (for example after a database clock
+  step) rolls back and returns the generic acknowledgement. A stored value that cannot be read (for example a pre-v2
+  format) allows no issuance: it fails closed and is never treated as "no history". Registration,
+  resend, concurrent requests and other application instances are therefore all serialized on the account row. Failed
+  transactions roll the history back, so they consume no capacity.
+- **Additive:** the cap adds to the per-IP rate limits and does not replace them. A capped request gets the same
+  generic acknowledgement.
+- **Residual denial of service (documented, not eliminated):**
+  - Anyone who knows a pending address can, anonymously, replace its link once per cooldown and exhaust its cap for up
+    to 15 minutes at a time, delaying (not preventing) activation.
+  - Each replacement is a real email to the address owner, so the abuse is visible to them.
+  - Bounded replacement does not remove every verification-link abuse.
+  - Same-token redelivery is a future design alternative, not authorized here.
+  - Multi-replica abuse resistance and comprehensive limits are I01-T03.
+
+**A3.3 OpenAPI compatibility exception CR-I01-05.**
+- **Manifest:** `docs/api/compatibility-exceptions/CR-I01-05.json` allows exactly:
+  - `POST /auth/email/verify added the new required request property `displayName``
+  - `POST /auth/email/verify added the new required request property `password``
+- **Known warnings, kept visible:** `POST /auth/register` removed the request properties `displayName` and
+  `password`.
+- **Mechanism:** the pinned oasdiff 1.41.0's own `--err-ignore` option.
+  - `scripts/check_openapi_breaking.sh` always prints the unfiltered comparison first.
+  - It applies a manifest only when the SHA-256 of the base spec (main at `c553556`) **and** of the candidate spec
+    (the reviewed PR #23 content) both match.
+  - `scripts/openapi_compat_exceptions.py` proves that each listed line equals exactly one raw ERR change, and that
+    oasdiff's matching rule ignores nothing else.
+  - `--fail-on ERR`, the pinned version and checksum, and warning visibility are unchanged. No rule severity, endpoint
+    or schema is ignored, and nothing uses a wildcard.
+- **Controls:** synthetic negative controls (`scripts/openapi_exception_controls.py`, a new step of the CI contract
+  job) check that each of these fails:
+  - an unrelated breaking change, on another endpoint or on the same one;
+  - an inapplicable exception;
+  - a stale line;
+  - a broad line.
+- **Lifecycle:**
+  - Any further change to `openapi.yaml` in the PR, or to main's spec, makes the exception inapplicable; the check then
+    fails until it is re-approved.
+  - After PR #23 merges the base differs, so it can never apply again.
+  - The manifest is removed in the next API contract change (an explicit follow-up).
+- **Not a general approval platform.**
+
+**A3.4 Enumeration timing (CR-I01-07).**
+- **Kept:** generic acknowledgements and fail-closed readiness checks (503 before any lookup).
+- **No obvious early exit:** the second transaction has the same shape for every account state (unknown and confirmed
+  emails run on a fresh id that matches no row), and the existing decoy covers the CPU work of non-issuing paths.
+- **Paths that issue still do measurably more database work** (writes and a commit): a new-email registration, and a
+  resend that issues.
+  - A bounded local characterization (`VerificationTimingCharacterizationTests`) found about +1.1–1.3 ms on those
+    paths.
+  - All non-issuing states were indistinguishable from each other.
+- **No artificial delay:** no sleep, fixed response floor, random delay or artificial work was added, and no
+  constant-time property is claimed.
+- **Residual:** registration distinguishes a new email from an existing one by timing; resend distinguishes an
+  eligible pending account, but only when it actually sends mail to the owner, and at most 3 times per 15 minutes.
+  Comprehensive timing analysis and multi-replica abuse resistance are deferred to I01-T03.
+
+**A3.5 T04 handoff (payload binding v2 preserved).**
+- **Claim result:** the relay's claim must return every binding field (`id`, `kind`, `recipient_email`, `locale`,
+  `expires_at`) with the payload.
+- **Before delivery:** verify the binding (`OutboundMessageProtector.Unprotect`), and dead-letter on failure.
+- **At submission:** re-check expiry against the current time immediately before SMTP submission.
+- **Time semantics:** the existing mailer RLS policies compare with transaction-start `now()`. A long relay transaction
+  can therefore still see a row that expired during it, and the T04 design must account for that elapsed time.
+- **Left to T04:** the operational relay, the stale-message policy and the proposed `max_attempts = 8`. No new mailer
+  grant is authorized.
+
+**A3.6 Consent handoff (CR-I01-04, clarified).**
+- **Privacy Notice:** must be accessible at the initial email-collection step (AUTH-02), not only at activation.
+- **Terms acceptance:** stays at the proposed account-completion step (AUTH-03).
+- **Not decided here:** legal wording, a consent implementation, a consent schema and any real consent record.
+- **Gates:** the final consent contract is resolved before I01 completion and the final AUTH-02/AUTH-03
+  implementation; production registration stays gated.
+- **Source:** `docs/development/I01-T02-CONSENT-PROPOSAL.md`.

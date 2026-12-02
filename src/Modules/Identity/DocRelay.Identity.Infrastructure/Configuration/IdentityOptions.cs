@@ -17,6 +17,16 @@ public sealed class EmailVerificationOptions
     public TimeSpan ResendCooldown { get; set; } = TimeSpan.FromSeconds(60);
 
     /// <summary>
+    /// Persistent per-account issuance cap (CR-I01-06): at most this many verification tokens (registration and explicit
+    /// resend together) within <see cref="IssuanceWindow"/>. Initial owner-proposed default: 3. It adds to, and does not
+    /// replace, the per-IP rate limits.
+    /// </summary>
+    public int IssuanceLimit { get; set; } = 3;
+
+    /// <summary>The rolling window of <see cref="IssuanceLimit"/>, judged with the database clock: 15 minutes.</summary>
+    public TimeSpan IssuanceWindow { get; set; } = TimeSpan.FromMinutes(15);
+
+    /// <summary>
     /// <c>max_attempts</c> of a queued verification message (delivery attempts by the future I01-T04 relay). Proposed
     /// default 8, the same bound as the F04 dispatch queue; for owner review with I01-T04.
     /// </summary>
@@ -37,6 +47,16 @@ public sealed class EmailVerificationOptionsValidator : IValidateOptions<EmailVe
         if (options.ResendCooldown < TimeSpan.FromSeconds(1) || options.ResendCooldown > TimeSpan.FromHours(1))
         {
             failures.Add("Identity:EmailVerification:ResendCooldown must be between 1 second and 1 hour.");
+        }
+
+        if (options.IssuanceLimit is < 1 or > 10)
+        {
+            failures.Add("Identity:EmailVerification:IssuanceLimit must be between 1 and 10.");
+        }
+
+        if (options.IssuanceWindow < TimeSpan.FromMinutes(1) || options.IssuanceWindow > TimeSpan.FromHours(24))
+        {
+            failures.Add("Identity:EmailVerification:IssuanceWindow must be between 1 minute and 24 hours.");
         }
 
         if (options.MaxDeliveryAttempts is < 1 or > 20)
