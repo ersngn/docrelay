@@ -95,7 +95,9 @@ bucket without CORS) is taken by `CLN`.
 - ≤ 200 objects of 25 MB;
 - ≤ 5 GB stored at any time;
 - ≤ 10 GB downloaded;
-- ≤ 100,000 KMS requests.
+- ≤ 100,000 KMS requests;
+- emergency-stop probe: at most 10 probe objects of 16 bytes under `stop-probe/<RUN_ID>/` (runbook §6.5),
+  counted within the limits above.
 
 ### 2.2 Phase 2: Fargate and ClamAV
 Lifetime: at most 2 run days. Interface endpoints and the public IPv4 exist only during run windows.

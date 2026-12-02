@@ -331,10 +331,111 @@ Low**, all applied.
 - the RCP structure;
 - the preflight's fail-closed behaviour.
 
+## 14. Final consistency follow-up (PR #20, head `76b4372`): CR-RVP-06..08
+Documentation corrections only. All examples remain **unexecuted**: no signed URL was issued and no AWS call
+was made.
+
+| Finding | Resolution |
+|---|---|
+| **CR-RVP-06** Stop SCP vs verification identity | **The stop SCP exempts only the cleanup set H3.** H4 Diagnostics is **not** exempted; a narrowly constrained H4 exception was evaluated and rejected, because it would widen the identities that survive the stop. **Stop verification after the SCP uses H3's read-only actions:** `iam:ListRoles`, `GetRole`, `ListAttachedRolePolicies`, `ListRolePolicies` and `ecs:ListTasks`/`DescribeTasks`. H3 has **no** data access, no provisioning, no policy-content change and no Organizations, SCP or Identity Center action. H3 may detach `drtest-stop` only as the final step of deleting an otherwise policy-less role (an `iam:PolicyARN` condition plus the §9.2 order), so it cannot re-enable access. **The evidence keeps three kinds separate:** policy inspection (H3, E-cfg), policy simulation (H4, not performed during a stop) and real authorization (the stop probe). The identity matrix, stop SCP (§8.2), §4.5, the stop sequence (§6.5) and Appendix B are reconciled |
+| **CR-RVP-07** Separate setup and execution preflights | **§6.1.1 setup preflight** (identity hard-coded to `DrSandboxSetupAdmin`): an unused run id, no leftovers and no `/drtest/` roles, plus gates G-00..G-09. **§6.1.2 execution preflight**, gates X-00..X-08: the test-runner identity; the approved resource manifest (kept local; only its SHA-256 goes in the evidence); positive identification of every bucket, key and role; configuration hashes; no missing or unexpected run resources; current governance (G-09); the stop-probe positive control as the **first write**. **Ordering:** offline → `GetCallerIdentity` (normally the first AWS API call; credential resolution may contact sign-in endpoints) → read-only checks → tests. **Permissions:** H2 gains only IAM metadata reads for X-06, with no object data. Resource checks go through the observer role, which gains `tag:GetResources` and `s3:ListAllMyBuckets` (account-level reads); RV-07.2 excludes the observer as a test instrument. **Harness requirements:** H-03 is revised and H-13 (execution preflight) and H-14 (stop mode and probe) are added in work package §5.1 |
+| **CR-RVP-08** Stop-probe attribution | **Prefix:** an isolated `stop-probe/<RUN_ID>/`, explicitly allowed to `upl`. **Request:** a bound 16-byte PUT with no encryption header and no `If-None-Match`, so no KMS-key, conditional-write or checksum confound. **Positive control:** X-08, before the stop. **Grants:** a set of 3 fresh grants with distinct keys, re-minted every 5 minutes, used within 10 minutes (inside the 900 s grant-age bound); never logged or persisted. **Timing:** the probe runs right after `drtest-stop` is confirmed attached, and is attributed to it. **Results:** pass only on `AccessDenied` with identity-policy or SCP deny context; `AccessDenied` without that context is "denied, cause unproven" (it could be a KMS denial); signature, digest, expiry, transport and timeout errors and stale grants are INCONCLUSIVE. **Accounting:** at most 1 + 3 per stop and 10 per run, counted against the limits and removed by cleanup |
+
+**Focused independent review of these corrections** (one read-only reviewer, before commit): **1 High, 6
+Medium, 7 Low**, all applied.
+- **High:** H3's unconditioned `DetachRolePolicy` could remove `drtest-stop` from a live role. It is now
+  conditioned, with an ordered final detach.
+- **Medium:**
+  - setup bullets moved back under §6.1.1;
+  - the setup script's identity is hard-coded;
+  - X-08 is ordered as the first write;
+  - the probe retry rules use 3 pre-held grants;
+  - `AccessDenied` without deny context is no longer counted as a pass;
+  - H3 gained `kms:ListKeys` and `ListAliases` for cleanup discovery.
+- **Low:**
+  - the probe runs after `drtest-stop`, not after the SCP;
+  - "same grant pattern" wording;
+  - the §4.5 and §3.3 rows were updated;
+  - stage references;
+  - the §6.4 ordering;
+  - RV-07.2 scope;
+  - the H2 policy-ARN scope.
+
+**The reviewer confirmed:**
+- G-06 and "no direct data access" are intact;
+- the observer's reads cover X-03..X-07;
+- no staging deny hits the probe;
+- no H4 use remains after the stop;
+- the Phase 2 runbook and §8.1 are intact;
+- nothing implies live verification.
+
+**Local checks after these corrections (2026-12-02):**
+- backlog validation OK (71 stories, 168 tasks, 5 completion records);
+- dependency plan OK;
+- 79 Python tests OK;
+- `git diff --check` clean;
+- hygiene passed;
+- the setup preflight example passes `bash -n` (syntax only, **not executed**);
+- matrix: no RV id missing, SB-01..SB-06 present, §2 = 91 rows (40 M, 41 MS, 10 O);
+- runbook sections §6.1.1, §6.1.2, §6.5, §7, §8.1, §8.2 and §9.2 present;
+- no leftover H4-after-stop or setup/test identity mixing;
+- only `docs/` changed.
+
+**Incident note:** an intermediate editing script briefly removed runbook §6.5–§8.1 in the working tree. It
+was detected immediately, restored from the committed file, and the edit was re-applied. No commit contained
+the defect.
+
+## 15. Preparation review acceptance (owner, 2026-12-02)
+This is a **preparation-review acceptance only**. It is **not** an AWS execution authorization, not a
+production owner approval, and it closes no human gate.
+
+| Item | Value |
+|---|---|
+| Reviewed head | `76b4372016ce5c4e99619e08bbd0d886a4222f2d`, with the final corrections of §14 in the following commit |
+| Reviewed base (merged `main`) | `fa997d4e07a2c150e1e66a1fbdfb32dda76b286c` |
+| Verified draft-tier CI | run 46835034893 (all 7 jobs passed) |
+| CR-RVP-01..05 | Accepted as addressed (owner review of `76b4372`) |
+| CR-RVP-06..08 | Resolved in documentation (§14), subject to this PR's local checks and full-tier CI |
+| Scope | Preparation only: five-category validation model, traceability matrix, phased plan with gates, harness gap analysis and requirements (work package §5.1, H-01..H-14), IAM/KMS design, governance, preflights, stop and cleanup procedures, resource inventories, phase budgets, the evidence template and the Phase 1 authorization packet |
+
+**Every policy, script and command in these documents is an unexecuted example.**
+- The SCP, RCP, IAM, key and bucket policies need final validation at execution time.
+- No AWS account, credential, resource, cloud request or spending was used.
+
+**Remaining execution blockers (all unresolved):**
+- no sandbox account;
+- no remote test harness;
+- no Phase 1 execution authorization;
+- no remote extension of the existing test-dependency approvals;
+- the illustrative SCP, RCP and IAM policies still require final execution-time validation;
+- no remote approval for the ClamAV or load-driver images;
+- D4-c2 latency is unmeasured;
+- the D8 scan-to-promotion handoff remains CONDITIONAL;
+- R1–R22 and F1–F3 remain open;
+- legal and production human gates remain open.
+
+**Unresolved human gates:**
+- ADR-017 D1–D8 owner decisions (ADR-017 stays **Proposed**);
+- the sandbox account and each phase authorization;
+- spending ceilings;
+- test-dependency and image approvals;
+- region, transfers, DPAs and the KVKK standard contract (counsel);
+- the ClamAV production line;
+- security review before production;
+- D01 closeout. D01, API-10, API-11 and API-12 stay incomplete, and `progress.json` and
+  `amendment_progress.json` are unchanged.
+
+**Proposed next work item (not started; no backlog id assigned):** *D01 — Remote Test Harness
+Implementation*.
+- Scope: build the gated remote test project to requirements H-01..H-14, with offline unit tests and no AWS
+  access during development.
+- It requires separate owner authorization and backlog placement by the owner.
+
 ## 13. Remaining blockers and recommendation
 - **Blockers:** see work package §7.
-- **Recommendation:** the preparation is ready for a final research-only review. Phase 1 is ready for an
-  **explicit owner authorization decision**, now that both review rounds (§9, §12) are applied. Execution additionally requires:
+- **Recommendation:**
+  - The preparation is ready for a **preparation-only owner merge** once full-tier CI passes (§15).
+  - Phase 1 remains subject to an explicit owner authorization decision **and** the harness work item. Execution additionally requires:
   - the separately approved harness work item (work package §5, §6.7(2));
   - the account and governance setup (runbook §3).
 - **Not requested:** blanket authorization for Phases 1–4.

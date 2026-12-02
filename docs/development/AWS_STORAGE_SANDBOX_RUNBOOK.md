@@ -139,7 +139,7 @@ check G-03 passes.**
   | Bootstrap | `iam:*`, `kms:*`, `s3:*`, `access-analyzer:*` (the bootstrap set is also exempt from this statement) |
   | Setup | `s3:*`, `kms:*`, `iam:*` |
   | Tests | `s3:*`, `kms:*`, `sts:*` |
-  | Observer | `s3:Get*`/`List*`, `kms:Describe*`/`Get*`, `cloudtrail:LookupEvents` |
+  | Observer | `s3:Get*`/`List*` (incl. `ListAllMyBuckets`), `kms:Describe*`/`Get*`, `cloudtrail:LookupEvents`, `tag:GetResources` |
   | Analyzer | `access-analyzer:*`, plus `iam:CreateServiceLinkedRole` (within `iam:*`) |
   | Diagnostics | `iam:Simulate*`, `iam:Get*` |
   | Cleanup | `s3:*`, `kms:*`, `iam:*`, `access-analyzer:DeleteAnalyzer`, `tag:GetResources` |
@@ -253,10 +253,10 @@ check G-03 passes.**
 | # | Identity | Trust | Allowed (identity policy, summary) | Not granted (implicit) | Resource scope | KMS (role policy **and** key policy must both allow) | Negative tests |
 |---|---|---|---|---|---|---|---|
 | H1 | Setup admin (`DrSandboxSetupAdmin`) | Identity Center, MFA | Create and configure `drtest-<RUN_ID>-*` buckets and their policies; `kms:CreateKey` with run tags, then key administration on run-tagged keys; create roles under `/drtest/` **only with** `iam:PermissionsBoundary` = `drtest-boundary`, and put or attach their policies; `iam:PassRole` only for `/drtest/` roles to `ecs-tasks.amazonaws.com` (Phase 2); `access-analyzer:GetAnalyzer`, `ListFindings`, `GetAnalyzedResource`; preflight reads `tag:GetResources`, `s3:ListAllMyBuckets`, `iam:ListRoles` (G-07) | object data (`s3:GetObject`, `s3:GetObjectVersion`, `s3:PutObject`), KMS data use, `iam:CreateUser`, `CreateAccessKey`, boundary removal or replacement, boundary or stop-policy edits, `organizations:*` | `drtest-*`, `/drtest/` | administration only (no Encrypt, Decrypt or GenerateDataKey) | G-04: a role created without the boundary fails; G-05: the admin cannot decrypt or read objects |
-| H2 | Test runner (`DrSandboxTestRunner`) | Identity Center, MFA | `sts:AssumeRole` on `arn:aws:iam::<ACCOUNT_ID>:role/drtest/*` | everything else, including `sts:TagSession` and direct S3 or KMS access, so every data call is attributable to a role under test | `/drtest/` roles | none | G-06: direct S3 access denied |
-| H3 | Cleanup (`DrSandboxCleanup`) | Identity Center, MFA | `iam:AttachRolePolicy` on `/drtest/*` only with `iam:PolicyARN` = `drtest-stop`; `iam:ListRoles` on `/drtest/`; `ecs:StopTask` (Phase 2); S3 `ListBucket`, `ListBucketVersions`, `ListBucketMultipartUploads`, `GetBucket*`, `DeleteObjectVersion`, `AbortMultipartUpload`, `DeleteBucketPolicy`, `DeleteBucket` on `drtest-*`; KMS `ScheduleKeyDeletion`, `DisableKey`, `RevokeGrant`, `ListGrants`, `DescribeKey`, `ListResourceTags`, `DeleteAlias`; IAM `DetachRolePolicy`, `DeleteRolePolicy`, `DeleteRole` on `/drtest/*`; `access-analyzer:DeleteAnalyzer`; `tag:GetResources`; `cloudtrail:StopLogging` and `cloudtrail:DeleteTrail` on the run trail **only if a trail is authorized** (the SCP allowlist is extended likewise); Phase 2: ECS/ECR/logs/EC2 delete actions on run-tagged resources | object reads and writes, KMS data use, any create | run-tagged | key-policy statement without `kms:ViaService` | exempt from `drtest-stop`, the stop SCP and bucket-policy denies it needs (§8.2) |
-| H4 | Diagnostics (`DrSandboxDiagnostics`) | Identity Center, MFA | `iam:SimulateCustomPolicy` (resource `*`), `iam:SimulatePrincipalPolicy` on `/drtest/*`, `iam:GetRole`, `GetRolePolicy`, `ListRolePolicies`, `ListAttachedRolePolicies`, `GetPolicy`, `GetPolicyVersion` on `/drtest/` and `drtest-*` | every write, every data action | IAM read only | none | — |
-| R1 | `drtest-upload-signer` (`upl`) | H2 | `s3:PutObject` on `<STG>/ws/*` and `<STG>/rv27-control/*` (RV-27.3 control only) | object reads, tagging, deletes, lists, bucket configuration | staging | `kms:GenerateDataKey` on K-STG and K-DEC | RV-07, 18, 27, 31 |
+| H2 | Test runner (`DrSandboxTestRunner`) | Identity Center, MFA | `sts:AssumeRole` on `arn:aws:iam::<ACCOUNT_ID>:role/drtest/*`; read-only IAM inspection for the execution preflight X-06: `GetRole`, `ListRoles`, `ListAttachedRolePolicies`, `ListRolePolicies` and `GetRolePolicy` on `arn:aws:iam::<ACCOUNT_ID>:role/drtest/*`; `GetPolicy` and `GetPolicyVersion` on `arn:aws:iam::<ACCOUNT_ID>:policy/drtest-*` (the boundary, stop and run policies) | everything else, including `sts:TagSession` and direct S3 or KMS access, so every data call is attributable to a role under test | `/drtest/` roles | none | G-06: direct S3 access denied |
+| H3 | Cleanup (`DrSandboxCleanup`) | Identity Center, MFA | `iam:AttachRolePolicy` on `/drtest/*` only with `iam:PolicyARN` = `drtest-stop`; **stop verification (read-only):** `iam:ListRoles`, `iam:GetRole`, `iam:ListAttachedRolePolicies`, `iam:ListRolePolicies` on `/drtest/*`, `ecs:ListTasks`/`DescribeTasks` (Phase 2); `ecs:StopTask` (Phase 2); S3 `ListBucket`, `ListBucketVersions`, `ListBucketMultipartUploads`, `GetBucket*`, `DeleteObjectVersion`, `AbortMultipartUpload`, `DeleteBucketPolicy`, `DeleteBucket` on `drtest-*`; KMS `ScheduleKeyDeletion`, `DisableKey`, `RevokeGrant`, `ListGrants`, `DescribeKey`, `ListResourceTags`, `DeleteAlias`; IAM `DeleteRolePolicy` and `DeleteRole` on `/drtest/*`; `DetachRolePolicy` on `/drtest/*` **only** where `iam:PolicyARN` is not `drtest-stop` (`ArnNotEquals`); `drtest-stop` itself may be detached only as the **last** step before `DeleteRole`, when every other attached and inline policy is already gone, so the role holds no permission at that moment (§9.2); `kms:ListKeys` and `kms:ListAliases` (resource `*`, read-only, for cleanup discovery); `access-analyzer:DeleteAnalyzer`; `tag:GetResources`; `cloudtrail:StopLogging` and `cloudtrail:DeleteTrail` on the run trail **only if a trail is authorized** (the SCP allowlist is extended likewise); Phase 2: ECS/ECR/logs/EC2 delete actions on run-tagged resources | object reads and writes, KMS data use, any create; any policy content change (no `PutRolePolicy`, `CreatePolicyVersion`, `UpdateAssumeRolePolicy`); no Organizations, SCP or Identity Center action. It **cannot** modify or remove the stop SCP (management account only). Detaching `drtest-stop` is possible only as the final step of deleting an otherwise policy-less role, so it never re-enables access, whether or not the stop SCP is attached | run-tagged | key-policy statement without `kms:ViaService` | exempt from `drtest-stop`, the stop SCP and bucket-policy denies it needs (§8.2); the **only** identity usable after the stop SCP |
+| H4 | Diagnostics (`DrSandboxDiagnostics`), **not available after the stop SCP** (it is not exempted; see §6.5) | Identity Center, MFA | `iam:SimulateCustomPolicy` (resource `*`), `iam:SimulatePrincipalPolicy` on `/drtest/*`, `iam:GetRole`, `GetRolePolicy`, `ListRolePolicies`, `ListAttachedRolePolicies`, `GetPolicy`, `GetPolicyVersion` on `/drtest/` and `drtest-*` | every write, every data action | IAM read only | none | — |
+| R1 | `drtest-upload-signer` (`upl`) | H2 | `s3:PutObject` on `<STG>/ws/*`, `<STG>/rv27-control/*` (RV-27.3 control only) and `<STG>/stop-probe/<RUN_ID>/*` (emergency-stop probe only, §6.5) | object reads, tagging, deletes, lists, bucket configuration | staging | `kms:GenerateDataKey` on K-STG and K-DEC | RV-07, 18, 27, 31 |
 | R2 | `drtest-upload-signer-alt` (`upl-alt`) | H2 | identical to R1 (on `ws/*` only) | as R1 | as R1 | `kms:GenerateDataKey` on K-STG | RV-13.5 (credential swap) |
 | R3 | `drtest-scan-verify` (`sv`) | H2 | `s3:GetObjectVersion`, `s3:GetObjectVersionTagging`, `s3:PutObjectVersionTagging`, `s3:DeleteObjectVersionTagging` on `<STG>/ws/*`. It writes both D8 tags: `docrelay-scan=clean` and `docrelay-scan-proof=<proof id>`. `s3:GetObjectVersionAttributes` only in the RV-26 variant that needs it | `s3:GetObject` (no latest reads), clean, lists, deletes | staging | `kms:Decrypt` on K-STG | RV-22.1, 24e, 35 |
 | R4 | `drtest-scan-verify-disc` (`sv-disc`) | H2 | R3's allows plus `s3:GetObject` on `<STG>/ws/*` (discovery option i). No inherited deny can block it: §4.5 | as R3 except `s3:GetObject` | staging | as R3 | RV-34.1, 36.1, 36.2a |
@@ -264,7 +264,7 @@ check G-03 passes.**
 | R6 | `drtest-download-signer` (`dl`) | H2 | `s3:GetObjectVersion` on `<CLN>/ws/*` | `s3:GetObject` (a grant without `versionId` fails), staging, export, writes, lists | clean | `kms:Decrypt` K-CLN | RV-16, 25.2, 27.2 |
 | R7 | `drtest-api-composite` (`api`) | H2 | union of R1 (on `ws/*` only) and R6, modelling one production API task role | staging reads of any kind | as R1/R6 | as R1/R6 | RV-31.1 |
 | R8 | `drtest-deletion` (`del`) | H2 | `s3:DeleteObjectVersion` on `<STG>/*`, `<CLN>/*`, `<EXP>/*` | `s3:DeleteObject` (no delete markers), reads, writes, lists | buckets | none | RV-15.2 |
-| R9 | `drtest-observer` (`obs`) | H2 | S3: `ListBucket` (also authorizes HeadBucket), `ListBucketVersions`, `ListBucketMultipartUploads`, `GetBucketVersioning`, `GetBucketPolicy`, `GetBucketCORS`, `GetEncryptionConfiguration`, `GetLifecycleConfiguration`, `GetBucketPublicAccessBlock`, `GetBucketOwnershipControls`, `GetBucketTagging` on the run buckets; `GetObjectVersionTagging` on their objects; `GetAccountPublicAccessBlock` (resource `*`). KMS: `DescribeKey`, `GetKeyPolicy`, `GetKeyRotationStatus`, `ListResourceTags`. `cloudtrail:LookupEvents` (resource `*`). `access-analyzer:GetAnalyzer`, `ListFindings`, `GetAnalyzedResource` | `s3:GetObject`, `s3:GetObjectVersion` (no object data), every write, KMS data use, any IAM action (simulation moved to H4) | run buckets and keys | key-policy read statement without `kms:ViaService` | — |
+| R9 | `drtest-observer` (`obs`) | H2 | S3: `ListBucket` (also authorizes HeadBucket), `ListBucketVersions`, `ListBucketMultipartUploads`, `GetBucketVersioning`, `GetBucketPolicy`, `GetBucketCORS`, `GetEncryptionConfiguration`, `GetLifecycleConfiguration`, `GetBucketPublicAccessBlock`, `GetBucketOwnershipControls`, `GetBucketTagging` on the run buckets; `GetObjectVersionTagging` on their objects; `GetAccountPublicAccessBlock`, `s3:ListAllMyBuckets` and `tag:GetResources` (resource `*`; execution preflight X-05). KMS: `DescribeKey`, `GetKeyPolicy`, `GetKeyRotationStatus`, `ListResourceTags`. `cloudtrail:LookupEvents` (resource `*`). `access-analyzer:GetAnalyzer`, `ListFindings`, `GetAnalyzedResource` | `s3:GetObject`, `s3:GetObjectVersion` (no object data), every write, KMS data use, any IAM action (simulation moved to H4) | run buckets and keys | key-policy read statement without `kms:ViaService` | — |
 | R10 | `drtest-grant-probe` (`gp`) | H2 | `s3:GetObject`, `s3:GetObjectVersion`, `s3:PutObject`, `s3:DeleteObject`, `s3:DeleteObjectVersion` on the run buckets' objects. Signs grants that separate signature binding from IAM (TMP-06/08 pattern) and creates delete markers. No tagging actions; clean writes are still limited by the copy-only bucket deny | bucket configuration, lists, tagging | test buckets | `kms:Decrypt` and `GenerateDataKey` on K-STG, K-CLN | RV-13.4, 15.3, 18 attribution |
 | R11 | `drtest-kms-probe` (`kp`) | H2, with a **session policy** per RV-26 combination | `s3:GetObject`, `s3:GetObjectVersion`, `s3:GetObjectAttributes`, `s3:GetObjectVersionAttributes` on `<STG>/ws/*`. The GetObjectAttributes API is listed against both the attribute and the object actions in the S3 authorization reference, so RV-26 records which one is evaluated | — | staging | `kms:Decrypt` and `GenerateDataKey` on K-STG, narrowed per run | RV-26, 27.1 |
 | R12 | `drtest-kms-probe-nodecrypt` | H2 | R11's S3 actions, with **no** KMS action in the role and **no** key-policy statement for it | KMS | staging | none | RV-26 cross-check: session-policy narrowing equals a real absence |
@@ -353,7 +353,8 @@ check G-03 passes.**
      "Resource": "arn:aws:kms:eu-central-1:<ACCOUNT_ID>:key/*",
      "Condition": {"StringEquals": {"aws:ResourceTag/docrelay:purpose": "d01-remote-validation"}}},
     {"Sid": "AccountLevelReads", "Effect": "Allow",
-     "Action": ["s3:GetAccountPublicAccessBlock", "cloudtrail:LookupEvents", "access-analyzer:GetAnalyzer",
+     "Action": ["s3:GetAccountPublicAccessBlock", "s3:ListAllMyBuckets", "tag:GetResources",
+                "cloudtrail:LookupEvents", "access-analyzer:GetAnalyzer",
                 "access-analyzer:ListFindings", "access-analyzer:GetAnalyzedResource"],
      "Resource": "*",
      "Condition": {"StringEquals": {"aws:RequestedRegion": "eu-central-1"}}},
@@ -529,17 +530,18 @@ against live AWS. Phase 1 records the real outcome of every positive control (§
 | Identity | Needed action (positive control) | Boundary | Bucket-policy denies | SCP / RCP | Key policy | Result |
 |---|---|---|---|---|---|---|
 | H1 setup admin | create and configure buckets, keys, roles, policies | not bounded | `TlsOnly` only | allowed services; RCP: organization principal | administration statement | allowed |
-| H2 test runner | `sts:AssumeRole` into `/drtest/*` | not bounded | — | `sts:*` allowed; RCP allows org principals | — | allowed (trust policy matches the test-runner ARN pattern) |
-| H3 cleanup | list and delete versions; delete bucket policy and bucket; schedule key deletion; attach `drtest-stop` | not bounded | exempt from `VersionDeleteOnlyByDeletionRole`; `TlsOnly` satisfied | exempt from the stop SCP | cleanup statement | allowed |
-| H4 diagnostics | `iam:Simulate*`, IAM reads | not bounded (a permission set, not a `/drtest/` role) | — | `iam:*` allowed | — | allowed; **no** data access |
+| H2 test runner | `sts:AssumeRole` into `/drtest/*`; read-only IAM inspection of `/drtest/*` roles and the run policies (X-06) | not bounded | — | `sts:*` allowed; RCP allows org principals | — | allowed (trust policy matches the test-runner ARN pattern) |
+| H3 cleanup | read-only stop verification (`iam:ListRoles`, `GetRole`, `ListAttachedRolePolicies`, `ListRolePolicies`, `ecs:ListTasks`); list and delete versions; delete bucket policy and bucket; schedule key deletion; attach `drtest-stop` | not bounded | exempt from `VersionDeleteOnlyByDeletionRole`; `TlsOnly` satisfied | exempt from the stop SCP | cleanup statement | allowed |
+| H4 diagnostics | `iam:Simulate*`, IAM reads | not bounded (a permission set, not a `/drtest/` role) | — | `iam:*` allowed; **denied by the stop SCP** (no exemption) | — | allowed before a stop; **no** data access |
 | R1 `upl` | PUT `ws/*` (no encryption header; or K-STG ARN) | allowed | `UploadGrantAge` (age ≤ 900 s), `NoOtherKmsKeyWhenNamed` (absent or K-STG ARN) | allowed | K-STG data statement | allowed |
+| R1 `upl` | PUT `stop-probe/<RUN_ID>/*` (bound PUT, no encryption header, no `If-None-Match`) | allowed | `UploadGrantAge` (fresh grant), no key header | allowed | K-STG data statement | allowed before the stop (positive control); denied by `drtest-stop` or the stop SCP after it |
 | R1 `upl` | PUT `rv27-control/*` naming K-DEC | allowed | `NoOtherKmsKeyWhenNamed` excepts `rv27-control/` | allowed | K-DEC data statement | allowed (RV-27.3 positive) |
 | R3 `sv` | GET/HEAD by version; put or delete version tags | allowed | `OnlyScanVerifyWritesVersionTags` excepts `sv` | allowed | K-STG Decrypt | allowed |
 | R4 `sv-disc` | `s3:GetObject` (HEAD/GET without versionId) | allowed (`s3:GetObject` in the boundary allow) | no GetObject deny on staging | allowed | K-STG Decrypt | allowed. No deny anywhere names `s3:GetObject` for staging, so nothing inherited blocks it |
 | R5 `pe` | tag-gated GetObjectVersion; GetObjectVersionTagging; copy-PUT to clean; PUT and read-back on export | allowed | `CopyOnlyIntoClean` satisfied by the copy source; export has no copy-only deny | allowed | K-STG/K-CLN/K-EXP Decrypt; K-CLN/K-EXP GenerateDataKey | allowed (copy source tag evaluation UNKNOWN: RV-24b) |
 | R6 `dl` | GetObjectVersion on clean by presigned GET | allowed | `DownloadGrantAge` (≤ 300 s) | allowed | K-CLN Decrypt | allowed |
 | R8 `del` | DeleteObjectVersion | allowed | exempt from `VersionDeleteOnlyByDeletionRole` | allowed | — | allowed |
-| R9 `obs` | bucket configuration reads, `GetObjectVersionTagging`, `GetAccountPublicAccessBlock`, KMS reads, `LookupEvents`, analyzer reads | allowed (`AccountLevelReads` for the `*` actions) | no read denies | allowed (`s3:*`, `kms:*`, `cloudtrail:LookupEvents`, `access-analyzer:*`) | observer statement | allowed. Its earlier `s3:GetObject*` deny and `iam:SimulateCustomPolicy` are removed |
+| R9 `obs` | bucket configuration reads, `GetObjectVersionTagging`, `GetAccountPublicAccessBlock`, `ListAllMyBuckets`, `tag:GetResources`, KMS reads, `LookupEvents`, analyzer reads | allowed (`AccountLevelReads` for the `*` actions) | no read denies | allowed (`s3:*`, `kms:*`, `cloudtrail:LookupEvents`, `access-analyzer:*`) | observer statement | allowed. Its earlier `s3:GetObject*` deny and `iam:SimulateCustomPolicy` are removed |
 | R10 `gp` | GET/PUT/DELETE objects; delete markers | allowed | clean `CopyOnlyIntoClean` **denies** a plain PUT to clean (intended); staging version delete exempt | allowed | K-STG/K-CLN | allowed except plain PUT to clean (RV-24c negative) |
 | R11/R12 `kp` | RV-26 combinations | allowed | — | allowed | K-STG statement for `kp` only; none for R12 | as narrowed per run |
 | Analyzer SLR | read bucket, key and role policies | not bounded | `TlsOnly` satisfied | SCPs and RCPs do not apply to service-linked roles | Access Analyzer statement | allowed |
@@ -570,7 +572,24 @@ against live AWS. Phase 1 records the real outcome of every positive control (§
   - `docrelay:cleanup-owner=<role alias, not a personal email>`
 
 ## 6. Phase 1 runbook (S3, KMS, IAM, browser)
-### 6.1 Preflight (A)
+### 6.1 Preflights (A): setup preflight and execution preflight
+There are **two separate fail-closed gates**:
+- the **setup preflight** runs before provisioning;
+- the **execution preflight** runs before any test, against already provisioned resources.
+
+They are not interchangeable. The setup preflight requires that **nothing** of the run exists. The execution
+preflight requires that **exactly** the approved resources exist.
+
+Both follow the same ordering:
+1. **Offline checks.** Arguments, environment, profile configuration and the approved resource manifest. No
+   network call.
+2. **Identity verification.** `sts:GetCallerIdentity`, normally the **first AWS API call**. Resolving
+   Identity Center credentials may itself contact AWS sign-in endpoints before it. No S3, KMS or IAM request
+   is made before this check passes.
+3. **Read-only resource checks.**
+4. **Only then** provisioning (setup) or tests (execution).
+
+#### 6.1.1 Setup preflight (identity: `DrSandboxSetupAdmin`)
 Every item is checked, and the checklist is recorded in the run evidence (Appendix B):
 1. **Authorization:** a written owner authorization for **Phase 1** exists. Record its reference (PR comment,
    decision record).
@@ -605,11 +624,11 @@ Every item is checked, and the checklist is recorded in the run evidence (Append
 
 ```sh
 #!/usr/bin/env bash
-# preflight.sh: fail closed. Run as: ./preflight.sh && ./setup.sh   (setup.sh also sources it first)
+# preflight-setup.sh (setup preflight, §6.1.1): fail closed. Run as: ./preflight-setup.sh && ./setup.sh
 set -euo pipefail
 fail() { echo "PREFLIGHT FAIL: $1" >&2; exit 1; }
 : "${EXPECTED_SANDBOX_ACCOUNT_ID:?set by the operator}" "${RUN_ID:?set by the operator}" "${EXPECTED_PROFILE:?set by the operator}"
-: "${EXPECTED_PERMISSION_SET:?e.g. DrSandboxSetupAdmin for setup, DrSandboxTestRunner for tests}"
+EXPECTED_PERMISSION_SET=DrSandboxSetupAdmin   # setup preflight only; the execution preflight is §6.1.2
 REGION=eu-central-1
 export AWS_PROFILE="$EXPECTED_PROFILE" AWS_REGION="$REGION" AWS_DEFAULT_REGION="$REGION"
 export AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true AWS_STS_REGIONAL_ENDPOINTS=regional
@@ -644,9 +663,6 @@ echo "PREFLIGHT PASS (gates G-00, G-00b, G-01, G-02, G-07). Gates G-03..G-09 fol
 - **Run-resource identification:** every later command addresses run resources by their recorded ARNs, or by
   the `docrelay:run-id` tag **and** the `drtest-<RUN_ID>` prefix. A resource matching only one of the two is
   treated as unexpected (stop and report).
-- **The future harness repeats these checks in code** before its first request (work package §5.1). It does
-  not trust the shell's checks.
-
 - **G-03** **[FUTURE-AUTH]**: as `DrSandboxSetupAdmin` (whose IAM policy **allows** creating `drtest-*`
   buckets), attempt to create `drtest-<RUN_ID>-g03-<hex>`, with run tags, in another Region.
   - **Expected:** `AccessDenied` whose message states a **service control policy**. A denial from the
@@ -663,6 +679,47 @@ echo "PREFLIGHT PASS (gates G-00, G-00b, G-01, G-02, G-07). Gates G-03..G-09 fol
   - check whether AWS Config or organization-wide GuardDuty is enabled for the account, which would add
     charges.
 - **G-04, G-05, G-06:** the IAM negative checks from §4.1.
+- **The future harness performs the execution preflight in code** (§6.1.2, work package §5.1). It does not
+  trust the shell's checks.
+
+#### 6.1.2 Execution preflight (identity: `DrSandboxTestRunner`, then the observer role)
+Run immediately before tests. The test runner H2 has **no** object-data permissions, and none are added for
+the preflight.
+
+**Inputs:** the **approved resource manifest** for the run:
+- the bucket names, key ARNs and role ARNs recorded by setup;
+- SHA-256 hashes of each reviewed bucket policy, key policy, CORS, lifecycle and role policy document;
+- the expected tags;
+- the G-09 completion record.
+
+The manifest stays on the operator's machine, because it contains the account id. Only its SHA-256 is
+recorded in the evidence.
+
+**Gates:**
+
+| Gate | Order | Check | Identity |
+|---|---|---|---|
+| X-00 | 1 (offline) | the run id and manifest are present and parse; the manifest's run id equals `RUN_ID`; same environment, credential and endpoint refusals as G-00/G-00b | none |
+| X-01 | 2 (first API call) | `GetCallerIdentity`: the expected account and the `DrSandboxTestRunner` permission set | H2 |
+| X-02 | 2 | the effective Region is pinned by construction (`--region eu-central-1` in every call) | — |
+| X-03 | 3 (read-only) | assume `drtest-observer` (H2's only action is `sts:AssumeRole` on `/drtest/*`), then check every manifest bucket: exists, `docrelay:run-id` tag, versioning on, BPA on, SSE-KMS with the manifest key ARN and Bucket Key, and policy, CORS and lifecycle hashes equal to the manifest | `obs` |
+| X-04 | 3 | every manifest key: `Enabled`, rotation on, run tags, key-policy hash equals the manifest | `obs` |
+| X-05 | 3 | **no missing or unexpected run resources:** the tag inventory (`tag:GetResources`) and bucket listing (`s3:ListAllMyBuckets`) for `drtest-<RUN_ID>` equal the manifest set exactly | `obs` |
+| X-06 | 3 | every manifest role exists on `/drtest/`, carries `drtest-boundary`, has the manifest policy hashes and does **not** carry `drtest-stop` | H2 (read-only IAM inspection on `/drtest/*`, §4.1) |
+| X-07 | 3 | governance: the G-09 record is present and newer than the last setup change; `obs` re-reads the analyzer status (`ACTIVE`) and finds zero active findings for run resources | `obs` |
+| — | — | read-only gates X-00..X-07 must all pass; any failure exits non-zero and nothing further runs | — |
+| X-08 | 4 (first write; first test step) | the stop-probe positive control (§6.5): one bound PUT under `stop-probe/<RUN_ID>/` succeeds | `upl` |
+| — | 4 | the remaining tests (§6.3) start only after X-08 passes | — |
+
+- **Observer additions:** the observer needs `tag:GetResources` and `s3:ListAllMyBuckets` for X-05. These are
+  added to its policy and to the boundary's `AccountLevelReads`.
+  - The observer is a test instrument, not a model of a production role. RV-07.2 (no runtime role lists
+    buckets) is evaluated on the runtime roles R1–R8 only.
+- **H2 inspection rights:** the IAM read-only inspection (`iam:GetRole`, `ListRoles`,
+  `ListAttachedRolePolicies`, `ListRolePolicies`, `GetRolePolicy`, `GetPolicy`, `GetPolicyVersion` on
+  `/drtest/*`) is metadata, not object data. It does not affect the attribution of data-plane requests, which
+  always go through a role under test.
+
 
 ### 6.2 Setup (B) **[FUTURE-AUTH]**: dependency order
 **How circular dependencies are broken:**
@@ -679,13 +736,13 @@ setup can be cleaned up.
 | Stage | Who | Step | Verified by | Safe intermediate state |
 |---|---|---|---|---|
 | 0. Bootstrap (once per program; owner) | owner in the management account; `DrSandboxBootstrap` in the sandbox | Organization, OU, SCP, RCP; permission sets H1–H4 and their assignments; `drtest-boundary`, `drtest-stop`; the Access Analyzer analyzer (§3.4); budgets; cost-allocation tag activation | owner (G-03, G-08, G-09 baseline) | no data resources exist |
-| 1. Preflight | operator | §6.1 script, then G-03, G-08 | the script exits 0 | nothing created |
+| 1. Setup preflight | operator | §6.1.1 script, then G-03, G-08 | the script exits 0 | nothing created |
 | 2. Observer role | H1 | create `drtest-observer` with boundary and trust. Its policy names the run's bucket ARNs (known names) and keys by the `docrelay:run-id` tag | H4 reads the role and policies; G-04 | the observer has read-only access to resources that do not exist yet |
 | 3. KMS keys | H1 | create K-STG, K-CLN, K-EXP and K-DEC with the **complete** key policies of §4.2 (account principal + `aws:PrincipalArn`), run tags and rotation | `obs` DescribeKey, GetKeyPolicy, rotation status | data-use statements name roles that do not exist yet, so **no one can use the keys**; cleanup can schedule deletion from creation |
 | 4. Buckets | H1 | per bucket, in this order: create (BPA and BucketOwnerEnforced are defaults; confirm them) → default SSE-KMS with the Bucket Key (key ARN from stage 3) → versioning → **bucket policy** → lifecycle → CORS (STG only) → tags | `obs` E-cfg per bucket | no object exists. Until the policy is applied the bucket is private (BPA), and no runtime role exists yet. **No object is written before the policy is in place** |
 | 5. Runtime roles | H1 | create R1–R8, R10–R12 with boundary and trust policy **and no permissions policy**; then attach each role policy referencing the recorded bucket and key ARNs | H4 reads roles and policies; `obs` re-reads key policies; G-05 (H1 cannot decrypt or read objects) and G-06 (H2 has no direct S3 access) | a role without a policy can do nothing; the boundary caps every role |
 | 6. Governance verification | operator | G-09 (Access Analyzer `ACTIVE`, every run resource analyzed, zero external-access findings); H4 policy reads compared with the reviewed templates | G-09 passes | tests have not started |
-| 7. Tests | H2 | §6.3 | evidence | — |
+| 7. Tests | H2 | execution preflight X-00..X-08 (§6.1.2), then §6.3 | evidence | — |
 
 **Further rules:**
 - **Setup admin separation:** H1 never receives object-data or KMS-data permissions in any stage. It cannot
@@ -748,8 +805,12 @@ implemented** here:
     by the operator.
   - Without them, the remote test project reports **every** test as explicitly skipped with the reason
     "remote AWS not authorized". It never reports a pass.
-- **Target verification:** before the first request, the harness verifies the account and Region (G-01, G-02)
-  and that the endpoint is the AWS regional endpoint over HTTPS. It **refuses** to start if a SeaweedFS
+- **Target verification** (H-03 ordering):
+  - offline checks first;
+  - then `GetCallerIdentity` as the first AWS API call (account and test-runner permission set);
+  - then the read-only resource checks of the execution preflight (§6.1.2).
+  - No S3 or KMS request is made before these pass.
+  - The endpoint must be the AWS regional endpoint over HTTPS. It **refuses** to start if a SeaweedFS
   fixture, a loopback endpoint or `ServiceURL` override is present.
 - **CI exclusion:**
   - The remote tests are excluded from `dotnet test --solution DocRelay.slnx` in CI (trait filter and the
@@ -765,8 +826,12 @@ failure. The steps take effect over minutes, not instantly:
   sessions ≤ 1 h).
 
 No step is a spending cap.
-1. **Stop new work:** stop the harness and any setup script (Ctrl-C, then kill the process). Start no new
-   tests, provisioning or tasks.
+1. **Stop new work:**
+   - The harness enters **stop mode**: it sends no further test requests, but keeps its in-memory probe grant
+     (step 5).
+   - Setup scripts are killed. No new tests, provisioning or tasks start.
+   - If the harness must be killed outright, the probe is lost. Real-authorization verification is then
+     recorded as **INCONCLUSIVE**, and verification rests on policy inspection.
 2. **Stop compute (Phase 2 and 3B):** as H3, `StopTask` every running task in the run's cluster, and stop any
    3B instance or database.
 3. **Deny the runtime roles:** as H3, attach `drtest-stop` (deny all) to every `/drtest/` role, including
@@ -783,13 +848,50 @@ No step is a spending cap.
      new role.
    - **Residual risk:** an existing H1 or H4 session can act for up to its remaining session time (≤ 1 h) if
      neither the owner nor the deputy can be reached. This is recorded in the run evidence.
-5. **Verify,** without relying on assuming a role (the stop SCP blocks that):
-   - H4 lists each `/drtest/` role's attached policies (shows `drtest-stop`) and simulates a `upl` PUT
-     (SIMULATED_POLICY_EVALUATION);
-   - the harness's **pre-minted probe grant** is used once: a presigned PUT to `stop-probe/`, signed by `upl`
-     at run start and re-minted every 10 minutes while tests run, valid at most 15 minutes, held in memory
-     only. It must now be denied. If it still succeeds, wait and repeat; do not assume propagation;
-   - no task or instance is running.
+5. **Verify,** using only identities that survive the stop. Three kinds of evidence are kept separate:
+
+   | Kind | How | Evidence class |
+   |---|---|---|
+   | **Policy inspection** | H3 (read-only verification actions, §4.1) lists `/drtest/` roles and their attached policies: every role shows `drtest-stop`. H3 lists running tasks: zero (Phase 2) | configuration record (E-cfg) |
+   | **Policy simulation** | **Not performed during the stop.** H4 is denied by the stop SCP by design. A simulation may be run later, after the owner lifts the stop SCP, and is then recorded as SIMULATED_POLICY_EVALUATION | — |
+   | **Real authorization** | the **stop probe** (below): real requests with fresh grants of the **same grant pattern** that was proven to work before the stop (X-08) | VERIFIED_REMOTE_SYNTHETIC, "denied, cause unproven", or INCONCLUSIVE |
+
+   **The stop probe:**
+   - **Prefix:** `<STG>/stop-probe/<RUN_ID>/`, an isolated prefix that `upl` is explicitly allowed to write
+     (R1).
+   - **Request:** a bound PUT of a fixed 16-byte synthetic payload, with its signed length and SHA-256, to a
+     unique key per grant. It has no encryption header (default SSE-KMS K-STG, so no key-id condition
+     applies) and no `If-None-Match`, so no conditional-write semantics apply.
+   - **Positive control before the stop:**
+     - At run start (X-08), the harness mints a grant and PUTs it once. It must return 200 and add one
+       version; this is recorded.
+     - While tests run, the harness re-mints a **set of 3 fresh grants**, each for a distinct key, every 5
+       minutes (lifetime 15 minutes; the signing `upl` session must outlive them). It does **not** use them.
+       After step 3, `upl` can no longer be assumed, so no new grant can be minted for a retry.
+     - Grants are held **in memory only**: never logged, written to disk or put in evidence (only "probe grant
+       age N s" is recorded).
+   - **When to probe:** right after step 3, once H3's inspection confirms that `drtest-stop` is attached. The
+     result is then attributed to `drtest-stop`. A later probe after the stop SCP lands is optional and is
+     recorded separately. This keeps the probe within the grant window even if the SCP is delayed.
+   - **Use:** the grants of the newest set, **one PUT per grant**, at most 3 attempts about 1–2 minutes apart.
+     Each grant must be younger than 10 minutes, so it is valid, inside the 900 s `UploadGrantAge` bound, and
+     has more than 5 minutes left.
+   - **Pass** (stop effective): HTTP 403 `AccessDenied` **and** the error's policy-type context (when AWS
+     provides it) names an explicit deny in an identity-based policy (`drtest-stop`) or a service control
+     policy. The identical grant pattern succeeded at X-08, so the stop controls are the only change.
+   - **"Denied, cause unproven":** `AccessDenied` without that context. It could also be a KMS
+     `GenerateDataKey` denial surfaced as `AccessDenied`. It is recorded as such, not as a pass. Verification
+     then rests on the policy inspection.
+   - **Still succeeds:** the next grant is tried after 1–2 minutes. If all 3 succeed, the stop is reported as
+     **not yet effective**, and the operator escalates to the owner (stop SCP).
+   - **INCONCLUSIVE** (never a pass): `SignatureDoesNotMatch`, `BadDigest`, expired request, `ExpiredToken`,
+     transport, DNS or TLS errors, timeouts, or a grant older than 10 minutes.
+   - **Accounting:**
+     - probe requests, stored versions and bytes count against the run limits (resource budget §2.1);
+     - each used grant writes at most one version to its own key; at most 1 (X-08) + 3 per stop, and at most
+       10 probe objects per run;
+     - probe objects are deleted by cleanup like every other version under `<STG>`.
+   - **Examples only:** no real signed URL is issued or executed in this preparation.
 6. **Record** the time, the reason, the last completed case and the probe results.
 7. **Clean up** (§9) as H3.
    - **Credential expiry:** the cleanup set is never unassigned; a new H3 session is started from the access
@@ -902,8 +1004,14 @@ there cannot reach member-account roles (medium confidence). The options are:
 ```
 - **Where it is attached:** only to `/drtest/` runtime roles (and, in Phase 2, task roles). Never to
   `DrSandboxCleanup`.
-- **Stop SCP** (attached by the owner in the management account; it does not restrict the management account itself): `Deny *` with a condition exempting the cleanup set:
-  `"Condition": {"ArnNotLike": {"aws:PrincipalArn": "<cleanup set ARN pattern>"}}`.
+- **Stop SCP** (attached by the owner in the management account; it does not restrict the management account
+  itself): `Deny *` with a condition exempting **only** the cleanup set:
+  `"Condition": {"ArnNotLike": {"aws:PrincipalArn": "arn:aws:iam::<ACCOUNT_ID>:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_DrSandboxCleanup_*"}}`.
+  - **No exception for diagnostics (H4) or any other set.** A narrowly constrained H4 exception was
+    considered and **rejected**: H3's read-only inspection plus the probe give the needed verification, and
+    an extra exemption would widen the identities that survive the stop.
+  - `sts:GetCallerIdentity` keeps working regardless (it cannot be denied), so identity checks remain
+    possible.
 
 ## 9. Cleanup plan
 ### 9.1 Principles
@@ -921,8 +1029,13 @@ All steps run as `DrSandboxCleanup`, which holds its own list and delete permiss
 `drtest-observer` or any other `/drtest/` role, because the emergency stop disables them.
 1. Delete the optional CloudTrail trail **first**, so the cleanup's own deletions are not logged as billable
    data events.
-2. **Runtime roles** (no further writes are possible): detach policies, delete inline policies, delete the
-   roles R1–R8 and R10–R12.
+2. **Runtime roles** (no further writes are possible). Per role, in this order:
+   - detach every managed policy **except** `drtest-stop`;
+   - delete the inline policies;
+   - detach `drtest-stop` last, when the role holds no permission;
+   - immediately delete the role.
+
+   This applies to roles R1–R8 and R10–R12.
 3. **Objects:**
    - list object versions **and delete markers**;
    - delete each exact version;
@@ -961,7 +1074,7 @@ All steps run as `DrSandboxCleanup`, which holds its own list and delete permiss
 ```sh
 aws resourcegroupstaggingapi get-resources --tag-filters Key=docrelay:run-id,Values="$RUN_ID" \
   --query 'ResourceTagMappingList[].ResourceARN' --output text | sed -E 's/[0-9]{12}/<ACCOUNT_ID>/g'
-aws kms list-keys --query 'Keys[].KeyId' --output text   # then describe each run-tagged key: expect PendingDeletion
+# KMS: describe each key ARN from the run manifest and setup log (H3 holds kms:ListKeys/ListAliases for discovery); expect PendingDeletion
 aws iam list-roles --path-prefix /drtest/ --query 'Roles[].RoleName'
 aws ecs list-tasks --cluster "drtest-${RUN_ID}" --desired-status RUNNING --query 'length(taskArns)'   # Phase 2: expect 0
 ```
@@ -1005,7 +1118,9 @@ implied**.
 - Repository commit: <sha>
 - Region: eu-central-1; environment: "docrelay-storage-sandbox" (no account id)
 - Runtimes and SDKs: .NET <version>, AWSSDK.S3 <version>, Chromium <build>, AWS CLI <version>
-- Preflight and setup gates: G-00, G-00b, G-01, G-02 (by construction), G-03..G-09 PASS/FAIL (booleans only); I-01, I-02 recorded
+- Setup preflight and setup gates: G-00, G-00b, G-01, G-02 (by construction), G-03..G-09 PASS/FAIL (booleans only); I-01, I-02 recorded
+- Execution preflight: X-00..X-08 PASS/FAIL; manifest SHA-256 (not the manifest)
+- Emergency stop (if triggered): policy inspection result; probe result per attempt (PASS / denied, cause unproven / still allowed / INCONCLUSIVE, with error code, policy-type context if given, and grant age); simulation (not performed during the stop)
 
 | Case / subcheck | Evidence class | Configuration summary | Positive control | Negative control | Expected | Actual | HTTP status | Safe error code | Attributed cause (denying policy or control) | Versions stored | Integrity (SHA-256 match) | Duration | Retries | Result |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
