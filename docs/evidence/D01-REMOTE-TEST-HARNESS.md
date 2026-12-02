@@ -238,6 +238,25 @@ are the latest 4.x on nuget.org, read from public package metadata on 2026-12-02
   attached to that item. The tests are **not** rerun until green, and the failure counts above are the actual
   results.
 
+### 8a. Draft-tier CI for `6d847f7` (run 46872483217)
+- **Attempt 1:** `.NET build, unit, architecture and integration tests` failed: 1030 total, 737 succeeded, **293
+  failed**. The 293 failures are the entire `DocRelay.IntegrationTests` assembly, failing in assembly-fixture
+  setup **before any test assertion**.
+  - **Sanitized excerpt:** `Assembly fixture type 'DocRelay.IntegrationTests.Database.PostgresFixture' threw in
+    InitializeAsync ---- Docker.DotNet.DockerApiException : ... failed to set up container networking: driver
+    failed programming external connectivity on endpoint <container>: failed to listen on TCP socket: address
+    already in use`.
+  - The other 6 jobs succeeded.
+- **Attempt 2** (one rerun of the failed job only, same commit): all 7 jobs succeeded; .NET 1030 total, 1030
+  succeeded, 0 failed, 0 skipped; 79 Python tests.
+- **This is a recurrence** of the Docker host-port collision first recorded for PR #20 (run 46761233122, ClamAV
+  fixture), now with the PostgreSQL fixture.
+  - Root cause: not established. A runner-side Docker port-publishing race is suspected.
+  - The harness starts no containers.
+  - **Reported for a separate reliability work item**, covering both this and the local messaging-test race in
+    §8. Fixtures are not changed in this PR.
+  - No further reruns were made.
+
 ## 9. Independent review (three read-only reviewers, before commit)
 All in-scope findings were fixed before commit, and regression tests were added (offline tests went from 173 to
 192).
