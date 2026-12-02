@@ -1,0 +1,140 @@
+namespace DocRelay.Spikes.StorageRemote.Contracts;
+
+public enum CaseClass
+{
+    Mandatory,
+    MechanismSpecific,
+    Optional,
+}
+
+/// <summary>Implementation status (code), kept separate from execution status (runs).</summary>
+public enum ImplementationStatus
+{
+    ImplementedRemoteNotRun,
+
+    /// <summary>Code exists but does not yet cover every part of the matrix row; the missing parts are listed in
+    /// <see cref="CaseEntry.Reason"/>. A partial case can never establish the whole row.</summary>
+    ImplementedPartialRemoteNotRun,
+    OfflineHelperVerified,
+    BlockedDependencyApproval,
+    BlockedResourceOrPolicyRequirement,
+    OptionalNotImplemented,
+    NotYetImplemented,
+
+    /// <summary>The matrix row is Category B/C/D/E: outside the Phase 1 provider-native scope.</summary>
+    NotPhase1,
+}
+
+/// <summary>Execution status. No case has ever run against AWS; this harness records nothing else.</summary>
+public enum ExecutionStatus
+{
+    NotRun,
+}
+
+/// <summary>One row of matrix §2, with its harness implementation status. The registry never authorizes a case.</summary>
+public sealed record CaseEntry(
+    string Id,
+    string Category,
+    CaseClass Class,
+    string Mechanism,
+    string Identities,
+    string PositiveControl,
+    string NegativeOperation,
+    string Invariant,
+    string Expected,
+    string Evidence,
+    ImplementationStatus Implementation,
+    string Reason)
+{
+    public ExecutionStatus Execution => ExecutionStatus.NotRun;
+}
+
+/// <summary>Traceability of every matrix §2 row (91 rows: 40 M, 41 MS, 10 O) to the harness.</summary>
+public static partial class ContractCaseRegistry
+{
+    public static IReadOnlyList<CaseEntry> Entries => Generated;
+
+    public static CaseEntry Get(string id) => Generated.Single(e => e.Id == id);
+
+    /// <summary>Run-configuration scope ∩ manifest authorization, implemented or not: the coordinator reports every
+    /// one of these, so a scoped case that cannot run appears as BLOCKED instead of disappearing.</summary>
+    public static IReadOnlyList<string> ScopedIds(IEnumerable<string> scope, IEnumerable<string> authorized)
+    {
+        var allowed = authorized.ToHashSet(StringComparer.Ordinal);
+        return scope.Where(allowed.Contains).Distinct(StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>A future run may execute only implemented ∩ run-configuration scope ∩ manifest-authorized cases.</summary>
+    public static IReadOnlyList<string> RunnableIds(IEnumerable<string> scope, IEnumerable<string> authorized)
+    {
+        var allowed = authorized.ToHashSet(StringComparer.Ordinal);
+        return scope.Where(allowed.Contains)
+            .Where(id => Generated.Any(e => e.Id == id && e.Implementation is ImplementationStatus.ImplementedRemoteNotRun or ImplementationStatus.ImplementedPartialRemoteNotRun))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+    }
+
+    /// <summary>Completeness check (offline): duplicates, unknown or missing implementations, ownership, and
+    /// statuses that would claim execution or misclassify optional rows.</summary>
+    public static IReadOnlyList<string> Validate()
+    {
+        var problems = new List<string>();
+        foreach (var dup in Generated.GroupBy(e => e.Id).Where(g => g.Count() > 1))
+        {
+            problems.Add($"duplicate case id {dup.Key}");
+        }
+
+        var implemented = Phase1Cases.All.Select(c => c.Id).ToList();
+        foreach (var dup in implemented.GroupBy(id => id).Where(g => g.Count() > 1))
+        {
+            problems.Add($"duplicate implementation {dup.Key}");
+        }
+
+        foreach (var id in implemented.Where(id => Generated.All(e => e.Id != id)))
+        {
+            problems.Add($"implementation for unknown case {id}");
+        }
+
+        foreach (var entry in Generated)
+        {
+            var hasCode = implemented.Contains(entry.Id);
+            if (hasCode != entry.Implementation is ImplementationStatus.ImplementedRemoteNotRun or ImplementationStatus.ImplementedPartialRemoteNotRun)
+            {
+                problems.Add($"{entry.Id}: implementation status does not match the code");
+            }
+
+            if (entry.Category != "A" && entry.Implementation != ImplementationStatus.NotPhase1)
+            {
+                problems.Add($"{entry.Id}: non-A rows must be NotPhase1");
+            }
+
+            if (entry.Category == "A" && entry.Implementation == ImplementationStatus.NotPhase1)
+            {
+                problems.Add($"{entry.Id}: Category A rows cannot be NotPhase1");
+            }
+
+            if (entry.Implementation == ImplementationStatus.OptionalNotImplemented && entry.Class != CaseClass.Optional
+                && entry.Mechanism != "POST")
+            {
+                problems.Add($"{entry.Id}: only optional (or the unselected POST mechanism) rows may be OptionalNotImplemented");
+            }
+
+            if (string.IsNullOrWhiteSpace(entry.Identities) || string.IsNullOrWhiteSpace(entry.Reason))
+            {
+                problems.Add($"{entry.Id}: missing ownership or reason");
+            }
+
+            if (entry.Category == "A" && string.IsNullOrWhiteSpace(entry.PositiveControl))
+            {
+                problems.Add($"{entry.Id}: missing positive-control reference");
+            }
+
+            if (entry.Execution != ExecutionStatus.NotRun)
+            {
+                problems.Add($"{entry.Id}: marked as executed");
+            }
+        }
+
+        return problems;
+    }
+}

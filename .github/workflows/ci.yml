@@ -105,8 +105,11 @@ jobs:
         run: pnpm install --frozen-lockfile --filter "@docrelay/ui..."
       - name: Install Chromium for the storage CORS browser tests (Playwright version from the lockfile)
         run: pnpm --filter @docrelay/ui exec playwright install --with-deps chromium
+      # The D01 remote storage harness (tests/DocRelay.Spikes.StorageRemote) runs its OFFLINE tests here. Its remote
+      # entry test is Explicit, carries Category=RemoteAws and is gated by an operator opt-in; CI also excludes the
+      # trait. No CI job has AWS credentials, secrets or OIDC.
       - name: Test
-        run: dotnet test --solution DocRelay.slnx -c Release --no-build
+        run: dotnet test --solution DocRelay.slnx -c Release --no-build --filter-not-trait "Category=RemoteAws"
 
   frontend:
     name: Frontend lint, typecheck, build and tests
