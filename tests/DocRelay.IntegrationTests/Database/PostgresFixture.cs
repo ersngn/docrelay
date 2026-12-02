@@ -5,6 +5,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
+using DocRelay.Tests.Shared;
 using Testcontainers.PostgreSql;
 
 [assembly: AssemblyFixture(typeof(DocRelay.IntegrationTests.Database.PostgresFixture))]
@@ -18,12 +19,17 @@ namespace DocRelay.IntegrationTests.Database;
 /// conventions. Tests connect as the runtime role. Docker is required: absence fails the run (CLAUDE.md).
 /// All passwords are random per run; no data is real.
 /// </summary>
-public sealed class PostgresFixture : IAsyncLifetime
+public sealed class PostgresFixture : IAsyncLifetime, IDatabaseEndpoints
 {
     public const string Image = "postgres:17.8-alpine";
     private const string Database = "docrelay";
 
-    private readonly PostgreSqlContainer _container = new PostgreSqlBuilder(Image)
+    /// <summary>Built once at startup (before any test runs); copied per isolated test database.</summary>
+    public const string IsolationTemplate = "docrelay_isolation_template";
+
+    private PostgreSqlContainer _container = null!;
+
+    private static PostgreSqlContainer BuildContainer() => new PostgreSqlBuilder(Image)
         .WithDatabase(Database)
         .WithUsername("docrelay_admin")
         .WithPassword(RandomSecret())
@@ -41,7 +47,8 @@ public sealed class PostgresFixture : IAsyncLifetime
 
     public async ValueTask InitializeAsync()
     {
-        await _container.StartAsync();
+        // Only the identified transient Docker port-publication conflict is retried (tests/Shared).
+        _container = await TransientPortPublicationRetry.StartAsync("PostgreSQL", BuildContainer, c => c.StartAsync());
         AdminConnectionString = _container.GetConnectionString();
 
         var migratorPassword = RandomSecret();
@@ -55,9 +62,39 @@ public sealed class PostgresFixture : IAsyncLifetime
 
         FirstMigrationRun = await MigrationRunner.MigrateAllAsync(MigratorConnectionString, NullLogger.Instance, CancellationToken.None);
         await ProbeSchema.CreateAsync(MigratorConnectionString);
+        await CreateIsolationTemplateAsync();
     }
 
-    public async ValueTask DisposeAsync() => await _container.DisposeAsync();
+    /// <summary>
+    /// The template for <see cref="IsolatedDatabase"/>: set up exactly like the main database (bootstrap with the
+    /// existing passwords, all migrations, probe schema). It runs here, before any test, so the role-global parts of
+    /// the bootstrap never run concurrently with tests that deliberately create role drift.
+    /// </summary>
+    private async Task CreateIsolationTemplateAsync()
+    {
+        await using (var connection = new NpgsqlConnection(AdminConnectionString))
+        {
+            await connection.OpenAsync();
+            await using var create = new NpgsqlCommand($"CREATE DATABASE {IsolationTemplate}", connection);
+            await create.ExecuteNonQueryAsync();
+        }
+
+        await RunBootstrapAsync(database: IsolationTemplate);
+        await MigrationRunner.MigrateAllAsync(ForDatabase(MigratorConnectionString, IsolationTemplate), NullLogger.Instance, CancellationToken.None);
+        await ProbeSchema.CreateAsync(ForDatabase(MigratorConnectionString, IsolationTemplate));
+
+        // No pooled connection may keep the template open (CREATE DATABASE … TEMPLATE requires it unused).
+        NpgsqlConnection.ClearAllPools();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        // Null when the container never started (the start error is what xUnit reports).
+        if (_container is not null)
+        {
+            await _container.DisposeAsync();
+        }
+    }
 
     /// <summary>Runtime services exactly as API/Worker register them, plus the probe context.</summary>
     public ServiceProvider CreateRuntimeServices(Action<NpgsqlConnectionStringBuilder>? configure = null, Action<IServiceCollection>? services = null)

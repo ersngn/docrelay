@@ -403,13 +403,14 @@ public sealed class UploadBoundsTests(SeaweedFsFixture storage) : IDisposable
     public async Task An_expired_post_policy_is_rejected_and_stores_nothing()
     {
         var grant = Staging().CreatePostUploadGrant(Guid.NewGuid(), SignerCredentials, TimeSpan.FromSeconds(1)).Value!;
-        var wait = grant.ExpiresAt - DateTimeOffset.UtcNow + TimeSpan.FromSeconds(1.5);
-        if (wait > TimeSpan.Zero)
-        {
-            await Task.Delay(wait, _ct);
-        }
 
-        Assert.Equal(HttpStatusCode.Forbidden, await PostAsync(grant, Payloads.Clean("expired-post")));
+        // The policy's "expiration" is ExpiresAt exactly (milliseconds); wait on the PROVIDER clock (ProviderClock).
+        var clock = await ProviderClock.WaitUntilPassedAsync(ProviderClock.HttpSampler(_http, new Uri(storage.ServiceUrl)), grant.ExpiresAt, TimeSpan.FromSeconds(1.5), _ct);
+        var sentAt = DateTimeOffset.UtcNow;
+        var status = await PostAsync(grant, Payloads.Clean("expired-post"));
+        TestContext.Current.SendDiagnosticMessage($"expired POST policy: expiration {grant.ExpiresAt:HH:mm:ss.fff}, sent (host) {sentAt:HH:mm:ss.fff}, {clock}, status {(int)status}");
+
+        Assert.Equal(HttpStatusCode.Forbidden, status);
         Assert.Equal(0, await VersionsAt(grant.Key));
     }
 
