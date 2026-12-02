@@ -1,3 +1,4 @@
+using DocRelay.Tests.Shared;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -95,11 +96,11 @@ public sealed class SeaweedFsFixture : IAsyncLifetime
     /// <summary>Every runtime (non-admin) identity, for negative matrices.</summary>
     public IReadOnlyList<StorageCredentials> RuntimeIdentities => [UploadSigner, ScanReader, Promoter, DownloadSigner];
 
-    private readonly IContainer _container;
+    private IContainer _container = null!;
 
-    public SeaweedFsFixture()
-    {
-        _container = new ContainerBuilder(Image)
+    /// <summary>Builds a NEW container instance (a failed start is never reused; see tests/Shared).</summary>
+    private IContainer BuildContainer() =>
+        new ContainerBuilder(Image)
             .WithCommand("server", "-dir=/data", "-s3", $"-s3.port={S3Port}", "-s3.config=/etc/seaweedfs/s3.json", "-volume.max=32", "-master.volumeSizeLimitMB=64")
             // Each bucket is a SeaweedFS collection that grows several volumes at once; too few volume slots
             // starves the second bucket ("no writable volumes", HTTP 500). Volumes grow on demand.
@@ -115,7 +116,6 @@ public sealed class SeaweedFsFixture : IAsyncLifetime
             })
             .WithWaitStrategy(Wait.ForUnixContainer().UntilInternalTcpPortIsAvailable(S3Port))
             .Build();
-    }
 
     public string ContainerId => _container.Id;
 
@@ -123,7 +123,7 @@ public sealed class SeaweedFsFixture : IAsyncLifetime
 
     public async ValueTask InitializeAsync()
     {
-        await _container.StartAsync();
+        _container = await TransientPortPublicationRetry.StartAsync("SeaweedFS", BuildContainer, c => c.StartAsync());
         using var admin = Client(Admin);
         await ConfigureAsync(admin);
     }
@@ -186,7 +186,14 @@ public sealed class SeaweedFsFixture : IAsyncLifetime
         });
     }
 
-    public async ValueTask DisposeAsync() => await _container.DisposeAsync();
+    public async ValueTask DisposeAsync()
+    {
+        // Null when the container never started (the start error is what xUnit reports).
+        if (_container is not null)
+        {
+            await _container.DisposeAsync();
+        }
+    }
 
     public AmazonS3Client Client(StorageCredentials credentials) => new(
         new BasicAWSCredentials(credentials.AccessKey, credentials.SecretKey),

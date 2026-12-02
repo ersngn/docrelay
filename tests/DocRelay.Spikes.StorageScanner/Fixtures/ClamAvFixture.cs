@@ -1,3 +1,4 @@
+using DocRelay.Tests.Shared;
 using Docker.DotNet.Models;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
@@ -55,11 +56,11 @@ public sealed class ClamAvFixture : IAsyncLifetime
     private const string ClamavUser = "1000:1000";
 
     private readonly INetwork _network = new NetworkBuilder().WithName($"d01-scanner-{Guid.NewGuid():N}").Build();
-    private readonly IContainer _container;
+    private IContainer _container = null!;
 
-    public ClamAvFixture()
-    {
-        _container = new ContainerBuilder(Image)
+    /// <summary>Builds a NEW container instance (a failed start is never reused; see tests/Shared).</summary>
+    private IContainer BuildContainer() =>
+        new ContainerBuilder(Image)
             .WithNetwork(_network)
             // The image's /init-unprivileged ignores CLAMD_CONF_* overrides and its default clamd.conf has no
             // limits or alerts, so the fixture owns the whole config: written to a uid-owned tmpfs, then clamd
@@ -92,7 +93,6 @@ public sealed class ClamAvFixture : IAsyncLifetime
             // clamd binds its TCP socket only after the signature databases are loaded.
             .WithWaitStrategy(Wait.ForUnixContainer().UntilInternalTcpPortIsAvailable(ClamdPort))
             .Build();
-    }
 
     public string Host => "127.0.0.1";
 
@@ -103,12 +103,22 @@ public sealed class ClamAvFixture : IAsyncLifetime
     public async ValueTask InitializeAsync()
     {
         await _network.CreateAsync();
-        await _container.StartAsync();
+        _container = await TransientPortPublicationRetry.StartAsync("ClamAV", BuildContainer, c => c.StartAsync());
     }
 
     public async ValueTask DisposeAsync()
     {
-        await _container.DisposeAsync();
-        await _network.DisposeAsync();
+        try
+        {
+            // Null when the container never started (the start error is what xUnit reports).
+            if (_container is not null)
+            {
+                await _container.DisposeAsync();
+            }
+        }
+        finally
+        {
+            await _network.DisposeAsync();
+        }
     }
 }

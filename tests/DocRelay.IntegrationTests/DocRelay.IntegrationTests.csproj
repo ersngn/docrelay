@@ -13,4 +13,9 @@
     <ProjectReference Include="../../src/Hosts/DocRelay.Migrator/DocRelay.Migrator.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- D01 test infrastructure reliability: bounded retry of one identified transient Docker failure. -->
+    <Compile Include="..\Shared\TransientPortPublicationRetry.cs" Link="Shared\TransientPortPublicationRetry.cs" />
+  </ItemGroup>
+
 </Project>

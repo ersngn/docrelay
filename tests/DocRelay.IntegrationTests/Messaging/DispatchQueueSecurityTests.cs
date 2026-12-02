@@ -13,8 +13,12 @@ namespace DocRelay.IntegrationTests.Messaging;
 /// raw SQL (settings set directly with <c>set_config</c>, as SQL injection would). Ids Q1–Q19, Q25.
 /// </summary>
 [Collection(RegistryDdlCollection.Name)]
-public sealed class DispatchQueueSecurityTests(PostgresFixture db) : IAsyncLifetime
+public sealed class DispatchQueueSecurityTests(PostgresFixture fixture) : IAsyncLifetime
 {
+    // Per-test database (xUnit creates a class instance per test): the dispatch queue is global by design
+    // (ADR-016), so a test sees only its own pointers (D01 test infrastructure reliability).
+    private IsolatedDatabase db = null!;
+
     private readonly Guid _wa = Guid.CreateVersion7();
     private readonly Guid _wb = Guid.CreateVersion7();
     private MessagingHarness _h = null!;
@@ -23,6 +27,7 @@ public sealed class DispatchQueueSecurityTests(PostgresFixture db) : IAsyncLifet
 
     public async ValueTask InitializeAsync()
     {
+        db = await IsolatedDatabase.CreateAsync(fixture, nameof(DispatchQueueSecurityTests));
         _h = MessagingHarness.Create(db);
         await _h.SeedWorkspaceAsync(_wa);
         await _h.SeedWorkspaceAsync(_wb);
@@ -30,7 +35,8 @@ public sealed class DispatchQueueSecurityTests(PostgresFixture db) : IAsyncLifet
         _jobB = await AdminJobAsync(_wb);
     }
 
-    public async ValueTask DisposeAsync() => await _h.DisposeAsync();
+    // Each item is disposed even if an earlier one fails; null when initialization stopped before creating it.
+    public ValueTask DisposeAsync() => TestCleanup.DisposeAllAsync(_h, db);
 
     private async Task<Guid> AdminJobAsync(Guid workspace)
     {

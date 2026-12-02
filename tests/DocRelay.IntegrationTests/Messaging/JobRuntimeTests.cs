@@ -12,18 +12,24 @@ namespace DocRelay.IntegrationTests.Messaging;
 /// Test names carry their ADR-016 (Q) / ADR-014 F04 amendment (U) ids.
 /// </summary>
 [Collection(RegistryDdlCollection.Name)]
-public sealed class JobRuntimeTests(PostgresFixture db) : IAsyncLifetime
+public sealed class JobRuntimeTests(PostgresFixture fixture) : IAsyncLifetime
 {
+    // Per-test database (xUnit creates a class instance per test): the dispatch queue is global by design
+    // (ADR-016), so a test sees only its own pointers (D01 test infrastructure reliability).
+    private IsolatedDatabase db = null!;
+
     private readonly Guid _wa = Guid.CreateVersion7();
     private MessagingHarness _h = null!;
 
     public async ValueTask InitializeAsync()
     {
+        db = await IsolatedDatabase.CreateAsync(fixture, nameof(JobRuntimeTests));
         _h = MessagingHarness.Create(db);
         await _h.SeedWorkspaceAsync(_wa);
     }
 
-    public async ValueTask DisposeAsync() => await _h.DisposeAsync();
+    // Each item is disposed even if an earlier one fails; null when initialization stopped before creating it.
+    public ValueTask DisposeAsync() => TestCleanup.DisposeAllAsync(_h, db);
 
     private Task<long> Count(string table, string where = "workspace_id = $1") =>
         _h.AdminScalarAsync($"SELECT count(*) FROM messaging.{table} WHERE {where}", _wa);
