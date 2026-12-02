@@ -96,6 +96,9 @@ public static class ErrorCodes
     public const string ThrottlingException = "ThrottlingException";
     public const string AccessControlListNotSupported = "AccessControlListNotSupported";
 
+    /// <summary>The browser refused the request itself (CORS preflight or response check); no HTTP status.</summary>
+    public const string BrowserBlocked = "BrowserBlocked";
+
     /// <summary>HEAD responses (and some others) carry no error body, so there is no provider code.</summary>
     public const string NoErrorBody = "NoErrorBody";
     public const string Unrecognized = "Unrecognized";
@@ -108,7 +111,7 @@ public static class ErrorCodes
         InvalidAccessKeyId, SlowDown, Throttling, RequestTimeout, MalformedPolicy, Forbidden, NotFound, NoErrorBody,
         AccessDeniedException, NoSuchEntity, NotFoundException, ResourceNotFoundException, NoSuchPublicAccessBlockConfiguration,
         ValidationException, ExpiredTokenException, InvalidClientTokenId, UnrecognizedClientException, ThrottlingException,
-        AccessControlListNotSupported,
+        AccessControlListNotSupported, BrowserBlocked,
     };
 
     public static string Normalize(string? code) =>

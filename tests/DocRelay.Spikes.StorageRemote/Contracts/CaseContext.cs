@@ -16,8 +16,16 @@ public sealed class CaseContext(
     Func<TimeSpan, CancellationToken, Task> delay,
     Func<RoleAlias, string, CancellationToken, Task<IS3Port?>>? narrowedSession = null,
     IAccountPrivacyReader? accountPrivacy = null,
-    IKeyFactsReader? keyFacts = null)
+    IKeyFactsReader? keyFacts = null,
+    Execution.OperatorEvidenceDocument? operatorEvidence = null,
+    IBrowserRunner? browser = null)
 {
+    /// <summary>The gate-validated, human-reviewed operator evidence (null when none is in scope).</summary>
+    public Execution.OperatorEvidenceDocument? OperatorEvidence => operatorEvidence;
+
+    /// <summary>The browser bridge, or null when unavailable (browser cases then become BLOCKED).</summary>
+    public IBrowserRunner? Browser => browser;
+
     /// <summary>A session of <paramref name="role"/> narrowed by an inline session policy (never a policy change).
     /// Throws <see cref="RoleUnavailableException"/> when unavailable, which the coordinator records as BLOCKED.</summary>
     public async Task<IS3Port> NarrowedAsync(RoleAlias role, string sessionPolicyJson, CancellationToken ct) =>

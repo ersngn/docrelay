@@ -21,6 +21,10 @@ public enum EvidenceClass
     /// <summary>A pass observed against an in-memory fake: exercises harness logic only, never provider evidence.</summary>
     OfflineFakeOnly,
 
+    /// <summary>A step performed and recorded by the human operator (operator evidence handoff), validated for
+    /// completeness and binding and human-reviewed; never harness-observed provider evidence.</summary>
+    OperatorObserved,
+
     /// <summary>Real-provider evidence for the IMPLEMENTED subchecks of a partially implemented row only. The
     /// parent case stays open; never equivalent to <see cref="VerifiedRemoteSynthetic"/>.</summary>
     PartialRemoteSynthetic,

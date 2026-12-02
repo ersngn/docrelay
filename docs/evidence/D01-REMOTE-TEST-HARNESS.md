@@ -11,6 +11,12 @@ Harness Implementation".
   - focused-review follow-up `0f35854` (§11);
   - SDK integration and harness completion (§14), after the owner approved the exact test-only package pins on
     2026-12-02. That approval covers implementation and offline CI only; it does not authorize remote execution.
+  - Final offline completion and operator evidence handoff (§15): the offline scope is frozen.
+- **Four separate states** are kept apart throughout:
+  1. offline implementation completeness (this PR);
+  2. future operator-dependent verification (operator evidence);
+  3. actual AWS provider verification (none yet);
+  4. full Phase 1 acceptance (not reached).
 
 ## 1. Base and scope
 - **Branch:** `task/D01-remote-test-harness`, from `main` `7e7b51078f318456678be2e0501067a880682310` (merge of PR
@@ -83,9 +89,9 @@ Harness Implementation".
 | H-02 zero remote requests by default | Explicit + trait + gate; `AwsTransport.ProductionClients` counts every real-network SDK client | default, CI-equivalent and direct runs (§8c); `Offline_tests_never_configure_a_production_transport` | Implemented |
 | H-03 ordered checks | gate (structure) → harness readiness → run claim → credential resolution → `ExecutionPreflight` X-01..X-08 | `PreflightTests`; synthetic opted-in run reaching X-03 | Implemented |
 | H-04 refuse non-AWS targets | `AwsTransport.Configure` (Region, FIPS/dualstack off, configured endpoints ignored, no proxy or redirects, no retries); `TargetValidator`; manifest-bucket hosts | adapter host assertions; endpoint theories | Implemented |
-| H-05 refuse unauthorized accounts and credential sources | `TargetValidator.CheckEnvironment`; `OperatorCredentialResolver` (Identity Center only, account, permission set, Regions); X-01 identity match; `StsRoleCredentialSource` (manifest role ARN, assumed principal check) | profile theories; AssumeRole refusals | Implemented |
+| H-05 refuse unauthorized accounts and credential sources | `TargetValidator.CheckEnvironment`; `OperatorCredentialResolver`; X-01 identity match; `StsRoleCredentialSource` | profile theories; AssumeRole refusals | Implemented; the **production operator-credential path is BLOCKED** (SDK-internal Identity Center retrieval is uncontrolled, §15) |
 | H-06 attributable negatives | `CaseEvaluator`, `RemoteErrorClassifier` (+ control-plane codes), paired controls | `BudgetAndResultTests` | Implemented |
-| H-07 offline tests of gating | `OfflineTests/*` | 330 tests | Implemented |
+| H-07 offline tests of gating | `OfflineTests/*` | 376 tests | Implemented |
 | H-08 no remote in CI | Explicit + trait + `ci.yml` filter; no credentials or OIDC | CI isolation tests | Implemented |
 | H-09 caches stay with the operator | the harness never reads `~/.aws` itself; the SDK resolves the operator's sign-in cache; tests use synthetic profile files only | profile tests (temp files) | Implemented (residual: SDK SSO portal client, README) |
 | H-10 no secrets in evidence or logs | `EvidenceWriter`, `EvidenceSanitizer`, sanitized `ControlPlane` reasons | sanitizer theories; adapter error tests (no ARN in reasons) | Implemented |
@@ -98,7 +104,7 @@ Harness Implementation".
 | Gate | Implementation | Adapter status |
 |---|---|---|
 | X-00 offline | gate, configuration, manifest, scope structure | Implemented, offline |
-| X-01 identity | `OperatorCredentialResolver` + credential resolution through `ControlPlane` + `StsIdentityVerifier` (GetCallerIdentity) | **Implemented** (offline-verified; real behaviour unverified) |
+| X-01 identity | `OperatorCredentialResolver` + credential resolution through `ControlPlane` + `StsIdentityVerifier` (GetCallerIdentity) | Implemented and offline-verified with synthetic credentials; **production path BLOCKED before any profile read** (§15.3) |
 | X-02 Region | by construction (`AwsTransport`) | Implemented |
 | X-03 buckets | `StorageInspector` through an `obs` session (`StsRoleCredentialSource` AssumeRole) | **Implemented** |
 | X-04 keys | `KmsKeyInspector` (DescribeKey, GetKeyRotationStatus, paginated ListResourceTags, GetKeyPolicy hash) | **Implemented** |
@@ -120,22 +126,27 @@ checked offline against the merged matrix:
   runbook plan exactly once, and each is in the core groups 1–10 or in one mechanism set.
 - **Counts:** `Implementation_counts_reconcile_with_the_registry` fixes the counts below.
 
-**Implementation coverage after §14 (registry rows, recounted from the generated registry; offline test
+**Implementation coverage after §15 (recounted from the generated registry; offline test
 `Implementation_counts_reconcile_with_the_registry`):**
 
-| Class | Complete | Partial | Blocked: dependency | Blocked: resource or policy | Not yet implemented | Optional or unselected | Not Phase 1 (B–E) | Total |
+| Class | Complete | Complete, operator-dependent | Partial | Blocked: resource or policy | Not yet implemented | Optional or unselected | Not Phase 1 | Total |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Mandatory | 26 | 4 | 0 | 7 | 0 | 0 | 3 | 40 |
-| Mechanism-specific | 25 | 4 | 0 | 1 | 0 | 1 | 10 | 41 |
+| Mandatory | 32 | 2 | 1 | 2 | 0 | 0 | 3 | 40 |
+| Mechanism-specific | 26 | 0 | 4 | 0 | 0 | 1 | 10 | 41 |
 | Optional | 1 | 0 | 0 | 1 | 4 | 4 | 0 | 10 |
-| **Total** | **52** | **8** | **0** | **9** | **4** | **5** | **13** | **91** |
+| **Total** | **59** | **2** | **5** | **3** | **4** | **5** | **13** | **91** |
 
-**History:**
-- `15a1fc7`: 41 complete and 12 partial.
-- `0f35854`: 45 complete and 8 partial.
-- This round, newly implemented as complete: RV-26, 27.1, 29, 08, 07.1, 24g.1 and 25.2.
-- This round, newly implemented as partial: RV-07.3 and RV-25.1.
-- RV-01 stays partial with a re-stated gap.
+- **Operator-dependent (implemented workflow, not a verified prerequisite):** RV-01 and RV-07.3.
+- **Partial:**
+  - RV-25.1 (M): needs operator-provisioned roles;
+  - RV-24e (MS, D8): needs operator-provisioned roles;
+  - RV-04.6, RV-24c and RV-36.2a (MS): the missing variant is not expressible with the approved SDK or HTTP stack
+    without a custom signer.
+- **Blocked:**
+  - RV-07.4 (M) and RV-23a (O): operator policy variants;
+  - RV-12 (M): never over plaintext HTTP.
+- **Not implemented:** RV-23b–e (O; prerequisite RV-23a is blocked, and the mechanism is unselected).
+- **Optional:** RV-13.6, 13.7, 14, 28, 30.
 
 **Registry coverage is not executable coverage; implementation is not verification.** With today's registry
 **no scope is executable**.
@@ -361,6 +372,32 @@ a scratch directory outside the repository):
   public harness overload after an open gate;
 - offline tests use synthetic transports and profile files, and assert `AwsTransport.ProductionClients == 0`.
 
+### 8d. Final offline round verification (local, 2026-12-02, before the commit)
+| Check | Result |
+|---|---|
+| Locked solution restore | OK; no lockfile change in this round |
+| Release build | 0 warnings, 0 errors |
+| Vulnerability check (all 72 projects) | no vulnerable packages |
+| Harness, default invocation | 377 total: **376 passed**, 1 skipped (the Explicit remote test) |
+| Harness, CI filter | 376/376 |
+| Adapter and final-round tests (`AdapterTests`, `FinalOfflineTests`) | 91/91 |
+| Remote entry test, direct invocation without opt-in | 1 skipped by the gate ("…zero AWS requests were made") |
+| `DocRelay.ArchitectureTests` | 68/68 |
+| Offline browser regression (`origin-evaluation.mjs`, including the production runner) | passed (`privateNetworkPreflightSeen` is informational) |
+| Full backend suite with the CI filter (one run) | 1214 total, **1192 passed, 22 failed** |
+
+**Counts:**
+- existing backend tests: 838, unchanged;
+- harness offline tests: 376 (was 330);
+- explicit remote tests: 1, excluded by the CI filter and skipped by the gate;
+- actual failures: 22, all known intermittent;
+- build warnings and errors: 0 and 0.
+
+**The 22 failures:** all in `DocRelay.IntegrationTests.Messaging` (18 `JobRuntimeTests`, 4
+`ReviewRegressionTests`). 19 show `Sequence contains no matching element`; the others are 1 null reference and 2
+assertion failures in the same helpers. No harness test failed. They are not classified as unrelated and were not
+rerun.
+
 ## 9. Independent review (three read-only reviewers, before commit)
 All in-scope findings were fixed before commit, and regression tests were added (offline tests went from 173 to
 192).
@@ -376,30 +413,29 @@ All in-scope findings were fixed before commit, and regression tests were added 
 - the partial cases above;
 - the residual SocketsHttpHandler stale-connection retry.
 
-## 10. Readiness assessment (after §14)
-- **Implementation:**
-  - the safety framework and every preflight adapter (X-01..X-08) are implemented and verified **offline only**;
-  - 60 cases have code: 52 complete, 8 partial;
-  - **no real provider behaviour has been verified.**
-- **Narrower characterization run: not ready.**
-  - Every case after RV-01 has RV-01 as a prerequisite, and RV-01 is decisive and partial (§5).
-  - Even a structurally valid narrow scope is therefore refused offline.
-- **Full Phase 1: not ready.** Beyond RV-01:
-  - mandatory RV-12 is BLOCKED by design;
-  - RV-10.1–10.3 and 11.1–11.2 need the browser path;
-  - RV-07.4 needs an operator policy step;
-  - RV-07.3, RV-15.3 and RV-25.1 are partial.
-  - A full run cannot proceed, and a characterization run is never reported as Phase 1 verification.
-- **Owner decisions needed before any remote run:**
-  1. **RV-01.** Either authorize a defined operator (setup-admin) public-policy attempt, recorded as an operator
-     step with its own evidence, or approve a matrix change that accepts E-cfg for that subcheck.
-  2. The browser path (§12/§14).
-  3. RV-07.4/23a operator steps.
-  4. The separate Phase 1 execution authorization.
-- **Human gates:**
-  - all legal, KVKK, DPA and production gates stay open, as do R1–R22 and F1–F3;
-  - ADR-017 stays Proposed and D01 stays incomplete;
-  - the owner's AWS inquiry is pending and changes none of this.
+## 10. Readiness assessment (final offline scope, §15)
+| State | Status |
+|---|---|
+| Offline implementation | **frozen**. 66 cases have code (59 complete, 2 complete but operator-dependent, 5 partial); every preflight adapter, the browser bridge and the operator evidence handoff are implemented and offline-verified |
+| Operator-dependent verification | not performed. RV-01 and RV-07.3 need operator evidence (runbook §6.1.3); RV-07.4/23a need authorized policy variants; RV-24e/25.1 need operator-provisioned roles |
+| AWS provider verification | **none**. Nothing has run against AWS |
+| Full Phase 1 acceptance | **not reachable yet**. Mandatory RV-12 is blocked by design, RV-07.4 is blocked, and RV-25.1 is partial |
+| Narrower characterization run | refused at X-01 today: the production operator-credential path is blocked (§15.3). Once that is solved, a scope passing the gate, readiness and operator-evidence checks could run, but it is **never** full Phase 1 verification |
+
+**Execution blockers, in order:**
+1. **An operator-safe solution for SDK-internal Identity Center credential retrieval (§15.3).** Options for
+   the owner, none implemented:
+   - a future SDK release that accepts a client configuration;
+   - an ADR approving a narrowly reviewed credential source;
+   - an operator-run credential step whose output the gate can accept without static environment credentials.
+2. **Operator evidence** for RV-01 and RV-07.3 (runbook §6.1.3), human-reviewed.
+3. **The operator CORS rule** for the browser cases, and a remote-browser authorization.
+4. **Operator policy variants and roles:** RV-07.4, RV-23a, and the roles for RV-24e and RV-25.1.
+5. **The separate Phase 1 execution authorization.**
+
+**Human gates:**
+- all legal, KVKK, DPA and production gates stay open, as do R1–R22 and F1–F3;
+- ADR-017 stays Proposed and D01 stays incomplete.
 
 ## 11. Focused engineering review follow-up (CR-RTH-01..05, reviewed head `15a1fc7`)
 **CR-RTH-01: partial-case evidence integrity (P1). Fixed.**
@@ -702,3 +738,115 @@ deny. It is never live rejection evidence. Simulation would be a third, separate
 - The work item is not started. Fixtures and the messaging runtime are unchanged. Nothing is suppressed,
   quarantined or serialized.
 - The local failures are not classified as unrelated to this branch.
+
+## 15. Final offline completion (reviewed head `95575a1`)
+**15.1 RV-01 operator evidence handoff (owner decision).**
+- **Unchanged requirement:** RV-01's mandatory public-policy negative stays; it is not weakened to
+  configuration-only.
+- **Procedure:** the future operator step is runbook §6.1.3. It is performed by the setup admin in the authorized
+  sandbox, after setup and before any object (including X-08), with account and bucket BPA on:
+  1. positive control: re-apply the reviewed private policy;
+  2. public-policy attempt: 403 attributed to BlockPublicPolicy;
+  3. reviewed hashes unchanged.
+  - Unexpected acceptance aborts setup and starts remediation.
+- **Implementation** (`OperatorEvidenceDocument`, `OperatorEvidenceValidator`):
+  - a strict JSON record bound to the run id, the manifest hash, the authorization reference, each logical bucket
+    and its reviewed policy/BPA hashes;
+  - it carries the expected control and the sanitized actual result (status, code, attribution enum), the
+    positive-control result, the observation time and the setup state (object count 0);
+  - a human review: reviewer role, review time, review reference, raw records reviewed.
+- **Rejection rules:** the gate rejects, before any network stage:
+  - missing, stale (more than 24 h, or before the last setup change), future-dated, inconsistent, incomplete or
+    unreviewed evidence;
+  - any attempt not attributed to BlockPublicPolicy. Generic IAM, SCP and RCP denials are rejected.
+- **Trust boundary:** the JSON is operator-authored. Validation proves completeness and binding, not that an AWS
+  action happened; the human review of the raw records is the proof (runbook §6.1.3).
+- **Evidence separation:** the operator part is written as its own OPERATOR_OBSERVED record (never
+  `fromRealProvider`). The harness-observed parts (anonymous denials, account and bucket BPA) remain separate.
+- **Registry:** a new status, `ImplementedOperatorDependentRemoteNotRun`, separates an implemented
+  operator-dependent workflow from a verified prerequisite. RV-01 can PASS only with validated evidence.
+- **RV-07.3:** the H4 simulation uses the same handoff as SIMULATED_POLICY_EVALUATION, kept separate from the live
+  denials. A simulation showing that a role policy alone allows a configuration write makes that part FAILED.
+- **Tests:** 25 rejection rules, gate refusal, a separate record, summaries.
+
+**15.2 Browser bridge** (approved tooling only; no new dependency).
+- **.NET side:** `NodeBrowserBridge`.
+  - The grant goes over stdin only. Arguments are fixed, and the environment is reduced to PATH, HOME, TMPDIR and
+    PLAYWRIGHT_BROWSERS_PATH.
+  - stdout must be one strict JSON line of known fields (header names only); stderr is discarded; a non-zero exit
+    is an UNEXPECTED_RESPONSE.
+  - Every request is budgeted (request plus preflight), passes the dispatch gate, and its process tree is killed
+    on stop, cancellation or timeout; a killed request stays charged.
+  - Remote mode refuses anything that is not an HTTPS S3 host in eu-central-1 before a process starts.
+- **Node side:** `Browser/browser-runner.mjs`.
+  - isolated contexts with the two `.invalid` origins;
+  - only the document is intercepted, then `unrouteAll` runs, so the real preflight happens;
+  - TLS is never weakened; tracing, HAR and video are off;
+  - remote mode never grants local-network access.
+- **Cases implemented:** RV-10.1, 10.2, 10.3, 11.1, 11.2 and 21.1, with storage side effects through the
+  observer and a cookie check that counts only when header capture is proven.
+- **Offline regression:** `origin-evaluation.mjs` now also drives the production runner as the bridge does:
+  - an allowed upload with a real preflight;
+  - a disallowed origin blocked with no PUT;
+  - no app cookie to storage;
+  - names-only output;
+  - remote-mode refusals.
+  It passes locally and is added to the existing **Portal browser E2E** CI job (bounded to 4 minutes; loopback
+  only). Bridge plumbing is tested in .NET with a shell fake runner.
+- **Required CORS rule:** the operator test-bucket CORS rule (README) must include the `Content-Type` allowed
+  header.
+
+**15.3 SDK-internal credential transport (section 6 safety check): BLOCKED.**
+- **Mechanism:** `SSOAWSCredentials` derives from `RefreshingAWSCredentials` and creates its SSO and SSOOIDC
+  clients internally (`SSOServiceClientHelpers.CreateClient`). Only a proxy is configurable (`ProxySettings`). The
+  methods that accept a client (`GetSsoCredentialsAsync(ICoreAmazonSSO)`) are private, as verified by reflection
+  on AWSSDK.Core 4.1.1.3.
+- **Consequences:**
+  - The first retrieval and every refresh bypass `AwsTransport` (no-proxy handler, no retries, timeout), the
+    budget and the journal.
+  - Wrapping the first `GetCredentialsAsync` in `ControlPlane` bounds only the caller's wait, not the underlying
+    request.
+  - A refresh can occur inside any later STS call.
+- **Decision:** overriding the refresh would be a custom credential provider (not allowed). The production
+  `AdapterEnvironment` therefore declares the operator credentials **uncontrolled**, and X-01 is BLOCKED before
+  any profile is read, credential resolved or request sent.
+- **Other paths:** role sessions use plain `SessionAWSCredentials` (no internal calls), and every other client uses
+  the harness transport.
+- **Test incident:** while mutation-checking this guard, the mutated build ran the production profile resolver
+  once inside a test. That lets the SDK open the developer machine's default shared AWS profile files in-process.
+  - Nothing was printed, logged or stored; the test only failed.
+  - Whether the approved profile exists there was not checked, since checking would mean inspecting those files.
+  - The test now replaces the resolver with a tripwire, so a broken guard cannot reach real profile files.
+
+**15.4 Remaining partial cases.**
+
+| Case | Outcome this round |
+|---|---|
+| RV-15.3 | **complete**: the `x-amz-delete-marker` header is asserted on the raw request path (SDK exceptions carry no headers) |
+| RV-24c | adds the foreign copy-source variant (export → clean); the empty copy source stays a documented limitation |
+| RV-04.6, RV-36.2a | documented limitations (not expressible without a custom signer) |
+| RV-24e, RV-25.1 | operator-dependent roles; an S3-layer denial is never reported as KMS evidence |
+| RV-07.4, RV-23a | the handoff is documented (runbook §6.1.3); BLOCKED until their safe setup is authorized |
+| RV-23b–e | not implemented (prerequisite blocked; mechanism unselected) |
+| RV-12 | mandatory and BLOCKED for live verification; never over plaintext HTTP |
+
+**15.5 Safety confirmations (offline-tested):**
+- **Fail closed and order:**
+  - fail-closed readiness: gate, scope, readiness, operator evidence, run claim, then the uncontrolled-credential
+    block;
+  - actual prerequisite outcomes are enforced;
+  - no client is initialized without a valid opt-in (`ProductionClients == 0`).
+- **Run accounting:** there is no automatic resume, and every reservation is journaled durably before dispatch.
+- **Evidence integrity:**
+  - operator evidence is validated;
+  - no secret appears in reasons, evidence or browser output;
+  - no false remote evidence: the writer rules hold, and operator and simulated records are separate classes.
+- **No policy mutation:** RV-07.3 writes back only observed configuration unchanged, and no other policy write
+  exists.
+
+**15.6 Reliability handoff.**
+- **Results:** the latest local full suite before this round had 1168 total, 1150 passed and 18 failed (messaging);
+  CI had 1168/1168. Historical records are preserved (§8–§8c).
+- **No reclassification:** the failures are not classified as unrelated to this branch.
+- **Untouched:** fixtures, messaging isolation and the job runtime are unchanged.
+- **Next:** the staged reliability proposal awaits authorization and has not started.

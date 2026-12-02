@@ -60,6 +60,7 @@ public static partial class Phase1Cases
         .. GrantCases,
         .. PromotionCases,
         .. ControlCases,
+        .. BrowserCases,
     ]);
 
     private static DelegateCase Case(string id, RoleAlias[] identities, Func<CaseContext, CancellationToken, Task<CaseOutcome>> body) =>
@@ -113,11 +114,16 @@ public static partial class Phase1Cases
             bucketBpa.Add(CaseEvaluator.EvaluatePositive(bpa.Response, AllFourOn(bpa.CanonicalJson)) with { Reason = $"{bucket.LogicalName} bucket-level Block Public Access: all four settings on" });
         }
 
+        // The public-policy negative is an operator step (setup admin, before any object): gate-validated,
+        // human-reviewed OPERATOR_OBSERVED evidence, recorded separately by the coordinator.
+        var operatorPart = Execution.OperatorEvidenceValidator.Summarize("RV-01", c.OperatorEvidence, c.Manifest);
+
         return CaseEvaluator.Combine(
         [
             control,
             account,
             .. bucketBpa,
+            operatorPart,
             CaseEvaluator.EvaluateNegative(control, await anonymous.AnonymousAsync(HttpMethod.Get, c.Bucket(Stg), key, ct), expectation, true),
             await NegativeWithUnchangedCount(c, control, Stg, key, () => anonymous.AnonymousAsync(HttpMethod.Put, c.Bucket(Stg), key, ct), expectation, ct),
             CaseEvaluator.EvaluateNegative(control, await anonymous.AnonymousAsync(HttpMethod.Get, c.Bucket(Stg), null, ct), expectation, true),

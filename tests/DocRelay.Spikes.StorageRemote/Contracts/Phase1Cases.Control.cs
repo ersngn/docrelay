@@ -501,6 +501,9 @@ public static partial class Phase1Cases
                 : before == after ? new CaseOutcome(CaseStatus.Passed, $"{bucket} configuration unchanged (E-cfg before/after)") : new CaseOutcome(CaseStatus.Failed, $"{bucket} configuration changed"));
         }
 
+        // Supplementary H4 simulation without the boundary (operator evidence, SIMULATED_POLICY_EVALUATION; recorded
+        // separately; never counted as a provider denial).
+        parts.Add(Execution.OperatorEvidenceValidator.Summarize("RV-07.3", c.OperatorEvidence, c.Manifest));
         return CaseEvaluator.Combine(parts);
     }
 

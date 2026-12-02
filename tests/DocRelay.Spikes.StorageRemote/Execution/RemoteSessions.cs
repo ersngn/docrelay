@@ -15,11 +15,25 @@ namespace DocRelay.Spikes.StorageRemote.Execution;
 /// </summary>
 public sealed record AdapterEnvironment(
     AwsTransport Transport,
-    Func<RemoteRunConfiguration, ResourceManifest, OperatorCredentialResult> OperatorCredentials)
+    Func<RemoteRunConfiguration, ResourceManifest, OperatorCredentialResult> OperatorCredentials,
+    bool OperatorCredentialsControlled)
 {
+    /// <summary>
+    /// Why the production operator-credential path is BLOCKED (section 6 safety check, 2026-12-02): the SDK's
+    /// Identity Center credentials (<c>SSOAWSCredentials</c>, a <c>RefreshingAWSCredentials</c>) create their own
+    /// SSO and SSOOIDC service clients internally (<c>SSOServiceClientHelpers.CreateClient</c>; only a proxy is
+    /// configurable), both for the first retrieval and for every refresh, and the methods that accept a client
+    /// are private. Those requests do not use <see cref="AwsTransport"/> (no-proxy handler, no retries, timeout),
+    /// cannot be reserved in the budget or journal, and a refresh can occur inside any later STS call. Overriding the
+    /// refresh would be a custom credential provider, which is not allowed.
+    /// </summary>
+    public const string UncontrolledCredentialRetrieval =
+        "BLOCKED: the SDK's internal Identity Center credential retrieval and refresh (SSO GetRoleCredentials, SSOOIDC token refresh) run outside the harness transport, deadline and accounting controls; remote execution stays blocked pending an operator-safe solution";
+
     public static AdapterEnvironment Production { get; } = new(
         AwsTransport.Production,
-        (config, manifest) => new OperatorCredentialResolver(new DefaultProfileStoreLocation()).Resolve(config.OperatorProfile, manifest.AccountId));
+        (config, manifest) => new OperatorCredentialResolver(new DefaultProfileStoreLocation()).Resolve(config.OperatorProfile, manifest.AccountId),
+        OperatorCredentialsControlled: false);
 }
 
 /// <summary>

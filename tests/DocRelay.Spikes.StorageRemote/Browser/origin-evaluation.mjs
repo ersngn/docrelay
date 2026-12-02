@@ -26,6 +26,8 @@
 import { createRequire } from "node:module";
 import { createServer } from "node:http";
 import { createHash, randomBytes } from "node:crypto";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 const require = createRequire(new URL("../../../apps/portal/package.json", import.meta.url));
 const { chromium } = require("@playwright/test");
@@ -102,6 +104,30 @@ function startBucketStandIn() {
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve({ server, requests, port: server.address().port })));
 }
 
+function bytesFor() {
+  return [...randomBytes(4096)];
+}
+
+/** Spawns browser-runner.mjs exactly as the .NET bridge does: request on stdin only, no argv/env payload. */
+function runRunner(request) {
+  return new Promise((resolve) => {
+    const script = fileURLToPath(new URL("./browser-runner.mjs", import.meta.url));
+    const child = spawn(process.execPath, [script], { env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR ?? "" }, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    child.stdout.on("data", (d) => (stdout += d));
+    child.stderr.resume(); // discarded, as by the bridge
+    const timer = setTimeout(() => child.kill("SIGKILL"), 60_000);
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      const lines = stdout.split("\n").filter((l) => l.trim() !== "");
+      let result = null;
+      try { result = lines.length === 1 ? JSON.parse(lines[0]) : null; } catch { result = null; }
+      resolve({ code, stdout, stdoutLines: lines.length, result });
+    });
+    child.stdin.end(JSON.stringify(request));
+  });
+}
+
 export async function evaluate() {
   const checks = {};
   checks.interceptionPredicateIsNarrow =
@@ -169,6 +195,34 @@ export async function evaluate() {
   } finally {
     await browser.close();
     standIn.server.close();
+  }
+
+  // ---- The production runner (browser-runner.mjs), driven like NodeBrowserBridge: one process, stdin only. ----
+  const runner = await startBucketStandIn();
+  try {
+    const runnerTarget = `http://127.0.0.1:${runner.port}/ws/runner-object`;
+    const base = { mode: "offline-fixture", url: runnerTarget, method: "PUT", bodyBase64: Buffer.from(bytesFor()).toString("base64"),
+      fileType: "application/octet-stream", headers: { "x-amz-checksum-sha256": "c3ludGhldGlj" }, credentials: "omit", setAppCookie: false };
+    const allowedRun = await runRunner({ ...base, origin: "allowed" });
+    const allowedSeen = runner.requests.splice(0);
+    const disallowedRun = await runRunner({ ...base, origin: "disallowed" });
+    const disallowedSeen = runner.requests.splice(0);
+    const cookieRun = await runRunner({ ...base, origin: "allowed", credentials: "include", setAppCookie: true });
+    runner.requests.splice(0);
+    checks.runnerAllowedUploadWithRealPreflight = allowedRun.code === 0 && allowedRun.result?.fetchSucceeded === true
+      && allowedSeen.some((r) => r.method === "OPTIONS") && allowedSeen.some((r) => r.method === "PUT" && r.length === 4096);
+    checks.runnerDisallowedBlockedNoPut = disallowedRun.code === 0 && disallowedRun.result?.fetchSucceeded === false
+      && disallowedRun.result?.errorName === "TypeError" && !disallowedSeen.some((r) => r.method === "PUT");
+    // Capture must be proven working (the request's own checksum header is seen) before "no cookie" counts.
+    checks.runnerAppCookieNotSentToStorage = cookieRun.code === 0 && (cookieRun.result?.sentHeaderNames ?? []).includes("x-amz-checksum-sha256")
+      && !(cookieRun.result?.sentHeaderNames ?? ["cookie"]).includes("cookie");
+    checks.runnerReportsOnlyNames = allowedRun.stdoutLines === 1 && !allowedRun.stdout.includes(runnerTarget);
+    // Remote mode refuses anything that is not an HTTPS S3 host in eu-central-1 (and so never grants LNA).
+    const refusedLoopback = await runRunner({ ...base, mode: "remote", origin: "allowed" });
+    const refusedHttp = await runRunner({ ...base, mode: "remote", origin: "allowed", url: "http://drtest-x.s3.eu-central-1.amazonaws.com/ws/x" });
+    checks.runnerRemoteModeRefusesNonS3Targets = refusedLoopback.code === 2 && refusedHttp.code === 2 && refusedLoopback.stdout === "" && runner.requests.length === 0;
+  } finally {
+    runner.server.close();
   }
 
   // privateNetworkPreflightSeen is informational (browser-version dependent), not a pass condition.

@@ -26,6 +26,9 @@ public sealed record GateDecision(
     /// <summary>True only for decisions produced by <see cref="RemoteExecutionGate.Evaluate"/>; a hand-constructed
     /// "Open" decision cannot unlock the client factory or the preflight.</summary>
     public bool IssuedByGate { get; internal init; }
+
+    /// <summary>The validated operator evidence, when the scope contains an operator-dependent case.</summary>
+    public OperatorEvidenceDocument? OperatorEvidence { get; internal init; }
 }
 
 /// <summary>
@@ -137,7 +140,31 @@ public sealed class RemoteExecutionGate(IEnvironmentSource env, IFileSource file
             return Invalid(["manifest could not be canonicalized"]);
         }
 
-        return new GateDecision(GateState.Open, ["offline gates passed (X-00)"], config, manifest, hash) { IssuedByGate = true };
+        // Operator evidence handoff: required, complete, bound and reviewed BEFORE any network stage.
+        OperatorEvidenceDocument? operatorEvidence = null;
+        if (config.CaseScope.Any(OperatorEvidenceValidator.OperatorDependentCases.Contains))
+        {
+            if (string.IsNullOrWhiteSpace(config.OperatorEvidencePath) || !files.Exists(config.OperatorEvidencePath))
+            {
+                return Invalid(["operator evidence is required for an operator-dependent case in scope and is missing"]);
+            }
+
+            var (evidence, evidenceError) = StrictJson.TryParse<OperatorEvidenceDocument>(files.ReadAllText(config.OperatorEvidencePath));
+            if (evidence is null)
+            {
+                return Invalid([$"operator evidence: {evidenceError}"]);
+            }
+
+            var evidenceProblems = OperatorEvidenceValidator.Validate(evidence, config, manifest, hash, clock.UtcNow);
+            if (evidenceProblems.Count > 0)
+            {
+                return Invalid(evidenceProblems);
+            }
+
+            operatorEvidence = evidence;
+        }
+
+        return new GateDecision(GateState.Open, ["offline gates passed (X-00)"], config, manifest, hash) { IssuedByGate = true, OperatorEvidence = operatorEvidence };
     }
 
     private static GateDecision Invalid(IReadOnlyList<string> problems) =>

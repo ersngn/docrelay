@@ -159,9 +159,20 @@ public static class RemoteHarness
 
         // Operator credentials: validated profile, then resolved once through the control plane (stop, deadline,
         // cancellation, accounting). Any failure leaves only fail-closed adapters.
-        var operatorResult = adapters.OperatorCredentials(config, manifest);
-        AWSCredentials? operatorCredentials = operatorResult.Credentials;
-        var unavailableReason = operatorResult.Reason;
+        AWSCredentials? operatorCredentials = null;
+        string unavailableReason;
+        if (!adapters.OperatorCredentialsControlled)
+        {
+            // Fail closed before profile validation, credential resolution or any request (section 6).
+            unavailableReason = AdapterEnvironment.UncontrolledCredentialRetrieval;
+        }
+        else
+        {
+            var operatorResult = adapters.OperatorCredentials(config, manifest);
+            operatorCredentials = operatorResult.Credentials;
+            unavailableReason = operatorResult.Reason;
+        }
+
         if (operatorCredentials is not null)
         {
             var resolved = await control.CallAsync(false, t => operatorCredentials.GetCredentialsAsync().WaitAsync(t), ct);
@@ -176,8 +187,9 @@ public static class RemoteHarness
         IRoleCredentialSource roleSource;
         if (operatorCredentials is null)
         {
-            identity = new BlockedIdentityVerifier($"BLOCKED: {unavailableReason}");
-            roleSource = new BlockedRoleCredentialSource($"BLOCKED: {unavailableReason}");
+            var reason = unavailableReason.StartsWith("BLOCKED", StringComparison.Ordinal) ? unavailableReason : $"BLOCKED: {unavailableReason}";
+            identity = new BlockedIdentityVerifier(reason);
+            roleSource = new BlockedRoleCredentialSource(reason);
         }
         else
         {
@@ -217,8 +229,12 @@ public static class RemoteHarness
 
         using var refresher = CancellationTokenSource.CreateLinkedTokenSource(ct, stop.Token);
         var refreshing = preflight.Probe?.RunRefresherAsync(refresher.Token) ?? Task.CompletedTask;
+        var repositoryRoot = RepositoryRoot();
+        IBrowserRunner? browser = transport.IsProduction && repositoryRoot is not null
+            ? new NodeBrowserBridge(BrowserBridgeOptions.Remote(repositoryRoot), budget, stop)
+            : null;
         var context = new CaseContext(config.RunId, manifest, sessions.Ports, clock, Task.Delay, sessions.NarrowedAsync,
-            new S3ControlAccountPrivacyReader(observerSupplier, manifest.AccountId, control, transport), keyInspector);
+            new S3ControlAccountPrivacyReader(observerSupplier, manifest.AccountId, control, transport), keyInspector, gate.OperatorEvidence, browser);
         var writer = new EvidenceWriter(evidenceOutput);
         var coordinator = new RemoteRunCoordinator(context, stop, writer, id => Template(config.RunId, id, commitSha, gate.ManifestSha256!, budget), realProvider,
             statusOverride, prepareIdentities: sessions.PrepareAsync);
@@ -259,6 +275,19 @@ public static class RemoteHarness
         });
         attempt.Complete(budget.Snapshot());
         return new RemoteRunReport(gate, report, cases, budget.Snapshot(), verification);
+    }
+
+    private static string? RepositoryRoot()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "DocRelay.slnx")))
+            {
+                return dir.FullName;
+            }
+        }
+
+        return null;
     }
 
     private static void TryRecordStop(RunAttempt attempt, StopController stop)

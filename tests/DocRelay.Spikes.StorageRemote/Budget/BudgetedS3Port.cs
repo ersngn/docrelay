@@ -100,6 +100,12 @@ public sealed class BudgetedS3Port(IS3Port inner, RequestBudget budget, StopCont
         return inner.PresignVersionGetForAgeBoundTest(bucket, key, versionId, lifetime);
     }
 
+    public SensitiveGrant PresignLatestGetForMarkerCheck(string bucket, string key, TimeSpan lifetime)
+    {
+        ThrowIfStopped();
+        return inner.PresignLatestGetForMarkerCheck(bucket, key, lifetime);
+    }
+
     public SensitiveGrant PresignVersionGet(string bucket, string key, string versionId, TimeSpan lifetime, string? contentDisposition, string? cacheControl)
     {
         ThrowIfStopped();

@@ -286,7 +286,7 @@ public sealed class SdkIntegrationTests
             var (env, files) = Synthetic.OptIn();
             var aws = new SyntheticControlPlane { Now = Synthetic.Now };
             var hanging = new HangingCredentials();
-            var adapters = new AdapterEnvironment(aws.Transport, (_, _) => new OperatorCredentialResult(hanging, "synthetic"));
+            var adapters = new AdapterEnvironment(aws.Transport, (_, _) => new OperatorCredentialResult(hanging, "synthetic"), OperatorCredentialsControlled: true);
 
             var run = RemoteHarness.RunPhase1Async(env, files, new FakeClock(Synthetic.Now), new StringWriter(), "abcdef0", new InMemoryRunStore(), Ct,
                 runDirectory, adapters, _ => ImplementationStatus.ImplementedRemoteNotRun);

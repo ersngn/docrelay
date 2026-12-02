@@ -194,7 +194,7 @@ public sealed partial class RegistryCoordinatorAndIsolationTests
     {
         var (env, files) = Synthetic.OptIn();
         var aws = new SyntheticControlPlane { Now = Synthetic.Now };
-        var noProfile = new AdapterEnvironment(aws.Transport, (_, _) => new OperatorCredentialResult(null, "the approved operator profile does not exist"));
+        var noProfile = new AdapterEnvironment(aws.Transport, (_, _) => new OperatorCredentialResult(null, "the approved operator profile does not exist"), OperatorCredentialsControlled: true);
 
         var report = await RemoteHarness.RunPhase1Async(env, files, new FakeClock(Synthetic.Now), new StringWriter(), "abcdef0", new InMemoryRunStore(),
             TestContext.Current.CancellationToken, null, noProfile, AllComplete);

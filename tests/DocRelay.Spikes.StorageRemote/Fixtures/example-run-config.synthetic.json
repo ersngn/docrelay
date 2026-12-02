@@ -23,5 +23,6 @@
   },
   "runKind": "characterization",
   "selectedMechanismSets": [],
-  "runDirectory": "/path/on/operator/workstation/runs/d01-20270115-ab12"
+  "runDirectory": "/path/on/operator/workstation/runs/d01-20270115-ab12",
+  "operatorEvidencePath": "/path/on/operator/workstation/runs/d01-20270115-ab12/operator-evidence.json"
 }

@@ -20,7 +20,7 @@ public static partial class Phase1Cases
         Case("RV-22.2", [Upl, Pe], Rv22_2),
         Case("RV-24a", [Upl, Sv, Pe], Rv24a),
         Case("RV-24b", [Upl, Pe], Rv24b),
-        Case("RV-24c", [Upl, Sv, Pe, Gp], Rv24c),
+        Case("RV-24c", [Upl, Sv, Pe, Gp, Obs], Rv24c),
         Case("RV-24d", [Upl, Sv, Pe], Rv24d),
         Case("RV-24e", [Upl, Sv, Pe, Gp], Rv24e),
         Case("RV-24f", [Upl, Sv, Pe], Rv24f),
@@ -134,7 +134,23 @@ public static partial class Phase1Cases
             control,
             await NegativeWithUnchangedCount(c, control, Cln, key, async () => (await c.As(Gp).PutAsync(new PutRequest(c.Bucket(Cln), key, body), ct)).Response, expectation, ct),
             await NegativeWithUnchangedCount(c, control, Cln, key, async () => (await c.As(Pe).PutAsync(new PutRequest(c.Bucket(Cln), key, body), ct)).Response, expectation, ct),
+            await ForeignCopySourceAsync(c, control, body, expectation, ct),
         ]);
+    }
+
+    // Foreign copy source: pe may read export, but a copy whose source is NOT staging ws/* is denied into clean.
+    private static async Task<CaseOutcome> ForeignCopySourceAsync(CaseContext c, CaseOutcome control, byte[] body, DenialExpectation expectation, CancellationToken ct)
+    {
+        var exportKey = $"exports/{c.RunId}/{Guid.NewGuid():N}";
+        var export = await c.As(Pe).PutAsync(new PutRequest(c.Bucket(Exp), exportKey, body, Payloads.Sha256Base64(body), c.KeyArn("K-EXP")), ct);
+        if (!Payloads.IsConcreteVersion(export.VersionId))
+        {
+            return CaseEvaluator.EvaluatePositive(export.Response, false) with { Reason = "foreign copy source could not be seeded" };
+        }
+
+        var destination = c.NewKey("RV-24c-foreign");
+        return await NegativeWithUnchangedCount(c, control, Cln, destination,
+            async () => (await c.As(Pe).CopyVersionAsync(c.Bucket(Exp), exportKey, export.VersionId!, c.Bucket(Cln), destination, ct)).Response, expectation, ct);
     }
 
     // RV-24d: a copy from an untagged, unrelated or other version is denied (depends on RV-24b).

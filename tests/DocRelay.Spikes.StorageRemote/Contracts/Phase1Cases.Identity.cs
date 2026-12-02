@@ -129,11 +129,20 @@ public static partial class Phase1Cases
         var marker = await c.As(Gp).DeleteLatestAsync(c.Bucket(Stg), key, ct);
         var pinned = await c.As(Sv).GetVersionAsync(c.Bucket(Stg), key, version, ct);
         var latest = await c.As(Gp).GetLatestAsync(c.Bucket(Stg), key, ct);
+
+        // The delete-marker response header is only visible on the raw request path (SDK exceptions carry no
+        // headers): the same latest GET through a gp grant must be 404 with x-amz-delete-marker: true.
+        var gp = c.As(Gp);
+        var raw = await gp.SendGrantAsync(gp.PresignLatestGetForMarkerCheck(c.Bucket(Stg), key, TimeSpan.FromMinutes(2)),
+            new GrantRequest(GrantMutation.None, null, null, null, BodyMode.ContentLength, null), ct);
+        var latestNegative = CaseEvaluator.EvaluateNegative(seed, latest.Response, Deny("latest GET after a delete marker is 404", (404, ErrorCodes.NoSuchKey)), true);
+        var header = CaseEvaluator.EvaluateNegative(seed, raw.Response, Deny("latest GET after a delete marker is 404", (404, ErrorCodes.NoSuchKey)), raw.DeleteMarker == true);
         return CaseEvaluator.Combine(
         [
             CaseEvaluator.EvaluatePositive(marker, true),
             CaseEvaluator.EvaluatePositive(pinned.Response, pinned.Body?.AsSpan().SequenceEqual(body) == true),
-            CaseEvaluator.EvaluateNegative(seed, latest.Response, Deny("latest GET after a delete marker is 404", (404, ErrorCodes.NoSuchKey)), true),
+            latestNegative,
+            header with { Reason = $"{header.Reason}; x-amz-delete-marker: {(raw.DeleteMarker == true ? "true" : "absent")}" },
         ]);
     }
 

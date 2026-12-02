@@ -56,6 +56,7 @@ public static class Synthetic
     public const string Profile = "docrelay-sandbox-runner";
     public const string ConfigPath = "/operator/run-config.json";
     public const string ManifestPath = "/operator/manifest.json";
+    public const string OperatorEvidencePath = "/operator/operator-evidence.json";
     public static readonly DateTimeOffset Now = new(2027, 1, 15, 10, 0, 0, TimeSpan.Zero);
     /// <summary>The synthetic configuration document every hashed bucket configuration is reviewed against.</summary>
     public const string ConfigDocument = "{\"synthetic\":true}";
@@ -68,7 +69,7 @@ public static class Synthetic
     public static RemoteRunConfiguration Config(Func<RemoteRunConfiguration, RemoteRunConfiguration>? edit = null)
     {
         var config = new RemoteRunConfiguration(RunConfigurationValidator.SupportedSchemaVersion, RunId, Account, Profile, HarnessConstants.Region, HarnessConstants.Phase,
-            "OWNER-AUTH-EXAMPLE-001", ManifestPath, Scope, RunLimits.ApprovedPhase1Maxima, RunKinds.Characterization, [], "/operator/runs/d01-20270115-ab12");
+            "OWNER-AUTH-EXAMPLE-001", ManifestPath, Scope, RunLimits.ApprovedPhase1Maxima, RunKinds.Characterization, [], "/operator/runs/d01-20270115-ab12", OperatorEvidencePath);
         return edit is null ? config : edit(config);
     }
 
@@ -102,7 +103,23 @@ public static class Synthetic
     /// <summary>Synthetic adapter environment: the in-memory control plane and synthetic static credentials, so an
     /// offline run never reads real AWS profiles or caches and never reaches the network.</summary>
     public static AdapterEnvironment Adapters(SyntheticControlPlane aws) =>
-        new(aws.Transport, (_, _) => new OperatorCredentialResult(new Amazon.Runtime.BasicAWSCredentials("SYNTHETICKEYID", "synthetic-secret"), "synthetic"));
+        new(aws.Transport, (_, _) => new OperatorCredentialResult(new Amazon.Runtime.BasicAWSCredentials("SYNTHETICKEYID", "synthetic-secret"), "synthetic"), OperatorCredentialsControlled: true);
+
+    /// <summary>Valid, human-reviewed synthetic operator evidence bound to <paramref name="manifest"/> (RV-01 public-policy
+    /// attempts for every bucket; RV-07.3 simulations for every runtime role).</summary>
+    public static OperatorEvidenceDocument OperatorEvidence(ResourceManifest manifest, Func<OperatorEvidenceDocument, OperatorEvidenceDocument>? edit = null)
+    {
+        var hash = CanonicalJson.Sha256Hex(Json(manifest));
+        var doc = new OperatorEvidenceDocument(1, RunId, hash, "OWNER-AUTH-EXAMPLE-001",
+            new OperatorEvidenceReview("owner", Now.AddMinutes(-10), "OWNER-REVIEW-EXAMPLE-001", true),
+            manifest.Buckets.Select(b => new PublicPolicyAttempt(b.LogicalName, Now.AddMinutes(-40), OperatorEvidenceValidator.BeforeAnyObject, 0, true, true,
+                new ReviewedHashes(b.ConfigurationHashes.Policy, b.ConfigurationHashes.PublicAccessBlock),
+                new ReviewedHashes(b.ConfigurationHashes.Policy, b.ConfigurationHashes.PublicAccessBlock),
+                new SanitizedOutcome("put-reviewed-private-policy", 204, "none", "none"),
+                new SanitizedOutcome("put-public-policy", 403, "AccessDenied", OperatorEvidenceValidator.BlockPublicPolicy))).ToList(),
+            OperatorEvidenceValidator.RuntimeRoles.Select(r => new PolicySimulation(r, Now.AddMinutes(-30), true, OperatorEvidenceValidator.RequiredSimulatedActions, 0)).ToList());
+        return edit is null ? doc : edit(doc);
+    }
 
     /// <summary>A complete, valid opt-in environment plus files.</summary>
     public static (FakeEnvironment Env, FakeFiles Files) OptIn(RemoteRunConfiguration? config = null, ResourceManifest? manifest = null)
@@ -115,7 +132,9 @@ public static class Synthetic
         });
         var files = new FakeFiles();
         files.Content[ConfigPath] = Json(config ?? Config());
-        files.Content[ManifestPath] = Json(manifest ?? Manifest());
+        var m = manifest ?? Manifest();
+        files.Content[ManifestPath] = Json(m);
+        files.Content[OperatorEvidencePath] = Json(OperatorEvidence(m));
         return (env, files);
     }
 }
@@ -317,6 +336,9 @@ internal sealed class FakeS3Port(FakeS3World world, RoleAlias role) : IS3Port
         PresignBoundPut(bucket, key, contentLength, checksumSha256Base64, lifetime);
 
     public SensitiveGrant PresignVersionGetForAgeBoundTest(string bucket, string key, string versionId, TimeSpan lifetime) =>
+        throw new NotSupportedException("not modelled by the fake");
+
+    public SensitiveGrant PresignLatestGetForMarkerCheck(string bucket, string key, TimeSpan lifetime) =>
         throw new NotSupportedException("not modelled by the fake");
 
     public SensitiveGrant PresignVersionGet(string bucket, string key, string versionId, TimeSpan lifetime, string? contentDisposition, string? cacheControl) =>

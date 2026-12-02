@@ -37,7 +37,7 @@ dotnet test --project tests/DocRelay.Spikes.StorageRemote -c Release --filter-tr
 | Results | `RemoteErrorClassifier`, `CaseEvaluator`, `ProviderResponse`, `ErrorCodes` | H-06 |
 | Evidence | `EvidenceWriter`, `EvidenceSanitizer` | H-10 |
 | Stop | `StopController` (atomic dispatch gate), `StopMonitor`, `StopProbe`, `ProbeGrant` | H-14 |
-| Cases | `Phase1Cases` (60 implemented: 52 complete, 8 partial), `ContractCaseRegistry` (all 91 matrix §2 rows, dependencies, decisive and characterization sets) | matrix §2 |
+| Cases | `Phase1Cases` (66 implemented: 59 complete, 2 complete but operator-dependent, 5 partial), `ContractCaseRegistry` (all 91 matrix §2 rows) | matrix §2 |
 | Ordering and scope | `RemoteRunCoordinator` (runbook §6.3 plan, aggregation, continuation); `RunScope` (structure and readiness validation, continuation rules) | runbook §6.3 |
 | Entry | `RemoteTests/Phase1RemoteRunTests` (Explicit + trait + gate) and `RemoteHarness` (composition root) | H-01, H-02, H-08 |
 
@@ -56,9 +56,8 @@ All of the following are required. No single variable is sufficient, and a parti
    - every case's prerequisites (matrix dependencies and earlier decisive cases) must be in scope;
    - every scoped case must have code, and every decisive case must be **completely** implemented.
 
-   With today's registry no scope is executable: RV-01 (decisive) stays partial until the setup-admin
-   public-policy attempt is decided, and every later case depends on RV-01. The harness refuses before claiming
-   the run or creating any client.
+   **Operator evidence:** when the scope contains RV-01 or RV-07.3, `operatorEvidencePath` must name a valid,
+   human-reviewed operator evidence file (below). Otherwise the gate refuses the run.
 3. `DOCRELAY_REMOTE_INVOCATION=<RUN_ID>`: the dedicated invocation token, which must equal the run id.
 4. **A manifest:** an approved, in-window manifest (`Fixtures/example-manifest.synthetic.json`). It stays on the
    operator workstation and is never committed.
@@ -89,7 +88,8 @@ DOCRELAY_REMOTE_INVOCATION=<RUN_ID> DOCRELAY_COMMIT_SHA=$(git rev-parse --short 
   dotnet test --project tests/DocRelay.Spikes.StorageRemote -c Release --filter-trait "Category=RemoteAws" --explicit only
 ```
 
-**With today's registry, such a run is refused offline ("scope is not executable") and makes no AWS request.**
+**Today such a run stops at X-01 (BLOCKED) before any profile is read or anything is sent.** The SDK's internal
+Identity Center credential retrieval cannot be constrained by the harness ("Known limitations").
 - The STS, SSO, IAM, KMS, tagging, Access Analyzer and S3 Control adapters are now implemented with the approved
   packages (evidence §6) and verified offline through a synthetic transport only.
 - **Nothing has been executed against AWS. The package approval does not authorize a remote run.**
@@ -114,6 +114,53 @@ DOCRELAY_REMOTE_INVOCATION=<RUN_ID> DOCRELAY_COMMIT_SHA=$(git rev-parse --short 
       `AwsSdkS3Port`.
   - The setup tooling must compute the manifest hashes with the same projections. That tooling is future
     work, not included here.
+
+## Operator evidence handoff (RV-01, RV-07.3)
+- **Why:** the harness never mutates a policy, so two required subchecks are operator steps (runbook §6.1.3):
+  - the setup admin's public-policy attempt for RV-01, before any object exists, with account and bucket BPA on;
+  - the H4 simulation for RV-07.3.
+- **File:** `Fixtures/example-operator-evidence.synthetic.json`. It binds to `runId`, `manifestSha256` and
+  `authorizationReference`.
+  - **`review`:** a role, not a name; `reviewedAt`, `reviewReference`, `rawRecordsReviewed`.
+  - **`publicPolicyAttempts`:** one per bucket, carrying:
+    - setup state and object count;
+    - account and bucket BPA flags;
+    - policy/BPA hashes before and after, which must equal the manifest;
+    - a positive control (re-applied reviewed policy, 2xx);
+    - the attempt (403 AccessDenied with attribution `BlockPublicPolicy`);
+    - the observation time.
+  - **`policySimulations`:** one per runtime role: without the boundary, 8 actions evaluated, the number allowed.
+- **Trust boundary:** validation proves completeness and binding only, not that the action happened. The human
+  review of the operator's raw records is the proof.
+  - Generic IAM, SCP or RCP denials never count.
+  - Stale (more than 24 h), unreviewed or inconsistent evidence is refused before any network stage.
+- **Recording:** the operator part is recorded as its own evidence record, OPERATOR_OBSERVED or
+  SIMULATED_POLICY_EVALUATION, never as harness-observed provider evidence. The registry status
+  `ImplementedOperatorDependentRemoteNotRun` means the workflow is implemented, not that the prerequisite is
+  verified.
+
+## Browser bridge (RV-10.1–10.3, RV-11.1–11.2, RV-21.1)
+- **Process:** `NodeBrowserBridge` starts `node Browser/browser-runner.mjs` once per request, using the
+  repository's approved Playwright from `apps/portal`.
+- **Grant handling:** the grant URL, body and headers go **only over stdin**. Arguments are fixed, the child
+  environment is reduced to PATH, HOME, TMPDIR and PLAYWRIGHT_BROWSERS_PATH, and no files are written.
+- **Output:** stdout must be one known JSON line (names only); stderr is discarded; anything else is an
+  UNEXPECTED_RESPONSE.
+- **Controls:** every request is budgeted (the request plus a conservative preflight charge), passes the dispatch
+  gate, and is killed on stop, cancellation or timeout.
+- **Runner:**
+  - two reserved origins (`https://allowed.docrelay-test.invalid`, `https://disallowed.docrelay-test.invalid`);
+  - only the document is intercepted, then all routes are removed, so the real preflight happens;
+  - TLS validation is never weakened, and tracing, HAR and video are off;
+  - remote mode accepts only HTTPS S3 hosts in eu-central-1 and never grants local-network access.
+- **Required operator CORS rule on the staging test bucket** (captured in the manifest CORS hash, X-03):
+  - AllowedOrigins `https://allowed.docrelay-test.invalid`;
+  - AllowedMethods `PUT`;
+  - AllowedHeaders `content-type`, `x-amz-checksum-sha256` (a typed File adds Content-Type to the preflight);
+  - ExposeHeaders `x-amz-version-id`.
+  - CLN and EXP have no CORS.
+- **Offline regression:** `node tests/DocRelay.Spikes.StorageRemote/Browser/origin-evaluation.mjs` runs in CI in
+  the portal Playwright job (loopback stand-in only).
 
 ## Operator stop and verification (H-14)
 - **Stop:** press Ctrl-C, or create a file named `STOP` in the run directory.
@@ -180,6 +227,15 @@ DOCRELAY_REMOTE_INVOCATION=<RUN_ID> DOCRELAY_COMMIT_SHA=$(git rev-parse --short 
     one call.
 - **IAM:** a global service (`iam.amazonaws.com`); all other clients use eu-central-1 endpoints.
 
+## Known limitations (fail closed)
+- **SDK-internal Identity Center retrieval:** `SSOAWSCredentials` (a `RefreshingAWSCredentials`) builds its own
+  SSO and SSOOIDC clients for the first retrieval and every refresh. Only a proxy is configurable, and the methods
+  that accept a client are private.
+  - Those calls bypass the harness transport (no-proxy handler, no retries, timeout), the budget and the journal,
+    and a refresh can happen inside any later STS call.
+  - A custom credential provider is not allowed, so the production adapter environment declares the operator
+    credentials uncontrolled. **X-01 is BLOCKED before any profile is read**, pending an operator-safe solution.
+
 ## Cleanup handoff
 - **Prefixes:** the harness writes only under these prefixes in the manifest buckets:
   - `ws/<RUN_ID>/`
@@ -242,13 +298,16 @@ DOCRELAY_REMOTE_INVOCATION=<RUN_ID> DOCRELAY_COMMIT_SHA=$(git rev-parse --short 
 - **Adapters verified offline only:** the SDK adapters are verified against an in-memory synthetic control plane
   (`OfflineTests/FakeAws.cs`). Real provider behaviour is unverified.
 - **Gaps, recorded per case in `ContractCaseRegistry`:**
-  - the browser cases need the amended origin design (evidence §12), CORS setup, a .NET→Node bridge (not
-    implemented) and a remote-browser authorization;
+  - the browser cases are implemented through the bridge; they need the operator CORS rule above and a separate
+    remote-browser authorization;
   - RV-12 stays BLOCKED: a grant over plain HTTP would leak a session token (evidence §12);
   - the bucket-policy variants need operator-prepared policies;
   - RV-23b–e are not yet implemented (they depend on RV-23a, which is blocked).
-  - 8 implemented cases are **partial**. Their missing parts are listed in the registry: RV-01, RV-04.6,
-    RV-07.3, RV-15.3, RV-24c, RV-24e, RV-25.1, RV-36.2a.
+  - 5 implemented cases are **partial**. Their missing parts are listed in the registry:
+    - RV-04.6, RV-24c and RV-36.2a are not expressible with the approved SDK or HTTP stack without a custom
+      signer;
+    - RV-24e and RV-25.1 need operator-provisioned roles.
+  - RV-01 and RV-07.3 are complete but operator-dependent.
   - RV-13.3 uses special grant lifetimes longer than the age bounds, for that case only.
 - **Not here:** provisioning and setup tooling (including manifest-hash computation) is not part of this
   project. The harness never creates, modifies or deletes AWS resources.

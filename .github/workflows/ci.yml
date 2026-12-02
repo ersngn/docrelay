@@ -203,6 +203,9 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Install Chromium and system dependencies (Playwright version from the lockfile)
         run: pnpm --filter @docrelay/portal exec playwright install --with-deps chromium
+      - name: D01 harness offline browser test-origin regression (loopback stand-in only; no AWS, no credentials)
+        timeout-minutes: 4
+        run: node tests/DocRelay.Spikes.StorageRemote/Browser/origin-evaluation.mjs
       - name: Build portal with e2e error fixtures
         env:
           DOCRELAY_PORTAL_E2E_FIXTURES: "1"

@@ -19,7 +19,8 @@ public sealed record RemoteRunConfiguration(
     RunLimits Limits,
     string RunKind,
     IReadOnlyList<string> SelectedMechanismSets,
-    string RunDirectory);
+    string RunDirectory,
+    string OperatorEvidencePath);
 
 /// <summary>Run kinds (CR-RTH-05). A full Phase 1 run must cover the whole required plan; a characterization
 /// run is an explicitly authorized narrower scope whose prerequisites must still be in scope.</summary>

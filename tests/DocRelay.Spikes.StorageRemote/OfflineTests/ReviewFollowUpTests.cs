@@ -175,15 +175,15 @@ public sealed partial class ReviewFollowUpTests
     }
 
     [Fact]
-    public async Task The_real_RV01_is_partial_so_it_can_never_open_the_rest_of_a_run()
+    public async Task Without_operator_evidence_RV01_can_never_open_the_rest_of_a_run()
     {
         var (coordinator, _, _, _) = Coordinator(world: new FakeS3World());
 
         var runs = await coordinator.RunAsync(["RV-01", "RV-02.1"], Ct);
 
         Assert.NotEqual(CaseStatus.Passed, runs[0].Outcome.Status);
-        Assert.Equal(CaseCompleteness.Partial, runs[0].Completeness);
-        Assert.Equal(CaseStatus.NotTested, runs[1].Outcome.Status);
+        Assert.Equal(CaseCompleteness.Complete, runs[0].Completeness); // the workflow is implemented ...
+        Assert.Equal(CaseStatus.NotTested, runs[1].Outcome.Status);   // ... but its prerequisite is not satisfied
     }
 
     // ---------------- CR-RTH-03: persistent budget safety ----------------
@@ -325,15 +325,48 @@ public sealed partial class ReviewFollowUpTests
     }
 
     [Fact]
-    public async Task With_the_real_registry_no_scope_is_executable_and_the_run_identity_is_not_consumed()
+    public async Task The_production_adapter_path_blocks_at_X01_because_sdk_internal_credential_retrieval_is_uncontrolled()
     {
         var store = new InMemoryRunStore();
         var (env, files) = Synthetic.OptIn();
 
-        var report = await RemoteHarness.RunPhase1Async(env, files, new FakeClock(Synthetic.Now), new StringWriter(), "abcdef0", store, Ct);
+        // The production adapter settings, except that the profile resolver is a TRIPWIRE: even if the guard were
+        // broken, this offline test could never open the workstation's real AWS profile files. With valid synthetic
+        // operator evidence the narrow scope passes the gate; the run must stop at X-01 BEFORE any profile is read,
+        // any credential is resolved or anything is sent.
+        var resolverCalled = false;
+        var production = AdapterEnvironment.Production with
+        {
+            OperatorCredentials = (_, _) =>
+            {
+                resolverCalled = true;
+                return new OperatorCredentialResult(null, "tripwire");
+            },
+        };
+        Assert.False(production.OperatorCredentialsControlled);
 
-        Assert.Null(report.Preflight);
-        Assert.Contains("decisive case RV-01 is not completely implemented", report.Failure, StringComparison.Ordinal);
+        var report = await RemoteHarness.RunPhase1Async(env, files, new FakeClock(Synthetic.Now), new StringWriter(), "abcdef0", store, Ct,
+            null, production, statusOverride: null);
+
+        var x01 = report.Preflight!.Gates.Single(g => g.Id == "X-01");
+        Assert.Equal(GateResult.Blocked, x01.Result);
+        Assert.Equal(AdapterEnvironment.UncontrolledCredentialRetrieval, x01.Reason);
+        Assert.False(resolverCalled);
+        Assert.Equal(0, AwsTransport.ProductionClients);
+    }
+
+    [Fact]
+    public async Task Without_operator_evidence_a_scope_containing_RV01_is_refused_before_any_claim()
+    {
+        var store = new InMemoryRunStore();
+        var (env, files) = Synthetic.OptIn();
+        files.Content.Remove(Synthetic.OperatorEvidencePath);
+
+        var tripwire = AdapterEnvironment.Production with { OperatorCredentials = (_, _) => throw new InvalidOperationException("must not be reached") };
+        var report = await RemoteHarness.RunPhase1Async(env, files, new FakeClock(Synthetic.Now), new StringWriter(), "abcdef0", store, Ct, null, tripwire, statusOverride: null);
+
+        Assert.Equal(GateState.Invalid, report.Gate.State);
+        Assert.Contains("operator evidence is required for an operator-dependent case in scope and is missing", report.Gate.Reasons);
         Assert.NotNull(store.TryClaim(Synthetic.RunId, "unused", Synthetic.Now, out _));
     }
 
@@ -485,6 +518,8 @@ public sealed partial class ReviewFollowUpTests
 
         public SensitiveGrant PresignVersionGetForAgeBoundTest(string bucket, string key, string versionId, TimeSpan lifetime) => throw new NotSupportedException();
 
+        public SensitiveGrant PresignLatestGetForMarkerCheck(string bucket, string key, TimeSpan lifetime) => throw new NotSupportedException();
+
         public SensitiveGrant PresignVersionGet(string bucket, string key, string versionId, TimeSpan lifetime, string? contentDisposition, string? cacheControl) => throw new NotSupportedException();
 
         public Task<GrantResponse> SendGrantAsync(SensitiveGrant grant, GrantRequest request, CancellationToken ct) => throw new NotSupportedException();
@@ -518,9 +553,9 @@ public sealed partial class ReviewFollowUpTests
         Assert.Contains(RunScope.ValidateStructure(partialScope), p => p.StartsWith("full-phase1 scope is missing required case", StringComparison.Ordinal));
         Assert.DoesNotContain(RunScope.ValidateStructure(fullScope), p => p.StartsWith("full-phase1", StringComparison.Ordinal));
         var readiness = RunScope.ValidateReadiness(fullScope);
-        Assert.Contains("decisive case RV-01 is not completely implemented (ImplementedPartialRemoteNotRun); the stop rule cannot be satisfied", readiness);
+        Assert.DoesNotContain(readiness, p => p.StartsWith("decisive case", StringComparison.Ordinal));
         Assert.Contains(readiness, p => p.StartsWith("RV-12 cannot run", StringComparison.Ordinal));
-        Assert.Contains(readiness, p => p.StartsWith("RV-10.1 cannot run", StringComparison.Ordinal));
+        Assert.Contains(readiness, p => p.StartsWith("RV-07.4 cannot run", StringComparison.Ordinal));
         Assert.DoesNotContain(readiness, p => p.StartsWith("RV-26", StringComparison.Ordinal));
     }
 
@@ -560,14 +595,15 @@ public sealed partial class ReviewFollowUpTests
     {
         var counts = ContractCaseRegistry.Entries.GroupBy(e => e.Implementation).ToDictionary(g => g.Key, g => g.Count());
 
-        Assert.Equal(52, counts[ImplementationStatus.ImplementedRemoteNotRun]);
-        Assert.Equal(8, counts[ImplementationStatus.ImplementedPartialRemoteNotRun]);
+        Assert.Equal(59, counts[ImplementationStatus.ImplementedRemoteNotRun]);
+        Assert.Equal(2, counts[ImplementationStatus.ImplementedOperatorDependentRemoteNotRun]);
+        Assert.Equal(5, counts[ImplementationStatus.ImplementedPartialRemoteNotRun]);
         Assert.False(counts.ContainsKey(ImplementationStatus.BlockedDependencyApproval));
-        Assert.Equal(9, counts[ImplementationStatus.BlockedResourceOrPolicyRequirement]);
+        Assert.Equal(3, counts[ImplementationStatus.BlockedResourceOrPolicyRequirement]);
         Assert.Equal(4, counts[ImplementationStatus.NotYetImplemented]);
         Assert.Equal(5, counts[ImplementationStatus.OptionalNotImplemented]);
         Assert.Equal(13, counts[ImplementationStatus.NotPhase1]);
-        Assert.Equal(60, Phase1Cases.All.Count);
+        Assert.Equal(66, Phase1Cases.All.Count);
     }
 
     [GeneratedRegex(@"RV-[0-9]{2}[a-z]?(?:\.[0-9a-z]+)?")]

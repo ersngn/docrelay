@@ -342,6 +342,15 @@ public sealed partial class AwsSdkS3Port : IS3Port, IDisposable
         return Checked(new Uri(_client.GetPreSignedURL(request)), "PUT", expires);
     }
 
+    public SensitiveGrant PresignLatestGetForMarkerCheck(string bucket, string key, TimeSpan lifetime)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(lifetime, TimeSpan.FromMinutes(1));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(lifetime, TimeSpan.FromMinutes(5));
+        var expires = DateTimeOffset.UtcNow.Add(lifetime);
+        var request = new GetPreSignedUrlRequest { BucketName = bucket, Key = key, Verb = HttpVerb.GET, Expires = expires.UtcDateTime, Protocol = Protocol.HTTPS };
+        return Checked(new Uri(_client.GetPreSignedURL(request)), "GET", expires);
+    }
+
     public SensitiveGrant PresignVersionGet(string bucket, string key, string versionId, TimeSpan lifetime, string? contentDisposition, string? cacheControl)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(lifetime, TimeSpan.FromMinutes(1));
@@ -440,7 +449,8 @@ public sealed partial class AwsSdkS3Port : IS3Port, IDisposable
             var text = System.Text.Encoding.UTF8.GetString(body);
             var code = CodeElement().Match(text) is { Success: true } c ? c.Groups[1].Value : null;
             var messageText = MessageElement().Match(text) is { Success: true } m ? m.Groups[1].Value : null;
-            return new GrantResponse(RemoteErrorClassifier.FromProviderError((int)response.StatusCode, code, messageText), null, null, null, null, null);
+            var marker = Header("x-amz-delete-marker") is { } dm ? string.Equals(dm, "true", StringComparison.OrdinalIgnoreCase) : (bool?)null;
+            return new GrantResponse(RemoteErrorClassifier.FromProviderError((int)response.StatusCode, code, messageText), null, null, null, null, null, marker);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException or System.Security.Authentication.AuthenticationException)
         {

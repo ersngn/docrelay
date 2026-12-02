@@ -188,6 +188,19 @@ public sealed class RemoteRunCoordinator(
     private CaseRun Record(string id, CaseOutcome outcome, CaseOutcome subchecks, CaseCompleteness completeness, string missing, long durationMs, RoleAlias? identity)
     {
         var template = evidenceTemplate(id);
+        if (OperatorEvidenceValidator.OperatorDependentCases.Contains(id) && context.OperatorEvidence is not null && outcome.Status != CaseStatus.NotTested)
+        {
+            // The operator part as its own record and class: never merged into harness-observed evidence.
+            var operatorPart = OperatorEvidenceValidator.Summarize(id, context.OperatorEvidence, context.Manifest);
+            evidence.Write(template with
+            {
+                Outcome = operatorPart.Status,
+                Class = id == "RV-01" ? EvidenceClass.OperatorObserved : EvidenceClass.SimulatedPolicyEvaluation,
+                Reason = operatorPart.Reason,
+                FromRealProvider = false,
+            });
+        }
+
         evidence.Write(template with
         {
             Outcome = outcome.Status,

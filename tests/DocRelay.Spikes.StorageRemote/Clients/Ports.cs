@@ -55,7 +55,8 @@ public sealed record GrantResponse(
     string? VersionIdHeader,
     string? ContentDisposition,
     string? CacheControl,
-    string? ContentTypeOptions);
+    string? ContentTypeOptions,
+    bool? DeleteMarker = null);
 
 public enum BodyMode
 {
@@ -184,6 +185,10 @@ public interface IS3Port
 
     /// <summary>RV-13.3 only: an exact-version GET grant (≤ 10 minutes) that exceeds the 300 s download bound.</summary>
     SensitiveGrant PresignVersionGetForAgeBoundTest(string bucket, string key, string versionId, TimeSpan lifetime);
+
+    /// <summary>RV-15.3 only (gp): a latest-version GET grant (lifetime 1–5 minutes), used to observe the
+    /// <c>x-amz-delete-marker</c> response header after a delete marker. Never used for document reads.</summary>
+    SensitiveGrant PresignLatestGetForMarkerCheck(string bucket, string key, TimeSpan lifetime);
 
     /// <summary>Exact-version GET grant (lifetime 1–5 minutes) with optional response overrides.</summary>
     SensitiveGrant PresignVersionGet(string bucket, string key, string versionId, TimeSpan lifetime, string? contentDisposition, string? cacheControl);

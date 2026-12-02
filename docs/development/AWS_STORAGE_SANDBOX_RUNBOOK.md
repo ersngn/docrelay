@@ -721,6 +721,56 @@ recorded in the evidence.
   always go through a role under test.
 
 
+#### 6.1.3 Operator evidence handoff **[FUTURE-AUTH]** (RV-01 public-policy negative; RV-07.3 simulation)
+The harness never mutates a policy. Two required subchecks are therefore operator steps. The operator records
+them in a sanitized **operator evidence** file named by the run configuration (`operatorEvidencePath`; schema in
+the harness README). The gate validates the file before any network stage.
+
+**RV-01: public-policy attempt.**
+- **When:** in the separately authorized sandbox, by the setup admin (H1), after setup and its manifest are final
+  and **before any object exists**, including X-08 probe objects.
+- **Preconditions:**
+  - account- and bucket-level Block Public Access are fully on;
+  - no customer data exists anywhere.
+- **For each run bucket (STG, CLN, EXP):**
+  1. **Positive control:** re-apply the reviewed private bucket policy unchanged (`put-reviewed-private-policy`);
+     it must succeed, which proves the setup admin holds `s3:PutBucketPolicy`.
+  2. **Attempt:** put a public policy (`put-public-policy`). Expected: 403 AccessDenied whose message attributes
+     the refusal to **BlockPublicPolicy**. A denial attributed to an identity policy, SCP or RCP does **not**
+     establish the BPA invariant and is recorded as such.
+  3. **Verify unchanged:** the policy and BPA configuration hashes equal the manifest before and after.
+- **Unexpected acceptance:** abort setup at once. Restore the reviewed policy, record the incident, run the
+  §9 cleanup review, and do not start the run.
+- **Record per bucket** (sanitized: logical names, hashes, status, code, attribution enum; no ARNs, account ids
+  or raw messages):
+  - setup state `after-setup-before-any-object-upload`;
+  - the object version count (0);
+  - the BPA flags;
+  - before/after hashes;
+  - both outcomes;
+  - the observation time.
+
+**RV-07.3: H4 simulation.**
+- **Who:** the diagnostics set (H4).
+- **What:** it simulates each runtime role's policy **without** the boundary for the 8 bucket-configuration
+  writes.
+- **Record per role:** the count evaluated and the count allowed (SIMULATED_POLICY_EVALUATION; never a provider
+  denial).
+
+**Human review (trust boundary).**
+- The file is operator-authored. Its validation proves completeness and binding to the run id, the manifest hash,
+  the authorization reference and the reviewed hashes, but **not** that an AWS action happened.
+- The owner (or the security reviewer) reviews the operator's raw records against the file before the run and
+  sets `review.rawRecordsReviewed`, `reviewedAt` and `reviewReference`.
+- Raw records stay with the operator, outside the repository and any agent context.
+- The gate rejects missing, stale (older than 24 h or older than the last setup change), inconsistent or
+  unreviewed evidence.
+
+**RV-07.4 and RV-23a (policy variants).** They need operator-prepared policy variants (a malformed principal; a
+policy requiring `s3:if-none-match`). They stay BLOCKED until their safe setup is authorized. When authorized,
+they follow the same handoff pattern (positive control, attributed refusal, unchanged reviewed configuration,
+review).
+
 ### 6.2 Setup (B) **[FUTURE-AUTH]**: dependency order
 **How circular dependencies are broken:**
 - **Resource policies** (key and bucket policies) refer to roles **only through `aws:PrincipalArn`

@@ -15,6 +15,12 @@ public enum ImplementationStatus
     /// <summary>Code exists but does not yet cover every part of the matrix row; the missing parts are listed in
     /// <see cref="CaseEntry.Reason"/>. A partial case can never establish the whole row.</summary>
     ImplementedPartialRemoteNotRun,
+
+    /// <summary>All harness code exists, but a required subcheck is an operator-performed step whose sanitized,
+    /// human-reviewed evidence must be supplied and validated before the run (operator evidence handoff). This is
+    /// an implemented WORKFLOW, not a verified prerequisite: without valid evidence the gate refuses the scope,
+    /// and the operator part is recorded as OPERATOR_OBSERVED, never as harness-observed provider evidence.</summary>
+    ImplementedOperatorDependentRemoteNotRun,
     OfflineHelperVerified,
     BlockedDependencyApproval,
     BlockedResourceOrPolicyRequirement,
@@ -85,7 +91,7 @@ public static partial class ContractCaseRegistry
 
     public static CaseCompleteness CompletenessOf(ImplementationStatus status) => status switch
     {
-        ImplementationStatus.ImplementedRemoteNotRun => CaseCompleteness.Complete,
+        ImplementationStatus.ImplementedRemoteNotRun or ImplementationStatus.ImplementedOperatorDependentRemoteNotRun => CaseCompleteness.Complete,
         ImplementationStatus.ImplementedPartialRemoteNotRun => CaseCompleteness.Partial,
         _ => CaseCompleteness.NotImplemented,
     };
@@ -107,7 +113,7 @@ public static partial class ContractCaseRegistry
     {
         var allowed = authorized.ToHashSet(StringComparer.Ordinal);
         return scope.Where(allowed.Contains)
-            .Where(id => Generated.Any(e => e.Id == id && e.Implementation is ImplementationStatus.ImplementedRemoteNotRun or ImplementationStatus.ImplementedPartialRemoteNotRun))
+            .Where(id => Generated.Any(e => e.Id == id && e.Implementation is ImplementationStatus.ImplementedRemoteNotRun or ImplementationStatus.ImplementedPartialRemoteNotRun or ImplementationStatus.ImplementedOperatorDependentRemoteNotRun))
             .Distinct(StringComparer.Ordinal)
             .ToList();
     }
@@ -136,7 +142,7 @@ public static partial class ContractCaseRegistry
         foreach (var entry in Generated)
         {
             var hasCode = implemented.Contains(entry.Id);
-            if (hasCode != entry.Implementation is ImplementationStatus.ImplementedRemoteNotRun or ImplementationStatus.ImplementedPartialRemoteNotRun)
+            if (hasCode != entry.Implementation is ImplementationStatus.ImplementedRemoteNotRun or ImplementationStatus.ImplementedPartialRemoteNotRun or ImplementationStatus.ImplementedOperatorDependentRemoteNotRun)
             {
                 problems.Add($"{entry.Id}: implementation status does not match the code");
             }

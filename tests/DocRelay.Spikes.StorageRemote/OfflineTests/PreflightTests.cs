@@ -257,6 +257,8 @@ public sealed class PreflightTests
 
         public SensitiveGrant PresignVersionGetForAgeBoundTest(string bucket, string key, string versionId, TimeSpan lifetime) => throw new NotSupportedException();
 
+        public SensitiveGrant PresignLatestGetForMarkerCheck(string bucket, string key, TimeSpan lifetime) => throw new NotSupportedException();
+
         public SensitiveGrant PresignVersionGet(string bucket, string key, string versionId, TimeSpan lifetime, string? contentDisposition, string? cacheControl) => throw new NotSupportedException();
 
         public Task<GrantResponse> SendGrantAsync(SensitiveGrant grant, GrantRequest request, CancellationToken ct) => throw new NotSupportedException();

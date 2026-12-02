@@ -271,7 +271,13 @@ public sealed class ExampleFixtureTests
         var files = new FakeFiles();
         files.Content[Synthetic.ConfigPath] = File.ReadAllText(Path.Combine(fixtures, "example-run-config.synthetic.json"))
             .Replace("/path/on/operator/workstation/manifest.json", Synthetic.ManifestPath, StringComparison.Ordinal);
-        files.Content[Synthetic.ManifestPath] = File.ReadAllText(Path.Combine(fixtures, "example-manifest.synthetic.json"));
+        var manifestText = File.ReadAllText(Path.Combine(fixtures, "example-manifest.synthetic.json"));
+        files.Content[Synthetic.ManifestPath] = manifestText;
+        files.Content[Synthetic.ConfigPath] = files.Content[Synthetic.ConfigPath].Replace(
+            "/path/on/operator/workstation/runs/d01-20270115-ab12/operator-evidence.json", Synthetic.OperatorEvidencePath, StringComparison.Ordinal);
+        // The operator fills in the approved manifest's hash; the example is a template with a placeholder.
+        files.Content[Synthetic.OperatorEvidencePath] = File.ReadAllText(Path.Combine(fixtures, "example-operator-evidence.synthetic.json"))
+            .Replace("REPLACE_WITH_THE_APPROVED_MANIFEST_SHA256", Manifest.CanonicalJson.Sha256Hex(manifestText), StringComparison.Ordinal);
         var env = new FakeEnvironment(new Dictionary<string, string>
         {
             [HarnessConstants.ModeVariable] = HarnessConstants.ModeValue,
