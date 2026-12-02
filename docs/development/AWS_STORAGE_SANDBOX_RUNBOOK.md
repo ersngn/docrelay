@@ -721,6 +721,56 @@ recorded in the evidence.
   always go through a role under test.
 
 
+#### 6.1.3 Operator evidence handoff **[FUTURE-AUTH]** (RV-01 public-policy negative; RV-07.3 simulation)
+The harness never mutates a policy. Two required subchecks are therefore operator steps. The operator records
+them in a sanitized **operator evidence** file named by the run configuration (`operatorEvidencePath`; schema in
+the harness README). The gate validates the file before any network stage.
+
+**RV-01: public-policy attempt.**
+- **When:** in the separately authorized sandbox, by the setup admin (H1), after setup and its manifest are final
+  and **before any object exists**, including X-08 probe objects.
+- **Preconditions:**
+  - account- and bucket-level Block Public Access are fully on;
+  - no customer data exists anywhere.
+- **For each run bucket (STG, CLN, EXP):**
+  1. **Positive control:** re-apply the reviewed private bucket policy unchanged (`put-reviewed-private-policy`);
+     it must succeed, which proves the setup admin holds `s3:PutBucketPolicy`.
+  2. **Attempt:** put a public policy (`put-public-policy`). Expected: 403 AccessDenied whose message attributes
+     the refusal to **BlockPublicPolicy**. A denial attributed to an identity policy, SCP or RCP does **not**
+     establish the BPA invariant and is recorded as such.
+  3. **Verify unchanged:** the policy and BPA configuration hashes equal the manifest before and after.
+- **Unexpected acceptance:** abort setup at once. Restore the reviewed policy, record the incident, run the
+  §9 cleanup review, and do not start the run.
+- **Record per bucket** (sanitized: logical names, hashes, status, code, attribution enum; no ARNs, account ids
+  or raw messages):
+  - setup state `after-setup-before-any-object-upload`;
+  - the object version count (0);
+  - the BPA flags;
+  - before/after hashes;
+  - both outcomes;
+  - the observation time.
+
+**RV-07.3: H4 simulation.**
+- **Who:** the diagnostics set (H4).
+- **What:** it simulates each runtime role's policy **without** the boundary for the 8 bucket-configuration
+  writes.
+- **Record per role:** the count evaluated and the count allowed (SIMULATED_POLICY_EVALUATION; never a provider
+  denial).
+
+**Human review (trust boundary).**
+- The file is operator-authored. Its validation proves completeness and binding to the run id, the manifest hash,
+  the authorization reference and the reviewed hashes, but **not** that an AWS action happened.
+- The owner (or the security reviewer) reviews the operator's raw records against the file before the run and
+  sets `review.rawRecordsReviewed`, `reviewedAt` and `reviewReference`.
+- Raw records stay with the operator, outside the repository and any agent context.
+- The gate rejects missing, stale (older than 24 h or older than the last setup change), inconsistent or
+  unreviewed evidence.
+
+**RV-07.4 and RV-23a (policy variants).** They need operator-prepared policy variants (a malformed principal; a
+policy requiring `s3:if-none-match`). They stay BLOCKED until their safe setup is authorized. When authorized,
+they follow the same handoff pattern (positive control, attributed refusal, unchanged reviewed configuration,
+review).
+
 ### 6.2 Setup (B) **[FUTURE-AUTH]**: dependency order
 **How circular dependencies are broken:**
 - **Resource policies** (key and bucket policies) refer to roles **only through `aws:PrincipalArn`
@@ -770,9 +820,10 @@ setup can be cleaned up.
 the evidence of the failure.
 1. RV-01, RV-29, RV-15.1, RV-10.4, RV-23f (configuration and privacy baseline).
 2. RV-05.1 and RV-02.1 (the first positive writes and exact-version reads).
-3. RV-26, RV-27.1–27.3, RV-25.1 (minimum KMS; never broadened to pass).
+3. RV-26, RV-27.1–27.3, RV-25.1 (minimum KMS; never broadened to pass). RV-26 uses its own synthetic positive
+   fixture (known version, bytes and SHA-256) and does not depend on RV-05.4 (matrix §2 dependency correction).
 4. RV-02.2–02.3, RV-35, RV-09.1, RV-05.4, RV-20.1 (exact-version capabilities).
-5. RV-04.1–04.7 with the RV-04.3 positive control (**bound PUT size; decisive for R1/D2**).
+5. RV-04.1–04.7 with the RV-04.3 positive control, which runs before RV-04.2 (**bound PUT size; decisive for R1/D2**).
 6. RV-05.2–05.3, RV-06.1, RV-18 (SHA-256 binding, signed header set, unsigned headers).
 7. RV-07.1–07.5, RV-19, RV-22.1, RV-31.1, RV-08 (IAM negative matrix; prefix scoping).
 8. RV-13.1–13.5, RV-12, RV-16 (grants).
@@ -783,7 +834,7 @@ the evidence of the failure.
    disabled** for these runs, because they would record presigned URLs.
 10. RV-03.1, RV-15.2–15.3 (replay and deletion).
 11. **Mechanism-specific, only if requested in the authorization:**
-    - D8: RV-22.2, RV-24a–f, 24g.0, 24g.1, 24h.1, RV-25.2;
+    - D8: RV-24a, then RV-22.2 (it depends on RV-24a), RV-24b–f, 24g.0, 24g.1, 24h.1, RV-25.2;
     - D2/D4: RV-34.1, RV-36.1, 36.2a;
     - conditional writes: RV-23a–e;
     - POST: RV-14.

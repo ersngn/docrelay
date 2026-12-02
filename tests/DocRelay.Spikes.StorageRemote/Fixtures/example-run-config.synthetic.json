@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 2,
+  "runId": "d01-20270115-ab12",
+  "expectedAccountId": "000000000000",
+  "operatorProfile": "docrelay-sandbox-runner",
+  "region": "eu-central-1",
+  "phase": "phase-1",
+  "authorizationReference": "OWNER-AUTH-EXAMPLE-001",
+  "manifestPath": "/path/on/operator/workstation/manifest.json",
+  "caseScope": [
+    "RV-01",
+    "RV-02.1"
+  ],
+  "limits": {
+    "maxPutClassRequests": 40000,
+    "maxGetClassRequests": 100000,
+    "maxStoredObjects": 200,
+    "maxStoredBytes": 5000000000,
+    "maxDownloadedBytes": 10000000000,
+    "maxEstimatedKmsRequests": 100000,
+    "maxProbeObjects": 10,
+    "maxRunMinutes": 2880
+  },
+  "runKind": "characterization",
+  "selectedMechanismSets": [],
+  "runDirectory": "/path/on/operator/workstation/runs/d01-20270115-ab12",
+  "operatorEvidencePath": "/path/on/operator/workstation/runs/d01-20270115-ab12/operator-evidence.json"
+}

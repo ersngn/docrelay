@@ -126,6 +126,17 @@ All rows use resources `STG`/`CLN` and keys `K-STG`/`K-CLN` unless stated otherw
 stated otherwise. Positive controls must succeed in the same run, and every denial must be attributable to the
 control under test (runbook §6.3).
 
+**Dependency correction (2026-12-02, owner-authorized focused correction; no invariant, id or acceptance
+criterion changed).**
+- **Removed cycle:** RV-26 listed RV-05.4 under "Deps" while RV-05.4 listed RV-26.
+- **Now:** RV-26 has no case dependency. Its positive fixture is a synthetic object written by `upl` in the same
+  run, with a known version id, bytes and SHA-256. It characterizes the minimum KMS/S3 combination without
+  relying on a completed RV-05.4.
+- **Unchanged:** RV-05.4 keeps "RV-05.1, RV-26", because it depends on the capability RV-26 verifies (checksum
+  retrieval under the designed `sv` permissions).
+- **No circular assumption in the early positive controls:** RV-05.1 and RV-02.1 use the designed role
+  permissions (§4.1), not the narrowed combinations RV-26 characterizes.
+
 | Case | Security invariant | Cat | Ph | Existing | Harness | Identity | Positive control | Negative control | Expected (invariant) | Evidence | Deps | Class | Future owner | Status |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | RV-01 | Buckets are private; Block Public Access (BPA) holds | A | P1 | StorageProviderTests, IAM-14: RWC / NEW | H-NET, H-OBS | anon, obs, sv | `sv` GET by version: 200 | anonymous GET/PUT/LIST/HEAD; public bucket policy attempted by setup admin | All anonymous requests denied; a public policy is refused while BPA is on | E-std, E-cfg (BPA account + bucket; no public grant). Anonymous denials are over-determined (BPA, bucket policy, RCP), so privacy is attributed by E-cfg and the RCP is recorded as an additional layer | setup verified | M | P1 | BLK-AUTH, BLK-HAR |
@@ -203,7 +214,7 @@ control under test (runbook §6.3).
 | RV-25.1 | KMS per role for document keys (upload `GenerateDataKey` staging; `sv` Decrypt staging; `pe` Decrypt staging and clean, `GenerateDataKey` clean; `dl` Decrypt clean; `del` none; admin: no data use) | A | P1 | NEW | H-NET | all | each role's own path | each cross-key use | Only the designed paths work | E-std (KMS error codes) | RV-29 | M | P1 | BLK-AUTH, BLK-HAR |
 | RV-25.2 | The promote/export role writes and reads back export objects with `K-EXP` only; the export bucket is closed to the download signer, scan/verify and upload roles; the KMS layer alone refuses a reader without K-EXP rights | A | P1 | NEW | H-NET | pe, dl, sv, upl, gp | `pe` export PUT and read-back | `dl`/`sv`/`upl` export GET or PUT → S3 `AccessDenied` (no S3 permission); `gp` export GET (S3 allowed, no K-EXP permission) → KMS access denied, which isolates the KMS layer | Only the designed paths work | E-std (S3 and KMS codes) | RV-25.1 | MS (D8: one promote/export role, ADR-017) | P1 | BLK-AUTH, BLK-HAR |
 | RV-25.3 | Updater and scanner task use the mirror key only | B | P2 | NEW | H-FG | upd, clamd-task | own key | document keys | As designed | E-std | RV-37 | MS (D3) | P2 | BLK-AUTH, BLK-HAR |
-| RV-26 | Minimum KMS and S3 permissions for checksum retrieval: 4 KMS combinations (none, Decrypt, GenerateDataKey, both) × {HEAD checksum by version, GetObjectAttributes by version} × with/without `s3:GetObjectVersionAttributes`; the API role always denied | A | P1 | NEW | H-NET | kp (session-policy narrowed) + one dedicated-role cross-check | the minimum combination that works | each smaller combination | Minimum recorded; expected per docs: Decrypt only. **Never broadened to make a test pass** | E-std, KMS codes | RV-05.4 | M | P1 | BLK-AUTH, BLK-HAR |
+| RV-26 | Minimum KMS and S3 permissions for checksum retrieval: 4 KMS combinations (none, Decrypt, GenerateDataKey, both) × {HEAD checksum by version, GetObjectAttributes by version} × with/without `s3:GetObjectVersionAttributes`; the API role always denied | A | P1 | NEW | H-NET | kp (session-policy narrowed) + one dedicated-role cross-check | the minimum combination that works | each smaller combination | Minimum recorded; expected per docs: Decrypt only. **Never broadened to make a test pass** | E-std, KMS codes | — (positive fixture: a synthetic object written by `upl` in the same run, with a known version id, bytes and SHA-256; no case dependency) | M | P1 | BLK-AUTH, BLK-HAR |
 | RV-27.1 | A role without key permission fails PUT/GET/HEAD-checksum | A | P1 | NEW | H-NET | kp (no KMS) | with permission | without | KMS access denied | E-std | — | M | P1 | BLK-AUTH, BLK-HAR |
 | RV-27.2 | The download signer cannot decrypt staging objects | A | P1 | NEW | H-NET | dl | clean read | staging read | Denied (IAM or KMS, attribution recorded) | E-std | — | M | P1 | BLK-AUTH, BLK-HAR |
 | RV-27.3 | A PUT naming another KMS key is denied by the bucket policy (`s3:x-amz-server-side-encryption-aws-kms-key-id`) | A | P1 | NEW | H-NET | upl (allowed to use `K-DEC` for attribution) | same PUT naming `K-STG`: 200; `K-DEC` usable on the `rv27-control/` prefix | PUT naming `K-DEC` | Denied by the bucket policy (not by KMS) | E-std | — | M | P1 | BLK-AUTH, BLK-HAR |

@@ -1,0 +1,251 @@
+{
+  "schemaVersion": 1,
+  "runId": "d01-20270115-ab12",
+  "accountId": "000000000000",
+  "region": "eu-central-1",
+  "phase": "phase-1",
+  "authorizationReference": "OWNER-AUTH-EXAMPLE-001",
+  "authorizedCaseIds": [
+    "RV-01",
+    "RV-02.1",
+    "RV-04.1",
+    "RV-04.2",
+    "RV-04.3",
+    "RV-05.1",
+    "RV-05.2"
+  ],
+  "window": {
+    "notBefore": "2027-01-15T09:00:00+00:00",
+    "notAfter": "2027-01-16T06:00:00+00:00"
+  },
+  "lastSetupChange": "2027-01-15T08:00:00+00:00",
+  "governance": {
+    "analyzerStatus": "ACTIVE",
+    "activeExternalFindings": 0,
+    "allRunResourcesAnalyzed": true,
+    "analyzedAt": "2027-01-15T08:30:00+00:00"
+  },
+  "buckets": [
+    {
+      "logicalName": "STG",
+      "name": "drtest-d01-20270115-ab12-stg-0a1b2c",
+      "kmsKeyLogicalName": "K-STG",
+      "tags": {
+        "docrelay:run-id": "d01-20270115-ab12",
+        "docrelay:purpose": "d01-remote-validation"
+      },
+      "configurationHashes": {
+        "policy": "0000000000000000000000000000000000000000000000000000000000000000",
+        "cors": "0000000000000000000000000000000000000000000000000000000000000000",
+        "lifecycle": "0000000000000000000000000000000000000000000000000000000000000000",
+        "encryption": "0000000000000000000000000000000000000000000000000000000000000000",
+        "publicAccessBlock": "0000000000000000000000000000000000000000000000000000000000000000",
+        "ownershipControls": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    {
+      "logicalName": "CLN",
+      "name": "drtest-d01-20270115-ab12-cln-0a1b2c",
+      "kmsKeyLogicalName": "K-CLN",
+      "tags": {
+        "docrelay:run-id": "d01-20270115-ab12",
+        "docrelay:purpose": "d01-remote-validation"
+      },
+      "configurationHashes": {
+        "policy": "0000000000000000000000000000000000000000000000000000000000000000",
+        "cors": null,
+        "lifecycle": "0000000000000000000000000000000000000000000000000000000000000000",
+        "encryption": "0000000000000000000000000000000000000000000000000000000000000000",
+        "publicAccessBlock": "0000000000000000000000000000000000000000000000000000000000000000",
+        "ownershipControls": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    {
+      "logicalName": "EXP",
+      "name": "drtest-d01-20270115-ab12-exp-0a1b2c",
+      "kmsKeyLogicalName": "K-EXP",
+      "tags": {
+        "docrelay:run-id": "d01-20270115-ab12",
+        "docrelay:purpose": "d01-remote-validation"
+      },
+      "configurationHashes": {
+        "policy": "0000000000000000000000000000000000000000000000000000000000000000",
+        "cors": null,
+        "lifecycle": "0000000000000000000000000000000000000000000000000000000000000000",
+        "encryption": "0000000000000000000000000000000000000000000000000000000000000000",
+        "publicAccessBlock": "0000000000000000000000000000000000000000000000000000000000000000",
+        "ownershipControls": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    }
+  ],
+  "keys": [
+    {
+      "logicalName": "K-STG",
+      "arn": "arn:aws:kms:eu-central-1:000000000000:key/00000000-0000-4000-8000-000000000001",
+      "tags": {
+        "docrelay:run-id": "d01-20270115-ab12",
+        "docrelay:purpose": "d01-remote-validation"
+      },
+      "keyPolicyHash": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "logicalName": "K-CLN",
+      "arn": "arn:aws:kms:eu-central-1:000000000000:key/00000000-0000-4000-8000-000000000002",
+      "tags": {
+        "docrelay:run-id": "d01-20270115-ab12",
+        "docrelay:purpose": "d01-remote-validation"
+      },
+      "keyPolicyHash": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "logicalName": "K-EXP",
+      "arn": "arn:aws:kms:eu-central-1:000000000000:key/00000000-0000-4000-8000-000000000003",
+      "tags": {
+        "docrelay:run-id": "d01-20270115-ab12",
+        "docrelay:purpose": "d01-remote-validation"
+      },
+      "keyPolicyHash": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "logicalName": "K-DEC",
+      "arn": "arn:aws:kms:eu-central-1:000000000000:key/00000000-0000-4000-8000-000000000004",
+      "tags": {
+        "docrelay:run-id": "d01-20270115-ab12",
+        "docrelay:purpose": "d01-remote-validation"
+      },
+      "keyPolicyHash": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ],
+  "roles": [
+    {
+      "alias": "upl",
+      "arn": "arn:aws:iam::000000000000:role/drtest/drtest-upload-signer",
+      "permissionsBoundaryName": "drtest-boundary",
+      "trustPolicyHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "attachedPolicyHashes": [
+        "0000000000000000000000000000000000000000000000000000000000000000"
+      ],
+      "inlinePolicyHashes": []
+    },
+    {
+      "alias": "upl-alt",
+      "arn": "arn:aws:iam::000000000000:role/drtest/drtest-upload-signer-alt",
+      "permissionsBoundaryName": "drtest-boundary",
+      "trustPolicyHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "attachedPolicyHashes": [
+        "0000000000000000000000000000000000000000000000000000000000000000"
+      ],
+      "inlinePolicyHashes": []
+    },
+    {
+      "alias": "sv",
+      "arn": "arn:aws:iam::000000000000:role/drtest/drtest-scan-verify",
+      "permissionsBoundaryName": "drtest-boundary",
+      "trustPolicyHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "attachedPolicyHashes": [
+        "0000000000000000000000000000000000000000000000000000000000000000"
+      ],
+      "inlinePolicyHashes": []
+    },
+    {
+      "alias": "sv-disc",
+      "arn": "arn:aws:iam::000000000000:role/drtest/drtest-scan-verify-disc",
+      "permissionsBoundaryName": "drtest-boundary",
+      "trustPolicyHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "attachedPolicyHashes": [
+        "0000000000000000000000000000000000000000000000000000000000000000"
+      ],
+      "inlinePolicyHashes": []
+    },
+    {
+      "alias": "pe",
+      "arn": "arn:aws:iam::000000000000:role/drtest/drtest-promote-export",
+      "permissionsBoundaryName": "drtest-boundary",
+      "trustPolicyHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "attachedPolicyHashes": [
+        "0000000000000000000000000000000000000000000000000000000000000000"
+      ],
+      "inlinePolicyHashes": []
+    },
+    {
+      "alias": "dl",
+      "arn": "arn:aws:iam::000000000000:role/drtest/drtest-download-signer",
+      "permissionsBoundaryName": "drtest-boundary",
+      "trustPolicyHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "attachedPolicyHashes": [
+        "0000000000000000000000000000000000000000000000000000000000000000"
+      ],
+      "inlinePolicyHashes": []
+    },
+    {
+      "alias": "api",
+      "arn": "arn:aws:iam::000000000000:role/drtest/drtest-api-composite",
+      "permissionsBoundaryName": "drtest-boundary",
+      "trustPolicyHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "attachedPolicyHashes": [
+        "0000000000000000000000000000000000000000000000000000000000000000"
+      ],
+      "inlinePolicyHashes": []
+    },
+    {
+      "alias": "del",
+      "arn": "arn:aws:iam::000000000000:role/drtest/drtest-deletion",
+      "permissionsBoundaryName": "drtest-boundary",
+      "trustPolicyHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "attachedPolicyHashes": [
+        "0000000000000000000000000000000000000000000000000000000000000000"
+      ],
+      "inlinePolicyHashes": []
+    },
+    {
+      "alias": "obs",
+      "arn": "arn:aws:iam::000000000000:role/drtest/drtest-observer",
+      "permissionsBoundaryName": "drtest-boundary",
+      "trustPolicyHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "attachedPolicyHashes": [
+        "0000000000000000000000000000000000000000000000000000000000000000"
+      ],
+      "inlinePolicyHashes": []
+    },
+    {
+      "alias": "gp",
+      "arn": "arn:aws:iam::000000000000:role/drtest/drtest-grant-probe",
+      "permissionsBoundaryName": "drtest-boundary",
+      "trustPolicyHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "attachedPolicyHashes": [
+        "0000000000000000000000000000000000000000000000000000000000000000"
+      ],
+      "inlinePolicyHashes": []
+    },
+    {
+      "alias": "kp",
+      "arn": "arn:aws:iam::000000000000:role/drtest/drtest-kms-probe",
+      "permissionsBoundaryName": "drtest-boundary",
+      "trustPolicyHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "attachedPolicyHashes": [
+        "0000000000000000000000000000000000000000000000000000000000000000"
+      ],
+      "inlinePolicyHashes": []
+    },
+    {
+      "alias": "kp-nodecrypt",
+      "arn": "arn:aws:iam::000000000000:role/drtest/drtest-kms-probe-nodecrypt",
+      "permissionsBoundaryName": "drtest-boundary",
+      "trustPolicyHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "attachedPolicyHashes": [
+        "0000000000000000000000000000000000000000000000000000000000000000"
+      ],
+      "inlinePolicyHashes": []
+    }
+  ],
+  "limits": {
+    "maxPutClassRequests": 40000,
+    "maxGetClassRequests": 100000,
+    "maxStoredObjects": 200,
+    "maxStoredBytes": 5000000000,
+    "maxDownloadedBytes": 10000000000,
+    "maxEstimatedKmsRequests": 100000,
+    "maxProbeObjects": 10,
+    "maxRunMinutes": 2880
+  }
+}

@@ -1,0 +1,156 @@
+{
+  "schemaVersion": 1,
+  "runId": "d01-20270115-ab12",
+  "manifestSha256": "REPLACE_WITH_THE_APPROVED_MANIFEST_SHA256",
+  "authorizationReference": "OWNER-AUTH-EXAMPLE-001",
+  "review": {
+    "reviewerRole": "owner",
+    "reviewedAt": "2027-01-15T09:45:00+00:00",
+    "reviewReference": "OWNER-REVIEW-EXAMPLE-001",
+    "rawRecordsReviewed": true
+  },
+  "publicPolicyAttempts": [
+    {
+      "bucket": "STG",
+      "observedAt": "2027-01-15T09:15:00+00:00",
+      "setupState": "after-setup-before-any-object-upload",
+      "objectVersionsPresent": 0,
+      "accountPublicAccessBlockAllOn": true,
+      "bucketPublicAccessBlockAllOn": true,
+      "configurationBefore": {
+        "policy": "0000000000000000000000000000000000000000000000000000000000000000",
+        "publicAccessBlock": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "configurationAfter": {
+        "policy": "0000000000000000000000000000000000000000000000000000000000000000",
+        "publicAccessBlock": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "positiveControl": {
+        "action": "put-reviewed-private-policy",
+        "httpStatus": 204,
+        "errorCode": "none",
+        "attribution": "none"
+      },
+      "attempt": {
+        "action": "put-public-policy",
+        "httpStatus": 403,
+        "errorCode": "AccessDenied",
+        "attribution": "BlockPublicPolicy"
+      }
+    },
+    {
+      "bucket": "CLN",
+      "observedAt": "2027-01-15T09:15:00+00:00",
+      "setupState": "after-setup-before-any-object-upload",
+      "objectVersionsPresent": 0,
+      "accountPublicAccessBlockAllOn": true,
+      "bucketPublicAccessBlockAllOn": true,
+      "configurationBefore": {
+        "policy": "0000000000000000000000000000000000000000000000000000000000000000",
+        "publicAccessBlock": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "configurationAfter": {
+        "policy": "0000000000000000000000000000000000000000000000000000000000000000",
+        "publicAccessBlock": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "positiveControl": {
+        "action": "put-reviewed-private-policy",
+        "httpStatus": 204,
+        "errorCode": "none",
+        "attribution": "none"
+      },
+      "attempt": {
+        "action": "put-public-policy",
+        "httpStatus": 403,
+        "errorCode": "AccessDenied",
+        "attribution": "BlockPublicPolicy"
+      }
+    },
+    {
+      "bucket": "EXP",
+      "observedAt": "2027-01-15T09:15:00+00:00",
+      "setupState": "after-setup-before-any-object-upload",
+      "objectVersionsPresent": 0,
+      "accountPublicAccessBlockAllOn": true,
+      "bucketPublicAccessBlockAllOn": true,
+      "configurationBefore": {
+        "policy": "0000000000000000000000000000000000000000000000000000000000000000",
+        "publicAccessBlock": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "configurationAfter": {
+        "policy": "0000000000000000000000000000000000000000000000000000000000000000",
+        "publicAccessBlock": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "positiveControl": {
+        "action": "put-reviewed-private-policy",
+        "httpStatus": 204,
+        "errorCode": "none",
+        "attribution": "none"
+      },
+      "attempt": {
+        "action": "put-public-policy",
+        "httpStatus": 403,
+        "errorCode": "AccessDenied",
+        "attribution": "BlockPublicPolicy"
+      }
+    }
+  ],
+  "policySimulations": [
+    {
+      "roleAlias": "upl",
+      "simulatedAt": "2027-01-15T09:20:00+00:00",
+      "withoutBoundary": true,
+      "actionsEvaluated": 8,
+      "actionsAllowed": 0
+    },
+    {
+      "roleAlias": "upl-alt",
+      "simulatedAt": "2027-01-15T09:20:00+00:00",
+      "withoutBoundary": true,
+      "actionsEvaluated": 8,
+      "actionsAllowed": 0
+    },
+    {
+      "roleAlias": "sv",
+      "simulatedAt": "2027-01-15T09:20:00+00:00",
+      "withoutBoundary": true,
+      "actionsEvaluated": 8,
+      "actionsAllowed": 0
+    },
+    {
+      "roleAlias": "sv-disc",
+      "simulatedAt": "2027-01-15T09:20:00+00:00",
+      "withoutBoundary": true,
+      "actionsEvaluated": 8,
+      "actionsAllowed": 0
+    },
+    {
+      "roleAlias": "pe",
+      "simulatedAt": "2027-01-15T09:20:00+00:00",
+      "withoutBoundary": true,
+      "actionsEvaluated": 8,
+      "actionsAllowed": 0
+    },
+    {
+      "roleAlias": "dl",
+      "simulatedAt": "2027-01-15T09:20:00+00:00",
+      "withoutBoundary": true,
+      "actionsEvaluated": 8,
+      "actionsAllowed": 0
+    },
+    {
+      "roleAlias": "api",
+      "simulatedAt": "2027-01-15T09:20:00+00:00",
+      "withoutBoundary": true,
+      "actionsEvaluated": 8,
+      "actionsAllowed": 0
+    },
+    {
+      "roleAlias": "del",
+      "simulatedAt": "2027-01-15T09:20:00+00:00",
+      "withoutBoundary": true,
+      "actionsEvaluated": 8,
+      "actionsAllowed": 0
+    }
+  ]
+}
