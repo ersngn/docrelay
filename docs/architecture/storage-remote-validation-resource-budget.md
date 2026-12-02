@@ -60,7 +60,7 @@ for owner decisions. They are not quotes and not caps.
 
 ## 2. Resource inventory reconciliation
 Every resource needed by a case in the traceability matrix is listed here. Anything not listed is **not
-authorized**. All resources are in eu-central-1, carry the tags in runbook §5.3, and are named
+authorized**. All resources are in eu-central-1, carry the tags in runbook §5, and are named
 `drtest-<RUN_ID>-<purpose>` (S3 names have a random suffix and contain no account id or personal data).
 
 ### 2.1 Phase 1: S3, KMS and IAM contract verification
@@ -70,16 +70,17 @@ Lifetime: at most 48 hours from creation to cleanup completion. Cleanup ownershi
 |---|---|---:|---|---|---:|---|---|
 | S3 bucket `STG` (staging) | RV-01..RV-36 native cases | 1 | Versioning; BPA (account + bucket); ACLs disabled (BucketOwnerEnforced); SSE-KMS `K-STG` with Bucket Key; `aws:SecureTransport` deny; `s3:signatureAge` bounds; KMS-key-id condition (`rv27-control/` excepted); CORS for the test origin only; lifecycle (noncurrent expiry, abort multipart, current expiry > grant TTL) | upl, upl-alt, sv, sv-disc, pe, del, gp, kp, obs, api (denied) | requests below | delete every version and marker, abort multipart, delete bucket; verify with `head-bucket` 404 and a tag-filtered inventory | owner |
 | S3 bucket `CLN` (clean) | RV-10.1 (no CORS), RV-16, RV-22, RV-24, RV-25 | 1 | as STG without CORS; KMS `K-CLN`; copy-only PutObject for `pe` | pe, dl, del, gp, obs | (incl.) | as STG | owner |
-| S3 bucket `EXP` (export) | RV-25.2 only | 0–1 | as CLN with `K-EXP` | pe, dl (denied), obs | (incl.) | as STG | owner, **optional** |
+| S3 bucket `EXP` (export) | RV-25.2; export rows of RV-07.1, RV-15.2, RV-19 (matrix §1a) | 1 | as CLN with `K-EXP`, without the copy-only deny | pe, del, dl/sv/upl (denied), obs | (incl.) | as STG | owner (included in the recommended packet) |
 | KMS key `K-STG` | SSE-KMS staging; RV-25..27, RV-29 | 1 | symmetric; rotation on; key policy: admin = setup permission set (no data use); users per runbook §4.2; `kms:ViaService` S3 eu-central-1; bucket encryption context | upl, sv, sv-disc, pe, kp | 0.07 | schedule deletion (7 days); **pending ≠ deleted**; verify state `PendingDeletion` | owner |
 | KMS key `K-CLN` | SSE-KMS clean | 1 | as K-STG | pe, dl | 0.07 | as K-STG | owner |
 | KMS key `K-DEC` (decoy) | RV-27.3 attribution (a usable key that the bucket policy forbids) | 1 | as K-STG; `upl` may use it only on `rv27-control/` | upl | 0.07 | as K-STG | owner |
-| KMS key `K-EXP` | RV-25.2 | 0–1 | as K-STG | pe | 0.07 | as K-STG | owner, **optional** |
-| IAM roles (runtime and test) | runbook §4.1 (Phase 1 rows R1–R12) | 12 | path `/drtest/`; permissions boundary `drtest-boundary`; trust: the test-runner permission set only; max session 1 h | — | 0 | delete inline and managed policies, then the roles; verify the `/drtest/` path is empty | owner |
+| KMS key `K-EXP` | RV-25.2 | 1 | as K-STG | pe | 0.07 | as K-STG | owner (included) |
+| IAM roles (runtime and test) | runbook §4.1 (Phase 1 rows R1–R12; the observer R9 is created first, §6.2) | 12 | path `/drtest/`; permissions boundary `drtest-boundary`; trust: the test-runner permission set only; max session 1 h | — | 0 | delete inline and managed policies, then the roles; verify the `/drtest/` path is empty | owner |
 | IAM managed policies | boundary, stop | 2 | `drtest-boundary`, `drtest-stop` (runbook §4.3, §8.2), created at bootstrap | — | 0 | delete after the whole program | owner |
 | SCP and RCP (management account) | Region, service, no-long-lived-credential and outside-org limits | 1 + 1 | runbook §3.3 | owner | 0 | narrowed or detached after the program's cleanup is verified | owner |
 | G-03 contingency bucket | only if the Region-restriction check wrongly succeeds | 0–1 | `drtest-<RUN_ID>-g03-*`, tagged, outside eu-central-1 | setup admin | ≈ 0 | delete immediately | covered by the Phase 1 authorization |
-| Identity Center permission sets | bootstrap, setup admin, test runner, cleanup | 4 | session ≤ 1 h; MFA | humans | 0 | remove assignments after the program; deleted at account closure | owner |
+| Identity Center permission sets | bootstrap, setup admin, test runner, cleanup, diagnostics | 5 | session ≤ 1 h; MFA | humans | 0 | remove assignments after the program; deleted at account closure | owner |
+| IAM Access Analyzer external-access analyzer (+ its service-linked role) | mandatory gate G-09 (runbook §3.4) | 1 | account zone of trust, eu-central-1; unused-access and internal-access analyzers **not** created | bootstrap creates it; setup admin and observer read it | 0 (external access analysis is free) | delete at program end (cleanup set); optionally delete the service-linked role | owner |
 | AWS Budget | cost alerts | 1 | runbook §8.1 thresholds | owner | 0 | delete after billing verification | owner |
 | CloudTrail event history | IAM/KMS attribution, RV-30 | — | built in, 90 days | obs | 0 | none | — |
 | Optional trail with S3 data events | S3 request attribution | 0–1 trail + 1 delivery bucket | `drtest-` scoped selectors only | obs | ≤ 0.20 | delete trail, empty and delete bucket | owner, **optional** |
@@ -173,14 +174,17 @@ None of them is a cap.
 
 | Component | Expected | Conservative |
 |---|---:|---:|
-| Keys (3 for 48 h / 4 for a 7-day total lifetime) | 0.20 | 0.92 |
-| S3 PUT-class (10,000 / 40,000) | 0.05 | 0.22 |
-| S3 GET-class (30,000 / 100,000) | 0.01 | 0.04 |
+| Keys (4 for 48 h / 4 for a 7-day total lifetime) | 0.26 | 0.92 |
+| S3 PUT-class (10,500 / 40,000) | 0.06 | 0.22 |
+| S3 GET-class (31,000 / 100,000) | 0.01 | 0.04 |
 | Egress (2 GB / 10 GB) | 0.18 | 0.90 |
 | Storage (2.5 GB × 2 d / 5 GB × 7 d) | 0.00 | 0.03 |
-| KMS requests (20,000 / 100,000) | 0.06 | 0.30 |
+| KMS requests (21,000 / 100,000) | 0.06 | 0.30 |
 | CloudTrail data events (0 / 200,000) | 0.00 | 0.20 |
-| **Total** | **≈ $0.51** | **≈ $2.61** |
+| **Total** (sum of unrounded components) | **≈ $0.58** | **≈ $2.61** |
+
+Revision 2026-12-02 (CR-RVP-05): the export bucket and key are now in the recommended packet. This adds
+≈ $0.07 to the expected cost. The conservative case already assumed 4 keys, so it is unchanged.
 
 **Residual** if nothing is cleaned up: about **$4.12 per month** (4 keys plus 5 GB stored), continuing until
 cleanup.
@@ -263,7 +267,7 @@ Hence the controls:
 
 | Enhancement | Expected |
 |---|---:|
-| Export bucket + key (RV-25.2) | ≈ $0.07 |
+| Export bucket + key (RV-25.2) | now included in Phase 1 (≈ $0.07) |
 | Asymmetric key for the KMS-signed proof feasibility (key-hours + Sign/Verify ≤ 10,000 at $0.15/10k) | ≈ $0.22 |
 | CloudTrail data-event trail | ≤ $0.20 |
 | ARM64 / concurrency extension of SB-02 | ≈ $2 |

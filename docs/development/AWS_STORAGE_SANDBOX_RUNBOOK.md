@@ -38,7 +38,7 @@
 | AI assistant | — | May prepare scripts and read sanitized output in a **future authorized** session. Never creates accounts, enters payment details, accepts terms, holds root or MFA, or sees raw credentials |
 
 ## 2. Account options
-| | **A. Member account in AWS Organizations (recommended)** | B. Standalone account |
+| | **A. Member account in AWS Organizations (required by the Phase 1 packet)** | B. Standalone account (outside the packet) |
 |---|---|---|
 | Isolation | Separate account; closed or suspended by the management account | Separate account |
 | Service control policies (SCPs) | **Available**: Region and service limits, no IAM users or access keys, a stop SCP. SCPs never affect the management account, so the sandbox must be a **member** | **Not available** |
@@ -47,6 +47,22 @@
 | Billing | Consolidated in the management account; Budgets and Cost Explorer there | Per account |
 | Cost of the structure | Free | Free |
 | If the owner has no AWS account yet | Create a **new, empty management account** (no workloads), enable Organizations with all features, create the sandbox **member** account | — |
+
+**Requirement for the Phase 1 authorization packet:** option **A** is **required**. The governance design in
+this runbook depends on controls that exist only for Organizations **member** accounts:
+- SCPs (Region and service limits, the stop SCP);
+- the RCP (an organization identity perimeter on S3, KMS and STS);
+- centralized root access.
+
+SCPs and RCPs never restrict the management account, so the sandbox is never the management account.
+
+**Standalone alternative (not covered by the Phase 1 packet).** It would need its own written authorization,
+accepting these missing controls:
+- no Region or service restriction beyond the permissions boundary and role policies;
+- no organization perimeter (RCP);
+- no account-level stop other than detaching role policies one by one;
+- human access through an IAM user with a long-lived password;
+- root credentials held by the owner.
 
 **Free plan note.** New AWS accounts may start on a credit-based free plan that is limited to select services
 and closes after 6 months (aws.amazon.com/free, 2026-12-02).
@@ -75,6 +91,7 @@ and closes after 6 months (aws.amazon.com/free, 2026-12-02).
 | `DrSandboxSetupAdmin` | Creates and configures `drtest-` resources | §4.1 row H1 |
 | `DrSandboxTestRunner` | Assumes `/drtest/` runtime roles only | §4.1 row H2 |
 | `DrSandboxCleanup` | Deletes `drtest-` resources; exempt from stop controls | §4.1 row H3 |
+| `DrSandboxDiagnostics` | Read-only IAM policy simulation and policy reads for attribution (RV-07.3, §4.5) | §4.1 row H4. No data access, no writes |
 
 ### 3.3 Region and service restriction (SCP on the sandbox OU)
 This is based on the AWS "deny by requested Region" example. Global services must be exempted with
@@ -98,8 +115,9 @@ check G-03 passes.**
     {
       "Sid": "DenyServicesOutsideThePhase",
       "Effect": "Deny",
-      "NotAction": ["s3:*", "kms:*", "iam:*", "sts:*", "cloudtrail:LookupEvents", "budgets:*", "ce:*",
-                    "sso:*", "identitystore:*", "health:*", "support:*", "tag:GetResources"],
+      "NotAction": ["s3:*", "kms:*", "iam:*", "sts:*", "access-analyzer:*", "cloudtrail:LookupEvents",
+                    "budgets:*", "ce:*", "sso:*", "identitystore:*", "health:*", "support:*",
+                    "tag:GetResources"],
       "Resource": "*",
       "Condition": {"ArnNotLike": {"aws:PrincipalArn": "arn:aws:iam::<ACCOUNT_ID>:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_DrSandboxBootstrap_*"}}
     },
@@ -114,24 +132,92 @@ check G-03 passes.**
 ```
 - **Phase 2 additions:** add `ecs:*`, `ecr:*`, `logs:*` and the needed `ec2:` VPC actions to the
   `DenyServicesOutsideThePhase` statement **only** for Phase 2.
+- **Service allowlist reconciliation.** Every mandatory Phase 1 operation is in the `NotAction` list:
+
+  | Operation group | Actions |
+  |---|---|
+  | Bootstrap | `iam:*`, `kms:*`, `s3:*`, `access-analyzer:*` (the bootstrap set is also exempt from this statement) |
+  | Setup | `s3:*`, `kms:*`, `iam:*` |
+  | Tests | `s3:*`, `kms:*`, `sts:*` |
+  | Observer | `s3:Get*`/`List*`, `kms:Describe*`/`Get*`, `cloudtrail:LookupEvents` |
+  | Analyzer | `access-analyzer:*`, plus `iam:CreateServiceLinkedRole` (within `iam:*`) |
+  | Diagnostics | `iam:Simulate*`, `iam:Get*` |
+  | Cleanup | `s3:*`, `kms:*`, `iam:*`, `access-analyzer:DeleteAnalyzer`, `tag:GetResources` |
+  | Budgets | `budgets:*`, `ce:*` |
+
+  `sts:GetCallerIdentity` works even under an explicit deny (STS API reference).
 - **Optional items need their actions too:**
   - an authorized CloudTrail trail: `cloudtrail:CreateTrail`, `PutEventSelectors`, `StartLogging`,
-    `StopLogging`, `DeleteTrail`;
-  - IAM Access Analyzer: `access-analyzer:*`.
+    `StopLogging`, `DeleteTrail`.
 - **Order of reversion:** an SCP is narrowed back only **after** that phase's cleanup is verified. Otherwise
   the SCP itself would deny the cleanup.
-- **Resource control policy (RCP), sandbox OU:** deny S3, KMS and STS access by principals outside the
-  organization (`aws:PrincipalOrgID` not equal to the organization id). This backs up the trust-policy review,
-  because the boundary limits what a role can do, not who can assume it.
+- **Resource control policy (RCP) on the sandbox OU** (illustrative). The official RCP examples are published
+  in AWS's examples repository; this text is **to be reconciled with them before use**:
+  ```json
+  {
+    "Version": "2012-10-17",
+    "Statement": [
+      {"Sid": "EnforceOrgIdentities", "Effect": "Deny", "Principal": "*",
+       "Action": ["s3:*", "kms:*", "sts:AssumeRole"], "Resource": "*",
+       "Condition": {"StringNotEqualsIfExists": {"aws:PrincipalOrgID": "<ORG_ID>"},
+                     "BoolIfExists": {"aws:PrincipalIsAWSService": "false"}}},
+      {"Sid": "EnforceConfusedDeputyProtection", "Effect": "Deny", "Principal": "*",
+       "Action": ["s3:*", "kms:*", "sts:AssumeRole"], "Resource": "*",
+       "Condition": {"StringNotEqualsIfExists": {"aws:SourceOrgID": "<ORG_ID>"},
+                     "Null": {"aws:SourceAccount": "false"},
+                     "Bool": {"aws:PrincipalIsAWSService": "true"}}}
+    ]
+  }
+  ```
+  - **Org identities and service principals:**
+    - The first statement denies callers outside the organization.
+    - AWS service principals are excluded from it (`aws:PrincipalIsAWSService`), so ECS, S3 and KMS calls on
+      a role's behalf are not denied. Forward access sessions carry the calling role's organization.
+    - The second statement still binds service principals to resources of this organization (confused-deputy
+      protection, per the data-perimeter guidance: `aws:PrincipalIsAWSService` with `aws:SourceOrgID` and
+      `aws:SourceAccount`).
+  - **Anonymous requests** match the first statement (no `aws:PrincipalOrgID`), so RV-01's anonymous denial
+    has more than one cause. RV-01 attributes privacy to the bucket configuration (E-cfg: BPA, no public
+    policy) and records the RCP as an additional layer.
+  - **What RCPs do not cover:** resources in the management account, calls by service-linked roles (for
+    example Access Analyzer's), and AWS managed KMS keys. RCPs require all features; `RCPFullAWSAccess` is
+    attached by default.
+  - **Primary controls:** RCPs and SCPs only restrict. The **primary** least-privilege controls stay the role
+    policies, key policies and bucket policies (§4).
 - **Trust-policy changes:** `iam:UpdateAssumeRolePolicy` is denied to the setup admin outside the setup step
   (§4.4).
-- **External-access check:** IAM Access Analyzer external-access findings are checked after setup. This is
-  mandatory; there must be zero findings for `drtest-` resources.
+- **External-access check:** IAM Access Analyzer (§3.4) is **mandatory** for Phase 1.
 - **Review notes:**
   - `iam:*` is excluded from the Region deny because IAM is global. IAM escalation is controlled in §4.4
     instead.
   - The service allowlist is the second line of defence against unexpected spend (for example EC2 or NAT in
     Phase 1).
+
+### 3.4 IAM Access Analyzer (mandatory, Phase 1)
+- **Resource:** one **external access** analyzer, `drtest-external-access`.
+  - Zone of trust: **current account** (the sandbox member account).
+  - Region: **eu-central-1**. Analyzers are Regional.
+  - An organization-wide analyzer would need the management or delegated-administrator account and is not
+    proposed.
+- **Created by:** `DrSandboxBootstrap`, during bootstrap. AWS creates the service-linked role
+  `AWSServiceRoleForAccessAnalyzer` automatically (`iam:CreateServiceLinkedRole`).
+- **Cost:** external access analysis is provided at no additional charge. **Unused-access** ($0.20 per role or
+  user per month) and **internal-access** ($9.00 per resource per Region per month) analyzers are billable and
+  **not used**.
+- **KMS prerequisite:** each key policy allows the analyzer's service-linked role `kms:DescribeKey`,
+  `kms:GetKeyPolicy` and `kms:List*` (§4.2). Otherwise the key shows an ACCESS_DENIED error finding instead of
+  an analysis.
+- **Verification (gate G-09), after setup and after any policy change:**
+  - the analyzer status is `ACTIVE`;
+  - every run resource (buckets, keys, roles) has an analyzed result, not "not yet analyzed";
+  - there are **zero active external-access findings** for run resources.
+  - **Timing:** results can lag policy changes by up to 30 minutes, and account-level Block Public Access is
+    re-evaluated only every 6 hours.
+  - **Pending results are not proof.** A `CREATING` analyzer, missing results or error findings mean
+    G-09 is **not passed**, and tests do not start.
+- **Permissions:** `access-analyzer:GetAnalyzer`, `ListFindings` and `GetAnalyzedResource` for the setup
+  admin and observer; `access-analyzer:DeleteAnalyzer` for the cleanup set.
+- **Cleanup:** delete the analyzer after the whole program, then optionally delete its service-linked role.
 
 ## 4. IAM and KMS authorization design
 ### 4.1 Identity matrix
@@ -146,31 +232,48 @@ check G-03 passes.**
 - **Assume and pass rights:** no runtime role may assume another role or pass a role (`sts:AssumeRole`,
   `iam:PassRole` denied by the boundary).
 
+**Policy-writing convention (effective-permission consistency):**
+- **Role and permission-set identity policies contain only `Allow` statements.** Anything not allowed is
+  implicitly denied. The "Not granted" column below is therefore **not** an explicit deny.
+- This avoids two traps:
+  - a wildcard deny such as `s3:GetObject*`, which also matches `s3:GetObjectVersionTagging`,
+    `s3:GetObjectAttributes` and other metadata reads;
+  - a role "inheriting" a deny that blocks a permission it needs.
+- **Explicit denies exist only in:** the permissions boundary (`NoControlPlane`), bucket policies, the SCP, the
+  RCP and the stop policy. They are reconciled per identity in §4.5.
+- **Resource policies name principals without requiring them to exist.** Key policies and bucket policies use
+  the account principal `arn:aws:iam::<ACCOUNT_ID>:root` together with an `aws:PrincipalArn` condition. They
+  **never** name a role ARN directly.
+  - KMS requires principals named in a key policy to exist and be visible.
+  - A directly named role is converted to a unique id and stops matching if the role is recreated.
+  - Condition ARNs are not converted. AWS recommends this pattern for Identity Center permission-set roles.
+
 **Human identities and Phase 1 roles:**
 
-| # | Identity | Trust | Allowed (summary) | Explicitly denied | Resource scope | KMS | Negative tests |
+| # | Identity | Trust | Allowed (identity policy, summary) | Not granted (implicit) | Resource scope | KMS (role policy **and** key policy must both allow) | Negative tests |
 |---|---|---|---|---|---|---|---|
-| H1 | Setup admin (`DrSandboxSetupAdmin`) | Identity Center, MFA | Create and configure `drtest-*` buckets; create KMS keys with the run tags; administer keys tagged `docrelay:run-id`; create, delete and attach policies for roles under `/drtest/` **only with** `iam:PermissionsBoundary` = `drtest-boundary`; `iam:PassRole` only for `/drtest/` roles to `ecs-tasks.amazonaws.com` (Phase 2); budgets read | `iam:CreateUser`, `CreateAccessKey`, `DeleteRolePermissionsBoundary`, `PutRolePermissionsBoundary` (other boundaries), `CreatePolicyVersion` / `DeletePolicy` on `drtest-boundary`; `kms:Decrypt` / `GenerateDataKey` (no data use); `s3:GetObject*` on test buckets; `organizations:*`, `account:*` | `drtest-*`, `/drtest/` | admin only | G-04: creating a role without the boundary fails; G-05: the admin cannot decrypt |
-| H2 | Test runner (`DrSandboxTestRunner`) | Identity Center, MFA | `sts:AssumeRole` (no `sts:TagSession`) on `arn:aws:iam::<ACCOUNT_ID>:role/drtest/*` | everything else (no direct data access, so every data call is attributable to a role under test) | `/drtest/` roles | none | G-06: direct S3 access denied |
-| H3 | Cleanup (`DrSandboxCleanup`) | Identity Center, MFA | `iam:AttachRolePolicy` on `/drtest/*` only where `iam:PolicyARN` = `drtest-stop` (emergency stop); S3: list versions and multipart uploads, `DeleteObjectVersion`, `AbortMultipartUpload`, `DeleteBucketPolicy`, `DeleteBucket` on `drtest-*`; KMS: `ScheduleKeyDeletion`, `DisableKey`, `RevokeGrant`, `ListResourceTags`, `DescribeKey` on run-tagged keys; IAM delete on `/drtest/`; Phase 2: ECS/ECR/logs/EC2 delete actions on run-tagged resources; read inventory | create or modify anything except deletion and attaching `drtest-stop` | run-tagged | no data use | exempt from `drtest-stop` and the stop SCP (§8.2) |
-| R1 | `drtest-upload-signer` (`upl`) | H2 | `s3:PutObject` on `arn:aws:s3:::<STG>/ws/*` and, for RV-27.3 attribution only, on `<STG>/rv27-control/*` | `s3:GetObject*`, `s3:*Tagging`, `s3:Delete*`, `s3:List*`, all bucket configuration | staging `ws/*` | `kms:GenerateDataKey` on K-STG (ViaService S3; bucket encryption context); on K-DEC only for `rv27-control/` | RV-07, 18, 27, 31 |
-| R2 | `drtest-upload-signer-alt` (`upl-alt`) | H2 | identical to R1 | as R1 | as R1 | as R1 | RV-13.5 (credential swap) |
-| R3 | `drtest-scan-verify` (`sv`) | H2 | `s3:GetObjectVersion`, `s3:GetObjectVersionTagging`, `s3:PutObjectVersionTagging`, `s3:DeleteObjectVersionTagging` on staging. It writes both D8 tags: `docrelay-scan=clean` and `docrelay-scan-proof=<committed proof id>`; `s3:GetObjectVersionAttributes` only in the RV-26 variant that needs it | `s3:GetObject` (no latest reads), clean (all), `s3:List*`, `s3:Delete*` (objects) | staging | `kms:Decrypt` on K-STG | RV-22.1, 24e, 35 |
-| R4 | `drtest-scan-verify-disc` (`sv-disc`) | H2 | R3 + `s3:GetObject` on staging (discovery option i) | as R3 | staging | as R3 | RV-34.1, 36.1 |
-| R5 | `drtest-promote-export` (`pe`) | H2 | `s3:GetObjectVersion` on staging **with** `s3:ExistingObjectTag/docrelay-scan` = `clean`; `s3:GetObjectVersionTagging` on staging (reads the proof-id tag, which the harness compares with the latest database proof); `s3:PutObject` on clean **only with** `s3:x-amz-copy-source` like `<STG>/ws/*` (copies use `x-amz-tagging-directive: REPLACE` with **no** tags, per ADR-017 D8, so no `s3:PutObjectTagging`); `s3:GetObjectVersion` on clean (read-back); `s3:PutObject` on export (if authorized) | staging tag writes, `s3:Delete*`, `s3:List*`, `s3:GetObject` (latest) | staging (tag-gated), clean, export | Decrypt K-STG, K-CLN; GenerateDataKey K-CLN, K-EXP | RV-22.2, 24a–f |
-| R6 | `drtest-download-signer` (`dl`) | H2 | `s3:GetObjectVersion` on clean | `s3:GetObject` (so a grant without `versionId` fails), staging, writes, lists | clean | Decrypt K-CLN | RV-16, 27.2 |
-| R7 | `drtest-api-composite` (`api`) | H2 | R1 ∪ R6 (models one production API task role) | staging reads of any kind | as R1/R6 | as R1/R6 | RV-31.1 |
-| R8 | `drtest-deletion` (`del`) | H2 | `s3:DeleteObjectVersion` on staging, clean, export | `s3:DeleteObject` (no delete markers), reads, writes, lists | buckets | none | RV-15.2 |
-| R9 | `drtest-observer` (`obs`) | H2 | `s3:ListBucket`, `s3:ListBucketVersions`, `s3:ListBucketMultipartUploads`, `s3:GetBucket*`, `s3:GetAccountPublicAccessBlock`, `s3:GetEncryptionConfiguration`, `s3:GetLifecycleConfiguration`, `s3:GetObjectVersionTagging`; `iam:SimulateCustomPolicy` (attribution, RV-07.3); `kms:DescribeKey`, `GetKeyPolicy`, `GetKeyRotationStatus`; `cloudtrail:LookupEvents` | `s3:GetObject*` (no data), all writes, KMS data use | test buckets and keys | none | — |
-| R10 | `drtest-grant-probe` (`gp`) | H2 | `s3:GetObject`, `s3:GetObjectVersion`, `s3:PutObject` (**no** tagging actions), `s3:DeleteObject`, `s3:DeleteObjectVersion` on test buckets (clean writes still limited by the copy-only bucket deny); used **only** to sign grants that separate signature binding from IAM (TMP-06/08 pattern) and to create delete markers | bucket configuration, lists | test buckets | Decrypt and GenerateDataKey on K-STG, K-CLN | RV-13.4, 15.3, 18 attribution |
-| R11 | `drtest-kms-probe` (`kp`) | H2 (with a **session policy** per RV-26 combination) | `s3:GetObjectVersion`, `s3:GetObjectAttributes`, `s3:GetObjectVersionAttributes` on staging | — | staging | Decrypt and GenerateDataKey on K-STG (narrowed per run) | RV-26, 27.1 |
-| R12 | `drtest-kms-probe-nodecrypt` | H2 | R11 without any KMS permission in the role **and** key policy | — | staging | none | RV-26 cross-check: session-policy narrowing equals a real absence |
+| H1 | Setup admin (`DrSandboxSetupAdmin`) | Identity Center, MFA | Create and configure `drtest-<RUN_ID>-*` buckets and their policies; `kms:CreateKey` with run tags, then key administration on run-tagged keys; create roles under `/drtest/` **only with** `iam:PermissionsBoundary` = `drtest-boundary`, and put or attach their policies; `iam:PassRole` only for `/drtest/` roles to `ecs-tasks.amazonaws.com` (Phase 2); `access-analyzer:GetAnalyzer`, `ListFindings`, `GetAnalyzedResource`; preflight reads `tag:GetResources`, `s3:ListAllMyBuckets`, `iam:ListRoles` (G-07) | object data (`s3:GetObject`, `s3:GetObjectVersion`, `s3:PutObject`), KMS data use, `iam:CreateUser`, `CreateAccessKey`, boundary removal or replacement, boundary or stop-policy edits, `organizations:*` | `drtest-*`, `/drtest/` | administration only (no Encrypt, Decrypt or GenerateDataKey) | G-04: a role created without the boundary fails; G-05: the admin cannot decrypt or read objects |
+| H2 | Test runner (`DrSandboxTestRunner`) | Identity Center, MFA | `sts:AssumeRole` on `arn:aws:iam::<ACCOUNT_ID>:role/drtest/*` | everything else, including `sts:TagSession` and direct S3 or KMS access, so every data call is attributable to a role under test | `/drtest/` roles | none | G-06: direct S3 access denied |
+| H3 | Cleanup (`DrSandboxCleanup`) | Identity Center, MFA | `iam:AttachRolePolicy` on `/drtest/*` only with `iam:PolicyARN` = `drtest-stop`; `iam:ListRoles` on `/drtest/`; `ecs:StopTask` (Phase 2); S3 `ListBucket`, `ListBucketVersions`, `ListBucketMultipartUploads`, `GetBucket*`, `DeleteObjectVersion`, `AbortMultipartUpload`, `DeleteBucketPolicy`, `DeleteBucket` on `drtest-*`; KMS `ScheduleKeyDeletion`, `DisableKey`, `RevokeGrant`, `ListGrants`, `DescribeKey`, `ListResourceTags`, `DeleteAlias`; IAM `DetachRolePolicy`, `DeleteRolePolicy`, `DeleteRole` on `/drtest/*`; `access-analyzer:DeleteAnalyzer`; `tag:GetResources`; `cloudtrail:StopLogging` and `cloudtrail:DeleteTrail` on the run trail **only if a trail is authorized** (the SCP allowlist is extended likewise); Phase 2: ECS/ECR/logs/EC2 delete actions on run-tagged resources | object reads and writes, KMS data use, any create | run-tagged | key-policy statement without `kms:ViaService` | exempt from `drtest-stop`, the stop SCP and bucket-policy denies it needs (§8.2) |
+| H4 | Diagnostics (`DrSandboxDiagnostics`) | Identity Center, MFA | `iam:SimulateCustomPolicy` (resource `*`), `iam:SimulatePrincipalPolicy` on `/drtest/*`, `iam:GetRole`, `GetRolePolicy`, `ListRolePolicies`, `ListAttachedRolePolicies`, `GetPolicy`, `GetPolicyVersion` on `/drtest/` and `drtest-*` | every write, every data action | IAM read only | none | — |
+| R1 | `drtest-upload-signer` (`upl`) | H2 | `s3:PutObject` on `<STG>/ws/*` and `<STG>/rv27-control/*` (RV-27.3 control only) | object reads, tagging, deletes, lists, bucket configuration | staging | `kms:GenerateDataKey` on K-STG and K-DEC | RV-07, 18, 27, 31 |
+| R2 | `drtest-upload-signer-alt` (`upl-alt`) | H2 | identical to R1 (on `ws/*` only) | as R1 | as R1 | `kms:GenerateDataKey` on K-STG | RV-13.5 (credential swap) |
+| R3 | `drtest-scan-verify` (`sv`) | H2 | `s3:GetObjectVersion`, `s3:GetObjectVersionTagging`, `s3:PutObjectVersionTagging`, `s3:DeleteObjectVersionTagging` on `<STG>/ws/*`. It writes both D8 tags: `docrelay-scan=clean` and `docrelay-scan-proof=<proof id>`. `s3:GetObjectVersionAttributes` only in the RV-26 variant that needs it | `s3:GetObject` (no latest reads), clean, lists, deletes | staging | `kms:Decrypt` on K-STG | RV-22.1, 24e, 35 |
+| R4 | `drtest-scan-verify-disc` (`sv-disc`) | H2 | R3's allows plus `s3:GetObject` on `<STG>/ws/*` (discovery option i). No inherited deny can block it: §4.5 | as R3 except `s3:GetObject` | staging | as R3 | RV-34.1, 36.1, 36.2a |
+| R5 | `drtest-promote-export` (`pe`) | H2 | `s3:GetObjectVersion` on `<STG>/ws/*` **with** `s3:ExistingObjectTag/docrelay-scan` = `clean`; `s3:GetObjectVersionTagging` on `<STG>/ws/*` (reads the proof id); `s3:PutObject` on `<CLN>/ws/*` **with** `s3:x-amz-copy-source` like `<STG>/ws/*` (REPLACE with no tags, so no tagging action); `s3:GetObjectVersion` on `<CLN>/ws/*`; `s3:PutObject` and `s3:GetObjectVersion` (read-back) on `<EXP>/*` | staging tag writes, deletes, lists, `s3:GetObject` | staging (tag-gated), clean, export | `kms:Decrypt` K-STG, K-CLN and K-EXP; `kms:GenerateDataKey` K-CLN and K-EXP | RV-22.2, 24a–f, 25.2 |
+| R6 | `drtest-download-signer` (`dl`) | H2 | `s3:GetObjectVersion` on `<CLN>/ws/*` | `s3:GetObject` (a grant without `versionId` fails), staging, export, writes, lists | clean | `kms:Decrypt` K-CLN | RV-16, 25.2, 27.2 |
+| R7 | `drtest-api-composite` (`api`) | H2 | union of R1 (on `ws/*` only) and R6, modelling one production API task role | staging reads of any kind | as R1/R6 | as R1/R6 | RV-31.1 |
+| R8 | `drtest-deletion` (`del`) | H2 | `s3:DeleteObjectVersion` on `<STG>/*`, `<CLN>/*`, `<EXP>/*` | `s3:DeleteObject` (no delete markers), reads, writes, lists | buckets | none | RV-15.2 |
+| R9 | `drtest-observer` (`obs`) | H2 | S3: `ListBucket` (also authorizes HeadBucket), `ListBucketVersions`, `ListBucketMultipartUploads`, `GetBucketVersioning`, `GetBucketPolicy`, `GetBucketCORS`, `GetEncryptionConfiguration`, `GetLifecycleConfiguration`, `GetBucketPublicAccessBlock`, `GetBucketOwnershipControls`, `GetBucketTagging` on the run buckets; `GetObjectVersionTagging` on their objects; `GetAccountPublicAccessBlock` (resource `*`). KMS: `DescribeKey`, `GetKeyPolicy`, `GetKeyRotationStatus`, `ListResourceTags`. `cloudtrail:LookupEvents` (resource `*`). `access-analyzer:GetAnalyzer`, `ListFindings`, `GetAnalyzedResource` | `s3:GetObject`, `s3:GetObjectVersion` (no object data), every write, KMS data use, any IAM action (simulation moved to H4) | run buckets and keys | key-policy read statement without `kms:ViaService` | — |
+| R10 | `drtest-grant-probe` (`gp`) | H2 | `s3:GetObject`, `s3:GetObjectVersion`, `s3:PutObject`, `s3:DeleteObject`, `s3:DeleteObjectVersion` on the run buckets' objects. Signs grants that separate signature binding from IAM (TMP-06/08 pattern) and creates delete markers. No tagging actions; clean writes are still limited by the copy-only bucket deny | bucket configuration, lists, tagging | test buckets | `kms:Decrypt` and `GenerateDataKey` on K-STG, K-CLN | RV-13.4, 15.3, 18 attribution |
+| R11 | `drtest-kms-probe` (`kp`) | H2, with a **session policy** per RV-26 combination | `s3:GetObject`, `s3:GetObjectVersion`, `s3:GetObjectAttributes`, `s3:GetObjectVersionAttributes` on `<STG>/ws/*`. The GetObjectAttributes API is listed against both the attribute and the object actions in the S3 authorization reference, so RV-26 records which one is evaluated | — | staging | `kms:Decrypt` and `GenerateDataKey` on K-STG, narrowed per run | RV-26, 27.1 |
+| R12 | `drtest-kms-probe-nodecrypt` | H2 | R11's S3 actions, with **no** KMS action in the role and **no** key-policy statement for it | KMS | staging | none | RV-26 cross-check: session-policy narrowing equals a real absence |
 
 **Phase 2 and Phase 3B identities:**
 
 | # | Identity | Trust | Allowed | Denied | KMS | Negative tests |
 |---|---|---|---|---|---|---|
-| R13 | `drtest-clamd-task` (shared by clamd and the sync sidecar) | ecs-tasks, SourceArn = the cluster | `s3:GetObject` on `<MIR>/*`. Phase 2 roles carry `drtest-boundary-p2` (adds ECR pull and Logs write) instead of `drtest-boundary` | every document bucket, `s3:List*`, writes | Decrypt K-MIR only | RV-37.1–37.2 |
+| R13 | `drtest-clamd-task` (shared by clamd and the sync sidecar) | ecs-tasks, SourceArn = the cluster | `s3:GetObject` on `<MIR>/*`. Phase 2 roles carry `drtest-boundary-p2` (adds ECR pull and Logs write) instead of `drtest-boundary` | (not granted) every document bucket, lists, writes | Decrypt K-MIR only | RV-37.1–37.2 |
 | R14 | `drtest-clamd-exec` (execution role) | ecs-tasks | `ecr:GetAuthorizationToken` (`*`), `ecr:BatchGetImage`, `ecr:GetDownloadUrlForLayer` on the repo; `logs:CreateLogStream`, `logs:PutLogEvents` on the log group | everything else | none | RV-37.3 (not reachable from containers) |
 | R15 | `drtest-sig-updater` (`upd`) | ecs-tasks | `s3:PutObject` on `<MIR>/*` | document buckets and keys; reads | GenerateDataKey K-MIR; **Decrypt K-MIR only if multipart uploads are used and the owner approves it** (RV-37.4) | RV-37.4 |
 | R16 | `drtest-driver-task` | ecs-tasks | **no AWS permissions** (payloads generated in process) | all | none | — |
@@ -179,23 +282,50 @@ check G-03 passes.**
 | R19 | Phase 3B harness roles | ecs-tasks or EC2 | as R7 (API) and R3/R5 (worker) | as those | as those | RV-32.5 |
 
 ### 4.2 KMS key policies
-- **One customer managed symmetric key per bucket.** Rotation is enabled.
-- **Key administration:** granted to `DrSandboxSetupAdmin` (through `aws:PrincipalArn` with the account root
-  as principal). Administration covers Create, Describe, Enable, Disable, Put*, Update*, Revoke*, Tag*,
-  ScheduleKeyDeletion and CancelKeyDeletion, but **no** Encrypt, Decrypt or GenerateDataKey.
-- **Key use** is granted to named roles only, with:
-  - `kms:ViaService` = `s3.eu-central-1.amazonaws.com`;
-  - `kms:EncryptionContext:aws:s3:arn` = the **bucket** ARN. With Bucket Keys, S3 uses the bucket ARN as the
-    encryption context, so object-ARN conditions would fail.
-- **Cleanup and observer statements**, with the account root as principal and an `aws:PrincipalArn`
-  condition, **without** `kms:ViaService`:
-  - `DrSandboxCleanup`: `ScheduleKeyDeletion`, `DisableKey`, `RevokeGrant`, `ListGrants`, `DescribeKey`,
-    `ListResourceTags`;
-  - `drtest-observer`: `DescribeKey`, `GetKeyPolicy`, `GetKeyRotationStatus`.
-  Without these, cleanup could fail while the keys keep billing, and RV-29 could not read the configuration.
-- **Lockout:** do not remove the administration statement. KMS's lockout safety check is never bypassed.
+- **One customer managed symmetric key per bucket,** plus the decoy key K-DEC. Rotation is enabled.
+- **No default "Enable IAM User Permissions" statement.** That statement (`kms:*` for the account principal)
+  would let any identity whose IAM policy allows KMS, for example the bootstrap set, use the key. Every
+  statement below is narrowed by `aws:PrincipalArn`.
+- **Principal form:** every statement uses `"Principal": {"AWS": "arn:aws:iam::<ACCOUNT_ID>:root"}` with an
+  `aws:PrincipalArn` condition. The key can therefore be created **before** the roles it names exist (§6.2),
+  and recreated roles keep matching.
+  - With the account principal, **both** the key policy and the caller's IAM policy must allow an action
+    (KMS delegates to IAM).
+  - Example: `upl` uses K-STG only if its role policy allows `kms:GenerateDataKey` on K-STG **and** the K-STG
+    statement matches its ARN.
+
+| Statement | Principal ARN condition | Actions | Further conditions |
+|---|---|---|---|
+| Administration | `*AWSReservedSSO_DrSandboxSetupAdmin_*`, `*AWSReservedSSO_DrSandboxBootstrap_*` | `kms:Describe*`, `Get*`, `List*`, `Enable*`, `Disable*`, `Put*`, `Update*`, `Revoke*`, `Tag*`, `Untag*`, `CreateAlias`, `DeleteAlias`, `ScheduleKeyDeletion`, `CancelKeyDeletion` (no Encrypt, Decrypt or GenerateDataKey). Alias actions also need the caller's IAM permission on the alias resource | satisfies the lockout safety check (the creator keeps `PutKeyPolicy`) |
+| Cleanup | `*AWSReservedSSO_DrSandboxCleanup_*` | `ScheduleKeyDeletion`, `DisableKey`, `RevokeGrant`, `ListGrants`, `DescribeKey`, `ListResourceTags`, `DeleteAlias` | none (direct API calls) |
+| Observer | `.../role/drtest/drtest-observer` | `DescribeKey`, `GetKeyPolicy`, `GetKeyRotationStatus`, `ListResourceTags` | none |
+| Access Analyzer | `.../role/aws-service-role/access-analyzer.amazonaws.com/AWSServiceRoleForAccessAnalyzer` | `DescribeKey`, `GetKeyPolicy`, `List*` | none (otherwise an ACCESS_DENIED error finding) |
+| Data use (per key) | the roles in the KMS column of §4.1, for example K-STG: `upl`, `upl-alt`, `sv`, `sv-disc`, `pe`, `gp`, `kp` | K-STG: `GenerateDataKey` for writers, `Decrypt` for readers | `kms:ViaService` = `s3.eu-central-1.amazonaws.com`; `kms:EncryptionContext:aws:s3:arn` = the **bucket** ARN |
+
+- **Encryption context:** with Bucket Keys, S3 uses the bucket ARN as the encryption context (without
+  Bucket Keys it would be the object ARN). Object-prefix restrictions therefore **cannot** be expressed in
+  KMS.
+- **The decoy key K-DEC** allows `upl` `GenerateDataKey` through S3 for the staging bucket's ARN. The
+  restriction to `rv27-control/` is enforced only by S3:
+  - `upl`'s PutObject resource scope;
+  - the staging bucket policy's `NotResource` exception.
+  - **Positive control:** `upl` PUT to `rv27-control/x` naming K-DEC (full key ARN) → stored.
+  - **Negative control:** the same request to `ws/x` → denied by `NoOtherKmsKeyWhenNamed`. The only
+    difference is the key prefix, and only the bucket policy distinguishes the two prefixes for K-DEC, so the
+    denial is attributable to it.
+  - The harness always names keys by **full ARN**, because the condition compares the ARN string.
+- **KMS actions per S3 operation:**
+
+  | S3 operation | KMS actions |
+  |---|---|
+  | PUT | `GenerateDataKey` |
+  | GET, and HEAD with checksum mode | `Decrypt` (RV-26 measures HEAD) |
+  | Multipart upload | `GenerateDataKey` **and** `Decrypt` |
+  | Copy | `Decrypt` on the source key, `GenerateDataKey` on the destination key |
+- **Lockout:** the administration statement is never removed. KMS's lockout safety check is never bypassed.
 - **Bucket Key caching:**
-  - S3 reuses a bucket-level data key for a period. Fewer KMS calls appear in CloudTrail (RV-30).
+  - S3 reuses a bucket-level data key for a period, so fewer KMS calls appear in CloudTrail (RV-30). KMS
+    `Decrypt` and `GenerateDataKey` are management events, visible in the free 90-day event history.
   - A revoked key-policy grant may take effect with a delay (RV-28, R21).
 - **Optional asymmetric key** (KMS-signed proof feasibility): `kms:Sign` for `sv`, `kms:Verify` for `pe`.
   Separately authorized. It does not accept the mitigation.
@@ -203,36 +333,61 @@ check G-03 passes.**
   deleted** until the waiting period ends.
 
 ### 4.3 Policy templates (illustrative; reviewed before any use; placeholders only)
-**Permissions boundary `drtest-boundary`** (the maximum for every `/drtest/` role):
+**Permissions boundary `drtest-boundary`** (the maximum for every Phase 1 `/drtest/` role):
 ```json
 {
   "Version": "2012-10-17",
   "Statement": [
-    {"Sid": "DataPlaneOnTestResources", "Effect": "Allow",
+    {"Sid": "ObjectAndBucketActionsOnRunResources", "Effect": "Allow",
      "Action": ["s3:GetObject", "s3:GetObjectVersion", "s3:GetObjectAttributes", "s3:GetObjectVersionAttributes",
-                "s3:PutObject", "s3:PutObjectTagging", "s3:GetObjectTagging", "s3:GetObjectVersionTagging", "s3:PutObjectVersionTagging",
+                "s3:PutObject", "s3:GetObjectTagging", "s3:GetObjectVersionTagging", "s3:PutObjectVersionTagging",
                 "s3:DeleteObjectVersionTagging", "s3:DeleteObject", "s3:DeleteObjectVersion",
-                "s3:ListBucket", "s3:ListBucketVersions", "s3:ListBucketMultipartUploads", "s3:GetBucket*",
-                "s3:GetEncryptionConfiguration", "s3:GetLifecycleConfiguration",
-                "kms:Decrypt", "kms:GenerateDataKey", "kms:DescribeKey", "kms:GetKeyPolicy",
-                "kms:GetKeyRotationStatus", "cloudtrail:LookupEvents"],
+                "s3:ListBucket", "s3:ListBucketVersions", "s3:ListBucketMultipartUploads",
+                "s3:GetBucketVersioning", "s3:GetBucketPolicy", "s3:GetBucketCORS", "s3:GetEncryptionConfiguration",
+                "s3:GetLifecycleConfiguration", "s3:GetBucketPublicAccessBlock", "s3:GetBucketOwnershipControls",
+                "s3:GetBucketTagging"],
+     "Resource": ["arn:aws:s3:::drtest-*", "arn:aws:s3:::drtest-*/*"]},
+    {"Sid": "KeyActionsOnRunKeys", "Effect": "Allow",
+     "Action": ["kms:Decrypt", "kms:GenerateDataKey", "kms:DescribeKey", "kms:GetKeyPolicy",
+                "kms:GetKeyRotationStatus", "kms:ListResourceTags"],
+     "Resource": "arn:aws:kms:eu-central-1:<ACCOUNT_ID>:key/*",
+     "Condition": {"StringEquals": {"aws:ResourceTag/docrelay:purpose": "d01-remote-validation"}}},
+    {"Sid": "AccountLevelReads", "Effect": "Allow",
+     "Action": ["s3:GetAccountPublicAccessBlock", "cloudtrail:LookupEvents", "access-analyzer:GetAnalyzer",
+                "access-analyzer:ListFindings", "access-analyzer:GetAnalyzedResource"],
      "Resource": "*",
      "Condition": {"StringEquals": {"aws:RequestedRegion": "eu-central-1"}}},
     {"Sid": "NoControlPlane", "Effect": "Deny",
      "Action": ["iam:*", "sts:AssumeRole", "organizations:*", "s3:PutBucket*", "s3:DeleteBucket*",
                 "s3:PutEncryptionConfiguration", "s3:PutLifecycleConfiguration", "s3:PutAccountPublicAccessBlock",
                 "s3:PutBucketPublicAccessBlock", "s3:PutBucketOwnershipControls", "s3:PutObjectAcl",
-                "kms:Create*", "kms:Put*", "kms:ScheduleKeyDeletion", "kms:CreateGrant", "kms:Disable*"],
+                "s3:PutObjectTagging", "kms:Create*", "kms:Put*", "kms:ScheduleKeyDeletion", "kms:CreateGrant",
+                "kms:Disable*"],
      "Resource": "*"}
   ]
 }
 ```
-- **The boundary grants nothing by itself.** Each role's own policy grants the narrow subset in §4.1. The
-  boundary's `Resource: "*"` is narrowed in the real document to the run's bucket and key ARNs.
+- **Explicit deny `iam:*`:** no `/drtest/` role can make any IAM call, including the policy simulator. Policy
+  simulation therefore belongs to the **human diagnostics permission set H4**, which is outside the boundary.
+- **Account-level actions:** `s3:GetAccountPublicAccessBlock`, `cloudtrail:LookupEvents` and the Access
+  Analyzer reads have no resource type. They are listed in the separate `AccountLevelReads` statement with
+  `Resource: "*"`; a bucket-scoped statement would silently block them.
+- **Tagging:** `s3:PutObjectTagging` (non-version) is denied for every role. Staging tag writes use the
+  version-specific actions, which are allowed for `sv` and `sv-disc` only by their role policies and by the
+  staging bucket policy.
+- **The boundary grants nothing by itself.** Each role's own policy grants the narrow subset in §4.1.
+- **Program-wide boundary, run-scoped roles.** The boundary is created once per program at bootstrap, and
+  nobody edits it afterwards. It is therefore scoped to the program: `drtest-*` buckets and keys tagged
+  `docrelay:purpose=d01-remote-validation`. **Per-run scoping** (`drtest-<RUN_ID>-*` and the run's recorded
+  key ARNs) is done in each role policy.
 - **Attribution (RV-07.3):** the boundary's `NoControlPlane` statement also denies configuration actions, and
-  production roles will have no such boundary. A denial in RV-07.3 is therefore attributed with
-  `iam:SimulateCustomPolicy`, run on the role's own policy **without** the boundary; the denying policy is
-  recorded. Otherwise the result would only prove the sandbox boundary.
+  production roles will have no such boundary. The live denial is recorded as the real AWS result.
+  - Separately, **H4** runs `iam:SimulateCustomPolicy` on the role's own policy **without** the boundary, to
+    show the role policy alone would also deny.
+  - Simulation is recorded as evidence class **SIMULATED_POLICY_EVALUATION**, never as
+    VERIFIED_REMOTE_SYNTHETIC.
+  - The simulator makes no real request. It supports SCPs but **not RCPs**, uses only the resource policies
+    supplied to it, and its results can differ from live AWS.
 - **Phase 2:** `drtest-boundary-p2` additionally allows `ecr:GetAuthorizationToken`, `ecr:BatchGetImage`,
   `ecr:GetDownloadUrlForLayer`, `logs:CreateLogStream` and `logs:PutLogEvents` on the run's repository and log
   group.
@@ -345,7 +500,7 @@ check G-03 passes.**
 - **Cross-account access:**
   - no policy names another account;
   - key policies and bucket policies are checked by the observer for foreign principals (E-cfg);
-  - IAM Access Analyzer (free for external-access findings) is an optional check.
+  - IAM Access Analyzer external-access analysis is **mandatory** (§3.4, gate G-09).
 - **KMS:** administration and use are separated. No runtime role can `CreateGrant`, `PutKeyPolicy` or
   schedule deletion.
 - **Tagging:**
@@ -360,6 +515,46 @@ check G-03 passes.**
 - **Deletion:** only `del` and `gp` (for delete markers in tests) and the cleanup set can delete.
 - **Session policies (RV-26):** they narrow a role. When a resource policy names the role ARN, the session
   policy still limits the session; this is **to be confirmed** by the R12 cross-check, not assumed.
+
+### 4.5 Effective-permission reconciliation (illustrative; not live-verified)
+An action succeeds only if **no layer explicitly denies it** and the required layers allow it:
+- the identity policy (∩ the permissions boundary ∩ any session policy);
+- the resource policy where the resource requires one: KMS key policies always; bucket policies here only
+  deny;
+- the SCP and RCP.
+
+The table checks every identity's needed actions against each explicit deny. Nothing here has been verified
+against live AWS. Phase 1 records the real outcome of every positive control (§6.3).
+
+| Identity | Needed action (positive control) | Boundary | Bucket-policy denies | SCP / RCP | Key policy | Result |
+|---|---|---|---|---|---|---|
+| H1 setup admin | create and configure buckets, keys, roles, policies | not bounded | `TlsOnly` only | allowed services; RCP: organization principal | administration statement | allowed |
+| H2 test runner | `sts:AssumeRole` into `/drtest/*` | not bounded | — | `sts:*` allowed; RCP allows org principals | — | allowed (trust policy matches the test-runner ARN pattern) |
+| H3 cleanup | list and delete versions; delete bucket policy and bucket; schedule key deletion; attach `drtest-stop` | not bounded | exempt from `VersionDeleteOnlyByDeletionRole`; `TlsOnly` satisfied | exempt from the stop SCP | cleanup statement | allowed |
+| H4 diagnostics | `iam:Simulate*`, IAM reads | not bounded (a permission set, not a `/drtest/` role) | — | `iam:*` allowed | — | allowed; **no** data access |
+| R1 `upl` | PUT `ws/*` (no encryption header; or K-STG ARN) | allowed | `UploadGrantAge` (age ≤ 900 s), `NoOtherKmsKeyWhenNamed` (absent or K-STG ARN) | allowed | K-STG data statement | allowed |
+| R1 `upl` | PUT `rv27-control/*` naming K-DEC | allowed | `NoOtherKmsKeyWhenNamed` excepts `rv27-control/` | allowed | K-DEC data statement | allowed (RV-27.3 positive) |
+| R3 `sv` | GET/HEAD by version; put or delete version tags | allowed | `OnlyScanVerifyWritesVersionTags` excepts `sv` | allowed | K-STG Decrypt | allowed |
+| R4 `sv-disc` | `s3:GetObject` (HEAD/GET without versionId) | allowed (`s3:GetObject` in the boundary allow) | no GetObject deny on staging | allowed | K-STG Decrypt | allowed. No deny anywhere names `s3:GetObject` for staging, so nothing inherited blocks it |
+| R5 `pe` | tag-gated GetObjectVersion; GetObjectVersionTagging; copy-PUT to clean; PUT and read-back on export | allowed | `CopyOnlyIntoClean` satisfied by the copy source; export has no copy-only deny | allowed | K-STG/K-CLN/K-EXP Decrypt; K-CLN/K-EXP GenerateDataKey | allowed (copy source tag evaluation UNKNOWN: RV-24b) |
+| R6 `dl` | GetObjectVersion on clean by presigned GET | allowed | `DownloadGrantAge` (≤ 300 s) | allowed | K-CLN Decrypt | allowed |
+| R8 `del` | DeleteObjectVersion | allowed | exempt from `VersionDeleteOnlyByDeletionRole` | allowed | — | allowed |
+| R9 `obs` | bucket configuration reads, `GetObjectVersionTagging`, `GetAccountPublicAccessBlock`, KMS reads, `LookupEvents`, analyzer reads | allowed (`AccountLevelReads` for the `*` actions) | no read denies | allowed (`s3:*`, `kms:*`, `cloudtrail:LookupEvents`, `access-analyzer:*`) | observer statement | allowed. Its earlier `s3:GetObject*` deny and `iam:SimulateCustomPolicy` are removed |
+| R10 `gp` | GET/PUT/DELETE objects; delete markers | allowed | clean `CopyOnlyIntoClean` **denies** a plain PUT to clean (intended); staging version delete exempt | allowed | K-STG/K-CLN | allowed except plain PUT to clean (RV-24c negative) |
+| R11/R12 `kp` | RV-26 combinations | allowed | — | allowed | K-STG statement for `kp` only; none for R12 | as narrowed per run |
+| Analyzer SLR | read bucket, key and role policies | not bounded | `TlsOnly` satisfied | SCPs and RCPs do not apply to service-linked roles | Access Analyzer statement | allowed |
+| Anonymous | anything | — | — | RCP denies (no organization) | — | denied by several layers; RV-01 attributes via E-cfg |
+
+**Negative controls whose intended layer must be shown:**
+
+| Case | Intended denying layer | How attribution is shown |
+|---|---|---|
+| RV-27.3 | the bucket policy | the same request succeeds under `rv27-control/` |
+| RV-24c | the clean bucket policy | `gp` holds `s3:PutObject` on clean, so only the bucket deny can refuse the plain PUT |
+| RV-24e | the staging bucket policy and implicit role denial | `upl` and `pe` lack tagging actions anyway; `gp` likewise. The bucket-policy layer is shown by E-cfg plus the `sv` positive control. A role that *has* tagging rights but is not `sv` would isolate the bucket layer: it is not created, to avoid granting tagging; recorded as a limitation |
+| RV-07.3 | the role policy | live denial (boundary, recorded as such) plus simulation without the boundary (H4) |
+| RV-12 | `TlsOnly` | the HTTPS twin succeeds |
+| RV-13.3 | `UploadGrantAge` / `DownloadGrantAge` | 1-hour signer sessions; the request inside the bound succeeds |
 
 ## 5. Naming, tagging and run identity
 - **Run id:** `RUN_ID` = `d01-<YYYYMMDD>-<4 random hex>`.
@@ -394,18 +589,64 @@ Every item is checked, and the checklist is recorded in the run evidence (Append
 8. **Run id** is chosen. No resources with that run id exist yet (G-07).
 9. **Cleanup access:** the cleanup permission set can be assumed (G-08, read-only check).
 
-Example preflight commands **[FUTURE-RO]**. Placeholders only; outputs are checked, **not pasted** into chats
-or evidence except the sanitized booleans:
+**Gates and informational checks:**
+- **Gates (G-xx)** stop the run on failure.
+- **Informational checks (I-xx)** are recorded only:
+  - I-01: tool versions;
+  - I-02: the AWS CLI's configured profile Region, which is **not** trusted as the effective Region.
+
+**Example preflight script [FUTURE-RO].** Documentation only; nothing here has been run.
+- Every AWS call pins `--region eu-central-1` explicitly. `--region` overrides `AWS_REGION`,
+  `AWS_DEFAULT_REGION` and the profile's `region`.
+- Endpoint overrides are ignored or refused.
+- Static and environment credentials are refused.
+- Any failure exits non-zero, and the setup wrapper runs **only** if this script exits 0. Account ids are
+  compared, never printed.
+
 ```sh
-export AWS_REGION=eu-central-1 AWS_DEFAULT_REGION=eu-central-1
-# G-01: account check. Compare only; never print the id into shared logs.
-test "$(aws sts get-caller-identity --query Account --output text)" = "$EXPECTED_SANDBOX_ACCOUNT_ID" && echo "G-01 PASS" || echo "G-01 FAIL: STOP"
-# G-02: Region pinned
-test "$(aws configure get region)" = "eu-central-1" && echo "G-02 PASS" || echo "G-02 FAIL: STOP"
-# G-07: no leftover resources for this run id
-aws resourcegroupstaggingapi get-resources --tag-filters Key=docrelay:run-id,Values="$RUN_ID" --query 'length(ResourceTagMappingList)'
-aws s3api list-buckets --query "Buckets[?starts_with(Name, 'drtest-${RUN_ID}')].Name"
+#!/usr/bin/env bash
+# preflight.sh: fail closed. Run as: ./preflight.sh && ./setup.sh   (setup.sh also sources it first)
+set -euo pipefail
+fail() { echo "PREFLIGHT FAIL: $1" >&2; exit 1; }
+: "${EXPECTED_SANDBOX_ACCOUNT_ID:?set by the operator}" "${RUN_ID:?set by the operator}" "${EXPECTED_PROFILE:?set by the operator}"
+: "${EXPECTED_PERMISSION_SET:?e.g. DrSandboxSetupAdmin for setup, DrSandboxTestRunner for tests}"
+REGION=eu-central-1
+export AWS_PROFILE="$EXPECTED_PROFILE" AWS_REGION="$REGION" AWS_DEFAULT_REGION="$REGION"
+export AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true AWS_STS_REGIONAL_ENDPOINTS=regional
+# G-00: no static or overriding credentials or endpoints in the environment
+for v in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_ENDPOINT_URL AWS_ENDPOINT_URL_S3 \
+         AWS_ENDPOINT_URL_STS AWS_ENDPOINT_URL_KMS AWS_ENDPOINT_URL_IAM AWS_CA_BUNDLE; do
+  [ -z "${!v:-}" ] || fail "G-00 $v is set"
+done
+# G-00b: the profile is an Identity Center profile for the expected account, with no static key
+[ "$(aws configure get sso_account_id --profile "$EXPECTED_PROFILE")" = "$EXPECTED_SANDBOX_ACCOUNT_ID" ] || fail "G-00b profile account"
+[ -z "$(aws configure get aws_access_key_id --profile "$EXPECTED_PROFILE" 2>/dev/null)" ] || fail "G-00b static key in profile"
+# G-01: caller account and permission-set role (compared, not printed)
+ident="$(aws sts get-caller-identity --region "$REGION" --query '[Account,Arn]' --output text)" || fail "G-01 identity call"
+acct="${ident%%[[:space:]]*}"; arn="${ident##*[[:space:]]}"
+[ "$acct" = "$EXPECTED_SANDBOX_ACCOUNT_ID" ] || fail "G-01 account"
+case "$arn" in arn:aws:sts::"$EXPECTED_SANDBOX_ACCOUNT_ID":assumed-role/AWSReservedSSO_"$EXPECTED_PERMISSION_SET"_*/*) ;; *) fail "G-01 not the expected permission set";; esac
+# G-02 is enforced by construction: every call passes --region "$REGION" (highest precedence).
+# I-02 (informational): a different profile Region is recorded, never used.
+[ "$(aws configure get region --profile "$EXPECTED_PROFILE" || true)" = "$REGION" ] || echo "I-02 note: profile region differs; ignored"
+# G-07: positive identification. Nothing tagged with this run id exists yet, and no untagged drtest-<RUN_ID> bucket.
+n="$(aws resourcegroupstaggingapi get-resources --region "$REGION" --tag-filters Key=docrelay:run-id,Values="$RUN_ID" --query 'length(ResourceTagMappingList)' --output text)" || fail "G-07 tag inventory call"
+[ "$n" = "0" ] || fail "G-07 run id already in use"
+b="$(aws s3api list-buckets --region "$REGION" --query "length(Buckets[?starts_with(Name, 'drtest-${RUN_ID}')])" --output text)" || fail "G-07 bucket list call"
+[ "$b" = "0" ] || fail "G-07 bucket name collision"
+r="$(aws iam list-roles --region "$REGION" --path-prefix /drtest/ --query 'length(Roles)' --output text)" || fail "G-07 role list call"
+[ "$r" = "0" ] || fail "G-07 leftover /drtest/ roles from an earlier run"
+echo "PREFLIGHT PASS (gates G-00, G-00b, G-01, G-02, G-07). Gates G-03..G-09 follow in §6.2."
 ```
+- **Gates G-03..G-09** run after this script, in the order of §6.2. Each one also exits non-zero on failure.
+- **Profile check limits:** `aws configure get` reads only the named profile's non-secret settings. The
+  preflight never prints or copies credential files.
+- **Run-resource identification:** every later command addresses run resources by their recorded ARNs, or by
+  the `docrelay:run-id` tag **and** the `drtest-<RUN_ID>` prefix. A resource matching only one of the two is
+  treated as unexpected (stop and report).
+- **The future harness repeats these checks in code** before its first request (work package §5.1). It does
+  not trust the shell's checks.
+
 - **G-03** **[FUTURE-AUTH]**: as `DrSandboxSetupAdmin` (whose IAM policy **allows** creating `drtest-*`
   buckets), attempt to create `drtest-<RUN_ID>-g03-<hex>`, with run tags, in another Region.
   - **Expected:** `AccessDenied` whose message states a **service control policy**. A denial from the
@@ -423,24 +664,43 @@ aws s3api list-buckets --query "Buckets[?starts_with(Name, 'drtest-${RUN_ID}')].
     charges.
 - **G-04, G-05, G-06:** the IAM negative checks from §4.1.
 
-### 6.2 Setup (B) **[FUTURE-AUTH]**, in this order
-Run by `DrSandboxSetupAdmin`, with each step verified by `obs` before the next:
-1. **Boundary and stop policies.** Verify that `drtest-boundary` and `drtest-stop` (created at bootstrap)
-   exist and are unchanged. `drtest-stop` is not attached.
-2. **KMS keys.** Create K-STG, K-CLN and K-DEC (and K-EXP if authorized) with the key policies of §4.2.
-   Verify: `KeyState=Enabled`, rotation on, the tags.
-3. **Buckets.**
-   - Create `STG` and `CLN` (and `EXP` if authorized).
-   - Configure versioning on, BPA on, BucketOwnerEnforced and default encryption SSE-KMS with the Bucket Key.
-   - Apply the bucket policies (§4.3: staging and clean), lifecycle rules, and CORS on `STG` for the test
-     origin only.
-   - Verify each configuration document against the reviewed expected JSON (E-cfg).
-4. **IAM roles.** Create R1–R12 with the boundary and the trust policy. Verify:
-   - each role's boundary;
-   - that no role trusts anything else;
-   - zero Access Analyzer external-access findings.
-5. **Reject unexpected state.** If any `drtest-` resource exists that this run did not create, **stop** and
-   report. Do not modify or delete it without owner instruction.
+### 6.2 Setup (B) **[FUTURE-AUTH]**: dependency order
+**How circular dependencies are broken:**
+- **Resource policies** (key and bucket policies) refer to roles **only through `aws:PrincipalArn`
+  conditions** with the account principal (§4.2). They can be written before the roles exist.
+- **Role policies** refer to bucket and key ARNs. They are written **after** the buckets and keys exist. The
+  bucket ARNs are known in advance from the chosen names. Key ARNs are known only after creation, so they are
+  recorded in the setup log.
+- **The encryption-context condition** uses the bucket ARN, which is known before the bucket is created.
+
+**Stages.** Every created resource is written to the run's setup log **before** the next step, so a partial
+setup can be cleaned up.
+
+| Stage | Who | Step | Verified by | Safe intermediate state |
+|---|---|---|---|---|
+| 0. Bootstrap (once per program; owner) | owner in the management account; `DrSandboxBootstrap` in the sandbox | Organization, OU, SCP, RCP; permission sets H1–H4 and their assignments; `drtest-boundary`, `drtest-stop`; the Access Analyzer analyzer (§3.4); budgets; cost-allocation tag activation | owner (G-03, G-08, G-09 baseline) | no data resources exist |
+| 1. Preflight | operator | §6.1 script, then G-03, G-08 | the script exits 0 | nothing created |
+| 2. Observer role | H1 | create `drtest-observer` with boundary and trust. Its policy names the run's bucket ARNs (known names) and keys by the `docrelay:run-id` tag | H4 reads the role and policies; G-04 | the observer has read-only access to resources that do not exist yet |
+| 3. KMS keys | H1 | create K-STG, K-CLN, K-EXP and K-DEC with the **complete** key policies of §4.2 (account principal + `aws:PrincipalArn`), run tags and rotation | `obs` DescribeKey, GetKeyPolicy, rotation status | data-use statements name roles that do not exist yet, so **no one can use the keys**; cleanup can schedule deletion from creation |
+| 4. Buckets | H1 | per bucket, in this order: create (BPA and BucketOwnerEnforced are defaults; confirm them) → default SSE-KMS with the Bucket Key (key ARN from stage 3) → versioning → **bucket policy** → lifecycle → CORS (STG only) → tags | `obs` E-cfg per bucket | no object exists. Until the policy is applied the bucket is private (BPA), and no runtime role exists yet. **No object is written before the policy is in place** |
+| 5. Runtime roles | H1 | create R1–R8, R10–R12 with boundary and trust policy **and no permissions policy**; then attach each role policy referencing the recorded bucket and key ARNs | H4 reads roles and policies; `obs` re-reads key policies; G-05 (H1 cannot decrypt or read objects) and G-06 (H2 has no direct S3 access) | a role without a policy can do nothing; the boundary caps every role |
+| 6. Governance verification | operator | G-09 (Access Analyzer `ACTIVE`, every run resource analyzed, zero external-access findings); H4 policy reads compared with the reviewed templates | G-09 passes | tests have not started |
+| 7. Tests | H2 | §6.3 | evidence | — |
+
+**Further rules:**
+- **Setup admin separation:** H1 never receives object-data or KMS-data permissions in any stage. It cannot
+  read what tests write.
+- **Cleanup access throughout:**
+  - H3 exists from stage 0;
+  - key policies include the cleanup statement from creation;
+  - bucket policies exempt cleanup from the denies it needs;
+  - after a failure at any stage, cleanup follows the setup log in reverse (§9.3).
+- **Unexpected state:** if any `drtest-` resource exists that this run did not create, **stop** and report.
+  Do not modify or delete it without owner instruction.
+- **Reconciliation:**
+  - the inventory (resource budget §2.1) lists the same resources;
+  - cleanup (§9.2) is this order in reverse: stop tests → runtime roles → objects and buckets → keys →
+    observer role → (program end) analyzer, bootstrap policies, permission sets, budgets.
 
 ### 6.3 Test execution (C)
 **Attribution rules:**
@@ -466,11 +726,11 @@ the evidence of the failure.
    disabled** for these runs, because they would record presigned URLs.
 10. RV-03.1, RV-15.2–15.3 (replay and deletion).
 11. **Mechanism-specific, only if requested in the authorization:**
-    - D8: RV-22.2, RV-24a–f, 24g.0, 24g.1, 24h.1;
+    - D8: RV-22.2, RV-24a–f, 24g.0, 24g.1, 24h.1, RV-25.2;
     - D2/D4: RV-34.1, RV-36.1, 36.2a;
     - conditional writes: RV-23a–e;
     - POST: RV-14.
-12. **Optional:** RV-13.6–13.7, RV-28, RV-30, RV-25.2.
+12. **Optional:** RV-13.6–13.7, RV-28, RV-30.
 
 **Stop rule:**
 - If RV-04.2 (with its positive control passing), RV-05.2, RV-05.3, RV-31.1, RV-01 or RV-26's minimum (Decrypt alone
@@ -481,7 +741,8 @@ the evidence of the failure.
 is exceeded.
 
 ### 6.4 Remote-target safety (future harness requirements)
-These are requirements for the future harness, **not implemented** here:
+The full list is in work package §5.1. In summary, these are requirements for the future harness, **not
+implemented** here:
 - **Explicit opt-in:**
   - Remote tests run only through a dedicated command, with a run id and an expected account id provided
     by the operator.
@@ -498,13 +759,44 @@ These are requirements for the future harness, **not implemented** here:
 
 ### 6.5 Emergency stop (D)
 Triggered by an operator decision, an alert, a limit, an unexpected resource or charge, or a mandatory
-failure.
-1. Stop the harness (Ctrl-C). Start no new tests.
-2. As `DrSandboxCleanup`, attach `drtest-stop` (deny all) to every `/drtest/` runtime role, including
-   `drtest-observer`. The cleanup set has exactly this attach permission, and cleanup does not depend on any
-   `/drtest/` role.
-3. Record the time, the reason and the last completed case.
-4. Begin cleanup (§9) with `DrSandboxCleanup`.
+failure. The steps take effect over minutes, not instantly:
+- IAM and Organizations changes are eventually consistent;
+- issued presigned grants and role sessions stay valid until they are denied or expire (grants ≤ 15 min,
+  sessions ≤ 1 h).
+
+No step is a spending cap.
+1. **Stop new work:** stop the harness and any setup script (Ctrl-C, then kill the process). Start no new
+   tests, provisioning or tasks.
+2. **Stop compute (Phase 2 and 3B):** as H3, `StopTask` every running task in the run's cluster, and stop any
+   3B instance or database.
+3. **Deny the runtime roles:** as H3, attach `drtest-stop` (deny all) to every `/drtest/` role, including
+   `drtest-observer`. A `Deny *` applies to existing sessions of those roles too, so no separate
+   revoke-sessions policy is needed.
+4. **Cover the human identities and roles created later.**
+   - The owner, **or a named deputy with management-account rights** (named in the authorization; reachable
+     during every run window), attaches the **stop SCP** to the sandbox account. It denies everything except
+     the cleanup set (`aws:PrincipalArn` exemption), so it also covers H1, H2, H4 and any role created after
+     step 3.
+   - The same person removes the account assignments of H1 and H2, so no new sessions start. Identity Center
+     sessions are revoked in Identity Center; IAM revoke-sessions does not apply to them.
+   - **Until the stop SCP lands,** H3 re-lists `/drtest/` roles every minute and attaches `drtest-stop` to any
+     new role.
+   - **Residual risk:** an existing H1 or H4 session can act for up to its remaining session time (≤ 1 h) if
+     neither the owner nor the deputy can be reached. This is recorded in the run evidence.
+5. **Verify,** without relying on assuming a role (the stop SCP blocks that):
+   - H4 lists each `/drtest/` role's attached policies (shows `drtest-stop`) and simulates a `upl` PUT
+     (SIMULATED_POLICY_EVALUATION);
+   - the harness's **pre-minted probe grant** is used once: a presigned PUT to `stop-probe/`, signed by `upl`
+     at run start and re-minted every 10 minutes while tests run, valid at most 15 minutes, held in memory
+     only. It must now be denied. If it still succeeds, wait and repeat; do not assume propagation;
+   - no task or instance is running.
+6. **Record** the time, the reason, the last completed case and the probe results.
+7. **Clean up** (§9) as H3.
+   - **Credential expiry:** the cleanup set is never unassigned; a new H3 session is started from the access
+     portal.
+   - **Partial setup:** cleanup follows the setup log.
+   - **Last resort:** if cleanup is blocked, the owner uses `sts:AssumeRoot` with `S3UnlockBucketPolicy`
+     (§4.3).
 
 ## 7. Phase 2 runbook (Fargate and ClamAV)
 Only after Phase 1 results are reviewed **and** Phase 2 is separately authorized.
@@ -610,7 +902,7 @@ there cannot reach member-account roles (medium confidence). The options are:
 ```
 - **Where it is attached:** only to `/drtest/` runtime roles (and, in Phase 2, task roles). Never to
   `DrSandboxCleanup`.
-- **SCP variant:** must carry a condition exempting the cleanup set:
+- **Stop SCP** (attached by the owner in the management account; it does not restrict the management account itself): `Deny *` with a condition exempting the cleanup set:
   `"Condition": {"ArnNotLike": {"aws:PrincipalArn": "<cleanup set ARN pattern>"}}`.
 
 ## 9. Cleanup plan
@@ -629,28 +921,32 @@ All steps run as `DrSandboxCleanup`, which holds its own list and delete permiss
 `drtest-observer` or any other `/drtest/` role, because the emergency stop disables them.
 1. Delete the optional CloudTrail trail **first**, so the cleanup's own deletions are not logged as billable
    data events.
-2. **Objects:**
+2. **Runtime roles** (no further writes are possible): detach policies, delete inline policies, delete the
+   roles R1–R8 and R10–R12.
+3. **Objects:**
    - list object versions **and delete markers**;
    - delete each exact version;
    - abort incomplete multipart uploads (including in the trail's delivery bucket).
-3. Delete the bucket policies (if they would block cleanup), then the buckets, including the trail delivery
+4. Delete the bucket policies (if they would block cleanup), then the buckets, including the trail delivery
    bucket and any G-03 contingency bucket.
-4. Revoke KMS grants (if any). Schedule deletion of each key (7 days); the state becomes `PendingDeletion`.
-5. Detach policies. Delete inline policies, then the roles.
-6. **After the whole program:**
+5. Revoke KMS grants (if any). Delete the aliases. Schedule deletion of each key (7 days); the state becomes
+   `PendingDeletion`.
+6. Delete `drtest-observer` last; cleanup does not depend on it.
+7. **After the whole program:**
    - delete `drtest-stop` and `drtest-boundary` (bootstrap set);
+   - delete the Access Analyzer analyzer (and optionally its service-linked role);
    - remove Identity Center assignments and permission sets;
    - delete the phase budgets once billing verification (§9.6) is complete.
 
 ### 9.3 Failure variants
 | Situation | Procedure |
 |---|---|
-| Setup failure | Clean up what the setup log recorded as created, in reverse order; then run the tag-filtered inventory to catch anything unrecorded |
+| Setup failure (any stage of §6.2) | Clean up what the setup log recorded as created, in reverse stage order; then run the tag-filtered and prefix-filtered inventory to catch anything unrecorded. Keys created in stage 3 are scheduled for deletion even if no bucket was created |
 | Test failure | Finish recording the failure evidence; then normal cleanup |
 | Timeout / harness hang | Stop the harness; attach `drtest-stop`; normal cleanup |
 | Credential expiry mid-run | Re-authenticate with `DrSandboxCleanup` (new session); continue from the last confirmed step. Cleanup steps are idempotent: deleting a deleted version is a no-op |
 | Operator stop | §6.5, then normal cleanup |
-| Cleanup action denied | Record it; check that the deny is from a bucket policy; delete that policy with the cleanup set; if still blocked, the owner uses root as the emergency path |
+| Cleanup action denied | Record it; check that the deny is from a bucket policy; delete that policy with the cleanup set; if still blocked, the owner uses the `sts:AssumeRoot` / `S3UnlockBucketPolicy` path (§4.3) as the emergency path |
 
 ### 9.4 Status categories (reported separately; never merged into "empty")
 - **Deleted:** confirmed absent by a read (for example `head-bucket` returns 404).
@@ -689,7 +985,7 @@ checks as the authority.
   deletion and temporary secret deletion.
 
 ## Appendix A: Owner checklist before authorizing Phase 1
-1. The account exists (member account recommended), with root MFA and no root keys.
+1. The account exists as an Organizations **member** account (required), with root MFA and no root keys.
 2. Identity Center permission sets exist (§3.2). MFA is required.
 3. Account-level BPA is on.
 4. The SCP is attached (§3.3). It is verified by G-03 in the run.
@@ -709,7 +1005,7 @@ implied**.
 - Repository commit: <sha>
 - Region: eu-central-1; environment: "docrelay-storage-sandbox" (no account id)
 - Runtimes and SDKs: .NET <version>, AWSSDK.S3 <version>, Chromium <build>, AWS CLI <version>
-- Preflight: G-01..G-08 PASS/FAIL (booleans only)
+- Preflight and setup gates: G-00, G-00b, G-01, G-02 (by construction), G-03..G-09 PASS/FAIL (booleans only); I-01, I-02 recorded
 
 | Case / subcheck | Evidence class | Configuration summary | Positive control | Negative control | Expected | Actual | HTTP status | Safe error code | Attributed cause (denying policy or control) | Versions stored | Integrity (SHA-256 match) | Duration | Retries | Result |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -722,7 +1018,10 @@ implied**.
 ```
 
 **Evidence classes:** `DOCUMENTED_BY_PROVIDER`, `VERIFIED_LOCAL`, `VERIFIED_REMOTE_SYNTHETIC`,
-`CHARACTERIZED_LIMITATION`, `FAILED`, `NOT_TESTED`, `BLOCKED`, `HUMAN_APPROVAL_REQUIRED`. A composite case is
+`CHARACTERIZED_LIMITATION`, `FAILED`, `NOT_TESTED`, `BLOCKED`, `HUMAN_APPROVAL_REQUIRED`, plus:
+- `SIMULATED_POLICY_EVALUATION`: IAM policy simulator output. It is never remote evidence.
+- `INCONCLUSIVE`: a negative test ended in a transport, DNS, timeout, TLS, throttling or credential error.
+  It is never a pass. A composite case is
 `VERIFIED_REMOTE_SYNTHETIC` only if every **non-optional** subcheck is. Otherwise the case status is reported
 per category, for example "A: VERIFIED_REMOTE_SYNTHETIC; C: NOT_TESTED → case PARTIAL" (matrix §1).
 

@@ -43,11 +43,11 @@ never stands in for another.
 | | **Phase 0: Preparation** | **Phase 1: S3/KMS contract** | **Phase 2: Fargate/ClamAV** | **Phase 3A: local app + PostgreSQL** | **Phase 3B: representative latency** | **Phase 4: decision and closeout** |
 |---|---|---|---|---|---|---|
 | Status | Done in this PR (documents only) | Proposed; packet in §6 | Proposed | Proposed | Proposed, conditional | Proposed |
-| Entry criteria | Owner authorized preparation | Written Phase 1 authorization (§6); harness built and reviewed (§5); account preflight G-01..G-08 pass | Phase 1 evidence reviewed; owner judges continuation justified; written Phase 2 authorization; image digests approved | Written authorization; harness design reviewed; no cloud needed (3A-S3 variant: separate resource authorization) | 3A shows c2 (or c1) can plausibly meet 500 ms; owner chooses option 1, 2 or 3 and authorizes it | Evidence from the phases the owner chose to run |
+| Entry criteria | Owner authorized preparation | Written Phase 1 authorization (§6); harness built and reviewed (§5); preflight and setup gates G-00..G-09 pass (runbook §6.1–§6.2), including the mandatory Access Analyzer gate G-09; an owner or named deputy with management-account stop rights is reachable during run windows | Phase 1 evidence reviewed; owner judges continuation justified; written Phase 2 authorization; image digests approved | Written authorization; harness design reviewed; no cloud needed (3A-S3 variant: separate resource authorization) | 3A shows c2 (or c1) can plausibly meet 500 ms; owner chooses option 1, 2 or 3 and authorizes it | Evidence from the phases the owner chose to run |
 | Approvals | — | Account, resources, ceiling, test-dependency extension, harness work item, operator | Image digests (ClamAV LTS line, driver), resources, ceiling, updater attempts | Test-only schema and roles in a scratch DB; harness work item | Resources (EC2 or RDS + Fargate), ceiling, any new image | ADR-017 revision; security review; legal gates stay separate |
 | Dependencies | — | §5 harness | Phase 1 (identity model, mirror bucket pattern) | Existing PostgreSQL fixture; S3Interceptor | Phase 3A; Phase 1 resources pattern | — |
 | Resource inventory | none | resource-budget §2.1 | §2.2 | §2.3 (local only) | §2.4 | none |
-| Expected cost (conservative); residual if left running | $0 | ≈ $0.51 (≈ $2.61); ≈ $4/month | ≈ $2.12 minimum / $4.22 full (≈ $11.16); up to ≈ $160/month with a task left running | $0 (3A-S3 ≈ $0.5) | ≈ $1.95 option 2 / $4.02 option 3 (≈ ×3); ≈ $53 / $180 per month if left running | $0 |
+| Expected cost (conservative); residual if left running | $0 | ≈ $0.58 (≈ $2.61); ≈ $4/month | ≈ $2.12 minimum / $4.22 full (≈ $11.16); up to ≈ $160/month with a task left running | $0 (3A-S3 ≈ $0.5) | ≈ $1.95 option 2 / $4.02 option 3 (≈ ×3); ≈ $53 / $180 per month if left running | $0 |
 | Time and usage limits | — | ≤ 48 h lifetime; request, byte and object limits (§2.1) | ≤ 2 run days; ≤ 8.4 task-hours (minimum) | local | ≤ 8 h run window | — |
 | Required tests | — | Matrix §2, A rows: tier A plus the authorized tier-B mechanisms | Matrix §3 | Matrix §4 P3A rows and §2 C/D rows | RV-32.5, RV-33.1/33.3 (c1 only) | — |
 | Failure stop | — | §3.1 | SB-01.1 rejects the hardening; scanner reaches the internet; any clean verdict on error; task-hour limit | Correctness failure in result binding or fencing | p95 measured | — |
@@ -80,9 +80,19 @@ defaults; to be measured in RV-32.4:
     earlier scan job, each taking seconds.
   - With a scan backlog (an RV-32 condition), finalize latency is **unbounded** by the poll interval. ADR-017
     D4 already notes that verify jobs need their own queue or priority.
-- **Required change:** a dedicated verify claim path (a job-type partition or a priority) and/or a
-  PostgreSQL wake-up. Either changes the claim query and job runtime, so it needs an **ADR-016 amendment**
-  and owner approval. It is **not** made here.
+- **Code-derived, not measured.** These are expectations from reading the code and its defaults. No latency
+  has been measured. RV-32.4 (local) and RV-32.5 (representative) produce the measurements.
+- **Possible future feasibility options** (none selected, none implemented; any change needs a separately
+  reviewed architecture decision, an ADR-016 amendment, and test evidence):
+  - job-type partitioning of the claim query, so verify jobs are not queued behind scans;
+  - dedicated verification execution (a separate worker pool or service for verify jobs);
+  - PostgreSQL `LISTEN/NOTIFY` as a **wake-up optimization only**. The existing durable PostgreSQL jobs stay
+    the source of truth, and periodic polling remains the recovery path for missed notifications;
+  - D4-c1 (a verifier host) as the fallback;
+  - an explicit owner-approved latency exception.
+- **Target:** the canonical **API p95 < 500 ms** (SAD §15, NFR-02) is preserved. The ≤ 10 s wait is a
+  timeout, not a target.
+- **ADR-016 and the job infrastructure are not modified** by this work.
 - **Gate:**
   - Phase 3A measures the current design with a scan backlog, and a prototype with a test-only claim client
     (RV-32.4).
@@ -98,10 +108,11 @@ Full detail is in the matrix.
     - D2 (bound PUT): RV-04.1–04.7, 05.1–05.4, 06.1, 18, 20.1, 21.1, 34.1, and RV-23a–f where D2 depends on
       conditional writes;
     - D4: RV-35, 36.1, 36.2a;
-    - D8: RV-22.2, 24a–f, 24g.0, 24g.1, 24h.1;
+    - D8: RV-22.2, 24a–f, 24g.0, 24g.1, 24h.1, 25.2 (export path of the promote/export role);
     - POST: RV-14.
-  - **Optional:** RV-13.6–13.7 (additional characterization), RV-25.2 (needs the export bucket), RV-28,
-    RV-30.
+  - **Optional:** RV-13.6–13.7 (additional characterization), RV-28, RV-30.
+  - **Optional-resource effects** are listed in matrix §1a. D8 results from Phase 1 are reported only as the
+    "D8 provider-native subset".
   - **Status rule:** tier-A cases with C subchecks (RV-03, RV-09, RV-31) stay **PARTIAL** until Phase 3A.
     Provider acceptance for D1 is judged on their A subchecks (matrix §1).
 - **Phase 2:** SB-01.1–SB-06, RV-37.1–37.4 and RV-25.3.
@@ -141,6 +152,25 @@ any cloud run):
 | Phase 3A application harness | NEW | Test-owned schema and roles in a scratch database (the existing `PostgresFixture.ForDatabase` and bootstrap patterns); a minimal VerifyUpload job type and result-binding table **in the test project only**; reuse of the dispatch queue, fencing and idempotency store as they are for the baseline, plus a **test-only claim client** for the priority or wake-up prototype (RV-32.4). Respect the architecture rules (no `HttpClient` or EF retry in `src/`; no production module changes) | separate work item |
 | Fargate benchmark driver | NEW | A small image generating deflated PDF/DOCX/XLSX payloads in process and streaming them to clamd. **Its base image needs approval** | Phase 2 work item |
 
+### 5.1 Harness readiness requirements (for the separate work item; not implemented here)
+The harness may be built only under a separately authorized work item. The owner assigns its backlog
+placement; no official id is created here. Before any cloud run, its review must confirm each requirement:
+
+| # | Requirement |
+|---|---|
+| H-01 | **Explicit remote opt-in:** a dedicated command plus the operator-supplied run id, expected account id and profile name. Nothing else enables remote mode |
+| H-02 | **Default invocation makes zero remote requests.** `dotnet test --solution DocRelay.slnx` (local or CI) never constructs an AWS client for the remote project. Non-opted-in remote tests report **skipped, with the reason**, never passed |
+| H-03 | **Mandatory target checks before the first request:** account (`sts:GetCallerIdentity`), effective Region pinned to eu-central-1 in code (not read from the environment), run id present, and every target resource carrying the run tag and prefix. Any mismatch aborts the whole run |
+| H-04 | **Refuse non-AWS targets:** any `ServiceURL` or custom endpoint, loopback or private address, HTTP, SeaweedFS fixture or `AWS_ENDPOINT_URL*` setting aborts. There is **no** fallback to SeaweedFS |
+| H-05 | **Refuse unauthorized accounts**, static or environment credentials, and anything other than Identity Center role sessions for the expected account |
+| H-06 | **Negative security tests count only on an attributable denial:** an expected HTTP status **and** an expected provider error code (for example `AccessDenied`, `SignatureDoesNotMatch`, `BadDigest`), plus the paired positive control in the same run. Transport failures, DNS failures, timeouts, TLS errors, throttling and credential or expiry errors are reported as **INCONCLUSIVE**, never as a passed negative test |
+| H-07 | **Offline unit tests** cover the gating and target-validation logic (H-01..H-06): opt-in absent, wrong account, wrong Region, endpoint override, static credentials, transport-error classification. They run in normal CI with no AWS access |
+| H-08 | **No remote execution in ordinary CI:** no AWS credentials, secrets or OIDC (`id-token: write`, AWS actions) are added to CI. The remote project is excluded by trait and by H-02 |
+| H-09 | **Credential caches stay in the isolated operator environment:** the harness never reads or copies `~/.aws` caches, never logs credential-bearing objects, and runs in an OS account that no AI agent controls |
+| H-10 | **No secrets in evidence or logs:** presigned URLs, signatures, tokens, `Authorization` headers and raw provider responses never reach evidence, test output, TRX files or logs. The sanitizing evidence writer is unit-tested with these patterns |
+| H-11 | **Limits** (requests, bytes, objects, runtime) are enforced in code and stop the run before they are exceeded |
+| H-12 | **Production isolation:** the remote project lives in `tests/` only. It changes no production code. It respects the architecture tests (solution membership, no `HttpClient` in `src/`) |
+
 ## 6. Phase 1 owner authorization packet (for review; nothing is approved by this document)
 ### 6.1 Proposed scope
 - **Cases:**
@@ -148,7 +178,8 @@ any cloud run):
   - the tier-B rows for **bound PUT (D2)**, **D4 discovery (option i: RV-34.1, 35, 36.1, 36.2a)** and the
     **D8 native rows (RV-22.2, 24a–f, 24g.0, 24g.1, 24h.1)**;
   - **RV-23a–f** (cheap, and they decide whether D2 depends on conditional writes).
-- **Optional, owner's choice:** RV-14 (POST), RV-13.6–13.7, RV-25.2 (needs the export bucket and key), RV-28,
+- **Included after review:** RV-25.2. The export bucket and key are in the recommended scope (matrix §1a).
+- **Optional, owner's choice:** RV-14 (POST), RV-13.6–13.7, RV-28,
   RV-30.
 - **Capabilities exercised:** S3 versioning, presigned SigV4 PUT/GET, checksums, conditional writes, object
   tags and copy conditions, bucket policies, Block Public Access, CORS, SSE-KMS with Bucket Keys, KMS key
@@ -158,17 +189,22 @@ any cloud run):
   update proposal.
 
 ### 6.2 Account and Region
-- **Account:** a dedicated sandbox account, preferably a member of an AWS Organization (runbook §2). It is
-  created and paid for by the owner. The owner accepts AWS's terms.
+- **Account:** a dedicated sandbox account that **is a member of an AWS Organization**, which is **required**
+  by this packet (runbook §2). It is created and paid for by the owner, who accepts AWS's terms.
+  - SCPs and RCPs do not restrict the management account, so the sandbox is never the management account.
+  - A standalone account is **not** covered by this packet. It would need a separate authorization that
+    accepts its missing controls (runbook §2).
 - **Region:** eu-central-1 only.
 - **Access:** human-controlled, short-lived (IAM Identity Center, 1-hour sessions, MFA).
 
 ### 6.3 Resources (maximum)
-- **Buckets:** 2 (staging, clean); +1 export, optional.
-- **KMS keys:** 3 customer managed (staging, clean, decoy); +1 export, optional.
+- **Buckets:** 3 (staging, clean, export).
+- **KMS keys:** 4 customer managed (staging, clean, export, decoy).
 - **IAM:**
   - 12 IAM roles on `/drtest/`, plus 2 managed policies (boundary, stop);
-  - 4 Identity Center permission sets (bootstrap, setup admin, test runner, cleanup).
+  - 5 Identity Center permission sets (bootstrap, setup admin, test runner, cleanup, diagnostics).
+- **Access Analyzer:** 1 external-access analyzer (account zone of trust, eu-central-1). It is **mandatory**
+  (gate G-09) and free. Unused-access and internal-access analyzers are billable and **not** used.
 - **Organization policies:** 1 SCP and 1 RCP on the sandbox OU, attached by the owner in the management
   account.
 - **Contingency:** 1 bucket outside eu-central-1, only if the Region-restriction check G-03 wrongly succeeds
@@ -181,7 +217,7 @@ any cloud run):
   stored; ≤ 10 GB downloaded; ≤ 100,000 KMS requests.
 
 ### 6.4 Cost
-- **Expected:** about **$0.51**.
+- **Expected:** about **$0.58**, including the export bucket and key.
 - **Conservative maximum modelled:** about **$2.61** (limits reached, 7-day cleanup delay).
 - **Residual if cleanup failed entirely:** about $4.12 per month until fixed.
 - **Requested spending authorization (ceiling):** **$5**.
@@ -203,8 +239,8 @@ Fargate, ECS, ECR, VPC endpoints, RDS, EC2, GuardDuty, production deployment, re
 approval, production dependency approval, changes to accepted ADRs, ADR-017 acceptance and D01 completion.
 
 ### 6.7 Decisions the owner must make before execution (none are taken here)
-1. **Account:** create the sandbox account (member account recommended) and choose the AWS plan. On the free
-   plan, check that S3, KMS and IAM are available.
+1. **Account:** create an Organizations **member** sandbox account (required) on a plan that allows S3, KMS,
+   IAM and Organizations membership.
 2. **Harness:** approve a **separate work item** (owner assigns backlog placement) to build the remote test
    project and opt-in gate of §5. The cloud run starts only after that code is reviewed and merged, with no
    AWS access during its development.
@@ -213,11 +249,14 @@ approval, production dependency approval, changes to accepted ADRs, ADR-017 acce
    export bucket and key and the data-event trail.
 5. **Money:** approve the $5 ceiling, the alert thresholds and the operator stop threshold.
 6. **Tools:** extend the test-dependency approvals (§6.5) to the remote sandbox.
-7. **People:** name the operator and the reviewer. Confirm credentials stay in the operator's session only
+7. **People:** name the operator, the reviewer and a **deputy with management-account rights** to attach the
+   stop SCP if the owner is unreachable. Confirm credentials stay in the operator's session only
    and are never shared with AI tools or chats.
 8. **Evidence:** approve the evidence file name and the sanitization rules (runbook Appendix B).
-9. **Governance controls:** approve the SCP and RCP (runbook §3.3). Activate the `docrelay:phase` and
-   `docrelay:run-id` cost-allocation tags before the run.
+9. **Governance controls:**
+   - approve the SCP, the RCP and the stop SCP (runbook §3.3, §6.5, §8.2);
+   - approve the Access Analyzer analyzer (§3.4);
+   - activate the `docrelay:phase` and `docrelay:run-id` cost-allocation tags before the run.
 10. **Workstation:** credentialed commands run only in an OS account that no AI agent controls. The CLI and SSO
     caches are cleared at the end of each session (runbook rules).
 

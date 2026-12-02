@@ -185,7 +185,8 @@ D01. It is **not** a D01 completion record, and `progress.json` and `amendment_p
   is a legal gate.
 
 ## 7. Resource reconciliation and cost review
-- **Phase 1 needs** 2 buckets and 3 keys (staging, clean, decoy). The export bucket and key are optional.
+- **Phase 1 needs** 3 buckets and 4 keys (staging, clean, export, decoy). The export bucket and key were
+  optional in the first revision and are now included (CR-RVP-05).
 - **The signature mirror bucket and key** are deferred to Phase 2.
 - **The probe bucket** is dropped: `CLN` serves as the bucket without CORS.
 - **The decoy key** exists so that RV-27.3's denial is attributable to the bucket policy, not to KMS.
@@ -194,7 +195,7 @@ D01. It is **not** a D01 completion record, and `progress.json` and `amendment_p
 
 | Phase | Expected | Conservative / range | Notes |
 |---|---:|---:|---|
-| 1 | ≈ 0.51 | ≈ 2.61 | |
+| 1 | ≈ 0.58 (was 0.51) | ≈ 2.61 | |
 | 2 | ≈ 2.12 (minimum) / 4.22 (full) | ≈ 11.16 | |
 | 3A | 0 | 0 | local |
 | 3B | 1.95–4.02 | about × 3 | per option |
@@ -245,14 +246,95 @@ below were applied before commit**, except where "recorded" is stated.
 | Matrix coverage (inline Python: every `RV-01..RV-37`, RV-23a–f, RV-24a–i, SB-01..SB-06 present; rows per section) | no RV id missing; counts as in §6 |
 | Budget arithmetic (scratch `budget.py`, `python3 -I`) | totals as in resource-budget §4 |
 
+**Re-run after the CR-RVP follow-up (2026-12-02, before the second commit):**
+- backlog validation OK;
+- dependency plan OK;
+- 79 Python tests OK;
+- `git diff --check` clean;
+- hygiene passed;
+- the example `preflight.sh` passes `bash -n` (**syntax only; not executed**);
+- matrix coverage: no RV id missing, SB-01..SB-06 present, §2 rows = 91 (40 M, 41 MS, 10 O);
+- stale-text scan (recommended member account, optional export, $0.51, observer wildcard deny, observer IAM
+  simulation): none found.
+
 **Not run:**
 - .NET tests and the frontend and visual suites: no code changed, so they are left to CI.
 - **No remote test, cloud command or Fargate benchmark was run.**
 
-## 11. Remaining blockers and recommendation
+## 11. CI record for the first commit (`d644376`)
+- **Run:** 46761233122 (draft tier, `pull_request`).
+- **Attempt 1:**
+  - **Result:** `.NET build, unit, architecture and integration tests` failed. The other 6 jobs succeeded.
+  - **Tests:** 838 total, 468 succeeded, **370 failed**, 0 skipped.
+  - **Scope:** all 370 failures are the whole `DocRelay.Spikes.StorageScanner` assembly. Each failed at 0 ms
+    in assembly-fixture setup, **before any test assertion**.
+  - **Sanitized excerpt:** `Assembly fixture type 'DocRelay.Spikes.StorageScanner.Fixtures.ClamAvFixture'
+    threw in InitializeAsync ---- Docker.DotNet.DockerApiException : Docker API responded with status
+    code='InternalServerError', response='{"message":"failed to set up container networking: driver failed
+    programming external connectivity on endpoint <container>: failed to listen on TCP socket: address already
+    in use"}'` (the endpoint id is omitted).
+- **Attempt 2** (one rerun of the failed job only, same commit `d644376`): all 7 jobs succeeded; .NET 838
+  total, 838 succeeded, 0 failed, 0 skipped; 79 Python script tests.
+- **Interpretation:**
+  - **Suspected**, not proven: a transient host-port collision on the GitHub runner while Docker published
+    the ClamAV container's port. The fixture requests a random host port (`ClamAvFixture.cs:69`,
+    `assignRandomHostPort: true`).
+  - The commit changed only `docs/`, so the failure cannot come from the change. The root cause is
+    **not established**.
+  - The fixture is not modified in this documentation PR.
+- **Follow-up rule:** if the same failure recurs, it is reported for a separate reliability work item. It is
+  not rerun repeatedly to obtain a green result.
+
+## 12. Focused review follow-up (PR #20, head `d644376`): CR-RVP-01..05
+Owner review on 2026-12-02 authorized documentation corrections only. AWS authorization facts were rechecked
+against official sources (Service Authorization Reference for S3, KMS, IAM and CloudTrail; KMS, IAM, Access
+Analyzer, Organizations and AWS CLI documentation), accessed 2026-12-02. **No policy has been validated
+against live AWS.** The templates stay illustrative.
+
+| Finding | Resolution |
+|---|---|
+| **CR-RVP-01** Provisioning order (P1) | **Runbook §6.2 rewritten as dependency-ordered stages** 0–7: bootstrap → preflight → **observer role first** → keys with complete policies → buckets (policy applied before any object) → runtime roles (created without policies, then attached) → governance gate G-09 → tests. **Cycles are broken by principal form:** key and bucket policies refer to roles only through `aws:PrincipalArn` conditions with the account principal. KMS requires that principals **named** in a key policy exist, and a directly named role turns into a unique id that a recreated role does not match. Role policies are written after the resource ARNs exist. Each stage has a safe intermediate state (unusable keys, private empty buckets, policy-less roles) and a setup-log entry. Cleanup is possible from every stage. Cleanup is the reverse order (§9.2) |
+| **CR-RVP-02** Effective IAM permissions (P1) | **The convention is now "identity policies contain only Allow"**, and explicit denies live only in the boundary, bucket policies, SCP, RCP and stop policy. The observer's `s3:GetObject*` deny (which matched `GetObjectVersionTagging`) is removed, and so is its `iam:SimulateCustomPolicy`, which the boundary's `iam:*` deny made impossible. **Simulation moved to a new human permission set H4 `DrSandboxDiagnostics`**, outside the boundary; its output is a separate evidence class, `SIMULATED_POLICY_EVALUATION` (the simulator supports SCPs, not RCPs). **The boundary** gets separate statements: run buckets and objects; run-tagged keys; account-level `*` actions (`GetAccountPublicAccessBlock`, `LookupEvents`, analyzer reads). **Observer actions** are checked against the S3 reference (HeadBucket → `ListBucket`, GetBucketCors → `GetBucketCORS`, GetBucketEncryption → `GetEncryptionConfiguration`). `sv-disc`'s `s3:GetObject` is no longer blocked by an inherited deny. **Decoy key:** K-DEC is usable by `upl` through S3, and only the bucket policy distinguishes the prefixes, so RV-27.3's denial is attributable. Encryption context with Bucket Keys is the bucket ARN, so KMS cannot enforce prefixes. KMS actions per S3 operation are listed. **New runbook §4.5:** a per-identity reconciliation of identity policy, boundary, session, bucket and key policies, SCP and RCP, plus the attribution of each negative control. RV-24e's bucket-layer isolation is recorded as a limitation, to avoid granting tagging rights to a probe role |
+| **CR-RVP-03** Organizations, RCP and Access Analyzer (P2) | **An Organizations member account is required** by the Phase 1 packet. The standalone alternative is outside it, with its missing controls listed (runbook §2). The SCP service allowlist is reconciled with bootstrap, analyzer, diagnostics and cleanup operations (§3.3). **The RCP is illustrative**, with service-principal handling (`aws:PrincipalIsAWSService`, `aws:SourceOrgID`, `aws:SourceAccount`). Its limits are stated: no effect on the management account, service-linked roles or AWS managed keys. It must be reconciled with AWS's official examples before use. **Access Analyzer is mandatory** (§3.4): one external-access analyzer, account zone, eu-central-1, with its service-linked role and key-policy read statements; free; unused and internal analyzers are billable and not used. Pending, missing or error results are **not** proof of zero external access (gate G-09). Direct role, key and bucket policies remain the primary controls |
+| **CR-RVP-04** Fail-closed preflight and stop (P1) | **Example `preflight.sh` with `set -euo pipefail`** and a `fail()` that exits non-zero. It: refuses environment credentials and `AWS_ENDPOINT_URL*`; checks the profile is Identity Center for the expected account with no static key; compares the account and Identity Center role ARN without printing them; pins `--region eu-central-1` on every call; and checks run-id uniqueness. Gates and informational checks are separated, and setup runs only after exit 0. The future harness repeats the checks in code (work package §5.1). **The emergency stop (§6.5)** now: kills setup and tests, stops compute, attaches `drtest-stop` to runtime roles (a `Deny *` also covers their existing sessions), and has the owner **or a named deputy** attach a **stop SCP** that covers human sets and later-created roles while exempting cleanup. H3 attaches `drtest-stop` to any new role until the SCP lands. It also removes H1/H2 assignments, verifies propagation without assuming a role (an H4 policy listing and simulation, plus a pre-minted probe grant), records the residual risk of live human sessions (≤ 1 h), and handles credential expiry. Nothing is described as instantaneous or as a cap |
+| **CR-RVP-05** Optional resources (P2) | **New matrix §1a** maps each optional resource to its subchecks. **The export bucket and key are now in the recommended Phase 1 packet**: about $0.07, and needed for negative controls on the combined promote/export role (RV-25.2 and the export rows of RV-07.1, RV-15.2, RV-19). Unauthorized optional items leave rows BLOCKED. **D8 reporting** is limited to a "provider-native subset", and D8 stays CONDITIONAL. Phase 1 expected cost is now ≈ $0.58 (was $0.51); the conservative ≈ $2.61 is unchanged (it already assumed 4 keys). Class counts are now 40 M, 41 MS, 10 O |
+| Harness readiness (§7 of the review) | Work package §5.1, H-01..H-12: opt-in, zero remote requests by default, target and ownership checks, refusal of non-AWS targets, negative tests requiring an attributable denial (transport, DNS, timeout and credential errors are INCONCLUSIVE), offline unit tests of the gating, no CI credentials or OIDC, cache isolation, sanitized evidence |
+| D4-c2 findings (§8 of the review) | Work package §3.2. Code-derived expectations are separated from measurements, and the future options are listed without selection: partitioning, dedicated execution, `LISTEN/NOTIFY` as a wake-up with durable jobs as the source of truth and polling as recovery, c1 fallback, exception. ADR-016 and the job code are unchanged; the 500 ms p95 target is preserved |
+| CI incident (§9 of the review) | §11 above |
+
+**Independent review of this follow-up** (one read-only reviewer, before commit): **1 High, 7 Medium, 6
+Low**, all applied.
+- **High:** the program-wide boundary contained per-run scoping that nobody could edit. It is now scoped to
+  `drtest-*` and the `docrelay:purpose` tag, with per-run scoping in role policies.
+- **Medium:**
+  - `pe` gained export read-back and K-EXP Decrypt;
+  - RV-25.2's KMS-layer isolation uses `gp`, while `dl`'s denial is recorded as S3;
+  - H1 gained the preflight's read actions, and the inventory calls fail through `fail()`;
+  - KMS alias actions were added to the administration and cleanup statements;
+  - the stop verification no longer depends on assuming a role;
+  - a named deputy and an H3 fallback loop now back up the owner-only stop SCP;
+  - trail deletion rights were added for H3 and the SCP, conditional on a trail.
+- **Low:**
+  - "recommended" changed to "required" for the member account;
+  - one cleanup order;
+  - G-02 is by construction, with the profile Region as I-02;
+  - the identity check is per permission set;
+  - G-00 and G-09 were added to the entry criteria and the evidence template;
+  - G-05 and G-06 were placed in stage 5;
+  - leftover `/drtest/` roles are detected;
+  - optional-row wording, explicit IAM delete actions, the AssumeRoot path and a section reference were
+    corrected.
+
+**The reviewer confirmed:**
+- the matrix counts (91 rows; 40 M, 41 MS, 10 O) and cost totals;
+- the bucket-policy `Null` logic;
+- the RCP structure;
+- the preflight's fail-closed behaviour.
+
+## 13. Remaining blockers and recommendation
 - **Blockers:** see work package §7.
-- **Recommendation:** Phase 1 is ready for an **explicit owner authorization decision**, now that the
-  independent review findings above are applied. Execution additionally requires:
+- **Recommendation:** the preparation is ready for a final research-only review. Phase 1 is ready for an
+  **explicit owner authorization decision**, now that both review rounds (§9, §12) are applied. Execution additionally requires:
   - the separately approved harness work item (work package §5, §6.7(2));
   - the account and governance setup (runbook §3).
 - **Not requested:** blanket authorization for Phases 1–4.

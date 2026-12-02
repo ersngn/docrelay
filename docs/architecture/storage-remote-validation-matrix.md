@@ -67,7 +67,7 @@ listed in `docs/evidence/D01-T02.md` and `D01-T01.md`.
 
 | Phase | Resources |
 |---|---|
-| P1 | `STG` and `CLN` buckets; optional `EXP` bucket; KMS keys `K-STG`, `K-CLN`, `K-DEC` (decoy); optional `K-EXP` |
+| P1 | `STG`, `CLN` and `EXP` buckets; KMS keys `K-STG`, `K-CLN`, `K-EXP` and `K-DEC` (decoy). `EXP` and `K-EXP` are included in the recommended packet (§1a) |
 | P2 | `MIR` mirror bucket, `K-MIR` key, `VPC`, `EP` (interface endpoints), `ECS`, `ECR`, `LOG`, `IP4` |
 | P3 | `PG` (local or remote) |
 
@@ -100,6 +100,27 @@ listed in `docs/evidence/D01-T02.md` and `D01-T01.md`.
 **Status:** all cases are **NOT_TESTED**. In the tables, `BLK-AUTH` means blocked by the missing owner
 authorization, and `BLK-HAR` means also blocked by a missing harness.
 
+## 1a. Optional resources and the subchecks they affect
+Not authorizing a resource leaves its subchecks **BLOCKED** (NOT_TESTED). It never passes them.
+
+| Resource | Status in the recommended Phase 1 packet | Subchecks that need it | If not authorized |
+|---|---|---|---|
+| `EXP` bucket + `K-EXP` | **Included.** About $0.07 incremental, and needed for meaningful negative controls on the combined promote/export role | RV-25.2; the export rows of RV-07.1 (cross-bucket denials for `sv`, `upl`, `dl`), RV-15.2 (export version deletion) and RV-19 (export listing) | These rows are BLOCKED. The D8 promote/export role is reported as "promote path only". Its export half is unverified |
+| Optional CloudTrail data-event trail (+ delivery bucket) | Optional | none mandatory: S3 attribution uses error codes and paired controls; KMS counts (RV-30) use the free event history | no case blocked; S3 request logs are absent |
+| Bucket Key revocation measurement | Optional characterization, no extra resource | RV-28 | BLOCKED |
+| STS-expiry and revocation characterizations | Optional, no extra resource | RV-13.6, RV-13.7 | BLOCKED |
+| Asymmetric KMS key | **Not** in Phase 1 (separate authorization) | the R4 feasibility row (§4) | BLOCKED |
+| GuardDuty | Excluded | RV-17 | excluded |
+
+**Reporting rule for D8.** Phase 1 can at most report the **"D8 provider-native subset"**: RV-22.2, RV-24a–f,
+24g.0, 24g.1, 24h.1 and RV-25.2. It never reports D8 approval.
+- The D8 handoff stays **CONDITIONAL** until the C/D rows (RV-24g.2, 24h.2, 24i) pass in Phase 3A **and** an R4
+  decision is made.
+- If RV-24b shows that CopyObject does not evaluate source tags, the D8 design must change (Phase 4) whatever
+  the other results.
+- Likewise, a provider-architecture outcome is reported per mechanism (D2, D4 discovery, D8 subset), never as
+  provider approval.
+
 ## 2. Category A: provider-native S3/KMS/IAM cases (Phase 1)
 All rows use resources `STG`/`CLN` and keys `K-STG`/`K-CLN` unless stated otherwise. Cost is req and B unless
 stated otherwise. Positive controls must succeed in the same run, and every denial must be attributable to the
@@ -107,7 +128,7 @@ control under test (runbook §6.3).
 
 | Case | Security invariant | Cat | Ph | Existing | Harness | Identity | Positive control | Negative control | Expected (invariant) | Evidence | Deps | Class | Future owner | Status |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| RV-01 | Buckets are private; Block Public Access (BPA) holds | A | P1 | StorageProviderTests, IAM-14: RWC / NEW | H-NET, H-OBS | anon, obs, sv | `sv` GET by version: 200 | anonymous GET/PUT/LIST/HEAD; public bucket policy attempted by setup admin | All anonymous requests denied; a public policy is refused while BPA is on | E-std, E-cfg (BPA account + bucket) | setup verified | M | P1 | BLK-AUTH, BLK-HAR |
+| RV-01 | Buckets are private; Block Public Access (BPA) holds | A | P1 | StorageProviderTests, IAM-14: RWC / NEW | H-NET, H-OBS | anon, obs, sv | `sv` GET by version: 200 | anonymous GET/PUT/LIST/HEAD; public bucket policy attempted by setup admin | All anonymous requests denied; a public policy is refused while BPA is on | E-std, E-cfg (BPA account + bucket; no public grant). Anonymous denials are over-determined (BPA, bucket policy, RCP), so privacy is attributed by E-cfg and the RCP is recorded as an additional layer | setup verified | M | P1 | BLK-AUTH, BLK-HAR |
 | RV-02.1 | Every write yields a concrete version; HEAD/GET by version return those bytes | A | P1 | VersionPinningTests: RWA | H-NET | upl, sv | two PUTs → two version ids; each GET by version returns its bytes | — | Concrete, distinct ids; E-int matches | E-std, E-int | RV-01 | M | P1 | BLK-AUTH, BLK-HAR |
 | RV-02.2 | Unknown, malformed and deleted version ids never return data | A | P1 | ProviderBehaviourTests (`NoSuchVersion`): RWC with S3 expectations | H-NET | sv | valid id: 200 | nonexistent, malformed, deleted-version, other-key ids | Rejected; S3 codes recorded (UNKNOWN today; not SeaweedFS codes) | E-std | RV-02.1 | M | P1 | BLK-AUTH, BLK-HAR |
 | RV-02.3 | A bad version id never falls back to the latest version | A | P1 | VersionPinningTests: RWA | H-NET | sv, dl | as RV-02.2 | bad id while a newer latest exists | No response body equals the latest bytes | E-std, E-int | RV-02.2 | M | P1 | BLK-AUTH, BLK-HAR |
@@ -129,7 +150,7 @@ control under test (runbook §6.3).
 | RV-06.1 | The presigner's signed header set is deterministic (`WHEN_REQUIRED` vs `WHEN_SUPPORTED`) | A | P1 (presign is local; acceptance needs S3) | `WHEN_REQUIRED` is set in `Fixtures/SeaweedFsFixture.cs:199-200` (lost with a new fixture unless required): NEW | H-NET | upl | `WHEN_REQUIRED` grant accepted | `WHEN_SUPPORTED` grant inspected for an added CRC header | Signed headers exactly `content-length;host;x-amz-checksum-sha256` (or the recorded set) | signed-header **names** only, never the URL | — | MS (D2) | P1 | BLK-AUTH, BLK-HAR |
 | RV-07.1 | Runtime role × operation matrix: only intended actions allowed | A | P1 | IAM-01..11, 17, 18: NEW | H-NET | upl, sv, pe, dl, del, api | each role's own operations | all other rows (120+ rows) | Matrix matches the role design; pinned data unchanged after every row | E-std per row, E-int | runbook roles | M | P1 | BLK-AUTH, BLK-HAR |
 | RV-07.2 | No runtime role lists buckets (R18) | A | P1 | IAM-13: NEW (SeaweedFS gap row inverted) | H-NET | all runtime | obs lists `drtest-*` only if granted | `ListBuckets` | Denied | E-std | — | M | P1 | BLK-AUTH, BLK-HAR |
-| RV-07.3 | Runtime roles cannot reconfigure their own buckets (versioning, policy, lifecycle, CORS, ACL, BPA, ownership, encryption) | A | P1 | IAM-12, 17: NEW | H-NET | all runtime | setup admin can read the config (obs) | each config write | Denied (403); config unchanged (E-cfg before/after). Under BucketOwnerEnforced, ACL writes may return 400: recorded as rejected, not as allowed | E-std, E-cfg, denying policy attributed with `iam:SimulateCustomPolicy` on the role policy **without** the sandbox boundary (runbook §4.3) | — | M | P1 | BLK-AUTH, BLK-HAR |
+| RV-07.3 | Runtime roles cannot reconfigure their own buckets (versioning, policy, lifecycle, CORS, ACL, BPA, ownership, encryption) | A | P1 | IAM-12, 17: NEW | H-NET | all runtime | setup admin can read the config (obs) | each config write | Denied (403); config unchanged (E-cfg before/after). Under BucketOwnerEnforced, ACL writes may return 400: recorded as rejected, not as allowed | E-std, E-cfg, the live denial is recorded as real evidence (the boundary may be its cause); separately, H4 (diagnostics) simulates the role policy **without** the boundary, recorded as SIMULATED_POLICY_EVALUATION, not as remote evidence (runbook §4.3, §4.5) | — | M | P1 | BLK-AUTH, BLK-HAR |
 | RV-07.4 | Bucket-policy principals match reliably (R19) | A | P1 | IAM-16: NEW | H-NET, H-OBS | setup admin | valid ARN principal deny applies | malformed principal | `MalformedPolicy` (expected per verification plan) or recorded | E-std | — | M | P1 | BLK-AUTH, BLK-HAR |
 | RV-07.5 | Write does not imply delete (R19) | A | P1 | IAM-11: NEW | H-NET | upl, pe | PutObject allowed | DeleteObject, DeleteObjectVersion with only PutObject | Denied | E-std | — | M | P1 | BLK-AUTH, BLK-HAR |
 | RV-08 | Prefix-scoped credentials stay in their prefix (WS-01..06, 08); prefixes are not tenant authorization (WS-07, R5) | A | P1 | WS-01..08: NEW | H-NET | upl with session policy `ws/A/*` | A read/write | B key, B version, traversal encodings, altered grant | Denied; nothing written outside `ws/A/` | E-std, version count | RV-07.1 | M | P1 (R5 authorization: D02/D04) | BLK-AUTH, BLK-HAR |
@@ -180,7 +201,7 @@ control under test (runbook §6.3).
 | RV-24h.2 | A newer non-clean proof removes the tag before commit and promotion is refused | D | P3A | NEW | H-PG | harness | — | — | Refused | harness log | RV-24h.1 | MS (D8) | P3A, then D03 | BLK-AUTH, BLK-HAR |
 | RV-24i | An ambiguous copy plus retry leaves one verified recorded version and reconcilable orphans (R6, R15) | C | P3A (S3 variant) | S3Interceptor fault injection: RAI; reconciliation: NEW | H-PG + S3 | harness, pe | single copy | response dropped after success; retry | One recorded version; orphans listed by the reconciler | harness log, version count | RV-24f | MS (D8) | P3A, then D03 | BLK-AUTH, BLK-HAR |
 | RV-25.1 | KMS per role for document keys (upload `GenerateDataKey` staging; `sv` Decrypt staging; `pe` Decrypt staging and clean, `GenerateDataKey` clean; `dl` Decrypt clean; `del` none; admin: no data use) | A | P1 | NEW | H-NET | all | each role's own path | each cross-key use | Only the designed paths work | E-std (KMS error codes) | RV-29 | M | P1 | BLK-AUTH, BLK-HAR |
-| RV-25.2 | Promote/export writes to export with `K-EXP` only | A | P1 (only if `EXP`/`K-EXP` authorized) | NEW | H-NET | pe, dl | export PUT | `dl` decrypt of export | As designed | E-std | RV-25.1 | O (needs the optional `EXP`/`K-EXP`; BLOCKED if not authorized) | P1 optional | BLK-AUTH, BLK-HAR |
+| RV-25.2 | The promote/export role writes and reads back export objects with `K-EXP` only; the export bucket is closed to the download signer, scan/verify and upload roles; the KMS layer alone refuses a reader without K-EXP rights | A | P1 | NEW | H-NET | pe, dl, sv, upl, gp | `pe` export PUT and read-back | `dl`/`sv`/`upl` export GET or PUT → S3 `AccessDenied` (no S3 permission); `gp` export GET (S3 allowed, no K-EXP permission) → KMS access denied, which isolates the KMS layer | Only the designed paths work | E-std (S3 and KMS codes) | RV-25.1 | MS (D8: one promote/export role, ADR-017) | P1 | BLK-AUTH, BLK-HAR |
 | RV-25.3 | Updater and scanner task use the mirror key only | B | P2 | NEW | H-FG | upd, clamd-task | own key | document keys | As designed | E-std | RV-37 | MS (D3) | P2 | BLK-AUTH, BLK-HAR |
 | RV-26 | Minimum KMS and S3 permissions for checksum retrieval: 4 KMS combinations (none, Decrypt, GenerateDataKey, both) × {HEAD checksum by version, GetObjectAttributes by version} × with/without `s3:GetObjectVersionAttributes`; the API role always denied | A | P1 | NEW | H-NET | kp (session-policy narrowed) + one dedicated-role cross-check | the minimum combination that works | each smaller combination | Minimum recorded; expected per docs: Decrypt only. **Never broadened to make a test pass** | E-std, KMS codes | RV-05.4 | M | P1 | BLK-AUTH, BLK-HAR |
 | RV-27.1 | A role without key permission fails PUT/GET/HEAD-checksum | A | P1 | NEW | H-NET | kp (no KMS) | with permission | without | KMS access denied | E-std | — | M | P1 | BLK-AUTH, BLK-HAR |
@@ -307,12 +328,13 @@ application (R16; D02/D04 configuration review).
   22, 25, 27.
 - **Row counts** (counted mechanically from this document on 2026-12-02; recount after any edit):
   - **§2:** 91 rows.
-    - 78 Category A rows in P1, including 5 that are optional or conditional on authorization;
+    - 78 Category A rows in P1. Some are optional characterizations (RV-13.6, RV-13.7, RV-28, RV-30), and
+      RV-14 is conditional on the POST mechanism;
     - 10 C/D rows in P3A;
     - 2 already-local C rows (RV-04.8, RV-05.5: application validation, VERIFIED_LOCAL in the spike, not
       provider evidence);
     - 1 B row in P2 (RV-25.3).
-    - Classes over all 91 rows: 40 M, 40 MS, 11 O.
+    - Classes over all 91 rows: 40 M, 41 MS, 10 O.
   - **§3:** 12 B rows in P2: SB-01.1–01.3, SB-02..SB-06 and RV-37.1–37.4.
   - **§4:** 11 rows.
     - 7 rows in P3A, including RV-33.2 (c1 only) and the optional R4 feasibility row;
