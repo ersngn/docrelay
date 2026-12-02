@@ -22,5 +22,6 @@
     "maxRunMinutes": 2880
   },
   "runKind": "characterization",
-  "selectedMechanismSets": []
+  "selectedMechanismSets": [],
+  "runDirectory": "/path/on/operator/workstation/runs/d01-20270115-ab12"
 }

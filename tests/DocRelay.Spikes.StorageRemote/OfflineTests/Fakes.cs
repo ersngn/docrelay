@@ -68,7 +68,7 @@ public static class Synthetic
     public static RemoteRunConfiguration Config(Func<RemoteRunConfiguration, RemoteRunConfiguration>? edit = null)
     {
         var config = new RemoteRunConfiguration(RunConfigurationValidator.SupportedSchemaVersion, RunId, Account, Profile, HarnessConstants.Region, HarnessConstants.Phase,
-            "OWNER-AUTH-EXAMPLE-001", ManifestPath, Scope, RunLimits.ApprovedPhase1Maxima, RunKinds.Characterization, []);
+            "OWNER-AUTH-EXAMPLE-001", ManifestPath, Scope, RunLimits.ApprovedPhase1Maxima, RunKinds.Characterization, [], "/operator/runs/d01-20270115-ab12");
         return edit is null ? config : edit(config);
     }
 
@@ -98,6 +98,11 @@ public static class Synthetic
     }
 
     public static string Json<T>(T value) => JsonSerializer.Serialize(value, StrictJson.Options);
+
+    /// <summary>Synthetic adapter environment: the in-memory control plane and synthetic static credentials, so an
+    /// offline run never reads real AWS profiles or caches and never reaches the network.</summary>
+    public static AdapterEnvironment Adapters(SyntheticControlPlane aws) =>
+        new(aws.Transport, (_, _) => new OperatorCredentialResult(new Amazon.Runtime.BasicAWSCredentials("SYNTHETICKEYID", "synthetic-secret"), "synthetic"));
 
     /// <summary>A complete, valid opt-in environment plus files.</summary>
     public static (FakeEnvironment Env, FakeFiles Files) OptIn(RemoteRunConfiguration? config = null, ResourceManifest? manifest = null)
@@ -226,6 +231,27 @@ internal sealed class FakeS3Port(FakeS3World world, RoleAlias role) : IS3Port
             ? new HeadResult(ProviderResponse.Error(404, ErrorCodes.NoErrorBody), null, null, null, false, null, null, null)
             : new HeadResult(ProviderResponse.Ok(), found.Body.LongLength, checksumMode ? found.Sha : null, found.Version, false, null, true, "\"etag\""));
     }
+
+    public Task<AttributesResult> GetObjectAttributesAsync(string bucket, string key, string versionId, CancellationToken ct)
+    {
+        if (!Allowed("GetObjectVersionAttributes", bucket))
+        {
+            return Task.FromResult(new AttributesResult(Denied, null, null));
+        }
+
+        var match = world.Versions(bucket, key).FirstOrDefault(v => v.Version == versionId);
+        return Task.FromResult(match.Body is null
+            ? new AttributesResult(ProviderResponse.Error(404, ErrorCodes.NoSuchVersion), null, null)
+            : new AttributesResult(ProviderResponse.Ok(), match.Sha, match.Body.LongLength));
+    }
+
+    public Task<(ProviderResponse Response, BucketConfigSnapshot? Snapshot)> ReadConfigSnapshotAsync(string bucket, BucketConfigKind kind, CancellationToken ct) =>
+        Task.FromResult(Allowed("GetBucketConfiguration", bucket)
+            ? (ProviderResponse.Ok(), (BucketConfigSnapshot?)BucketConfigSnapshot.ForTests(kind, kind == BucketConfigKind.Cors ? null : $"{kind}"))
+            : (Denied, (BucketConfigSnapshot?)null));
+
+    public Task<ProviderResponse> WriteEquivalentConfigAsync(string bucket, BucketConfigSnapshot snapshot, CancellationToken ct) =>
+        Task.FromResult(Allowed($"PutBucketConfiguration:{snapshot.Kind}", bucket) ? ProviderResponse.Ok() : Denied);
 
     /// <summary>The fake never creates multipart uploads; the count is always 0 when the observer may list.</summary>
     public Task<CountResult> CountMultipartUploadsAsync(string bucket, string keyPrefix, CancellationToken ct) =>

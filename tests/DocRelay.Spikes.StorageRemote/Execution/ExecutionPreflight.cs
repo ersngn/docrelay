@@ -83,7 +83,7 @@ public sealed class ExecutionPreflight(GateDecision gate, PreflightPorts ports, 
             return Finish(gates);
         }
 
-        // X-02: every AWS client is created with RegionEndpoint.EUCentral1 in code (AwsSdkS3Port.HardenedConfig).
+        // X-02: every AWS client is created with RegionEndpoint.EUCentral1 in code (AwsTransport.Configure).
         gates.Add(new("X-02", GateResult.Passed, "Region pinned to eu-central-1 by construction"));
 
         trace?.Invoke("X-03");

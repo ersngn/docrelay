@@ -770,9 +770,10 @@ setup can be cleaned up.
 the evidence of the failure.
 1. RV-01, RV-29, RV-15.1, RV-10.4, RV-23f (configuration and privacy baseline).
 2. RV-05.1 and RV-02.1 (the first positive writes and exact-version reads).
-3. RV-26, RV-27.1–27.3, RV-25.1 (minimum KMS; never broadened to pass).
+3. RV-26, RV-27.1–27.3, RV-25.1 (minimum KMS; never broadened to pass). RV-26 uses its own synthetic positive
+   fixture (known version, bytes and SHA-256) and does not depend on RV-05.4 (matrix §2 dependency correction).
 4. RV-02.2–02.3, RV-35, RV-09.1, RV-05.4, RV-20.1 (exact-version capabilities).
-5. RV-04.1–04.7 with the RV-04.3 positive control (**bound PUT size; decisive for R1/D2**).
+5. RV-04.1–04.7 with the RV-04.3 positive control, which runs before RV-04.2 (**bound PUT size; decisive for R1/D2**).
 6. RV-05.2–05.3, RV-06.1, RV-18 (SHA-256 binding, signed header set, unsigned headers).
 7. RV-07.1–07.5, RV-19, RV-22.1, RV-31.1, RV-08 (IAM negative matrix; prefix scoping).
 8. RV-13.1–13.5, RV-12, RV-16 (grants).
@@ -783,7 +784,7 @@ the evidence of the failure.
    disabled** for these runs, because they would record presigned URLs.
 10. RV-03.1, RV-15.2–15.3 (replay and deletion).
 11. **Mechanism-specific, only if requested in the authorization:**
-    - D8: RV-22.2, RV-24a–f, 24g.0, 24g.1, 24h.1, RV-25.2;
+    - D8: RV-24a, then RV-22.2 (it depends on RV-24a), RV-24b–f, 24g.0, 24g.1, 24h.1, RV-25.2;
     - D2/D4: RV-34.1, RV-36.1, 36.2a;
     - conditional writes: RV-23a–e;
     - POST: RV-14.

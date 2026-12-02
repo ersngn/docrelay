@@ -53,6 +53,88 @@ public static class RunScope
         _ => true,
     };
 
+    /// <summary>A prerequisite counts as ESTABLISHED only by its actual outcome in this run: an aggregate PASSED,
+    /// or a CHARACTERIZED_LIMITATION of a row whose canonical expectation is a recording. Being in scope, partial,
+    /// inconclusive, blocked or not tested never establishes it.</summary>
+    public static bool Establishes(string id, CaseStatus aggregate) =>
+        aggregate == CaseStatus.Passed
+        || (aggregate == CaseStatus.CharacterizedLimitation && ContractCaseRegistry.CharacterizationCases.Contains(id));
+
+    /// <summary>
+    /// Offline dependency-graph validation: every prerequisite is a known case; the graph (matrix dependencies plus
+    /// the decisive-case ordering) has no cycle; within the plan, every prerequisite is scheduled before its
+    /// dependent; Category A cases depend only on Category A cases.
+    /// </summary>
+    public static IReadOnlyList<string> ValidateGraph() => ValidateGraph(id => ContractCaseRegistry.Dependencies(id));
+
+    internal static IReadOnlyList<string> ValidateGraph(Func<string, IReadOnlyList<string>> dependencies)
+    {
+        var problems = new List<string>();
+        var ids = ContractCaseRegistry.Entries.Select(e => e.Id).ToList();
+        foreach (var id in ids)
+        {
+            foreach (var d in dependencies(id))
+            {
+                var dependency = ContractCaseRegistry.Find(d);
+                if (dependency is null)
+                {
+                    problems.Add($"{id} depends on unknown case {d}");
+                    continue;
+                }
+
+                if (ContractCaseRegistry.Get(id).Category == "A" && dependency.Category != "A")
+                {
+                    problems.Add($"{id} (Category A) depends on non-Category-A case {d}");
+                }
+
+                var (pid, pd) = (PlanPosition(id), PlanPosition(d));
+                if (pid >= 0 && pd >= 0 && pd > pid)
+                {
+                    problems.Add($"{id} is scheduled before its prerequisite {d}");
+                }
+            }
+        }
+
+        var state = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var id in ids)
+        {
+            if (FindCycle(id, dependencies, state, []) is { } cycle)
+            {
+                problems.Add("dependency cycle: " + string.Join(" -> ", cycle));
+                break;
+            }
+        }
+
+        return problems;
+    }
+
+    private static List<string>? FindCycle(string id, Func<string, IReadOnlyList<string>> dependencies, Dictionary<string, int> state, List<string> path)
+    {
+        if (state.GetValueOrDefault(id) == 2)
+        {
+            return null;
+        }
+
+        if (state.GetValueOrDefault(id) == 1)
+        {
+            return [.. path[path.IndexOf(id)..], id];
+        }
+
+        state[id] = 1;
+        path.Add(id);
+        foreach (var d in dependencies(id).Where(d => ContractCaseRegistry.Find(d) is not null))
+        {
+            if (FindCycle(d, dependencies, state, path) is { } cycle)
+            {
+                return cycle;
+            }
+        }
+
+        path.RemoveAt(path.Count - 1);
+        state[id] = 2;
+        return null;
+    }
+
     /// <summary>Position in the runbook plan (flattened), or -1.</summary>
     public static int PlanPosition(string id)
     {

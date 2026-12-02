@@ -27,7 +27,7 @@ public static partial class Phase1Cases
         Case("RV-24g.0", [Upl, Sv, Pe], Rv24g0),
         Case("RV-24g.1", [Upl, Sv], Rv24g1),
         Case("RV-24h.1", [Upl, Sv, Pe], Rv24h1),
-        Case("RV-25.2", [Pe, Dl, Sv, Upl, Gp], Rv25_2),
+        Case("RV-25.2", [Pe, Dl, Sv, Upl, Gp, Obs], Rv25_2),
     ];
 
     private static Dictionary<string, string> CleanTags(string proofId) => new(StringComparer.Ordinal) { [ScanTag] = "clean", [ProofTag] = proofId };
@@ -249,10 +249,19 @@ public static partial class Phase1Cases
             return tagged;
         }
 
-        var stale = await c.As(Sv).PutVersionTagsAsync(c.Bucket(Stg), key, version, CleanTags("stale-attempt"), ct);
-        return CaseEvaluator.Characterize(stale, stale.Kind == ResponseKind.Success
-            ? "a second (stale) tag write was accepted: S3 has no lease awareness"
-            : $"second tag write refused ({stale.HttpStatus} {stale.ErrorCode})");
+        // Two distinct sv sessions: the role session and a second session of the same role (its session policy
+        // repeats sv's own permissions, so it narrows nothing). Both write tags concurrently, as a lease holder and
+        // a stale worker would.
+        var second = await c.NarrowedAsync(Sv, SessionPolicy(
+            ["s3:GetObjectVersion", "s3:GetObjectVersionTagging", "s3:PutObjectVersionTagging", "s3:DeleteObjectVersionTagging"],
+            [StagingObjects(c)], ["kms:Decrypt"], c.KeyArn("K-STG")), ct);
+        var writes = await Task.WhenAll(
+            c.As(Sv).PutVersionTagsAsync(c.Bucket(Stg), key, version, CleanTags("lease-holder"), ct),
+            second.PutVersionTagsAsync(c.Bucket(Stg), key, version, CleanTags("stale-attempt"), ct));
+        var observed = writes.FirstOrDefault(w => RemoteErrorClassifier.IsInfrastructure(w) || w.Kind == ResponseKind.NotAttempted) ?? writes[1];
+        return CaseEvaluator.Characterize(observed, writes.All(w => w.Kind == ResponseKind.Success)
+            ? "two concurrent sv sessions both wrote tags: S3 has no lease awareness (tags are not fenced)"
+            : $"a concurrent tag write was refused ({writes[0].HttpStatus}/{writes[1].HttpStatus})");
     }
 
     // RV-24h.1: removing the tag makes the promoter's gated read fail.
@@ -281,7 +290,7 @@ public static partial class Phase1Cases
     {
         var key = $"exports/{c.RunId}/{Guid.NewGuid():N}";
         var body = Payloads.Synthetic(256, 2521);
-        var put = await c.As(Pe).PutAsync(new PutRequest(c.Bucket(Exp), key, body, Payloads.Sha256Base64(body)), ct);
+        var put = await c.As(Pe).PutAsync(new PutRequest(c.Bucket(Exp), key, body, Payloads.Sha256Base64(body), c.KeyArn("K-EXP")), ct);
         if (!Payloads.IsConcreteVersion(put.VersionId))
         {
             return CaseEvaluator.EvaluatePositive(put.Response, false);
@@ -298,6 +307,30 @@ public static partial class Phase1Cases
 
         parts.Add(CaseEvaluator.EvaluateNegative(control, (await c.As(Gp).GetVersionAsync(c.Bucket(Exp), key, put.VersionId!, ct)).Response,
             DenyAttributed("S3 allowed but no K-EXP permission: the KMS layer refuses", [DenyDetail.KmsDenied], AccessDenied, (403, ErrorCodes.KmsAccessDenied)), true));
+
+        // PUT negatives: dl, sv and upl cannot write export; nothing is stored.
+        foreach (var role in new[] { Dl, Sv, Upl })
+        {
+            var target = $"exports/{c.RunId}/{Guid.NewGuid():N}";
+            parts.Add(await NegativeWithUnchangedCount(c, control, Exp, target,
+                async () => (await c.As(role).PutAsync(new PutRequest(c.Bucket(Exp), target, body, Payloads.Sha256Base64(body)), ct)).Response,
+                Deny("no S3 write permission on export", AccessDenied), ct));
+        }
+
+        // Key identity: the stored version is SSE-KMS with K-EXP (and a Bucket Key); K-EXP is an enabled,
+        // rotating customer key in this account (observer, KMS DescribeKey/GetKeyRotationStatus).
+        var head = await c.As(Pe).HeadAsync(c.Bucket(Exp), key, put.VersionId, false, ct);
+        parts.Add(CaseEvaluator.EvaluatePositive(head.Response, head.EncryptionKeyArn == c.KeyArn("K-EXP") && head.BucketKeyEnabled == true));
+        if (c.KeyFacts is null)
+        {
+            parts.Add(CaseOutcome.Blocked("KMS key reader unavailable"));
+        }
+        else
+        {
+            var (response, facts) = await c.KeyFacts.ReadKeyAsync(c.KeyArn("K-EXP"), ct);
+            parts.Add(CaseEvaluator.EvaluatePositive(response, facts is { Enabled: true, RotationEnabled: true, InManifestAccount: true, SymmetricCustomerKey: true }));
+        }
+
         return CaseEvaluator.Combine(parts);
     }
 }

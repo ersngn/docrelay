@@ -243,11 +243,11 @@ public sealed class GateTests
         var factory = new AwsRoleClientFactory(notOpen, new BlockedRoleCredentialSource());
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => factory.CreateAsync(RoleAlias.Upl, null, TestContext.Current.CancellationToken));
-        Assert.Equal(0, AwsRoleClientFactory.ConstructedClients);
+        Assert.Equal(0, AwsTransport.ProductionClients);
     }
 
     [Fact]
-    public async Task With_current_approvals_an_open_gate_still_constructs_no_aws_client()
+    public async Task Without_an_operator_session_an_open_gate_constructs_no_aws_client()
     {
         var (env, files) = Synthetic.OptIn();
         var gate = Evaluate(env, files);
@@ -256,8 +256,8 @@ public sealed class GateTests
         var (port, reason) = await factory.CreateAsync(RoleAlias.Upl, null, TestContext.Current.CancellationToken);
 
         Assert.Null(port);
-        Assert.StartsWith("BLOCKED_DEPENDENCY_APPROVAL", reason, StringComparison.Ordinal);
-        Assert.Equal(0, AwsRoleClientFactory.ConstructedClients);
+        Assert.StartsWith("BLOCKED", reason, StringComparison.Ordinal);
+        Assert.Equal(0, AwsTransport.ProductionClients);
     }
 }
 

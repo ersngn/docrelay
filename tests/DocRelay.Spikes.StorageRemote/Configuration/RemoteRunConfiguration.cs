@@ -18,7 +18,8 @@ public sealed record RemoteRunConfiguration(
     IReadOnlyList<string> CaseScope,
     RunLimits Limits,
     string RunKind,
-    IReadOnlyList<string> SelectedMechanismSets);
+    IReadOnlyList<string> SelectedMechanismSets,
+    string RunDirectory);
 
 /// <summary>Run kinds (CR-RTH-05). A full Phase 1 run must cover the whole required plan; a characterization
 /// run is an explicitly authorized narrower scope whose prerequisites must still be in scope.</summary>
@@ -95,6 +96,12 @@ public static partial class RunConfigurationValidator
         else if (config.CaseScope.Distinct(StringComparer.Ordinal).Count() != config.CaseScope.Count)
         {
             problems.Add("caseScope contains duplicates");
+        }
+
+        if (string.IsNullOrWhiteSpace(config.RunDirectory) || !Path.IsPathFullyQualified(config.RunDirectory)
+            || config.RunDirectory.Split('/', '\\').Any(part => part is ".." or "."))
+        {
+            problems.Add("runDirectory must be an absolute path without relative segments");
         }
 
         if (config.RunKind is not (RunKinds.FullPhase1 or RunKinds.Characterization))

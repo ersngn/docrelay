@@ -83,6 +83,19 @@ public static class ErrorCodes
     public const string Forbidden = "Forbidden";
     public const string NotFound = "NotFound";
 
+    // Control-plane codes (STS, IAM, KMS, tagging, Access Analyzer, S3 Control).
+    public const string AccessDeniedException = "AccessDeniedException";
+    public const string NoSuchEntity = "NoSuchEntity";
+    public const string NotFoundException = "NotFoundException";
+    public const string ResourceNotFoundException = "ResourceNotFoundException";
+    public const string NoSuchPublicAccessBlockConfiguration = "NoSuchPublicAccessBlockConfiguration";
+    public const string ValidationException = "ValidationException";
+    public const string ExpiredTokenException = "ExpiredTokenException";
+    public const string InvalidClientTokenId = "InvalidClientTokenId";
+    public const string UnrecognizedClientException = "UnrecognizedClientException";
+    public const string ThrottlingException = "ThrottlingException";
+    public const string AccessControlListNotSupported = "AccessControlListNotSupported";
+
     /// <summary>HEAD responses (and some others) carry no error body, so there is no provider code.</summary>
     public const string NoErrorBody = "NoErrorBody";
     public const string Unrecognized = "Unrecognized";
@@ -93,12 +106,16 @@ public static class ErrorCodes
         ConditionalRequestConflict, MethodNotAllowed, MissingContentLength, NotImplemented, InvalidRequest,
         XAmzContentSha256Mismatch, IncompleteBody, EntityTooSmall, KmsAccessDenied, ExpiredToken, InvalidToken,
         InvalidAccessKeyId, SlowDown, Throttling, RequestTimeout, MalformedPolicy, Forbidden, NotFound, NoErrorBody,
+        AccessDeniedException, NoSuchEntity, NotFoundException, ResourceNotFoundException, NoSuchPublicAccessBlockConfiguration,
+        ValidationException, ExpiredTokenException, InvalidClientTokenId, UnrecognizedClientException, ThrottlingException,
+        AccessControlListNotSupported,
     };
 
     public static string Normalize(string? code) =>
         string.IsNullOrEmpty(code) ? NoErrorBody : Known.Contains(code) ? code : Unrecognized;
 
-    public static bool IsThrottling(string? code) => code is SlowDown or Throttling;
+    public static bool IsThrottling(string? code) => code is SlowDown or Throttling or ThrottlingException;
 
-    public static bool IsCredentialFailure(string? code) => code is ExpiredToken or InvalidToken or InvalidAccessKeyId;
+    public static bool IsCredentialFailure(string? code) =>
+        code is ExpiredToken or InvalidToken or InvalidAccessKeyId or ExpiredTokenException or InvalidClientTokenId or UnrecognizedClientException;
 }

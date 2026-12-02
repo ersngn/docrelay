@@ -62,7 +62,7 @@ public sealed partial class RegistryCoordinatorAndIsolationTests
     [Fact]
     public void Runnable_cases_are_the_intersection_of_implemented_scope_and_authorization()
     {
-        var runnable = ContractCaseRegistry.RunnableIds(["RV-01", "RV-26", "RV-04.2", "RV-99"], ["RV-01", "RV-26"]);
+        var runnable = ContractCaseRegistry.RunnableIds(["RV-01", "RV-12", "RV-04.2", "RV-99"], ["RV-01", "RV-12"]);
 
         Assert.Equal(["RV-01"], runnable);
     }
@@ -172,17 +172,35 @@ public sealed partial class RegistryCoordinatorAndIsolationTests
     private static ImplementationStatus AllComplete(string id) => ImplementationStatus.ImplementedRemoteNotRun;
 
     [Fact]
-    public async Task A_fully_opted_in_run_with_current_approvals_is_blocked_at_X01_and_makes_no_aws_call()
+    public async Task A_fully_opted_in_run_with_synthetic_adapters_runs_the_real_preflight_offline_and_fails_closed_at_X03()
     {
         var (env, files) = Synthetic.OptIn();
+        var aws = new SyntheticControlPlane { Now = Synthetic.Now };
 
         var report = await RemoteHarness.RunPhase1Async(env, files, new FakeClock(Synthetic.Now), new StringWriter(), "abcdef0", new InMemoryRunStore(),
-            TestContext.Current.CancellationToken, null, AllComplete);
+            TestContext.Current.CancellationToken, null, Synthetic.Adapters(aws), AllComplete);
 
-        Assert.True(report.Blocked);
-        Assert.Equal(GateResult.Blocked, report.Preflight!.Gates.Single(g => g.Id == "X-01").Result);
+        Assert.Null(report.Failure);
+        Assert.Equal([GateResult.Passed, GateResult.Passed, GateResult.Passed, GateResult.Failed],
+            report.Preflight!.Gates.Take(4).Select(g => g.Result));
         Assert.Empty(report.Cases);
-        Assert.Equal(0, AwsRoleClientFactory.ConstructedClients);
+        Assert.Contains(aws.Requests, r => r.Operation == "GetCallerIdentity");
+        Assert.Contains(aws.Requests, r => r.Operation == "AssumeRole" && r.Form("RoleArn")!.EndsWith("/drtest-observer", StringComparison.Ordinal));
+        Assert.Equal(0, AwsTransport.ProductionClients);
+    }
+
+    [Fact]
+    public async Task Without_a_conforming_operator_profile_the_run_is_blocked_at_X01_without_any_request()
+    {
+        var (env, files) = Synthetic.OptIn();
+        var aws = new SyntheticControlPlane { Now = Synthetic.Now };
+        var noProfile = new AdapterEnvironment(aws.Transport, (_, _) => new OperatorCredentialResult(null, "the approved operator profile does not exist"));
+
+        var report = await RemoteHarness.RunPhase1Async(env, files, new FakeClock(Synthetic.Now), new StringWriter(), "abcdef0", new InMemoryRunStore(),
+            TestContext.Current.CancellationToken, null, noProfile, AllComplete);
+
+        Assert.Equal(GateResult.Blocked, report.Preflight!.Gates.Single(g => g.Id == "X-01").Result);
+        Assert.Empty(aws.Requests);
     }
 
     [Fact]
@@ -254,10 +272,11 @@ public sealed partial class RegistryCoordinatorAndIsolationTests
 
         var runs = await coordinator.RunAsync(["RV-26", "RV-02.2", "RV-07.1"], TestContext.Current.CancellationToken);
 
-        Assert.Equal(CaseStatus.Blocked, runs.Single(r => r.CaseId == "RV-26").Outcome.Status);
+        // The fake models no session-policy narrowing: RV-26 cannot be established, so the decisive rule halts.
+        Assert.NotEqual(CaseStatus.Passed, runs.Single(r => r.CaseId == "RV-26").Outcome.Status);
         Assert.Equal(CaseStatus.NotTested, runs.Single(r => r.CaseId == "RV-02.2").Outcome.Status);
         Assert.Equal(CaseStatus.NotTested, runs.Single(r => r.CaseId == "RV-07.1").Outcome.Status);
-        Assert.Empty(world.Requests);
+        Assert.DoesNotContain(world.Requests, r => r.StartsWith("del:", StringComparison.Ordinal));
     }
 
     [Fact]

@@ -42,46 +42,36 @@ public sealed partial class AwsSdkS3Port : IS3Port, IDisposable
     /// <param name="expectedBucketOwner">The manifest account id: sent as ExpectedBucketOwner on every SDK request,
     /// so a request to a bucket owned by anyone else fails.</param>
     /// <param name="buckets">The manifest bucket names: grants and raw requests may target only these hosts.</param>
-    internal AwsSdkS3Port(RoleAlias identity, AWSCredentials credentials, string expectedBucketOwner, IEnumerable<string> buckets)
+    internal AwsSdkS3Port(RoleAlias identity, AWSCredentials credentials, string expectedBucketOwner, IEnumerable<string> buckets, AwsTransport? transport = null)
     {
         Interlocked.Increment(ref _constructed);
         Identity = identity;
         _owner = expectedBucketOwner;
         _hosts = buckets.Select(b => $"{b}.s3.{HarnessConstants.Region}.amazonaws.com").ToHashSet(StringComparer.OrdinalIgnoreCase);
         _credentials = credentials;
-        _client = new AmazonS3Client(credentials, HardenedConfig());
+        _transport = transport ?? AwsTransport.Production;
+        _client = new AmazonS3Client(credentials, HardenedConfig(_transport));
     }
 
     private readonly AWSCredentials _credentials;
+    private readonly AwsTransport _transport;
 
-    /// <summary>Number of AWS SDK S3 clients constructed in this process (offline tests assert it stays 0).</summary>
+    /// <summary>Number of S3 adapters constructed in this process (any transport).</summary>
     public static int ConstructedClients => Volatile.Read(ref _constructed);
 
     public RoleAlias Identity { get; }
 
-    internal static AmazonS3Config HardenedConfig() => new()
+    /// <summary>The shared hardened configuration (<see cref="AwsTransport"/>) plus S3 specifics: virtual-hosted
+    /// addressing, no ARN-region or Multi-Region Access Point resolution, checksums only when required.</summary>
+    internal static AmazonS3Config HardenedConfig(AwsTransport transport)
     {
-        RegionEndpoint = RegionEndpoint.EUCentral1,
-        ForcePathStyle = false,
-        UseHttp = false,
-        MaxErrorRetry = 0,
-        IgnoreConfiguredEndpointUrls = true,
-        RequestChecksumCalculation = RequestChecksumCalculation.WHEN_REQUIRED,
-        ResponseChecksumValidation = ResponseChecksumValidation.WHEN_REQUIRED,
-        Timeout = TimeSpan.FromMinutes(3),
-        DisableLogging = true,
-        UseFIPSEndpoint = false,
-        UseDualstackEndpoint = false,
-        UseArnRegion = false,
-        DisableMultiregionAccessPoints = true,
-        HttpClientFactory = new NoProxyHttpClientFactory(),
-    };
-
-    /// <summary>The SDK's HTTP client: no proxy (system or environment), no redirects, default TLS validation.</summary>
-    private sealed class NoProxyHttpClientFactory : HttpClientFactory
-    {
-        public override HttpClient CreateHttpClient(IClientConfig clientConfig) =>
-            new(new SocketsHttpHandler { UseProxy = false, UseCookies = false, AllowAutoRedirect = false }) { Timeout = TimeSpan.FromMinutes(3) };
+        var config = transport.Configure(new AmazonS3Config());
+        config.ForcePathStyle = false;
+        config.RequestChecksumCalculation = RequestChecksumCalculation.WHEN_REQUIRED;
+        config.ResponseChecksumValidation = ResponseChecksumValidation.WHEN_REQUIRED;
+        config.UseArnRegion = false;
+        config.DisableMultiregionAccessPoints = true;
+        return config;
     }
 
     public void Dispose() => _client.Dispose();
@@ -161,6 +151,57 @@ public sealed partial class AwsSdkS3Port : IS3Port, IDisposable
         return new CountResult(ProviderResponse.Ok(), listed.IsTruncated == true ? null : count);
     }, r => new CountResult(r, null));
 
+    public Task<AttributesResult> GetObjectAttributesAsync(string bucket, string key, string versionId, CancellationToken ct) => Guard(async () =>
+    {
+        var r = await _client.GetObjectAttributesAsync(new GetObjectAttributesRequest
+        {
+            BucketName = bucket, Key = key, VersionId = versionId, ExpectedBucketOwner = _owner,
+            ObjectAttributes = [ObjectAttributes.Checksum, ObjectAttributes.ObjectSize],
+        }, ct);
+        return new AttributesResult(ProviderResponse.Ok((int)r.HttpStatusCode), r.Checksum?.ChecksumSHA256, r.ObjectSize);
+    }, r => new AttributesResult(r, null, null));
+
+    public Task<(ProviderResponse Response, BucketConfigSnapshot? Snapshot)> ReadConfigSnapshotAsync(string bucket, BucketConfigKind kind, CancellationToken ct) => Guard(async () =>
+    {
+        object? value = kind switch
+        {
+            BucketConfigKind.Versioning => (await _client.GetBucketVersioningAsync(new GetBucketVersioningRequest { BucketName = bucket, ExpectedBucketOwner = _owner }, ct)).VersioningConfig?.Status?.Value,
+            BucketConfigKind.Policy => (await _client.GetBucketPolicyAsync(new GetBucketPolicyRequest { BucketName = bucket, ExpectedBucketOwner = _owner }, ct)).Policy,
+            BucketConfigKind.Lifecycle => (await _client.GetLifecycleConfigurationAsync(new GetLifecycleConfigurationRequest { BucketName = bucket, ExpectedBucketOwner = _owner }, ct)).Configuration,
+            BucketConfigKind.Cors => (await _client.GetCORSConfigurationAsync(new GetCORSConfigurationRequest { BucketName = bucket, ExpectedBucketOwner = _owner }, ct)).Configuration,
+            BucketConfigKind.Encryption => (await _client.GetBucketEncryptionAsync(new GetBucketEncryptionRequest { BucketName = bucket, ExpectedBucketOwner = _owner }, ct)).ServerSideEncryptionConfiguration,
+            BucketConfigKind.PublicAccessBlock => (await _client.GetPublicAccessBlockAsync(new GetPublicAccessBlockRequest { BucketName = bucket, ExpectedBucketOwner = _owner }, ct)).PublicAccessBlockConfiguration,
+            BucketConfigKind.OwnershipControls => (await _client.GetBucketOwnershipControlsAsync(new GetBucketOwnershipControlsRequest { BucketName = bucket, ExpectedBucketOwner = _owner }, ct)).OwnershipControls,
+            BucketConfigKind.Acl => null,
+            _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+        };
+        return (ProviderResponse.Ok(), (BucketConfigSnapshot?)new BucketConfigSnapshot(kind, value));
+    }, r => (r, (BucketConfigSnapshot?)null));
+
+    /// <summary>Writes the observed configuration back UNCHANGED. A snapshot that was not present (for example no
+    /// CORS on CLN/EXP) is written as the equivalent no-op (DeleteBucketCors on a bucket that has none); an absent
+    /// policy, lifecycle, encryption, BPA or ownership configuration is never written (NotAttempted).</summary>
+    public Task<ProviderResponse> WriteEquivalentConfigAsync(string bucket, BucketConfigSnapshot snapshot, CancellationToken ct) => Guard(async () =>
+    {
+        AmazonWebServiceResponse? r = (snapshot.Kind, snapshot.Value) switch
+        {
+            (BucketConfigKind.Versioning, string status) => await _client.PutBucketVersioningAsync(new PutBucketVersioningRequest
+            {
+                BucketName = bucket, ExpectedBucketOwner = _owner, VersioningConfig = new S3BucketVersioningConfig { Status = new VersionStatus(status) },
+            }, ct),
+            (BucketConfigKind.Policy, string policy) => await _client.PutBucketPolicyAsync(new PutBucketPolicyRequest { BucketName = bucket, ExpectedBucketOwner = _owner, Policy = policy }, ct),
+            (BucketConfigKind.Lifecycle, LifecycleConfiguration lifecycle) => await _client.PutLifecycleConfigurationAsync(new PutLifecycleConfigurationRequest { BucketName = bucket, ExpectedBucketOwner = _owner, Configuration = lifecycle }, ct),
+            (BucketConfigKind.Cors, CORSConfiguration cors) => await _client.PutCORSConfigurationAsync(new PutCORSConfigurationRequest { BucketName = bucket, ExpectedBucketOwner = _owner, Configuration = cors }, ct),
+            (BucketConfigKind.Cors, null) => await _client.DeleteCORSConfigurationAsync(new DeleteCORSConfigurationRequest { BucketName = bucket, ExpectedBucketOwner = _owner }, ct),
+            (BucketConfigKind.Encryption, ServerSideEncryptionConfiguration encryption) => await _client.PutBucketEncryptionAsync(new PutBucketEncryptionRequest { BucketName = bucket, ExpectedBucketOwner = _owner, ServerSideEncryptionConfiguration = encryption }, ct),
+            (BucketConfigKind.PublicAccessBlock, PublicAccessBlockConfiguration bpa) => await _client.PutPublicAccessBlockAsync(new PutPublicAccessBlockRequest { BucketName = bucket, ExpectedBucketOwner = _owner, PublicAccessBlockConfiguration = bpa }, ct),
+            (BucketConfigKind.OwnershipControls, OwnershipControls ownership) => await _client.PutBucketOwnershipControlsAsync(new PutBucketOwnershipControlsRequest { BucketName = bucket, ExpectedBucketOwner = _owner, OwnershipControls = ownership }, ct),
+            (BucketConfigKind.Acl, null) => await _client.PutBucketAclAsync(new PutBucketAclRequest { BucketName = bucket, ExpectedBucketOwner = _owner, ACL = S3CannedACL.Private }, ct),
+            _ => null,
+        };
+        return r is null ? ProviderResponse.NotAttempted : ProviderResponse.Ok((int)r.HttpStatusCode);
+    }, r => r);
+
     public Task<CountResult> CountMultipartUploadsAsync(string bucket, string keyPrefix, CancellationToken ct) => Guard(async () =>
     {
         var listed = await _client.ListMultipartUploadsAsync(new ListMultipartUploadsRequest { BucketName = bucket, Prefix = keyPrefix, MaxUploads = 1000, ExpectedBucketOwner = _owner }, ct);
@@ -170,7 +211,7 @@ public sealed partial class AwsSdkS3Port : IS3Port, IDisposable
     public IReadOnlyList<string> SignedHeaderNamesWhenSupported(string bucket, string key, long contentLength, string checksumSha256Base64)
     {
         // Local presign only (SigV4 query signing makes no request); same hardened config except the checksum mode.
-        var config = HardenedConfig();
+        var config = HardenedConfig(_transport);
         config.RequestChecksumCalculation = RequestChecksumCalculation.WHEN_SUPPORTED;
         using var presigner = new AmazonS3Client(_credentials, config);
         var request = new GetPreSignedUrlRequest

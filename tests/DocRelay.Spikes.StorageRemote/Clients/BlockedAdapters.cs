@@ -3,52 +3,43 @@ using DocRelay.Spikes.StorageRemote.Manifest;
 namespace DocRelay.Spikes.StorageRemote.Clients;
 
 /// <summary>
-/// Fail-closed placeholders for capabilities whose AWS SDK packages are NOT approved (dependency approval
-/// request: docs/evidence/D01-REMOTE-TEST-HARNESS.md §6). They never succeed, never fake a provider response and
-/// never touch the network. A run reaching them stops with BLOCKED.
+/// Fail-closed placeholders used whenever a real adapter cannot be built: for example, the operator's Identity
+/// Center profile is missing or non-conforming, or its credentials cannot be resolved. They never succeed, never
+/// fake a provider response and never touch the network. A run reaching them stops with BLOCKED.
 /// </summary>
 public static class DependencyBlocks
 {
-    public const string Sts = "BLOCKED_DEPENDENCY_APPROVAL: AWSSDK.SecurityToken (STS GetCallerIdentity, AssumeRole) is not approved";
-    public const string Sso = "BLOCKED_DEPENDENCY_APPROVAL: AWSSDK.SSO and AWSSDK.SSOOIDC (Identity Center credential resolution) are not approved";
-    public const string Kms = "BLOCKED_DEPENDENCY_APPROVAL: AWSSDK.KeyManagementService (DescribeKey, GetKeyPolicy, GetKeyRotationStatus, ListResourceTags) is not approved";
-    public const string Iam = "BLOCKED_DEPENDENCY_APPROVAL: AWSSDK.IdentityManagement (role, trust, boundary and policy inspection) is not approved";
-    public const string Tagging = "BLOCKED_DEPENDENCY_APPROVAL: AWSSDK.ResourceGroupsTaggingAPI (tag inventory) is not approved";
-    public const string AccessAnalyzer = "BLOCKED_DEPENDENCY_APPROVAL: AWSSDK.AccessAnalyzer (analyzer status and findings) is not approved";
+    public const string OperatorSession = "BLOCKED: no conforming operator Identity Center session is available";
+    public const string Sts = OperatorSession;
 }
 
-public sealed class BlockedIdentityVerifier : IIdentityVerifier
+public sealed class BlockedIdentityVerifier(string reason = DependencyBlocks.OperatorSession) : IIdentityVerifier
 {
-    public Task<IdentityResult> GetCallerIdentityAsync(CancellationToken ct) =>
-        Task.FromResult(new IdentityResult(true, $"{DependencyBlocks.Sts}; {DependencyBlocks.Sso}", null));
+    public Task<IdentityResult> GetCallerIdentityAsync(CancellationToken ct) => Task.FromResult(new IdentityResult(true, reason, null));
 }
 
-public sealed class BlockedRoleCredentialSource : IRoleCredentialSource
+public sealed class BlockedRoleCredentialSource(string reason = DependencyBlocks.OperatorSession) : IRoleCredentialSource
 {
     public Task<RoleSessionResult> AssumeAsync(RoleAlias role, string? sessionPolicyJson, TimeSpan duration, CancellationToken ct) =>
-        Task.FromResult(new RoleSessionResult(true, $"{DependencyBlocks.Sts}; {DependencyBlocks.Sso}", null));
+        Task.FromResult(new RoleSessionResult(true, reason, null));
 }
 
-public sealed class BlockedKeyInspector : IKeyInspector
+public sealed class BlockedKeyInspector(string reason = DependencyBlocks.OperatorSession) : IKeyInspector
 {
-    public Task<InspectionResult> VerifyKeysAsync(ResourceManifest manifest, CancellationToken ct) =>
-        Task.FromResult(InspectionResult.Blocked(DependencyBlocks.Kms));
+    public Task<InspectionResult> VerifyKeysAsync(ResourceManifest manifest, CancellationToken ct) => Task.FromResult(InspectionResult.Blocked(reason));
 }
 
-public sealed class BlockedRoleInspector : IRoleInspector
+public sealed class BlockedRoleInspector(string reason = DependencyBlocks.OperatorSession) : IRoleInspector
 {
-    public Task<InspectionResult> VerifyRolesAsync(ResourceManifest manifest, CancellationToken ct) =>
-        Task.FromResult(InspectionResult.Blocked(DependencyBlocks.Iam));
+    public Task<InspectionResult> VerifyRolesAsync(ResourceManifest manifest, CancellationToken ct) => Task.FromResult(InspectionResult.Blocked(reason));
 }
 
-public sealed class BlockedInventoryInspector : IInventoryInspector
+public sealed class BlockedInventoryInspector(string reason = DependencyBlocks.OperatorSession) : IInventoryInspector
 {
-    public Task<InspectionResult> VerifyTaggedInventoryAsync(ResourceManifest manifest, CancellationToken ct) =>
-        Task.FromResult(InspectionResult.Blocked(DependencyBlocks.Tagging));
+    public Task<InspectionResult> VerifyTaggedInventoryAsync(ResourceManifest manifest, CancellationToken ct) => Task.FromResult(InspectionResult.Blocked(reason));
 }
 
-public sealed class BlockedGovernanceInspector : IGovernanceInspector
+public sealed class BlockedGovernanceInspector(string reason = DependencyBlocks.OperatorSession) : IGovernanceInspector
 {
-    public Task<InspectionResult> VerifyAnalyzerAsync(ResourceManifest manifest, CancellationToken ct) =>
-        Task.FromResult(InspectionResult.Blocked(DependencyBlocks.AccessAnalyzer));
+    public Task<InspectionResult> VerifyAnalyzerAsync(ResourceManifest manifest, CancellationToken ct) => Task.FromResult(InspectionResult.Blocked(reason));
 }

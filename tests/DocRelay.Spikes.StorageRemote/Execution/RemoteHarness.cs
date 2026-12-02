@@ -1,3 +1,4 @@
+using Amazon.Runtime;
 using DocRelay.Spikes.StorageRemote.Budget;
 using DocRelay.Spikes.StorageRemote.Clients;
 using DocRelay.Spikes.StorageRemote.Configuration;
@@ -72,16 +73,20 @@ public static class RemoteHarness
     public static async Task<RemoteRunReport> RunPhase1Async(
         IEnvironmentSource env, IFileSource files, IClock clock, TextWriter evidenceOutput, string commitSha, IRunStore store, CancellationToken ct,
         string? runDirectory = null) =>
-        await RunPhase1Async(env, files, clock, evidenceOutput, commitSha, store, ct, runDirectory, statusOverride: null);
+        await RunPhase1Async(env, files, clock, evidenceOutput, commitSha, store, ct, runDirectory, AdapterEnvironment.Production, statusOverride: null);
 
+    /// <param name="adapters">The real adapters' transport and operator credentials. The public overload (the
+    /// remote entry point) always uses <see cref="AdapterEnvironment.Production"/>; offline tests pass a synthetic
+    /// one.</param>
     /// <param name="statusOverride">OFFLINE TESTS ONLY: substitutes implementation statuses so the network-stage
     /// code paths can be exercised while the real registry correctly refuses every scope today. The public
-    /// overload (the remote entry point) always passes null.</param>
+    /// overload always passes null.</param>
     internal static async Task<RemoteRunReport> RunPhase1Async(
         IEnvironmentSource env, IFileSource files, IClock clock, TextWriter evidenceOutput, string commitSha, IRunStore store, CancellationToken ct,
-        string? runDirectory, Func<string, ImplementationStatus>? statusOverride)
+        string? runDirectory, AdapterEnvironment adapters, Func<string, ImplementationStatus>? statusOverride)
     {
         ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(adapters);
         var gate = new RemoteExecutionGate(env, files, clock).Evaluate();
         if (gate.State != GateState.Open || gate.Configuration is null || gate.Manifest is null)
         {
@@ -103,7 +108,7 @@ public static class RemoteHarness
                 return new RemoteRunReport(gate, null, [], null, Failure: $"run attempt refused: {claimReason}");
             }
 
-            return await RunOpenAsync(gate, clock, evidenceOutput, commitSha, runDirectory, attempt, statusOverride, ct);
+            return await RunOpenAsync(gate, clock, evidenceOutput, commitSha, runDirectory, attempt, adapters, statusOverride, ct);
         }
 #pragma warning disable CA1031 // No exception may escape unsanitized into test output.
         catch (Exception ex)
@@ -115,7 +120,7 @@ public static class RemoteHarness
 
     private static async Task<RemoteRunReport> RunOpenAsync(
         GateDecision gate, IClock clock, TextWriter evidenceOutput, string commitSha, string? runDirectory, RunAttempt attempt,
-        Func<string, ImplementationStatus>? statusOverride, CancellationToken ct)
+        AdapterEnvironment adapters, Func<string, ImplementationStatus>? statusOverride, CancellationToken ct)
     {
         var config = gate.Configuration!;
         var manifest = gate.Manifest!;
@@ -125,30 +130,84 @@ public static class RemoteHarness
         stop.Token.Register(() => TryRecordStop(attempt, stop));
         using var channel = runDirectory is null ? null : new OperatorStopChannel(runDirectory);
         channel?.Attach();
-        var factory = new AwsRoleClientFactory(gate, new BlockedRoleCredentialSource());
-        var staging = manifest.Buckets.Single(b => b.LogicalName == "STG").Name;
-        var realProvider = true;
 
-        async Task<(IS3Port? Port, string Reason)> Session(RoleAlias role, CancellationToken token)
+        // Operator stop is monitored for the WHOLE run: credential initialization, identity, read-only preflight,
+        // role sessions, cases and waits.
+        using var monitorCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var monitor = channel is null
+            ? Task.CompletedTask
+            : StopMonitor.RunAsync(() => channel.StopRequested, stop, StopMonitor.DefaultInterval, Task.Delay, monitorCts.Token);
+        try
         {
-            var (port, reason) = await factory.CreateAsync(role, null, token);
-            realProvider &= port is AwsSdkS3Port;
-            return (port is null ? null : new BudgetedS3Port(port, budget, stop), reason);
+            return await RunMonitoredAsync(gate, clock, evidenceOutput, commitSha, attempt, adapters, statusOverride, budget, stop, channel, ct);
+        }
+        finally
+        {
+            await monitorCts.CancelAsync();
+            await monitor;
+        }
+    }
+
+    private static async Task<RemoteRunReport> RunMonitoredAsync(
+        GateDecision gate, IClock clock, TextWriter evidenceOutput, string commitSha, RunAttempt attempt, AdapterEnvironment adapters,
+        Func<string, ImplementationStatus>? statusOverride, RequestBudget budget, StopController stop, OperatorStopChannel? channel, CancellationToken ct)
+    {
+        var config = gate.Configuration!;
+        var manifest = gate.Manifest!;
+        var control = new ControlPlane(budget, stop);
+        var transport = adapters.Transport;
+
+        // Operator credentials: validated profile, then resolved once through the control plane (stop, deadline,
+        // cancellation, accounting). Any failure leaves only fail-closed adapters.
+        var operatorResult = adapters.OperatorCredentials(config, manifest);
+        AWSCredentials? operatorCredentials = operatorResult.Credentials;
+        var unavailableReason = operatorResult.Reason;
+        if (operatorCredentials is not null)
+        {
+            var resolved = await control.CallAsync(false, t => operatorCredentials.GetCredentialsAsync().WaitAsync(t), ct);
+            if (!resolved.Succeeded)
+            {
+                unavailableReason = $"operator credentials could not be resolved ({resolved.Response.Kind})";
+                operatorCredentials = null;
+            }
         }
 
+        IIdentityVerifier identity;
+        IRoleCredentialSource roleSource;
+        if (operatorCredentials is null)
+        {
+            identity = new BlockedIdentityVerifier($"BLOCKED: {unavailableReason}");
+            roleSource = new BlockedRoleCredentialSource($"BLOCKED: {unavailableReason}");
+        }
+        else
+        {
+            identity = new StsIdentityVerifier(operatorCredentials, control, transport);
+            roleSource = new StsRoleCredentialSource(operatorCredentials, manifest, config.RunId, control, transport, clock);
+        }
+
+        var observer = new CachedRoleCredentials(roleSource, RoleAlias.Obs, clock);
+        CredentialSupplier observerSupplier = observer.GetAsync;
+        CredentialSupplier operatorSupplier = _ => Task.FromResult(operatorCredentials);
+        var keyInspector = new KmsKeyInspector(observerSupplier, control, transport);
+        var factory = new AwsRoleClientFactory(gate, roleSource, transport);
+        using var sessions = new RoleSessionPool(factory, budget, stop, clock);
+        var staging = manifest.Buckets.Single(b => b.LogicalName == "STG").Name;
+        var realProvider = transport.IsProduction;
+
         var preflight = new ExecutionPreflight(gate, new PreflightPorts(
-            new BlockedIdentityVerifier(),
-            Session,
-            new BlockedKeyInspector(),
-            new BlockedRoleInspector(),
-            new BlockedInventoryInspector(),
-            new BlockedGovernanceInspector(),
+            identity,
+            sessions.GetAsync,
+            keyInspector,
+            new IamRoleInspector(operatorSupplier, control, transport),
+            new TagInventoryInspector(observerSupplier, control, transport),
+            new AccessAnalyzerInspector(observerSupplier, control, transport),
             async token =>
             {
+                // The probe uploader is unbudgeted at the port: StopProbe budgets each probe itself (reserved capacity).
                 var (port, reason) = await factory.CreateAsync(RoleAlias.Upl, null, token);
                 return (port is null ? null : new S3ProbeTransport(port, staging), reason);
             },
-            transport => new StopProbe(transport, budget, stop, clock, config.RunId)));
+            probeTransport => new StopProbe(probeTransport, budget, stop, clock, config.RunId)));
         var report = await preflight.RunAsync(ct);
         if (!report.AllPassed)
         {
@@ -156,21 +215,13 @@ public static class RemoteHarness
             return new RemoteRunReport(gate, report, [], budget.Snapshot());
         }
 
-        var ports = new Dictionary<RoleAlias, IS3Port>();
-        foreach (var role in RoleAliases.All)
-        {
-            var (port, _) = await Session(role, ct);
-            if (port is not null)
-            {
-                ports[role] = port;
-            }
-        }
-
         using var refresher = CancellationTokenSource.CreateLinkedTokenSource(ct, stop.Token);
         var refreshing = preflight.Probe?.RunRefresherAsync(refresher.Token) ?? Task.CompletedTask;
-        var context = new CaseContext(config.RunId, manifest, ports, clock, Task.Delay);
+        var context = new CaseContext(config.RunId, manifest, sessions.Ports, clock, Task.Delay, sessions.NarrowedAsync,
+            new S3ControlAccountPrivacyReader(observerSupplier, manifest.AccountId, control, transport), keyInspector);
         var writer = new EvidenceWriter(evidenceOutput);
-        var coordinator = new RemoteRunCoordinator(context, stop, writer, id => Template(config.RunId, id, commitSha, gate.ManifestSha256!, budget), realProvider, statusOverride);
+        var coordinator = new RemoteRunCoordinator(context, stop, writer, id => Template(config.RunId, id, commitSha, gate.ManifestSha256!, budget), realProvider,
+            statusOverride, prepareIdentities: sessions.PrepareAsync);
         var scoped = ContractCaseRegistry.ScopedIds(config.CaseScope, manifest.AuthorizedCaseIds);
         var cases = await coordinator.RunAsync(scoped, ct, () => channel?.StopRequested == true);
         await refresher.CancelAsync();
@@ -192,6 +243,7 @@ public static class RemoteHarness
             {
                 Outcome = verification.Verdict == ProbeVerdict.StopEffective ? CaseStatus.Passed : CaseStatus.Inconclusive,
                 Class = verification.Verdict == ProbeVerdict.StopEffective && realProvider ? EvidenceClass.VerifiedRemoteSynthetic : EvidenceClass.Inconclusive,
+                Completeness = EvidenceCompleteness.Complete,
                 HttpStatus = verification.HttpStatus,
                 ErrorCode = verification.ErrorCode,
                 Reason = $"{verification.Verdict}: {verification.Reason}",

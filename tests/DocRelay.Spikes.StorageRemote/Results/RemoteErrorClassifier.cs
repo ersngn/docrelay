@@ -29,7 +29,7 @@ public static class RemoteErrorClassifier
             return ProviderResponse.Infrastructure(ResponseKind.Timeout);
         }
 
-        var detail = code is ErrorCodes.AccessDenied or ErrorCodes.KmsAccessDenied ? ParseDenyDetail(code, rawMessage) : DenyDetail.None;
+        var detail = code is ErrorCodes.AccessDenied or ErrorCodes.KmsAccessDenied or ErrorCodes.AccessDeniedException ? ParseDenyDetail(code, rawMessage) : DenyDetail.None;
         return new ProviderResponse(ResponseKind.ProviderError, httpStatus, code, detail);
     }
 

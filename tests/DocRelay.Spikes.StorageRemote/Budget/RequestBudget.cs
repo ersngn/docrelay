@@ -10,6 +10,10 @@ public enum RequestClass
     GetClass,
     ListClass,
     DeleteClass,
+
+    /// <summary>A control-plane read (STS, SSO, IAM, KMS metadata, tagging, Access Analyzer, S3 Control). Counted
+    /// against <see cref="RequestBudget.MaxControlPlaneRequests"/>; KMS API calls also add to the KMS estimate.</summary>
+    ControlPlane,
 }
 
 /// <summary>The worst-case cost of ONE provider request attempt. The SDK is configured with no internal retries
@@ -39,6 +43,7 @@ public enum BudgetDenial
     KmsEstimateExhausted,
     ProbeCapacityExhausted,
     Overflow,
+    ControlPlaneExhausted,
 
     /// <summary>The write-ahead journal could not durably record the reservation: nothing is sent (fail closed).</summary>
     JournalUnavailable,
@@ -56,7 +61,7 @@ public interface IBudgetJournal
 
 public sealed record BudgetSnapshot(
     long PutClass, long GetClass, long StoredObjects, long StoredBytes, long UploadedBytes, long DownloadedBytes,
-    long EstimatedKms, long ProbeObjects, long Attempts, bool Stopped);
+    long EstimatedKms, long ProbeObjects, long Attempts, bool Stopped, long ControlPlane = 0);
 
 /// <summary>
 /// Run-wide budget (H-11). Every limit is enforced BEFORE the next request: a request is sent only after a
@@ -78,6 +83,11 @@ public sealed record BudgetSnapshot(
 public sealed class RequestBudget
 {
     public const long ProbePayloadBytes = 16;
+
+    /// <summary>Internal safety bound on control-plane requests per run. It is tighter than anything the resource
+    /// budget requires (control-plane reads are free except KMS API requests, which also count as KMS) and is
+    /// not configurable.</summary>
+    public const long MaxControlPlaneRequests = 5_000;
     public static readonly TimeSpan CleanupReserve = TimeSpan.FromHours(4);
     public static readonly TimeSpan ProbeGrace = TimeSpan.FromMinutes(30);
 
@@ -93,6 +103,7 @@ public sealed class RequestBudget
     private long _kms;
     private long _probeObjects;
     private long _attempts;
+    private long _controlPlane;
     private bool _stopped;
     private readonly IBudgetJournal? _journal;
 
@@ -121,7 +132,7 @@ public sealed class RequestBudget
     {
         lock (_gate)
         {
-            return new(_put, _get, _storedObjects, _storedBytes, _uploaded, _downloaded, _kms, _probeObjects, _attempts, _stopped);
+            return new(_put, _get, _storedObjects, _storedBytes, _uploaded, _downloaded, _kms, _probeObjects, _attempts, _stopped, _controlPlane);
         }
     }
 
@@ -183,6 +194,11 @@ public sealed class RequestBudget
                     var downAfter = _downloaded + cost.MaxDownloadBytes;
                     var kmsAfter = _kms + cost.EstimatedKmsRequests;
                     var uploadedAfter = _uploaded + cost.UploadBytes;
+                    var controlAfter = _controlPlane + (cost.Class == RequestClass.ControlPlane ? 1 : 0);
+                    if (controlAfter > MaxControlPlaneRequests)
+                    {
+                        return (null, BudgetDenial.ControlPlaneExhausted);
+                    }
 
                     if (isStopProbe && (_probeObjects + cost.NewStoredObjects > _limits.MaxProbeObjects || cost.NewStoredObjects > 1))
                     {
@@ -241,6 +257,7 @@ public sealed class RequestBudget
                     _uploaded = uploadedAfter;
                     _attempts = attemptsAfter;
                     _probeObjects = probesAfter;
+                    _controlPlane = controlAfter;
                 }
             }
             catch (OverflowException)
@@ -278,6 +295,7 @@ public sealed class RequestBudget
             _kms = Math.Max(0, _kms - cost.EstimatedKmsRequests);
             _uploaded = Math.Max(0, _uploaded - cost.UploadBytes);
             _probeObjects = Math.Max(0, _probeObjects - (isStopProbe ? cost.NewStoredObjects : 0));
+            _controlPlane = Math.Max(0, _controlPlane - (cost.Class == RequestClass.ControlPlane ? 1 : 0));
             TryJournalAdjustment(sequence, "not-dispatched", cost.NewStoredObjects, cost.NewStoredBytes, cost.MaxDownloadBytes);
         }
     }

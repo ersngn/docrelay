@@ -34,9 +34,9 @@ public sealed class Phase1RemoteRunTests
                 break;
         }
 
-        // Evidence, the budget ledger and the stop channel live in an operator directory OUTSIDE the repository;
-        // existing evidence is never overwritten.
-        var runDirectory = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(env.Get(HarnessConstants.RunConfigVariable)!))!, "evidence");
+        // Evidence, the run-attempt marker, the journal and the stop channel live in the run configuration's explicit
+        // run directory, canonicalized (symbolic links resolved), OUTSIDE the repository; nothing is overwritten.
+        var runDirectory = FileRunStore.Canonicalize(gate.Configuration!.RunDirectory);
         Assert.False(IsInsideRepository(runDirectory), "the run directory must be outside the repository working tree");
         Directory.CreateDirectory(runDirectory);
         var evidencePath = Path.Combine(runDirectory, $"evidence-{gate.Configuration!.RunId}-{DateTime.UtcNow:yyyyMMddTHHmmssZ}.jsonl");

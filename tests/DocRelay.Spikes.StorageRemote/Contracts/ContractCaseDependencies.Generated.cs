@@ -51,7 +51,6 @@ public static partial class ContractCaseRegistry
         ["RV-24i"] = ["RV-24f"],
         ["RV-25.1"] = ["RV-29"],
         ["RV-25.2"] = ["RV-25.1"],
-        ["RV-26"] = ["RV-05.4"],
         ["RV-28"] = ["RV-25.1"],
         ["RV-30"] = ["RV-29"],
         ["RV-31.2"] = ["RV-31.1"],

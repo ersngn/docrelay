@@ -6,12 +6,21 @@
     spike project or Testcontainers, so a remote run can never fall back to a local emulator.
     Remote tests are [Fact(Explicit = true)] with trait Category=RemoteAws and are additionally gated by
     RemoteExecutionGate; ordinary `dotnet test` performs zero AWS requests (see README.md).
-    AWSSDK.S3 is the only AWS package and stays within its existing test-only approval; STS, SSO, IAM, KMS,
-    tagging, Access Analyzer and S3 Control adapters are BLOCKED pending dependency approval.
+    AWS packages: AWSSDK.S3 (existing test-only approval) and the owner-approved (2026-12-02) STS, SSO, SSOOIDC,
+    KMS, IAM, tagging, Access Analyzer and S3 Control clients, for test-only implementation and offline CI.
+    Approval does NOT cover remote execution. CloudTrail is deferred.
   -->
   <ItemGroup>
     <PackageReference Include="xunit.v3" />
     <PackageReference Include="AWSSDK.S3" />
+    <PackageReference Include="AWSSDK.SecurityToken" />
+    <PackageReference Include="AWSSDK.SSO" />
+    <PackageReference Include="AWSSDK.SSOOIDC" />
+    <PackageReference Include="AWSSDK.KeyManagementService" />
+    <PackageReference Include="AWSSDK.IdentityManagement" />
+    <PackageReference Include="AWSSDK.ResourceGroupsTaggingAPI" />
+    <PackageReference Include="AWSSDK.AccessAnalyzer" />
+    <PackageReference Include="AWSSDK.S3Control" />
   </ItemGroup>
 
   <ItemGroup>

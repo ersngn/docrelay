@@ -13,8 +13,22 @@ public sealed class CaseContext(
     ResourceManifest manifest,
     IReadOnlyDictionary<RoleAlias, IS3Port> ports,
     IClock clock,
-    Func<TimeSpan, CancellationToken, Task> delay)
+    Func<TimeSpan, CancellationToken, Task> delay,
+    Func<RoleAlias, string, CancellationToken, Task<IS3Port?>>? narrowedSession = null,
+    IAccountPrivacyReader? accountPrivacy = null,
+    IKeyFactsReader? keyFacts = null)
 {
+    /// <summary>A session of <paramref name="role"/> narrowed by an inline session policy (never a policy change).
+    /// Throws <see cref="RoleUnavailableException"/> when unavailable, which the coordinator records as BLOCKED.</summary>
+    public async Task<IS3Port> NarrowedAsync(RoleAlias role, string sessionPolicyJson, CancellationToken ct) =>
+        narrowedSession is not null && await narrowedSession(role, sessionPolicyJson, ct) is { } port ? port : throw new RoleUnavailableException(role);
+
+    /// <summary>The observer's account-level Block Public Access reader (S3 Control), or null if unavailable.</summary>
+    public IAccountPrivacyReader? AccountPrivacy => accountPrivacy;
+
+    /// <summary>The observer's KMS key-facts reader, or null if unavailable.</summary>
+    public IKeyFactsReader? KeyFacts => keyFacts;
+
     public string RunId => runId;
 
     public IClock Clock => clock;

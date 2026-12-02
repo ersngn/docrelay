@@ -26,28 +26,28 @@
   workspace's pointer with `.Single(...)`. A parallel test class sharing the database may claim that pointer
   first.
 
-## 2. Reproduction strategy
-- **A (CI):**
-  - Collect every CI run of the last N weeks.
-  - Classify `.NET` job failures by fixture (ClamAV, PostgreSQL, SeaweedFS) and by first error line.
-  - Record runner image version, job start time and the concurrent Docker containers (`docker ps` captured on
-    failure by a diagnostic step on a **separate branch**, never on `main`).
-- **A (local):**
-  - Loop fixture start/stop (Testcontainers with random host ports) N=500 times on Linux with Docker Engine at the
-    CI version.
-  - Run parallel fixture starts to provoke port-allocation races.
-- **B (local and CI):**
-  - Run the full suite with a fixed seed and xUnit parallelism unchanged, K=30 times on `main` and K=30 times on a
-    branch.
-  - Record failures per run.
-  - Then run `DocRelay.IntegrationTests` alone K=30 times.
+## 2. Staged investigation (each stage ends with a decision; no stage starts without owner approval)
+**Latest observations (2026-12-02, PR #21 head `0f35854`):**
+- local full suite: 1078 total, 1055 passed, 23 failed;
+- CI run 46881763382: 1078/1078 passed.
+
+These are recorded, not explained. No failure is classified as proven unrelated to a branch.
+
+| Stage | Work | Cost | Exit criterion |
+|---|---|---|---|
+| 0. Existing data | Classify every recorded failure (the PR #20/#21 CI logs and the local logs in the evidence documents) by fixture, first error line and test class. No new runs | minutes | a short table; decide whether A and B need separate items |
+| 1. Targeted reproduction | B: run `DocRelay.IntegrationTests` messaging classes with another integration class concurrently, about 10 times each on `main` and on a branch. A: about 20 container start/stop cycles of the failing fixture on a CI-like Linux runner | about 1 hour | a reproduction, or none in that budget (recorded) |
+| 2. Deterministic reproduction | B: the barrier test in §4. A: the port-allocation probe in §5 | about 1 day | a deterministic reproduction, or a documented negative result |
+| 3. Fix and confirm | A scoped fix in test helpers or fixtures, with before/after statistics. The run count is sized from Stage 1's failure rate, not fixed in advance | as needed | §7 acceptance |
+
+Wider statistics (dozens of runs) are needed only if Stages 1–2 do not produce a reproduction; they are proposed
+then with an explicit size.
 
 ## 3. Baseline versus branch comparison
-- **Same conditions:** same commit pairs (`main` vs. branch head), same machine, same Docker version and same
+- **Same conditions:** same commit pair (`main` vs. branch head), same machine, same Docker version and the same
   parallelism.
-- **Results:** report the failure rate with a confidence interval (for example a Wilson interval) per
-  configuration. One run is not a baseline.
-- **Branch-caused threshold:** a difference counts as branch-caused only if the intervals do not overlap,
+- **Results:** a failure rate per configuration with its interval. One run is not a baseline.
+- **Branch-caused threshold:** a difference counts as branch-caused only if it is clearly outside the intervals
   **and** the failure mode can be linked to a code path the branch changes.
 
 ## 4. Deterministic concurrency investigation (B)
@@ -81,8 +81,8 @@
 ## 7. Acceptance criteria
 - **A:** a root cause is identified, or ruled out with evidence. Any fix brings the fixture-start failure rate in
   CI to 0 over at least 50 consecutive runs, or a documented bounded rate the owner accepts.
-- **B:** the deterministic repro passes after the fix. The full suite then passes 30/30 locally and in CI with
-  parallelism unchanged.
+- **B:** the deterministic repro passes after the fix, and repeated full-suite runs (count sized in Stage 3) pass
+  locally and in CI with parallelism unchanged.
 - **Integrity:** no test is disabled, skipped, quarantined or globally serialized, and no assertion is weakened.
   Any reduced parallelism must be scoped and justified per class.
 - **Records:** existing evidence documents keep their failure records unchanged.

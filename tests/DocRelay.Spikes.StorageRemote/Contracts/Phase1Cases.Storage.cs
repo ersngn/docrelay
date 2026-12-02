@@ -37,7 +37,7 @@ public static partial class Phase1Cases
 
     private static readonly Lazy<IReadOnlyList<IContractCase>> AllCases = new(() =>
     [
-        Case("RV-01", [Sv, Upl], Rv01),
+        Case("RV-01", [Sv, Upl, Obs], Rv01),
         Case("RV-02.1", [Upl, Sv], Rv02_1),
         Case("RV-02.2", [Upl, Sv, Del, Obs], Rv02_2),
         Case("RV-02.3", [Upl, Sv, Dl], Rv02_3),
@@ -59,6 +59,7 @@ public static partial class Phase1Cases
         .. IdentityCases,
         .. GrantCases,
         .. PromotionCases,
+        .. ControlCases,
     ]);
 
     private static DelegateCase Case(string id, RoleAlias[] identities, Func<CaseContext, CancellationToken, Task<CaseOutcome>> body) =>
@@ -98,14 +99,42 @@ public static partial class Phase1Cases
         var control = CaseEvaluator.EvaluatePositive(read.Response, read.Body?.AsSpan().SequenceEqual(body) == true);
         var expectation = Deny("anonymous requests are refused with AccessDenied (S3 docs; BPA on)", AccessDenied);
         var anonymous = c.As(Sv);
+
+        // E-cfg: account-level (S3 Control) and bucket-level Block Public Access, all four settings on.
+        var account = c.AccountPrivacy is null
+            ? CaseOutcome.Blocked("account-level BPA reader unavailable")
+            : await c.AccountPrivacy.ReadAccountPublicAccessBlockAsync(ct) is var (accountResponse, allFour)
+                ? CaseEvaluator.EvaluatePositive(accountResponse, allFour == true) with { Reason = "account-level Block Public Access: all four settings on" }
+                : CaseOutcome.Blocked("unreachable");
+        var bucketBpa = new List<CaseOutcome>();
+        foreach (var bucket in c.Manifest.Buckets)
+        {
+            var bpa = await c.As(Obs).GetBucketConfigAsync(bucket.Name, BucketConfigKind.PublicAccessBlock, ct);
+            bucketBpa.Add(CaseEvaluator.EvaluatePositive(bpa.Response, AllFourOn(bpa.CanonicalJson)) with { Reason = $"{bucket.LogicalName} bucket-level Block Public Access: all four settings on" });
+        }
+
         return CaseEvaluator.Combine(
         [
             control,
+            account,
+            .. bucketBpa,
             CaseEvaluator.EvaluateNegative(control, await anonymous.AnonymousAsync(HttpMethod.Get, c.Bucket(Stg), key, ct), expectation, true),
             await NegativeWithUnchangedCount(c, control, Stg, key, () => anonymous.AnonymousAsync(HttpMethod.Put, c.Bucket(Stg), key, ct), expectation, ct),
             CaseEvaluator.EvaluateNegative(control, await anonymous.AnonymousAsync(HttpMethod.Get, c.Bucket(Stg), null, ct), expectation, true),
             CaseEvaluator.EvaluateNegative(control, await anonymous.AnonymousAsync(HttpMethod.Head, c.Bucket(Stg), key, ct), Deny("anonymous HEAD is refused (no error body)", HeadDenied), true),
         ]);
+    }
+
+    private static bool AllFourOn(string? canonicalJson)
+    {
+        if (canonicalJson is null)
+        {
+            return false;
+        }
+
+        using var doc = System.Text.Json.JsonDocument.Parse(canonicalJson);
+        return new[] { "blockPublicAcls", "ignorePublicAcls", "blockPublicPolicy", "restrictPublicBuckets" }
+            .All(p => doc.RootElement.TryGetProperty(p, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.True);
     }
 
     // RV-02.1: two writes give two concrete version ids; each GET by version returns its own bytes.

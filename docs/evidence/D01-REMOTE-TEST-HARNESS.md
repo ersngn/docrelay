@@ -6,6 +6,11 @@ Harness Implementation".
 - **No AWS access of any kind:** no account, credential, login, AWS API call, AWS CLI, resource, remote test,
   presigned URL issued against AWS, or spending.
 - **Status:** ADR-017 stays Proposed and D01 stays incomplete.
+- **Rounds:**
+  - initial implementation `6d847f7`;
+  - focused-review follow-up `0f35854` (§11);
+  - SDK integration and harness completion (§14), after the owner approved the exact test-only package pins on
+    2026-12-02. That approval covers implementation and offline CI only; it does not authorize remote execution.
 
 ## 1. Base and scope
 - **Branch:** `task/D01-remote-test-harness`, from `main` `7e7b51078f318456678be2e0501067a880682310` (merge of PR
@@ -71,42 +76,39 @@ Harness Implementation".
   - the gate validates scope structure;
   - the harness validates executability before the run attempt is claimed (§11, CR-RTH-05).
 
-## 3. H-01..H-14 traceability
+## 3. H-01..H-14 traceability (status after §14)
 | Requirement | Implementation | Offline tests | Status |
 |---|---|---|---|
-| H-01 explicit opt-in | `RemoteExecutionGate` | `GateTests` (single variables insufficient, partial opt-in fails closed, invocation token) | Implemented |
-| H-02 zero remote requests by default | Explicit + trait + gate; `AwsRoleClientFactory.ConstructedClients` | default and CI-equivalent runs (§8); `Client_factory_refuses…`, `…constructs_no_aws_client` | Implemented |
-| H-03 ordered checks | `RemoteExecutionGate` → `ExecutionPreflight` | `PreflightTests` (closed gate runs no stage; X-01 blocked or mismatch stops before S3/IAM/KMS/probe; probe write last) | Implemented; X-01 adapter BLOCKED |
-| H-04 refuse non-AWS targets | `TargetValidator`, `AwsSdkS3Port.HardenedConfig`, `IsAllowedS3RequestUri` | endpoint and URL theories | Implemented |
-| H-05 refuse unauthorized accounts and credential sources | `TargetValidator.CheckEnvironment`, X-01 identity match | env theories; identity-mismatch theories | Implemented (live identity check BLOCKED) |
-| H-06 attributable negatives | `CaseEvaluator`, `RemoteErrorClassifier` | `BudgetAndResultTests` | Implemented |
-| H-07 offline tests of gating | `OfflineTests/*` | 240 tests | Implemented |
-| H-08 no remote in CI | Explicit + trait + `ci.yml` filter; no credentials or OIDC | `Ci_excludes_the_remote_trait…`, `The_remote_entry_test_is_explicit…` | Implemented |
-| H-09 caches stay with the operator | the harness never reads `~/.aws` (`OperatorFileSource` refuses `.aws` paths) | — | Implemented (operator rule in README) |
-| H-10 no secrets in evidence or logs | `EvidenceWriter`, `EvidenceSanitizer`, `SensitiveGrant`, `ProbeGrant` | sanitizer theories, failure-path evidence, ToString | Implemented |
-| H-11 limits | `RequestBudget`, `BudgetedS3Port`, `Payloads.Synthetic`, `FileRunStore` journal | budget and run-store tests | Implemented (local accounting, not a billing cap) |
-| H-12 production isolation | test-only project; no `src/` reference | isolation tests | Implemented |
-| H-13 execution preflight | `ExecutionPreflight` X-00..X-08, `ManifestValidator`, `StorageInspector` | manifest theories, preflight tests | Implemented. X-01, X-04, X-05 (tagging), X-06, X-07 (live) BLOCKED; X-03 and X-05 (S3) implemented, need a role session |
-| H-14 stop mode and probe | `StopController` (atomic dispatch gate, in-flight record), `StopMonitor`, `StopProbe`, `BudgetedS3Port` | stop tests | Implemented |
+| H-01 explicit opt-in | `RemoteExecutionGate` | `GateTests` | Implemented |
+| H-02 zero remote requests by default | Explicit + trait + gate; `AwsTransport.ProductionClients` counts every real-network SDK client | default, CI-equivalent and direct runs (§8c); `Offline_tests_never_configure_a_production_transport` | Implemented |
+| H-03 ordered checks | gate (structure) → harness readiness → run claim → credential resolution → `ExecutionPreflight` X-01..X-08 | `PreflightTests`; synthetic opted-in run reaching X-03 | Implemented |
+| H-04 refuse non-AWS targets | `AwsTransport.Configure` (Region, FIPS/dualstack off, configured endpoints ignored, no proxy or redirects, no retries); `TargetValidator`; manifest-bucket hosts | adapter host assertions; endpoint theories | Implemented |
+| H-05 refuse unauthorized accounts and credential sources | `TargetValidator.CheckEnvironment`; `OperatorCredentialResolver` (Identity Center only, account, permission set, Regions); X-01 identity match; `StsRoleCredentialSource` (manifest role ARN, assumed principal check) | profile theories; AssumeRole refusals | Implemented |
+| H-06 attributable negatives | `CaseEvaluator`, `RemoteErrorClassifier` (+ control-plane codes), paired controls | `BudgetAndResultTests` | Implemented |
+| H-07 offline tests of gating | `OfflineTests/*` | 330 tests | Implemented |
+| H-08 no remote in CI | Explicit + trait + `ci.yml` filter; no credentials or OIDC | CI isolation tests | Implemented |
+| H-09 caches stay with the operator | the harness never reads `~/.aws` itself; the SDK resolves the operator's sign-in cache; tests use synthetic profile files only | profile tests (temp files) | Implemented (residual: SDK SSO portal client, README) |
+| H-10 no secrets in evidence or logs | `EvidenceWriter`, `EvidenceSanitizer`, sanitized `ControlPlane` reasons | sanitizer theories; adapter error tests (no ARN in reasons) | Implemented |
+| H-11 limits | `RequestBudget` (+ control-plane class, cap 5,000), `BudgetedS3Port`, `ControlPlane`, `FileRunStore` journal | budget, journal and control-plane accounting tests | Implemented (local accounting, not a billing cap) |
+| H-12 production isolation | test-only project and packages; no `src/` reference or lockfile change | isolation tests; lockfile diff (§6) | Implemented |
+| H-13 execution preflight | X-00..X-08 with real adapters | adapter tests; synthetic run | Implemented; real-provider behaviour unverified |
+| H-14 stop mode and probe | `StopController`, `StopMonitor` (whole run), `ControlPlane`, `StopProbe` | stop tests incl. stop during credential initialization | Implemented |
 
-## 4. X-00..X-08
+## 4. X-00..X-08 (status after §14)
 | Gate | Implementation | Adapter status |
 |---|---|---|
-| X-00 offline | gate, configuration, manifest | Implemented, offline |
-| X-01 identity | `IIdentityVerifier`, test-runner role ARN match | **BLOCKED** (AWSSDK.SecurityToken, AWSSDK.SSO, AWSSDK.SSOOIDC) |
-| X-02 Region | by construction (`RegionEndpoint.EUCentral1`) | Implemented |
-| X-03 buckets | `StorageInspector` through the observer: versioning, tags, policy, CORS, lifecycle, encryption, BPA, ownership hashes | Implemented; needs an observer session (BLOCKED via STS) |
-| X-04 keys | `IKeyInspector` | **BLOCKED** (AWSSDK.KeyManagementService) |
-| X-05 inventory | tag inventory, plus the S3 bucket listing compared with the manifest | tag inventory **BLOCKED** (AWSSDK.ResourceGroupsTaggingAPI); listing implemented |
-| X-06 roles | `IRoleInspector` | **BLOCKED** (AWSSDK.IdentityManagement) |
-| X-07 governance | manifest G-09 record checked offline; live analyzer `IGovernanceInspector` | offline part implemented; live **BLOCKED** (AWSSDK.AccessAnalyzer) |
-| X-08 probe positive control | `StopProbe.RunPositiveControlAsync` (first write) | Implemented; needs an upload-signer session (BLOCKED) |
+| X-00 offline | gate, configuration, manifest, scope structure | Implemented, offline |
+| X-01 identity | `OperatorCredentialResolver` + credential resolution through `ControlPlane` + `StsIdentityVerifier` (GetCallerIdentity) | **Implemented** (offline-verified; real behaviour unverified) |
+| X-02 Region | by construction (`AwsTransport`) | Implemented |
+| X-03 buckets | `StorageInspector` through an `obs` session (`StsRoleCredentialSource` AssumeRole) | **Implemented** |
+| X-04 keys | `KmsKeyInspector` (DescribeKey, GetKeyRotationStatus, paginated ListResourceTags, GetKeyPolicy hash) | **Implemented** |
+| X-05 inventory | `TagInventoryInspector` (paginated GetResources, CBOR protocol) + S3 bucket listing | **Implemented** |
+| X-06 roles | `IamRoleInspector` (paginated ListRoles/ListRolePolicies/ListAttachedRolePolicies, GetRole, GetRolePolicy, GetPolicy, GetPolicyVersion; no `drtest-stop`) | **Implemented** |
+| X-07 governance | manifest G-09 record offline + `AccessAnalyzerInspector` (GetAnalyzer ACTIVE, GetAnalyzedResource freshness, paginated ListFindings) | **Implemented** |
+| X-08 probe positive control | `StopProbe.RunPositiveControlAsync` with a `upl` session | Implemented |
 
-A blocked mandatory check is never skipped: the run aborts with BLOCKED.
-
-**Not implemented:**
-- setup tooling that computes manifest hashes;
-- the account-level BPA read (needs AWSSDK.S3Control).
+Every adapter fails closed: no session gives BLOCKED; any deviation or provider error gives FAILED with a
+sanitized reason. **All provider behaviour is unverified until an authorized remote run.**
 
 ## 5. Case registry and implementation status
 `ContractCaseRegistry` holds all **91** matrix §2 rows: 78 Category A (Phase 1) and 13 in Categories B–E. It is
@@ -118,58 +120,48 @@ checked offline against the merged matrix:
   runbook plan exactly once, and each is in the core groups 1–10 or in one mechanism set.
 - **Counts:** `Implementation_counts_reconcile_with_the_registry` fixes the counts below.
 
-**Implementation coverage (registry rows, independently recounted from the generated registry):**
+**Implementation coverage after §14 (registry rows, recounted from the generated registry; offline test
+`Implementation_counts_reconcile_with_the_registry`):**
 
 | Class | Complete | Partial | Blocked: dependency | Blocked: resource or policy | Not yet implemented | Optional or unselected | Not Phase 1 (B–E) | Total |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Mandatory | 21 | 2 | 4 | 7 | 3 | 0 | 3 | 40 |
-| Mechanism-specific | 23 | 6 | 0 | 1 | 0 | 1 | 10 | 41 |
+| Mandatory | 26 | 4 | 0 | 7 | 0 | 0 | 3 | 40 |
+| Mechanism-specific | 25 | 4 | 0 | 1 | 0 | 1 | 10 | 41 |
 | Optional | 1 | 0 | 0 | 1 | 4 | 4 | 0 | 10 |
-| **Total** | **45** | **8** | **4** | **9** | **7** | **5** | **13** | **91** |
+| **Total** | **52** | **8** | **0** | **9** | **4** | **5** | **13** | **91** |
 
-**Change from the previous head (`15a1fc7`):** complete 41 → 45 and partial 12 → 8. RV-04.7, RV-06.1, RV-13.4 and
-RV-24d are now complete (§11, CR-RTH-05). No placeholder reports success: a row without code is reported BLOCKED
-with its registry reason.
+**History:**
+- `15a1fc7`: 41 complete and 12 partial.
+- `0f35854`: 45 complete and 8 partial.
+- This round, newly implemented as complete: RV-26, 27.1, 29, 08, 07.1, 24g.1 and 25.2.
+- This round, newly implemented as partial: RV-07.3 and RV-25.1.
+- RV-01 stays partial with a re-stated gap.
 
-**Registry coverage is not executable coverage.**
-- With today's registry, **no scope is executable**. RV-01 (decisive) is partial: its account-level Block Public
-  Access check needs AWSSDK.S3Control.
-- Every case after RV-01 has RV-01 as a prerequisite, and every case after RV-26 also needs RV-26, which is
-  blocked on dependencies.
-- The harness therefore refuses every run before claiming the run attempt or creating any client. This is offline
-  tested by `With_the_real_registry_no_scope_is_executable…`.
+**Registry coverage is not executable coverage; implementation is not verification.** With today's registry
+**no scope is executable**.
+- RV-01 is decisive and still partial.
+- Every later case has RV-01 as a prerequisite.
+- Its remaining gap needs an owner decision (§14).
 
-**Remaining partial cases** (the gap is in the registry and in every evidence record's `missingSubchecks`):
+**Remaining partial cases:**
 
 | Case | Class | Missing |
 |---|---|---|
-| RV-01 | M, decisive | account-level BPA (E-cfg) needs AWSSDK.S3Control |
+| RV-01 | M, decisive | the negative "public bucket policy attempted by the setup admin" is an operator control-plane write that the harness must not perform. No runbook step defines it. Anonymous denials and account- and bucket-level BPA (E-cfg) are implemented |
+| RV-07.3 | M | the separate H4 simulation without the boundary (SIMULATED_POLICY_EVALUATION) needs the diagnostics permission set. The live no-op-equivalent write denials and E-cfg before/after are implemented |
 | RV-15.3 | M | the latest-GET delete-marker response header is not asserted |
-| RV-04.6 | MS (D2) | a missing-length body cannot be expressed with HttpClient except through the chunked variant (sent) |
-| RV-24c | MS (D8) | empty and foreign copy-source variants of a plain PUT are not sent |
-| RV-24e | MS (D8) | role layer only; the staging bucket-policy layer is not isolated (runbook §4.5) |
-| RV-24g.1 | MS (D8) | one `sv` session, not two concurrent sessions |
-| RV-25.2 | MS (D8) | no PUT negatives for `dl`/`sv`/`upl`; K-EXP key identity needs a KMS client |
-| RV-36.2a | MS (D4) | the empty version-id variant is not sent (the SDK may omit an empty value and fall back to latest) |
+| RV-25.1 | M | cross-key uses by `upl`, `sv`, `pe` and `dl` are refused by S3 role scope before KMS evaluates them, so they are not attributable to KMS without new session-policy probes. Designed paths and the `gp`/`kp-nodecrypt` KMS denials are implemented |
+| RV-04.6 | MS (D2) | a missing-length body is expressible with HttpClient only as the chunked variant (sent) |
+| RV-24c | MS (D8) | empty and foreign copy-source variants are not sent |
+| RV-24e | MS (D8) | role layer only; the bucket-policy layer is not isolated |
+| RV-36.2a | MS (D4) | the empty version-id variant is not sent |
 
 **Missing (no code):**
-
-| Status | Cases | Reason |
-|---|---|---|
-| Blocked: dependency | RV-08, 26, 27.1 | STS session policies |
-| Blocked: dependency | RV-29 | KMS client |
-| Blocked: resource or policy | RV-10.1–10.3, 11.1, 11.2, 21.1 | an approved HTTPS test origin and a browser adapter (§12) |
-| Blocked: resource or policy | RV-12 | no safe way to send a grant over plaintext HTTP (§12); stays BLOCKED |
-| Blocked: resource or policy | RV-07.4, 23a | operator policy mutation |
-| Not yet implemented | RV-07.1 (120-row role matrix), 07.3 (no-op-equivalent configuration writes), 23b–e (depend on RV-23a), 25.1 (needs KMS evidence) | — |
-| Optional or unselected | RV-13.6, 13.7, 14, 28, 30 | — |
-
-**Matrix observations** (reported, not changed: the matrix is a merged source of truth):
-- **Dependency cycle:** RV-05.4 lists RV-26 under "Deps", and RV-26 lists RV-05.4. Membership validation accepts
-  this, because both must be in scope.
-- **Order mismatch:** the runbook orders RV-26 (group 3) before RV-05.4 (group 4). The owner should decide which
-  dependency direction is intended.
-- **References outside §2:** RV-25.3 → RV-37 is omitted from the generated dependencies.
+- RV-07.4 and RV-23a (operator policy mutation);
+- RV-10.1–10.3, 11.1, 11.2 and 21.1 (browser, §12/§14);
+- RV-12 (BLOCKED by design, §12);
+- RV-23b–e (depend on RV-23a);
+- optional or unselected: RV-13.6, 13.7, 14, 28, 30.
 
 **Notes:**
 - The registry authorizes nothing.
@@ -179,83 +171,56 @@ with its registry reason.
   (`FakeS3World`), which models a small subset of S3. The rest is compile-checked only.
 - **Passing offline tests are not provider evidence.**
 
-## 6. Dependency inventory and approval packet (nothing added)
-**Approved and used:**
-- `AWSSDK.S3` 4.1.3.1, with `AWSSDK.Core` 4.1.1.3 transitive, test-only;
-- `xunit.v3` 4.0.3.
+## 6. Dependencies: approval scope and resolved graph (§14)
+**Owner approval (2026-12-02):**
+- **Scope:** the exact pins below, for test-only implementation and offline CI in
+  `tests/DocRelay.Spikes.StorageRemote`.
+- **Not authorized:** login, credentials, AWS requests, remote execution, spending, production references,
+  framework upgrades, provider selection or gate closure.
+- **Deferred:** AWSSDK.CloudTrail.
 
-**Verification method** (2026-12-02). Public metadata only: no account, no credential and no AWS request.
-- **nuget.org:** registration and catalog entries (version, listing, licence, dependency groups, deprecation,
-  vulnerabilities) and owners from the search API.
-- **Package contents:** each `.nupkg` was downloaded to a scratch directory outside the repository, and its
-  `lib/` folders were listed.
-- **Signatures:** `dotnet nuget verify --all` on each download.
-- **Advisories:** the GitHub Advisory Database (`gh api /advisories?ecosystem=nuget&affects=…`).
-- **Nothing was restored into the repository.**
+**Re-verification before integration** (public nuget.org metadata and the GitHub Advisory Database; downloads to
+a scratch directory outside the repository):
+- each pin is listed, not deprecated, and Apache-2.0 (MIT for System.Formats.Cbor);
+- each has a `lib/net10.0` build;
+- `dotnet nuget verify --all` passes. The AWS packages carry the nuget.org repository signature (owner
+  `awsdotnet`); System.Formats.Cbor also carries a Microsoft author signature;
+- no advisory affects any pinned version;
+- the net10.0 dependency ranges are as in the approval packet.
 
-**Correction to the previous head's §6.** The packages do not all depend only on `AWSSDK.Core`.
-- AWSSDK.ResourceGroupsTaggingAPI 4.1.0.3 also requires AWSSDK.Extensions.CborProtocol `[4.1.0.3, 5.0.0)`.
-- That package requires System.Formats.Cbor `[11.0.0, )`.
-- So two more packages are part of the request.
+**Resolved graph** (`tests/DocRelay.Spikes.StorageRemote/packages.lock.json`, after integration):
 
-| Package | Pin | Latest stable? | Licence | lib TFMs | Dependencies | Owner / signature | Advisories |
-|---|---|---|---|---|---|---|---|
-| AWSSDK.SecurityToken | 4.1.2 | yes | Apache-2.0 | net8.0, net10.0, net11.0, netstandard2.0, net472 | AWSSDK.Core [4.1.1.3, 5.0.0) | awsdotnet (verified); nuget.org repository signature, valid | none |
-| AWSSDK.SSO | 4.1.0.4 | yes | Apache-2.0 | same | AWSSDK.Core | same | none |
-| AWSSDK.SSOOIDC | 4.1.0.4 | yes | Apache-2.0 | same | AWSSDK.Core | same | none |
-| AWSSDK.KeyManagementService | 4.1.1.2 | yes | Apache-2.0 | same | AWSSDK.Core | same | none |
-| AWSSDK.IdentityManagement | 4.1.4 | yes | Apache-2.0 | same | AWSSDK.Core | same | none |
-| AWSSDK.ResourceGroupsTaggingAPI | 4.1.0.3 | yes | Apache-2.0 | same | AWSSDK.Core; **AWSSDK.Extensions.CborProtocol [4.1.0.3, 5.0.0)** | same | none |
-| AWSSDK.AccessAnalyzer | 4.1.0.3 | yes | Apache-2.0 | same | AWSSDK.Core | same | none |
-| AWSSDK.S3Control | 4.1.2.1 | yes | Apache-2.0 | same | AWSSDK.Core | same | none |
-| AWSSDK.CloudTrail | 4.1.0.3 | yes | Apache-2.0 | same | AWSSDK.Core | same | none |
-| *transitive* AWSSDK.Extensions.CborProtocol | 4.1.0.3 | yes | Apache-2.0 | same | AWSSDK.Core [4.1.1.3, ); System.Formats.Cbor [11.0.0, ) | same | none |
-| *transitive* System.Formats.Cbor | 11.0.0 | yes | MIT | net10.0 (no dependencies), net11.0, netstandard2.0, net462 | none on net10.0 | Microsoft (verified); **author** (Microsoft Corporation) and repository signatures, valid | GHSA-vmv3-wvjp-wqpj (CVE-2026-118747, DoS) affects < 11.0.0; **11.0.0 is the fixed version** |
-| *existing* AWSSDK.Core | 4.1.1.3 | — | Apache-2.0 | — | — | — | GHSA-9cvc-h2w8-phrp (low) affects 4.0.0 – < 4.0.3.3 only; the pin is not affected |
+| Package | Resolved | Lock type | Approval |
+|---|---|---|---|
+| AWSSDK.SecurityToken | 4.1.2 | Direct | approved (direct) |
+| AWSSDK.SSO | 4.1.0.4 | Direct | approved (direct) |
+| AWSSDK.SSOOIDC | 4.1.0.4 | Direct | approved (direct) |
+| AWSSDK.KeyManagementService | 4.1.1.2 | Direct | approved (direct) |
+| AWSSDK.IdentityManagement | 4.1.4 | Direct | approved (direct) |
+| AWSSDK.ResourceGroupsTaggingAPI | 4.1.0.3 | Direct | approved (direct) |
+| AWSSDK.AccessAnalyzer | 4.1.0.3 | Direct | approved (direct) |
+| AWSSDK.S3Control | 4.1.2.1 | Direct | approved (direct) |
+| AWSSDK.Extensions.CborProtocol | 4.1.0.3 | CentralTransitive | approved (transitive, pinned centrally) |
+| System.Formats.Cbor | 11.0.0 | CentralTransitive | approved (transitive, pinned centrally) |
+| AWSSDK.S3 | 4.1.3.1 | Direct | existing approval, unchanged |
+| AWSSDK.Core | 4.1.1.3 | Transitive | existing, **unchanged** (no silent upgrade) |
 
-**Classification:**
+**Graph checks:**
+- **No other changes:** no other package was added or changed; the harness lockfile diff is exactly the 10
+  approved additions.
+- **No target-framework change.**
+- **Shared file:** `Directory.Packages.props` gains a labelled test-only group.
+- **No other lockfile changed:** `dotnet restore DocRelay.slnx --locked-mode` passed, and only the harness
+  lockfile differs.
+- **No production package references.**
+- **Vulnerabilities:** `dotnet list package --vulnerable --include-transitive` reports none.
+- **Deprecation:** `--deprecated` lists only `Microsoft.Testing.Platform` 2.5.2 ("Legacy"), a pre-existing
+  transitive of xunit.v3 that this change did not introduce.
+- **No suppressed warnings.**
 
-| Need | Packages | Why |
-|---|---|---|
-| **Essential (identity)** | SecurityToken, SSO, SSOOIDC | X-01 and every role session; without them no remote request is possible |
-| **Required (inspection)** | KeyManagementService, IdentityManagement, ResourceGroupsTaggingAPI (+ CborProtocol, System.Formats.Cbor), AccessAnalyzer | X-04, X-06, X-05 tag inventory, X-07 live; a blocked mandatory preflight aborts the run |
-| **Required (privacy)** | **S3Control** | RV-01 is mandatory and decisive. Its account-level BPA check needs S3Control, and without it **no scope is executable** (§5). The review's re-classification from optional to required is confirmed |
-| **Optional** | CloudTrail | RV-30 only (optional row); required only if an approved scope selects the `optional` set |
-
-**Integrity and supply-chain notes:**
-- The AWS packages carry only the nuget.org repository signature (owner `awsdotnet`), with no author signature.
-  The approved AWSSDK.S3 4.1.3.1 is the same.
-- Each AWS service package ships Roslyn analyzers (`analyzers/dotnet/cs/*.CodeAnalysis.dll`), which run at build
-  time, as AWSSDK.S3's do.
-- They also ship `tools/install.ps1` and `uninstall.ps1`. These run only for legacy `packages.config` projects in
-  Visual Studio, never with PackageReference, which this repository uses.
-- System.Formats.Cbor adds `buildTransitive` content.
-- The catalogue's "published" timestamps (2026-12-01) are nuget.org catalogue timestamps, not necessarily release
-  dates. Pins were taken as the latest stable versions on 2026-12-02.
-
-**Restore impact (assessed, not performed):**
-- **Shared file:** `Directory.Packages.props` gains `PackageVersion` entries (9 direct packages, plus central pins
-  for CborProtocol and System.Formats.Cbor if wanted).
-- **Lockfiles:** central transitive pinning is enabled. Only `tests/DocRelay.Spikes.StorageRemote/packages.lock.json`
-  would change.
-  - The only other project using AWSSDK is `DocRelay.Spikes.StorageScanner` (AWSSDK.S3 only), and none of the new
-    packages is in its graph.
-  - No `src/` lockfile contains any AWSSDK or Cbor package.
-- **Isolation:** references only from the harness project, which the architecture tests already keep out of
-  `src/`.
-
-**Request:**
-- **Owner approval of the exact pins above**, for test-only use in `tests/DocRelay.Spikes.StorageRemote`,
-  including the two transitive packages. CloudTrail can be deferred.
-- **Approval covers adding the packages and offline adapter tests only.** It does not authorize remote
-  execution, credentials, AWS access or spending.
-
-**Alternatives (rejected):**
-- the AWS CLI as a subprocess: an undocumented dependency;
-- a hand-written SigV4, STS, SSO or token parser: prohibited;
-- manual operator verification instead of X-04..X-07: weakens H-13.
-
-**Nothing was installed or added.**
+**Earlier corrections** (unchanged):
+- ResourceGroupsTaggingAPI brings CborProtocol and System.Formats.Cbor;
+- S3Control is required for RV-01.
 
 ## 7. Request and resource limits
 - **Maxima as specified:** 40,000 PUT-class (LIST counted as PUT); 100,000 GET-class; 200 objects (10 reserved
@@ -356,6 +321,46 @@ with its registry reason.
 - **Not classified as proven unrelated:** see §13 and the reliability proposal.
 - **Not rerun to obtain green.**
 
+### 8c. SDK integration round verification (local, 2026-12-02, before the commit)
+| Check | Result |
+|---|---|
+| `dotnet restore DocRelay.slnx --locked-mode` | OK; only the harness lockfile differs from `main` |
+| `dotnet build DocRelay.slnx -c Release --no-restore --no-incremental` | 0 warnings, 0 errors |
+| `dotnet list DocRelay.slnx package --vulnerable --include-transitive` | no vulnerable packages in any project |
+| Harness, default invocation | 331 total: **330 passed**, 0 failed, 1 skipped (the Explicit remote test) |
+| Harness, CI filter | 330/330 |
+| New adapter tests (`AdapterTests`) | 46/46 |
+| Remote entry test, direct invocation without opt-in | 1 skipped by the gate: "…no opt-in; zero AWS requests were made" |
+| `DocRelay.ArchitectureTests` | 68/68 |
+| Full backend suite with the CI filter (one run) | 1168 total, **1150 passed, 18 failed**, 0 skipped |
+| Offline browser evaluation (`Browser/origin-evaluation.mjs`) | passed (3 earlier consecutive runs also passed) |
+| Python script tests; backlog; dependency plan; hygiene; `git diff --check` | 79 OK; OK; OK; passed; clean |
+
+**Separate counts:**
+- existing backend tests: **838** (unchanged);
+- harness offline tests: **330** (previous head 240; +46 adapter tests, +44 other new tests);
+- explicit remote tests: 1;
+- excluded by CI: that 1 test (838 + 330 = 1168);
+- skipped by the execution gate: 1;
+- actual failures: 18;
+- known intermittent failures: those same 18;
+- build warnings and errors: 0 and 0;
+- Python tests: 79.
+
+**The 18 failures:**
+- All 18 are in `DocRelay.IntegrationTests.Messaging`: 16 in `JobRuntimeTests` and 2 in `ReviewRegressionTests`.
+- 16 show `Sequence contains no matching element` in `MessagingHarness` (`ClaimAsync`,
+  `ParentWithQueuedDeliveryAsync`); 2 are assertion failures in the same classes.
+- No harness test failed.
+- **Not classified as proven unrelated; not rerun** (§13, reliability proposal).
+- A logged "Antiforgery validation failed" line in the output belongs to a passing test.
+
+**No normal CI invocation can initialize AWS clients or credential providers:**
+- the only remote entry test is Explicit, trait-excluded and gated;
+- the production adapter environment (real profile files and the real transport) is reachable only through the
+  public harness overload after an open gate;
+- offline tests use synthetic transports and profile files, and assert `AwsTransport.ProductionClients == 0`.
+
 ## 9. Independent review (three read-only reviewers, before commit)
 All in-scope findings were fixed before commit, and regression tests were added (offline tests went from 173 to
 192).
@@ -371,29 +376,30 @@ All in-scope findings were fixed before commit, and regression tests were added 
 - the partial cases above;
 - the residual SocketsHttpHandler stale-connection retry.
 
-## 10. Readiness assessment
-- **Partially implemented; not ready for a remote run; not ready for final merge.**
-  - The safety framework is implemented and offline-verified: gate, scope validation, preflight order, immutable
-    run attempt with a write-ahead journal, budget, attribution, partial-case aggregation, evidence and the
-    request-level stop.
-  - 53 provider-native cases are implemented: 45 complete, 8 partial.
-  - **No scope is executable today** (§5). RV-01 (decisive) needs AWSSDK.S3Control. RV-26 (decisive) and every
-    role session need AWSSDK.SecurityToken, SSO and SSOOIDC. X-04..X-07 need the KMS, IAM, tagging and Access
-    Analyzer packages.
-- **Next steps (each needs separate owner authorization):**
-  - dependency approval (§6);
-  - adapter implementation and offline tests;
-  - RV-26/27.1/08 with session policies;
-  - setup tooling for manifest hashes;
-  - the browser origin decision (§12);
-  - the remaining cases (§5);
-  - the reliability work item (`docs/development/TEST_INFRASTRUCTURE_RELIABILITY_PROPOSAL.md`);
-  - then the Phase 1 execution authorization.
+## 10. Readiness assessment (after §14)
+- **Implementation:**
+  - the safety framework and every preflight adapter (X-01..X-08) are implemented and verified **offline only**;
+  - 60 cases have code: 52 complete, 8 partial;
+  - **no real provider behaviour has been verified.**
+- **Narrower characterization run: not ready.**
+  - Every case after RV-01 has RV-01 as a prerequisite, and RV-01 is decisive and partial (§5).
+  - Even a structurally valid narrow scope is therefore refused offline.
+- **Full Phase 1: not ready.** Beyond RV-01:
+  - mandatory RV-12 is BLOCKED by design;
+  - RV-10.1–10.3 and 11.1–11.2 need the browser path;
+  - RV-07.4 needs an operator policy step;
+  - RV-07.3, RV-15.3 and RV-25.1 are partial.
+  - A full run cannot proceed, and a characterization run is never reported as Phase 1 verification.
+- **Owner decisions needed before any remote run:**
+  1. **RV-01.** Either authorize a defined operator (setup-admin) public-policy attempt, recorded as an operator
+     step with its own evidence, or approve a matrix change that accepts E-cfg for that subcheck.
+  2. The browser path (§12/§14).
+  3. RV-07.4/23a operator steps.
+  4. The separate Phase 1 execution authorization.
 - **Human gates:**
-  - All legal and production gates stay open, as do R1–R22 and F1–F3.
-  - ADR-017 stays Proposed and D01 stays incomplete.
-  - The owner's AWS inquiry on KVKK, standard contracts, transfers and residency is pending and does not change
-    any of them.
+  - all legal, KVKK, DPA and production gates stay open, as do R1–R22 and F1–F3;
+  - ADR-017 stays Proposed and D01 stays incomplete;
+  - the owner's AWS inquiry is pending and changes none of this.
 
 ## 11. Focused engineering review follow-up (CR-RTH-01..05, reviewed head `15a1fc7`)
 **CR-RTH-01: partial-case evidence integrity (P1). Fixed.**
@@ -569,3 +575,130 @@ The two issues (Docker host-port publication failures; intermittent messaging in
   `docs/development/TEST_INFRASTRUCTURE_RELIABILITY_PROPOSAL.md`.
 - Fixtures, the messaging runtime and test parallelism are unchanged here. No test was disabled, serialized or
   suppressed.
+
+## 14. SDK integration and harness completion (reviewed head `0f35854`)
+**14.1 Adapters (approved packages; offline-verified only).**
+- **Operator session:** `OperatorCredentialResolver`.
+  - It validates the approved profile through the SDK profile model: Identity Center only, expected account,
+    `DrSandboxTestRunner`, eu-central-1, no static keys, credential process, role chaining or web identity.
+  - It obtains SDK `SSOAWSCredentials` with `SupportsGettingNewToken = false`, so there is never an interactive
+    login.
+  - Resolution happens once, through `ControlPlane`.
+- **STS:**
+  - `StsIdentityVerifier` (X-01).
+  - `StsRoleCredentialSource`:
+    - the role ARN comes only from the manifest entry, with no fallback;
+    - sessions are 15–60 minutes and named `drtest-<RUN_ID>-<alias>`;
+    - optional session policies must be Allow-only and at most 2,048 characters;
+    - the assumed-role ARN and the expiry window are verified.
+- **Inspectors:**
+  - `KmsKeyInspector` (X-04);
+  - `IamRoleInspector` (X-06, global endpoint);
+  - `TagInventoryInspector` (X-05, RPC v2 CBOR);
+  - `AccessAnalyzerInspector` (X-07);
+  - `S3ControlAccountPrivacyReader` (RV-01).
+  - All paginate with a bounded page limit, compare manifest-bound resources, ownership and canonical policy
+    hashes, and return sanitized reasons.
+- **Sessions:** `RoleSessionPool` replaces a session older than 40 minutes before each case and removes a role
+  whose session cannot be renewed; there is never a substitute identity. `CachedRoleCredentials` re-assumes the
+  observer when less than 20 minutes remain. No custom credential provider or signer exists.
+- **Shared transport:** `AwsTransport` is the one hardened SDK configuration. Production clients are counted, and
+  offline tests assert 0.
+- **Control plane:** `ControlPlane` wraps every control-plane call with:
+  - the stop check, deadline and budget (new class `ControlPlane`, internal cap 5,000; KMS calls also count as
+    KMS);
+  - the journal and the atomic dispatch check;
+  - stop-linked cancellation;
+  - sanitized classification. New allowlisted codes cover the control-plane errors.
+- **Offline verification:** `OfflineTests/FakeAws.cs` is an in-memory transport that answers in each service's
+  wire format from the synthetic manifest, with one fault switch per check.
+  - 46 adapter tests check hosts, Region, signing scope, request parameters, pagination, every deviation,
+    accounting, stop, deadline, cancellation and malformed responses.
+  - An opted-in synthetic run executes the real X-01..X-03 path and fails closed at X-03 (S3 not modelled), with
+    zero production clients.
+
+**14.2 Dependency-cycle correction (owner-authorized).**
+- **Matrix (§2 note):** RV-26 no longer lists RV-05.4. Its positive fixture is a synthetic object written by `upl`
+  in the same run, with a known version, bytes and SHA-256. RV-05.4 keeps RV-26.
+- **No circular assumption:** RV-05.1 and RV-02.1 use the designed role permissions, not the narrowed
+  combinations.
+- **Plan:** RV-04.3 now runs before RV-04.2, and RV-24a before RV-22.2. The runbook §6.3 wording is aligned.
+- **Offline graph checks (`RunScope.ValidateGraph`):** cycles, unknown prerequisites, prerequisites scheduled
+  after their dependents, and non-Category-A prerequisites.
+- **Runtime:** a case runs only if every in-scope prerequisite was **established** in this run (aggregate PASSED,
+  or a characterization of a recording row). Scope membership, INCOMPLETE, INCONCLUSIVE, BLOCKED, NOT_TESTED,
+  DENIED_CAUSE_UNPROVEN and FAILED never satisfy a prerequisite. The decisive rule is unchanged.
+
+**14.3 Case completion (priority order).**
+
+| Case | Result | Notes |
+|---|---|---|
+| RV-01 | still partial | adds account-level BPA (S3 Control) and bucket-level BPA (all four flags). The setup-admin public-policy negative remains (§10) |
+| RV-26 | complete | 4 KMS × 2 attribute-permission combinations via `kp` session policies, for HEAD-checksum and GetObjectAttributes by version. `kp-nodecrypt` cross-check; `api` denied. PASSED only if a combination inside the `sv` design works; never broadened |
+| RV-08 | complete | `gp` narrowed to `ws/<RUN_ID>/rv-08/a/`: A read/write, B write, B version read, four traversal spellings, an altered grant. Nothing may appear under B; prefixes are not tenant authorization (R5) |
+| RV-27.1 | complete | GET, HEAD-checksum and PUT. Each negative is paired with a session differing only by the KMS action; GET and PUT require KMS attribution |
+| RV-29 | complete | SSE-KMS default encryption with the manifest key and Bucket Key on each bucket; key facts (enabled, rotation, account, symmetric customer key); HEAD by version shows the key and Bucket Key. ARNs are never written to evidence |
+| RV-07.1 | complete | 16 operations × 6 roles from runbook §4.1, each refusal paired with an allowed role (or `gp`/`obs`), fresh keys for mutating rows, E-int of pinned objects |
+| RV-07.3 | partial | no-op-equivalent write-back of the observed configuration (8 kinds × 8 runtime roles × 3 buckets) with E-cfg before/after; the H4 simulation is out of harness scope |
+| RV-25.1 | partial | see §5 |
+| RV-24g.1 | complete (was partial) | two concurrent `sv` sessions |
+| RV-25.2 | complete (was partial) | PUT negatives for `dl`/`sv`/`upl`; K-EXP identity by HEAD and key facts |
+
+New port operations: GetObjectAttributes, configuration snapshot read, and no-op-equivalent write. The ACL write
+uses PutBucketAcl, not the deprecated PutACL.
+
+**14.4 Safety corrections.**
+- **Run identity:**
+  - the run configuration names an explicit absolute `runDirectory` (schema 2), so a copied configuration still
+    reaches the same claim;
+  - `FileRunStore` canonicalizes it, resolving symbolic links (bounded);
+  - the trust boundary is documented: one directory on one machine; no global uniqueness is claimed.
+- **Journal validation:** strictly increasing sequences, no duplicates, adjustments only of earlier reservations,
+  at most one refund, no release or settlement after a refund, no refund above the reservation, checked
+  arithmetic, no negative amounts, and a truncated tail only. Anything else requires manual reconciliation.
+- **Stop coverage:** the operator stop is monitored for the whole run. It covers credential initialization,
+  identity, the read-only preflight, role sessions, cases, waits and every control-plane request (stop, deadline,
+  cancellation and accounting via `ControlPlane`). Only the stop probe keeps its reserved path. A test stops a
+  run while credential resolution hangs: it is cancelled and nothing is sent.
+- **Defect found and fixed:** in a real run, a successful STOP-PROBE record would have been refused by the
+  stricter evidence writer, because its `completeness` was not set.
+- **Mutation check:** each new guard fails at least one test when removed (prerequisite enforcement, rotation,
+  assumed principal, journal sequence, symlink resolution, `drtest-stop`). The `drtest-stop` test first passed
+  for the wrong reason and was tightened.
+
+**14.5 Browser evaluation** (offline, approved tooling only: `@playwright/test` 1.65.1 resolved from
+`apps/portal`; no new dependency; `Browser/origin-evaluation.mjs`).
+- **Result:** every required check passed on 3 consecutive local runs (Chromium 159):
+  - narrow interception predicate;
+  - TLS validation never disabled;
+  - HAR and video off;
+  - secure context;
+  - a real preflight with the correct Origin;
+  - the allowed upload succeeds with the File/Blob bytes and length preserved;
+  - origins are distinguishable;
+  - the disallowed preflight is refused and no PUT is sent.
+- **Finding 1 (design amendment):** while any Playwright route is active in a context, Chromium sends **no** real
+  CORS preflight; Playwright answers it (verified with and without an unrelated route).
+  - The previous round's design would therefore have mocked preflight away, even for real S3 requests.
+  - The amended design intercepts only the document load, then calls `unrouteAll` before any cross-origin
+    request. The hazard is asserted so a behaviour change is noticed.
+- **Finding 2:** Chromium blocks public→loopback requests unless `local-network-access` is granted. Only the
+  offline loopback stand-in needs it; a remote adapter must not grant it.
+- **Finding 3:** a typed `File` adds Content-Type to the preflight, so the test bucket's CORS `AllowedHeaders`
+  must include it.
+- **Not done:**
+  - the .NET→Node bridge (passing grants over stdin to the approved Playwright runtime);
+  - CORS setup for the `.invalid` origin;
+  - remote browser authorization. RV-10.x, 11.x and 21.1 stay BLOCKED.
+  - The evaluation is a local command; it is not in CI, because the .NET job has no Chromium.
+
+**14.6 RV-12.** It stays BLOCKED and mandatory, and a full Phase 1 run cannot complete without it.
+`SecureTransportPolicy` (pure, offline-tested) supports a separate E-cfg inspection of the `aws:SecureTransport`
+deny. It is never live rejection evidence. Simulation would be a third, separate class.
+
+**14.7 Reliability.**
+- The proposal is refined into staged work (§2 of the proposal): existing data first, then small targeted
+  reproduction, then deterministic reproduction, then a fix with sized statistics.
+- The work item is not started. Fixtures and the messaging runtime are unchanged. Nothing is suppressed,
+  quarantined or serialized.
+- The local failures are not classified as unrelated to this branch.

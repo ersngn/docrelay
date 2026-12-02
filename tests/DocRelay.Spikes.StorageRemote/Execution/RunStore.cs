@@ -18,6 +18,11 @@ namespace DocRelay.Spikes.StorageRemote.Execution;
 /// </list>
 /// Continuing after an interrupted attempt needs operator reconciliation and a NEW owner-approved run id and
 /// manifest (runbook §9 cleanup first).
+/// <para><b>Trust boundary.</b> The guarantee holds relative to ONE canonical run directory on ONE machine: the
+/// run configuration names it explicitly (so a copied configuration still points at it), and the store resolves
+/// symbolic links and relative aliases to its canonical path before using it. It is a local-filesystem mechanism:
+/// it does not prevent a deliberately edited configuration naming another directory, another OS account, or
+/// another machine, and it claims no global uniqueness. Those remain operator procedure (runbook).</para>
 /// </summary>
 public interface IRunStore
 {
@@ -49,13 +54,50 @@ public sealed record JournalEntry(
 /// <summary>Conservative reconciliation totals for the operator.</summary>
 public sealed record JournalTotals(
     long Reservations, long PutClass, long GetClass, long StoredObjects, long StoredBytes, long UploadedBytes,
-    long MaxDownloadedBytes, long EstimatedKms, long NotDispatched, bool TruncatedTail, bool Completed, bool Stopped);
+    long MaxDownloadedBytes, long EstimatedKms, long NotDispatched, bool TruncatedTail, bool Completed, bool Stopped, long ControlPlane = 0);
 
 /// <summary>File-based store in the operator's run directory (outside the repository).</summary>
 public sealed class FileRunStore(string directory) : IRunStore
 {
+    /// <summary>The canonical run directory: absolute, with every symbolic link resolved.</summary>
+    public string CanonicalDirectory { get; } = Canonicalize(directory);
+
+    /// <summary>Resolves every existing path component through symbolic links (bounded), like realpath(3).</summary>
+    public static string Canonicalize(string path)
+    {
+        var full = Path.GetFullPath(path);
+        var root = Path.GetPathRoot(full)!;
+        var current = root;
+        var remaining = new Queue<string>(full[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries));
+        var hops = 0;
+        while (remaining.Count > 0)
+        {
+            var candidate = Path.Combine(current, remaining.Dequeue());
+            var info = new DirectoryInfo(candidate);
+            if (info.Exists && info.LinkTarget is { } target)
+            {
+                if (++hops > 40)
+                {
+                    throw new IOException("too many symbolic links in the run directory path");
+                }
+
+                var resolved = Path.GetFullPath(target, current);
+                var rest = remaining.ToList();
+                var resolvedRoot = Path.GetPathRoot(resolved)!;
+                current = resolvedRoot;
+                remaining = new Queue<string>(resolved[resolvedRoot.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries).Concat(rest));
+                continue;
+            }
+
+            current = candidate;
+        }
+
+        return current;
+    }
+
     public RunAttempt? TryClaim(string runId, string manifestSha256, DateTimeOffset now, out string reason)
     {
+        var directory = CanonicalDirectory;
         Directory.CreateDirectory(directory);
         foreach (var existing in Directory.EnumerateFiles(directory, "attempt-*.json"))
         {
@@ -150,92 +192,155 @@ public sealed class FileRunStore(string directory) : IRunStore
 public static class JournalReader
 {
     /// <summary>
-    /// Conservative totals: every reservation counts as sent unless a matching "not-dispatched" entry follows;
-    /// storage releases and download settlements reduce only what they name. A truncated or unparsable FINAL line
-    /// (process killed mid-write) counts as one more ambiguous PUT-class reservation; an unparsable line elsewhere
-    /// makes the journal unreconcilable.
+    /// Conservative totals with strict validation; anything unreconcilable throws (manual reconciliation required):
+    /// <list type="bullet">
+    /// <item>reservation sequences strictly increase and never repeat;</item>
+    /// <item>each adjustment names an earlier reservation; a reservation is refunded as "not dispatched" at most once,
+    /// and then never also released or settled; storage is released at most once and never more than reserved;
+    /// a download is settled at most once and never refunds more than reserved;</item>
+    /// <item>counters are summed with overflow checks and can never become negative;</item>
+    /// <item>a truncated or unparsable FINAL line (process killed mid-write) counts as one more ambiguous PUT-class
+    /// reservation; an unparsable line elsewhere is corruption.</item>
+    /// </list>
+    /// Every reservation counts as sent unless a matching "not-dispatched" entry follows.
     /// </summary>
     public static JournalTotals Totals(IReadOnlyList<string> lines)
     {
-        long reservations = 0, put = 0, get = 0, objects = 0, bytes = 0, uploaded = 0, down = 0, kms = 0, notDispatched = 0;
+        long reservations = 0, put = 0, get = 0, objects = 0, bytes = 0, uploaded = 0, down = 0, kms = 0, notDispatched = 0, control = 0;
         bool truncated = false, completed = false, stopped = false;
         var reserved = new Dictionary<long, JournalEntry>();
-        for (var i = 0; i < lines.Count; i++)
+        var adjusted = new HashSet<(long, string)>();
+        long lastSequence = 0;
+        static InvalidDataException Bad(string why) => new($"journal {why}: manual reconciliation required");
+        try
         {
-            if (string.IsNullOrWhiteSpace(lines[i]))
+            checked
             {
-                continue;
-            }
-
-            JournalEntry? entry;
-            try
-            {
-                entry = JsonSerializer.Deserialize<JournalEntry>(lines[i]);
-            }
-            catch (JsonException)
-            {
-                entry = null;
-            }
-
-            if (entry is null)
-            {
-                if (i != lines.Count - 1)
+                for (var i = 0; i < lines.Count; i++)
                 {
-                    throw new InvalidDataException("journal is corrupt before its last line: manual reconciliation required");
+                    if (string.IsNullOrWhiteSpace(lines[i]))
+                    {
+                        continue;
+                    }
+
+                    JournalEntry? entry;
+                    try
+                    {
+                        entry = JsonSerializer.Deserialize<JournalEntry>(lines[i]);
+                    }
+                    catch (JsonException)
+                    {
+                        entry = null;
+                    }
+
+                    if (entry is null || entry.Kind is null)
+                    {
+                        if (lines.Skip(i + 1).Any(l => !string.IsNullOrWhiteSpace(l)))
+                        {
+                            throw Bad("is corrupt before its last line");
+                        }
+
+                        truncated = true;
+                        reservations++;
+                        put++;
+                        continue;
+                    }
+
+                    if (entry.UploadBytes < 0 || entry.MaxDownloadBytes < 0 || entry.StoredObjects < 0 || entry.StoredBytes < 0 || entry.EstimatedKms < 0)
+                    {
+                        throw Bad("contains a negative amount");
+                    }
+
+                    switch (entry.Kind)
+                    {
+                        case "reserve":
+                            if (entry.Sequence <= lastSequence || reserved.ContainsKey(entry.Sequence))
+                            {
+                                throw Bad("contains a duplicate or out-of-order reservation sequence");
+                            }
+
+                            lastSequence = entry.Sequence;
+                            reserved[entry.Sequence] = entry;
+                            reservations++;
+                            put += entry.Class is "PutClass" or "ListClass" ? 1 : 0;
+                            get += entry.Class == "GetClass" ? 1 : 0;
+                            control += entry.Class == "ControlPlane" ? 1 : 0;
+                            objects += entry.StoredObjects;
+                            bytes += entry.StoredBytes;
+                            uploaded += entry.UploadBytes;
+                            down += entry.MaxDownloadBytes;
+                            kms += entry.EstimatedKms;
+                            break;
+                        case "not-dispatched" or "storage-released" or "download-settled":
+                        {
+                            if (!reserved.TryGetValue(entry.Sequence, out var r))
+                            {
+                                throw Bad("adjusts an unknown reservation");
+                            }
+
+                            if (adjusted.Contains((entry.Sequence, "not-dispatched")) || !adjusted.Add((entry.Sequence, entry.Kind))
+                                || (entry.Kind == "not-dispatched" && adjusted.Count(a => a.Item1 == entry.Sequence) > 1))
+                            {
+                                throw Bad("adjusts a reservation twice or after it was refunded");
+                            }
+
+                            if (entry.Kind == "not-dispatched")
+                            {
+                                notDispatched++;
+                                put -= r.Class is "PutClass" or "ListClass" ? 1 : 0;
+                                get -= r.Class == "GetClass" ? 1 : 0;
+                                control -= r.Class == "ControlPlane" ? 1 : 0;
+                                objects -= r.StoredObjects;
+                                bytes -= r.StoredBytes;
+                                uploaded -= r.UploadBytes;
+                                down -= r.MaxDownloadBytes;
+                                kms -= r.EstimatedKms;
+                            }
+                            else if (entry.Kind == "storage-released")
+                            {
+                                if (entry.StoredObjects > r.StoredObjects || entry.StoredBytes > r.StoredBytes)
+                                {
+                                    throw Bad("releases more storage than was reserved");
+                                }
+
+                                objects -= entry.StoredObjects;
+                                bytes -= entry.StoredBytes;
+                            }
+                            else
+                            {
+                                if (entry.MaxDownloadBytes > r.MaxDownloadBytes)
+                                {
+                                    throw Bad("refunds more download bytes than were reserved");
+                                }
+
+                                down -= entry.MaxDownloadBytes;
+                            }
+
+                            break;
+                        }
+
+                        case "stop":
+                            stopped = true;
+                            break;
+                        case "complete":
+                            completed = true;
+                            break;
+                        default:
+                            throw Bad("contains an unrecognized entry");
+                    }
                 }
-
-                truncated = true;
-                reservations++;
-                put++;
-                continue;
-            }
-
-            switch (entry.Kind)
-            {
-                case "reserve":
-                    reserved[entry.Sequence] = entry;
-                    reservations++;
-                    put += entry.Class is "PutClass" or "ListClass" ? 1 : 0;
-                    get += entry.Class == "GetClass" ? 1 : 0;
-                    objects += entry.StoredObjects;
-                    bytes += entry.StoredBytes;
-                    uploaded += entry.UploadBytes;
-                    down += entry.MaxDownloadBytes;
-                    kms += entry.EstimatedKms;
-                    break;
-                case "not-dispatched" when reserved.TryGetValue(entry.Sequence, out var r):
-                    notDispatched++;
-                    put -= r.Class is "PutClass" or "ListClass" ? 1 : 0;
-                    get -= r.Class == "GetClass" ? 1 : 0;
-                    objects -= r.StoredObjects;
-                    bytes -= r.StoredBytes;
-                    uploaded -= r.UploadBytes;
-                    down -= r.MaxDownloadBytes;
-                    kms -= r.EstimatedKms;
-                    break;
-                case "storage-released" when reserved.ContainsKey(entry.Sequence):
-                    objects -= entry.StoredObjects;
-                    bytes -= entry.StoredBytes;
-                    break;
-                case "download-settled" when reserved.ContainsKey(entry.Sequence):
-                    down -= entry.MaxDownloadBytes;
-                    break;
-                case "stop":
-                    stopped = true;
-                    break;
-                case "complete":
-                    completed = true;
-                    break;
-                default:
-                    throw new InvalidDataException("journal contains an unrecognized or unmatched entry: manual reconciliation required");
             }
         }
-
-        if (new[] { put, get, objects, bytes, uploaded, down, kms }.Any(v => v < 0))
+        catch (OverflowException)
         {
-            throw new InvalidDataException("journal totals are inconsistent (negative): manual reconciliation required");
+            throw Bad("totals overflow");
         }
 
-        return new JournalTotals(reservations, put, get, objects, bytes, uploaded, down, kms, notDispatched, truncated, completed, stopped);
+        if (new[] { put, get, objects, bytes, uploaded, down, kms, control }.Any(v => v < 0))
+        {
+            throw Bad("totals are inconsistent (negative)");
+        }
+
+        return new JournalTotals(reservations, put, get, objects, bytes, uploaded, down, kms, notDispatched, truncated, completed, stopped, control);
     }
 }

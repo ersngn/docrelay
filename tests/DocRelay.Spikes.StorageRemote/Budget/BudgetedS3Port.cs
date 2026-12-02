@@ -17,6 +17,9 @@ public sealed class BudgetedS3Port(IS3Port inner, RequestBudget budget, StopCont
 
     public RoleAlias Identity => inner.Identity;
 
+    /// <summary>The wrapped adapter (for disposal by the session pool).</summary>
+    internal IS3Port Inner => inner;
+
     public Task<PutResult> PutAsync(PutRequest request, CancellationToken ct) =>
         Run(Write(request.Body.LongLength, 1), t => inner.PutAsync(request, t), r => new PutResult(r, null), ct);
 
@@ -69,6 +72,15 @@ public sealed class BudgetedS3Port(IS3Port inner, RequestBudget budget, StopCont
 
     public Task<ConfigResult> GetBucketConfigAsync(string bucket, BucketConfigKind kind, CancellationToken ct) =>
         Run(new OperationCost(RequestClass.GetClass, 0, 0, 0, 0, 0), t => inner.GetBucketConfigAsync(bucket, kind, t), r => new ConfigResult(r, null), ct);
+
+    public Task<AttributesResult> GetObjectAttributesAsync(string bucket, string key, string versionId, CancellationToken ct) =>
+        Run(new OperationCost(RequestClass.GetClass, 0, 0, 0, 0, 1), t => inner.GetObjectAttributesAsync(bucket, key, versionId, t), r => new AttributesResult(r, null, null), ct);
+
+    public Task<(ProviderResponse Response, BucketConfigSnapshot? Snapshot)> ReadConfigSnapshotAsync(string bucket, BucketConfigKind kind, CancellationToken ct) =>
+        Run(new OperationCost(RequestClass.GetClass, 0, 0, 0, 0, 0), t => inner.ReadConfigSnapshotAsync(bucket, kind, t), r => (r, (BucketConfigSnapshot?)null), ct);
+
+    public Task<ProviderResponse> WriteEquivalentConfigAsync(string bucket, BucketConfigSnapshot snapshot, CancellationToken ct) =>
+        Run(new OperationCost(RequestClass.PutClass, 0, 0, 0, 0, 0), t => inner.WriteEquivalentConfigAsync(bucket, snapshot, t), r => r, ct);
 
     public SensitiveGrant PresignBoundPut(string bucket, string key, long contentLength, string checksumSha256Base64, TimeSpan lifetime)
     {

@@ -35,22 +35,25 @@ public sealed class RemoteRunCoordinator(
     Func<string, EvidenceRecord> evidenceTemplate,
     bool realProvider,
     Func<string, ImplementationStatus>? statusOf = null,
-    TimeSpan? monitorInterval = null)
+    TimeSpan? monitorInterval = null,
+    Func<IReadOnlyList<RoleAlias>, CancellationToken, Task>? prepareIdentities = null)
 {
-    /// <summary>Runbook §6.3 groups (1–12). Preflight (X-00..X-08, including the probe positive control) runs before.</summary>
+    /// <summary>Runbook §6.3 groups (1–12). Preflight (X-00..X-08, including the probe positive control) runs before.
+    /// Within a group, every matrix prerequisite runs before its dependents (RV-04.3 before RV-04.2; RV-24a before
+    /// RV-22.2); the offline graph check enforces this.</summary>
     public static readonly IReadOnlyList<IReadOnlyList<string>> Plan =
     [
         ["RV-01", "RV-29", "RV-15.1", "RV-10.4", "RV-23f"],
         ["RV-05.1", "RV-02.1"],
         ["RV-26", "RV-27.1", "RV-27.2", "RV-27.3", "RV-25.1"],
         ["RV-02.2", "RV-02.3", "RV-35", "RV-09.1", "RV-05.4", "RV-20.1"],
-        ["RV-04.1", "RV-04.2", "RV-04.3", "RV-04.4", "RV-04.5", "RV-04.6", "RV-04.7"],
+        ["RV-04.1", "RV-04.3", "RV-04.2", "RV-04.4", "RV-04.5", "RV-04.6", "RV-04.7"],
         ["RV-05.2", "RV-05.3", "RV-06.1", "RV-18"],
         ["RV-07.1", "RV-07.2", "RV-07.3", "RV-07.4", "RV-07.5", "RV-19", "RV-22.1", "RV-31.1", "RV-08"],
         ["RV-13.1", "RV-13.2", "RV-13.3", "RV-13.4", "RV-13.5", "RV-12", "RV-16"],
         ["RV-10.1", "RV-10.2", "RV-10.3", "RV-11.1", "RV-11.2", "RV-21.1"],
         ["RV-03.1", "RV-15.2", "RV-15.3"],
-        ["RV-22.2", "RV-24a", "RV-24b", "RV-24c", "RV-24d", "RV-24e", "RV-24f", "RV-24g.0", "RV-24g.1", "RV-24h.1", "RV-25.2",
+        ["RV-24a", "RV-22.2", "RV-24b", "RV-24c", "RV-24d", "RV-24e", "RV-24f", "RV-24g.0", "RV-24g.1", "RV-24h.1", "RV-25.2",
          "RV-34.1", "RV-36.1", "RV-36.2a", "RV-23a", "RV-23b", "RV-23c", "RV-23d", "RV-23e", "RV-14"],
         ["RV-13.6", "RV-13.7", "RV-28", "RV-30"],
     ];
@@ -80,6 +83,7 @@ public sealed class RemoteRunCoordinator(
         var inScope = scoped.ToHashSet(StringComparer.Ordinal);
         var implementations = Phase1Cases.All.ToDictionary(c => c.Id, StringComparer.Ordinal);
         var results = new List<CaseRun>();
+        var outcomes = new Dictionary<string, CaseStatus>(StringComparer.Ordinal);
         string? halt = null;
         foreach (var id in Plan.SelectMany(group => group).Where(inScope.Contains))
         {
@@ -101,12 +105,24 @@ public sealed class RemoteRunCoordinator(
             CaseOutcome subchecks;
             long duration = 0;
             RoleAlias? identity = null;
-            if (completeness == CaseCompleteness.NotImplemented || !implementations.TryGetValue(id, out var implementation))
+
+            // A prerequisite must have been ESTABLISHED in this run; scope membership is not enough.
+            var unmet = RunScope.Prerequisites(id).Where(inScope.Contains).FirstOrDefault(p => !RunScope.Establishes(p, outcomes.GetValueOrDefault(p, CaseStatus.NotTested)));
+            if (unmet is not null)
+            {
+                subchecks = CaseOutcome.NotTested($"prerequisite {unmet} was not established ({outcomes.GetValueOrDefault(unmet, CaseStatus.NotTested)})");
+            }
+            else if (completeness == CaseCompleteness.NotImplemented || !implementations.TryGetValue(id, out var implementation))
             {
                 subchecks = CaseOutcome.Blocked($"{status}: {missing}");
             }
             else
             {
+                if (prepareIdentities is not null)
+                {
+                    await prepareIdentities(implementation.Identities, ct);
+                }
+
                 var watch = Stopwatch.StartNew();
                 subchecks = await RunOneAsync(implementation, ct);
                 duration = watch.ElapsedMilliseconds;
@@ -114,6 +130,7 @@ public sealed class RemoteRunCoordinator(
             }
 
             var aggregate = Aggregate(id, subchecks, completeness, missing);
+            outcomes[id] = aggregate.Status;
             results.Add(Record(id, aggregate, subchecks, completeness, missing, duration, identity));
             if (!RunScope.MayContinue(id, aggregate.Status))
             {

@@ -314,9 +314,10 @@ public sealed partial class ReviewFollowUpTests
     {
         var store = new InMemoryRunStore();
         var (env, files) = Synthetic.OptIn();
-        var first = await RemoteHarness.RunPhase1Async(env, files, new FakeClock(Synthetic.Now), new StringWriter(), "abcdef0", store, Ct, null, _ => ImplementationStatus.ImplementedRemoteNotRun);
+        var adapters = Synthetic.Adapters(new SyntheticControlPlane { Now = Synthetic.Now });
+        var first = await RemoteHarness.RunPhase1Async(env, files, new FakeClock(Synthetic.Now), new StringWriter(), "abcdef0", store, Ct, null, adapters, _ => ImplementationStatus.ImplementedRemoteNotRun);
 
-        var second = await RemoteHarness.RunPhase1Async(env, files, new FakeClock(Synthetic.Now), new StringWriter(), "abcdef0", store, Ct, null, _ => ImplementationStatus.ImplementedRemoteNotRun);
+        var second = await RemoteHarness.RunPhase1Async(env, files, new FakeClock(Synthetic.Now), new StringWriter(), "abcdef0", store, Ct, null, adapters, _ => ImplementationStatus.ImplementedRemoteNotRun);
 
         Assert.NotNull(first.Preflight);
         Assert.Null(second.Preflight);
@@ -452,6 +453,12 @@ public sealed partial class ReviewFollowUpTests
 
         public Task<CountResult> CountMultipartUploadsAsync(string bucket, string keyPrefix, CancellationToken ct) => throw new NotSupportedException();
 
+        public Task<AttributesResult> GetObjectAttributesAsync(string bucket, string key, string versionId, CancellationToken ct) => throw new NotSupportedException();
+
+        public Task<(ProviderResponse Response, BucketConfigSnapshot? Snapshot)> ReadConfigSnapshotAsync(string bucket, BucketConfigKind kind, CancellationToken ct) => throw new NotSupportedException();
+
+        public Task<ProviderResponse> WriteEquivalentConfigAsync(string bucket, BucketConfigSnapshot snapshot, CancellationToken ct) => throw new NotSupportedException();
+
         public IReadOnlyList<string> SignedHeaderNamesWhenSupported(string bucket, string key, long contentLength, string checksumSha256Base64) => throw new NotSupportedException();
 
         public Task<ProviderResponse> ListObjectsAsync(string bucket, string prefix, CancellationToken ct) => throw new NotSupportedException();
@@ -512,8 +519,9 @@ public sealed partial class ReviewFollowUpTests
         Assert.DoesNotContain(RunScope.ValidateStructure(fullScope), p => p.StartsWith("full-phase1", StringComparison.Ordinal));
         var readiness = RunScope.ValidateReadiness(fullScope);
         Assert.Contains("decisive case RV-01 is not completely implemented (ImplementedPartialRemoteNotRun); the stop rule cannot be satisfied", readiness);
-        Assert.Contains(readiness, p => p.StartsWith("RV-26 cannot run", StringComparison.Ordinal));
-        Assert.Contains(readiness, p => p.StartsWith("RV-07.1 cannot run", StringComparison.Ordinal));
+        Assert.Contains(readiness, p => p.StartsWith("RV-12 cannot run", StringComparison.Ordinal));
+        Assert.Contains(readiness, p => p.StartsWith("RV-10.1 cannot run", StringComparison.Ordinal));
+        Assert.DoesNotContain(readiness, p => p.StartsWith("RV-26", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -552,14 +560,14 @@ public sealed partial class ReviewFollowUpTests
     {
         var counts = ContractCaseRegistry.Entries.GroupBy(e => e.Implementation).ToDictionary(g => g.Key, g => g.Count());
 
-        Assert.Equal(45, counts[ImplementationStatus.ImplementedRemoteNotRun]);
+        Assert.Equal(52, counts[ImplementationStatus.ImplementedRemoteNotRun]);
         Assert.Equal(8, counts[ImplementationStatus.ImplementedPartialRemoteNotRun]);
-        Assert.Equal(4, counts[ImplementationStatus.BlockedDependencyApproval]);
+        Assert.False(counts.ContainsKey(ImplementationStatus.BlockedDependencyApproval));
         Assert.Equal(9, counts[ImplementationStatus.BlockedResourceOrPolicyRequirement]);
-        Assert.Equal(7, counts[ImplementationStatus.NotYetImplemented]);
+        Assert.Equal(4, counts[ImplementationStatus.NotYetImplemented]);
         Assert.Equal(5, counts[ImplementationStatus.OptionalNotImplemented]);
         Assert.Equal(13, counts[ImplementationStatus.NotPhase1]);
-        Assert.Equal(53, Phase1Cases.All.Count);
+        Assert.Equal(60, Phase1Cases.All.Count);
     }
 
     [GeneratedRegex(@"RV-[0-9]{2}[a-z]?(?:\.[0-9a-z]+)?")]

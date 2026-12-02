@@ -18,6 +18,8 @@ It is isolated under `tests/`:
 dotnet test --project tests/DocRelay.Spikes.StorageRemote -c Release
 # what CI runs (remote trait excluded entirely)
 dotnet test --solution DocRelay.slnx -c Release --no-build --filter-not-trait "Category=RemoteAws"
+# offline browser test-origin evaluation (approved Playwright from apps/portal; loopback only; no AWS)
+node tests/DocRelay.Spikes.StorageRemote/Browser/origin-evaluation.mjs
 # direct, non-opted-in invocation of the remote test: SKIPPED with
 # "remote AWS execution is not authorized in this invocation (no opt-in); zero AWS requests were made"
 dotnet test --project tests/DocRelay.Spikes.StorageRemote -c Release --filter-trait "Category=RemoteAws" --explicit only
@@ -30,12 +32,12 @@ dotnet test --project tests/DocRelay.Spikes.StorageRemote -c Release --filter-tr
 | Target and credential checks | `TargetValidator` | H-04, H-05 |
 | Manifest | `ResourceManifest`, `ManifestValidator`, `CanonicalJson` | H-13, X-00 |
 | Preflight | `ExecutionPreflight` (X-00..X-08), `StorageInspector` (X-03, S3 part of X-05) | H-03, H-13 |
-| Clients | `IS3Port`; `AwsSdkS3Port` (the only AWS-talking adapter, never constructed offline); `AwsRoleClientFactory`; `Blocked*` adapters | H-05, H-12 |
+| Clients | `IS3Port`; `AwsSdkS3Port`; `AwsTransport` (the single hardened SDK configuration; production clients are counted); `ControlPlane` (stop, deadline, budget, journal, cancellation and sanitized errors for every control-plane call); `OperatorCredentialResolver` (Identity Center profile, SDK `SSOAWSCredentials`, no interactive login); `StsIdentityVerifier`, `StsRoleCredentialSource` (manifest-bound AssumeRole, Allow-only session policies); `KmsKeyInspector`, `IamRoleInspector`, `TagInventoryInspector`, `AccessAnalyzerInspector`, `S3ControlAccountPrivacyReader`; `RoleSessionPool`, `CachedRoleCredentials`; `Blocked*` fail-closed placeholders | H-04, H-05, H-12, H-13 |
 | Budget | `RequestBudget`, `BudgetedS3Port`; `IRunStore`/`FileRunStore` (immutable run attempt, write-ahead journal) | H-11 |
 | Results | `RemoteErrorClassifier`, `CaseEvaluator`, `ProviderResponse`, `ErrorCodes` | H-06 |
 | Evidence | `EvidenceWriter`, `EvidenceSanitizer` | H-10 |
 | Stop | `StopController` (atomic dispatch gate), `StopMonitor`, `StopProbe`, `ProbeGrant` | H-14 |
-| Cases | `Phase1Cases` (53 implemented: 45 complete, 8 partial), `ContractCaseRegistry` (all 91 matrix §2 rows, dependencies, decisive and characterization sets) | matrix §2 |
+| Cases | `Phase1Cases` (60 implemented: 52 complete, 8 partial), `ContractCaseRegistry` (all 91 matrix §2 rows, dependencies, decisive and characterization sets) | matrix §2 |
 | Ordering and scope | `RemoteRunCoordinator` (runbook §6.3 plan, aggregation, continuation); `RunScope` (structure and readiness validation, continuation rules) | runbook §6.3 |
 | Entry | `RemoteTests/Phase1RemoteRunTests` (Explicit + trait + gate) and `RemoteHarness` (composition root) | H-01, H-02, H-08 |
 
@@ -54,8 +56,9 @@ All of the following are required. No single variable is sufficient, and a parti
    - every case's prerequisites (matrix dependencies and earlier decisive cases) must be in scope;
    - every scoped case must have code, and every decisive case must be **completely** implemented.
 
-   With today's registry no scope is executable (RV-01 is partial), and the harness refuses before claiming the
-   run or creating any client.
+   With today's registry no scope is executable: RV-01 (decisive) stays partial until the setup-admin
+   public-policy attempt is decided, and every later case depends on RV-01. The harness refuses before claiming
+   the run or creating any client.
 3. `DOCRELAY_REMOTE_INVOCATION=<RUN_ID>`: the dedicated invocation token, which must equal the run id.
 4. **A manifest:** an approved, in-window manifest (`Fixtures/example-manifest.synthetic.json`). It stays on the
    operator workstation and is never committed.
@@ -65,9 +68,17 @@ All of the following are required. No single variable is sufficient, and a parti
    - no `AWS_ENDPOINT_URL*`, CA bundle, proxy, credential-file, container or web-identity overrides;
    - `AWS_PROFILE` absent or equal to the approved profile;
    - `AWS_REGION` / `AWS_DEFAULT_REGION` absent or `eu-central-1`.
-6. **Run directory:** evidence, the attempt marker, the journal and the stop channel go to `<run-config dir>/evidence/`. It
-   must be **outside** the repository working tree; the test refuses otherwise. Evidence files are created new
-   and never overwritten.
+6. **Run directory:** the run configuration's explicit absolute `runDirectory` holds evidence, the attempt
+   marker, the journal and the stop channel.
+   - **Same claim:** it is canonicalized (symbolic links resolved), so an alias or a copied configuration reaches
+     the same claim.
+   - **Location:** it must be **outside** the repository working tree; the test refuses otherwise.
+   - **No overwrite:** evidence files are created new and never overwritten.
+   - **Local only:** the no-resume guarantee is local to that directory on that machine (README "Limits").
+   - **Operator profile:** an IAM Identity Center profile (`sso_account_id` = the manifest account,
+     `sso_role_name = DrSandboxTestRunner`, `sso_region` and `region` eu-central-1), with no static keys,
+     credential process, role chaining or web identity. The operator signs in **before** the run; the harness
+     never starts a login.
 7. **The explicit test invocation:**
    `--filter-trait "Category=RemoteAws" --explicit only`, run in an OS account that no AI agent controls.
 
@@ -78,9 +89,10 @@ DOCRELAY_REMOTE_INVOCATION=<RUN_ID> DOCRELAY_COMMIT_SHA=$(git rev-parse --short 
   dotnet test --project tests/DocRelay.Spikes.StorageRemote -c Release --filter-trait "Category=RemoteAws" --explicit only
 ```
 
-**With the current registry and dependency approvals, such a run is refused offline ("scope is not executable").
-Even with a hypothetically executable scope, it would stop at X-01 with BLOCKED and make no AWS request.**
-S3Control, STS, SSO, IAM, KMS, tagging and Access Analyzer adapters are not approved (evidence §6).
+**With today's registry, such a run is refused offline ("scope is not executable") and makes no AWS request.**
+- The STS, SSO, IAM, KMS, tagging, Access Analyzer and S3 Control adapters are now implemented with the approved
+  packages (evidence §6) and verified offline through a synthetic transport only.
+- **Nothing has been executed against AWS. The package approval does not authorize a remote run.**
 
 ## Manifest schema (version 1)
 | Area | Contents |
@@ -159,9 +171,14 @@ S3Control, STS, SSO, IAM, KMS, tagging and Access Analyzer adapters are not appr
   not follow redirects.
 - **Bucket owner:** every SDK request carries `ExpectedBucketOwner` = the manifest account.
 - **Hosts:** grants and raw requests may target only the three manifest bucket hosts.
-- **Shared config file:** constructing the SDK client may read the shared AWS config file for the operator
-  profile's settings. The harness overrides every endpoint-relevant setting in code and never reads, copies or
-  logs credential caches itself.
+- **Shared config file:** the operator profile is read through the SDK's profile model (`SharedCredentialsFile`)
+  to validate it. The SDK's own SSO client then resolves the session from the operator's sign-in cache.
+  - The harness overrides every endpoint-relevant setting in code and never reads, copies or logs credential
+    caches itself.
+  - **Residual:** the SDK's internal SSO portal client does not use the harness transport (no-proxy factory).
+    Proxy environment variables are refused by the gate, but a system proxy setting could still apply to that
+    one call.
+- **IAM:** a global service (`iam.amazonaws.com`); all other clients use eu-central-1 endpoints.
 
 ## Cleanup handoff
 - **Prefixes:** the harness writes only under these prefixes in the manifest buckets:
@@ -222,15 +239,16 @@ S3Control, STS, SSO, IAM, KMS, tagging and Access Analyzer adapters are not appr
 ## Limitations and blocked items
 - **No remote run has happened.** The offline suite uses fakes, and `FakeS3World` models only a small subset of
   S3. Passing offline tests are **not** provider verification.
-- **Blocked dependencies:** STS, SSO, IAM, KMS, tagging and Access Analyzer adapters are blocked pending
-  dependency approval (evidence §6). Role sessions are therefore impossible, and **no case can run remotely yet**.
-- **Other gaps, recorded per case in `ContractCaseRegistry`:**
-  - the browser cases need an approved HTTPS test origin and a remote Chromium adapter;
+- **Adapters verified offline only:** the SDK adapters are verified against an in-memory synthetic control plane
+  (`OfflineTests/FakeAws.cs`). Real provider behaviour is unverified.
+- **Gaps, recorded per case in `ContractCaseRegistry`:**
+  - the browser cases need the amended origin design (evidence §12), CORS setup, a .NET→Node bridge (not
+    implemented) and a remote-browser authorization;
   - RV-12 stays BLOCKED: a grant over plain HTTP would leak a session token (evidence §12);
   - the bucket-policy variants need operator-prepared policies;
-  - RV-07.1, RV-07.3, RV-23b–e and RV-25.1 are not yet implemented.
+  - RV-23b–e are not yet implemented (they depend on RV-23a, which is blocked).
   - 8 implemented cases are **partial**. Their missing parts are listed in the registry: RV-01, RV-04.6,
-    RV-15.3, RV-24c, RV-24e, RV-24g.1, RV-25.2, RV-36.2a.
+    RV-07.3, RV-15.3, RV-24c, RV-24e, RV-25.1, RV-36.2a.
   - RV-13.3 uses special grant lifetimes longer than the age bounds, for that case only.
 - **Not here:** provisioning and setup tooling (including manifest-hash computation) is not part of this
   project. The harness never creates, modifies or deletes AWS resources.

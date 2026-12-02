@@ -76,6 +76,38 @@ public enum BucketConfigKind
     PublicAccessBlock,
     OwnershipControls,
     Tags,
+
+    /// <summary>RV-07.3 write only: a canned <c>private</c> bucket ACL (no read; under BucketOwnerEnforced it is
+    /// rejected with 400 AccessControlListNotSupported).</summary>
+    Acl,
+}
+
+/// <summary>RV-26: exact-version object attributes.</summary>
+public sealed record AttributesResult(ProviderResponse Response, string? ChecksumSha256Base64, long? Size);
+
+/// <summary>
+/// RV-07.3: an in-memory copy of one bucket configuration exactly as the provider returned it, read by the
+/// observer. It is only ever written back UNCHANGED (a no-op-equivalent write), so a runtime role that is
+/// unexpectedly allowed to write cannot change the configuration. It holds ARNs: never logged or persisted.
+/// </summary>
+public sealed class BucketConfigSnapshot
+{
+    internal BucketConfigSnapshot(BucketConfigKind kind, object? value)
+    {
+        Kind = kind;
+        Value = value;
+    }
+
+    public BucketConfigKind Kind { get; }
+
+    internal object? Value { get; }
+
+    public bool Present => Value is not null;
+
+    /// <summary>OFFLINE TESTS ONLY.</summary>
+    internal static BucketConfigSnapshot ForTests(BucketConfigKind kind, object? value) => new(kind, value);
+
+    public override string ToString() => $"configuration snapshot ({Kind}; content withheld)";
 }
 
 /// <summary>Configuration read through the observer: a harness-defined canonical JSON projection (see
@@ -133,6 +165,16 @@ public interface IS3Port
 
     Task<ConfigResult> GetBucketConfigAsync(string bucket, BucketConfigKind kind, CancellationToken ct);
 
+    /// <summary>RV-26: GetObjectAttributes (checksum, size) for an exact version.</summary>
+    Task<AttributesResult> GetObjectAttributesAsync(string bucket, string key, string versionId, CancellationToken ct);
+
+    /// <summary>RV-07.3 (observer): the configuration as returned, for a no-op-equivalent write-back.</summary>
+    Task<(ProviderResponse Response, BucketConfigSnapshot? Snapshot)> ReadConfigSnapshotAsync(string bucket, BucketConfigKind kind, CancellationToken ct);
+
+    /// <summary>RV-07.3 (runtime roles): attempts to write <paramref name="snapshot"/> back unchanged (or, for
+    /// <see cref="BucketConfigKind.Acl"/>, a canned private ACL). Expected to be refused.</summary>
+    Task<ProviderResponse> WriteEquivalentConfigAsync(string bucket, BucketConfigSnapshot snapshot, CancellationToken ct);
+
     /// <summary>Bound PUT grant signing Content-Length and x-amz-checksum-sha256 (lifetime ≤ 15 minutes).</summary>
     SensitiveGrant PresignBoundPut(string bucket, string key, long contentLength, string checksumSha256Base64, TimeSpan lifetime);
 
@@ -181,7 +223,7 @@ public enum GrantMutation
 }
 
 /// <summary>Result of obtaining a role session (STS AssumeRole from the operator's Identity Center session).</summary>
-public sealed record RoleSessionResult(bool IsBlocked, string Reason, object? Credentials);
+public sealed record RoleSessionResult(bool IsBlocked, string Reason, object? Credentials, DateTimeOffset? Expires = null);
 
 public interface IRoleCredentialSource
 {
