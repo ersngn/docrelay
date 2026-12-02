@@ -87,7 +87,14 @@ public sealed class PostgresFixture : IAsyncLifetime, IDatabaseEndpoints
         NpgsqlConnection.ClearAllPools();
     }
 
-    public async ValueTask DisposeAsync() => await _container.DisposeAsync();
+    public async ValueTask DisposeAsync()
+    {
+        // Null when the container never started (the start error is what xUnit reports).
+        if (_container is not null)
+        {
+            await _container.DisposeAsync();
+        }
+    }
 
     /// <summary>Runtime services exactly as API/Worker register them, plus the probe context.</summary>
     public ServiceProvider CreateRuntimeServices(Action<NpgsqlConnectionStringBuilder>? configure = null, Action<IServiceCollection>? services = null)

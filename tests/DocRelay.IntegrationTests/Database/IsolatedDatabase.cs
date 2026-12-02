@@ -16,12 +16,14 @@ public interface IDatabaseEndpoints
 }
 
 /// <summary>
-/// A per-test-class PostgreSQL database on the shared test server (D01 test infrastructure reliability).
+/// A private PostgreSQL database on the shared test server (D01 test infrastructure reliability). Messaging test
+/// classes create one in <c>IAsyncLifetime.InitializeAsync</c>; xUnit creates a new class instance for every test,
+/// so each TEST gets its own database.
 /// <para><b>Why.</b> The dispatch queue is deliberately GLOBAL (ADR-016): a claim leases eligible pointers of every
-/// workspace. Test classes run in parallel; when they shared one database, one class's claim could lease another
-/// class's pointer, which then failed with "Sequence contains no matching element" or wrong counts. That was
-/// reproduced deterministically (evidence document). Production claim semantics are unchanged; only the TEST
-/// contexts are separated.</para>
+/// workspace in the database. A test then sees only its own pointers, whatever other tests (now or later, in any
+/// collection) leave in the shared fixture database. Two contexts sharing one database interfering was reproduced
+/// deterministically; the historical failures themselves were a clock effect (see DatabaseAlignedClock). Production
+/// claim semantics are unchanged.</para>
 /// <para><b>How.</b> A copy of the template that <see cref="PostgresFixture"/> builds once at startup (bootstrap, all
 /// migrations, probe schema; no tests running yet), plus exactly the bootstrap's DATABASE-level grants (a template
 /// does not copy database ACLs). Nothing cluster-wide (roles, memberships, role settings) is touched here, so it
@@ -49,7 +51,11 @@ public sealed class IsolatedDatabase : IDatabaseEndpoints, IAsyncDisposable
 
     public string SchedulerConnectionString => PostgresFixture.ForDatabase(_fixture.SchedulerConnectionString, Name);
 
-    public static async Task<IsolatedDatabase> CreateAsync(PostgresFixture fixture, string owner)
+    public static Task<IsolatedDatabase> CreateAsync(PostgresFixture fixture, string owner) => CreateAsync(fixture, owner, afterCreate: null);
+
+    /// <param name="afterCreate">Regression tests only: runs after CREATE DATABASE, before the grants (simulates a
+    /// setup failure).</param>
+    internal static async Task<IsolatedDatabase> CreateAsync(PostgresFixture fixture, string owner, Func<IsolatedDatabase, Task>? afterCreate)
     {
         // "iso_" + at most 20 letters/digits + "_" + 32 hex digits: at most 57 characters (PostgreSQL allows 63).
         var slug = new string(owner.ToLowerInvariant().Where(char.IsAsciiLetterOrDigit).Take(20).ToArray());
@@ -71,8 +77,37 @@ public sealed class IsolatedDatabase : IDatabaseEndpoints, IAsyncDisposable
             CreateGate.Release();
         }
 
-        // Exactly the database-level statements of infra/db/bootstrap-roles.sql (a template copies objects,
-        // object grants and default privileges, but not the database ACL).
+        try
+        {
+            if (afterCreate is not null)
+            {
+                await afterCreate(database);
+            }
+
+            await GrantDatabaseAccessAsync(database);
+        }
+        catch (Exception setupFailure)
+        {
+            // Created but not usable: drop only this database. The setup error is what surfaces.
+            try
+            {
+                await database.DisposeAsync();
+            }
+            catch (Exception cleanupFailure)
+            {
+                throw new AggregateException($"Setting up isolated database {database.Name} failed, and dropping it failed too.", setupFailure, cleanupFailure);
+            }
+
+            throw;
+        }
+
+        return database;
+    }
+
+    /// <summary>Exactly the database-level statements of infra/db/bootstrap-roles.sql (a template copies objects,
+    /// object grants and default privileges, but not the database ACL).</summary>
+    private static async Task GrantDatabaseAccessAsync(IsolatedDatabase database)
+    {
         await using (var admin = new NpgsqlConnection(database.AdminConnectionString))
         {
             await admin.OpenAsync();
@@ -88,8 +123,6 @@ public sealed class IsolatedDatabase : IDatabaseEndpoints, IAsyncDisposable
 #pragma warning restore CA2100
             await grants.ExecuteNonQueryAsync();
         }
-
-        return database;
     }
 
     public async ValueTask DisposeAsync()

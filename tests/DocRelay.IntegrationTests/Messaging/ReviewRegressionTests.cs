@@ -16,8 +16,8 @@ namespace DocRelay.IntegrationTests.Messaging;
 [Collection(RegistryDdlCollection.Name)]
 public sealed class ReviewRegressionTests(PostgresFixture fixture) : IAsyncLifetime
 {
-    // Per-class database: the dispatch queue is global by design (ADR-016), so classes running in parallel must
-    // not share one (D01 test infrastructure reliability). All tests of this class share it, sequentially.
+    // Per-test database (xUnit creates a class instance per test): the dispatch queue is global by design
+    // (ADR-016), so a test sees only its own pointers (D01 test infrastructure reliability).
     private IsolatedDatabase db = null!;
 
     private readonly Guid _wa = Guid.CreateVersion7();
@@ -30,11 +30,8 @@ public sealed class ReviewRegressionTests(PostgresFixture fixture) : IAsyncLifet
         await _h.SeedWorkspaceAsync(_wa);
     }
 
-    public async ValueTask DisposeAsync()
-    {
-        await _h.DisposeAsync();
-        await db.DisposeAsync();
-    }
+    // Each item is disposed even if an earlier one fails; null when initialization stopped before creating it.
+    public ValueTask DisposeAsync() => TestCleanup.DisposeAllAsync(_h, db);
 
     [Fact]
     public async Task M1_a_slow_job_does_not_consume_other_pointers_attempts()

@@ -66,20 +66,19 @@ public sealed class GrantSecurityTests(SeaweedFsFixture storage) : IAsyncLifetim
         return (Staging().CreateBoundUploadGrant(Guid.NewGuid(), payload.Length, Payloads.Sha256(payload), lifetime ?? TimeSpan.FromMinutes(5)).Value!, payload);
     }
 
-    /// <summary>Waits until the provider rejects the grant: bounded retries, no fixed sleep-and-hope.</summary>
-    private async Task<HttpStatusCode> AfterExpiryAsync(DateTimeOffset expiresAt, Func<Task<HttpStatusCode>> attempt)
+    /// <summary>
+    /// Sends ONE request once the PROVIDER clock has certainly passed the grant's effective expiry plus 1 s
+    /// (<see cref="ProviderClock"/>). An expired grant is never retried until rejected: the first use after expiry
+    /// must already be refused.
+    /// </summary>
+    private async Task<HttpStatusCode> AfterExpiryAsync(DateTimeOffset expiresAt, Uri grantUrl, Func<Task<HttpStatusCode>> attempt)
     {
-        var wait = expiresAt - DateTimeOffset.UtcNow + TimeSpan.FromSeconds(1);
-        if (wait > TimeSpan.Zero)
-        {
-            await Task.Delay(wait, _ct);
-        }
+        var effectiveExpiry = ProviderClock.EffectiveExpiry(expiresAt, grantUrl);
+        var clock = await ProviderClock.WaitUntilPassedAsync(ProviderClock.HttpSampler(_http, new Uri(storage.ServiceUrl)), effectiveExpiry, TimeSpan.FromSeconds(1), _ct);
+        var sentAt = DateTimeOffset.UtcNow;
         var status = await attempt();
-        for (var i = 0; i < 5 && status != HttpStatusCode.Forbidden; i++)
-        {
-            await Task.Delay(TimeSpan.FromSeconds(1), _ct);
-            status = await attempt();
-        }
+        TestContext.Current.SendDiagnosticMessage(
+            $"expiry: reported {expiresAt:HH:mm:ss.fff}, signed {effectiveExpiry:HH:mm:ss.fff}, sent (host) {sentAt:HH:mm:ss.fff}, {clock}, status {(int)status}");
         return status;
     }
 
@@ -128,7 +127,7 @@ public sealed class GrantSecurityTests(SeaweedFsFixture storage) : IAsyncLifetim
         Assert.Equal(HttpStatusCode.OK, await SendAsync(HttpMethod.Put, valid.Url.ToString(), valid, payload));
 
         var (shortLived, shortPayload) = BoundGrant("expiry-short", TimeSpan.FromSeconds(1));
-        var status = await AfterExpiryAsync(shortLived.ExpiresAt, () => SendAsync(HttpMethod.Put, shortLived.Url.ToString(), shortLived, shortPayload));
+        var status = await AfterExpiryAsync(shortLived.ExpiresAt, shortLived.Url, () => SendAsync(HttpMethod.Put, shortLived.Url.ToString(), shortLived, shortPayload));
         Assert.Equal(HttpStatusCode.Forbidden, status);
         var versions = await _admin.ListVersionsAsync(new ListVersionsRequest { BucketName = S, Prefix = shortLived.Key.Value }, _ct);
         Assert.Empty(versions.Versions ?? []);
@@ -142,7 +141,7 @@ public sealed class GrantSecurityTests(SeaweedFsFixture storage) : IAsyncLifetim
 
         var expiresAt = DateTimeOffset.UtcNow.AddSeconds(1);
         var shortUrl = Clean().CreateDownloadGrant(_clean, TimeSpan.FromSeconds(1)).Value!.ToString();
-        Assert.Equal(HttpStatusCode.Forbidden, await AfterExpiryAsync(expiresAt, () => SendAsync(HttpMethod.Get, shortUrl)));
+        Assert.Equal(HttpStatusCode.Forbidden, await AfterExpiryAsync(expiresAt, new Uri(shortUrl), () => SendAsync(HttpMethod.Get, shortUrl)));
     }
 
     // ---------------------------------------------------------------- upload grant tampering

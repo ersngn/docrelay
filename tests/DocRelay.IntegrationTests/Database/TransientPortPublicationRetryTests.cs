@@ -9,7 +9,7 @@ public sealed class TransientPortPublicationRetryTests
         "Docker API responded with status code='InternalServerError', response='{\"message\":\"failed to set up container networking: driver failed programming external connectivity on endpoint x (0): failed to listen on TCP socket: address already in use\"}'";
 
     /// <summary>Same full type name as the Docker client's exception, so matching is by the real identity.</summary>
-    private sealed class FakeContainer(Queue<Exception?> outcomes) : IAsyncDisposable
+    private sealed class FakeContainer(Queue<Exception?> outcomes, Exception? disposeFailure = null) : IAsyncDisposable
     {
         public int Disposed { get; private set; }
 
@@ -18,7 +18,7 @@ public sealed class TransientPortPublicationRetryTests
         public ValueTask DisposeAsync()
         {
             Disposed++;
-            return ValueTask.CompletedTask;
+            return disposeFailure is null ? ValueTask.CompletedTask : ValueTask.FromException(disposeFailure);
         }
     }
 
@@ -65,6 +65,23 @@ public sealed class TransientPortPublicationRetryTests
             TransientPortPublicationRetry.StartAsync("synthetic-other", () => { built++; return new FakeContainer(outcomes); }, c => c.StartAsync()));
 
         Assert.Equal(1, built);
+    }
+
+    [Fact]
+    public async Task A_failed_disposal_never_hides_the_start_error_and_stops_retrying()
+    {
+        var disposeFailure = new InvalidOperationException("synthetic dispose failure");
+        foreach (var startError in new[] { DockerError(Conflict), DockerError("No such image") })
+        {
+            var outcomes = new Queue<Exception?>([startError, null]);
+            var built = 0;
+
+            var error = await Assert.ThrowsAsync<AggregateException>(() =>
+                TransientPortPublicationRetry.StartAsync("synthetic-dispose", () => { built++; return new FakeContainer(outcomes, disposeFailure); }, c => c.StartAsync()));
+
+            Assert.Equal([startError, disposeFailure], error.InnerExceptions);
+            Assert.Equal(1, built);
+        }
     }
 
     [Fact]

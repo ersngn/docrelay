@@ -5,24 +5,28 @@ using Npgsql;
 namespace DocRelay.IntegrationTests.Messaging;
 
 /// <summary>
-/// Regression tests for the D01 test-isolation defect (evidence: docs/evidence/D01-TEST-INFRASTRUCTURE-RELIABILITY.md).
+/// Regression tests for test-context isolation (evidence: docs/evidence/D01-TEST-INFRASTRUCTURE-RELIABILITY.md).
 /// Every test here uses its OWN isolated databases, so it can never disturb another test.
-/// <para>Before the fix, two messaging test classes obtained their contexts from the one shared fixture database; the
-/// first test below, written against that wiring, failed deterministically (5 of 5 runs) with "Sequence contains no
-/// matching element". After the fix each class gets an <see cref="IsolatedDatabase"/>, which this test now uses.</para>
+/// <para>Two contexts on the one shared fixture database can lease each other's pointers, because the claim is global
+/// (ADR-016): the first test below, written against that wiring, failed deterministically (5 of 5 runs) with
+/// "Sequence contains no matching element". The messaging classes run sequentially in one xUnit collection, so this
+/// was not the cause of the historical failures (that was clock skew; see DatabaseClockAlignmentTests); it guards
+/// against any test, in any collection, leaving claimable pointers behind. Each messaging test now gets an
+/// <see cref="IsolatedDatabase"/>, which this test uses.</para>
 /// </summary>
 public sealed class TestContextIsolationTests(PostgresFixture fixture)
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    /// <summary>Makes a just-queued pointer eligible now. available_at is written from the application clock and
-    /// compared with the database clock, which can lag by milliseconds (container VM): without this barrier the
-    /// interleaving below would depend on that skew. Test-fixture manipulation, like ExpireLeasesAsync.</summary>
+    /// <summary>Makes a just-queued pointer eligible now, explicitly. available_at is written from the application
+    /// clock and compared with the database clock; the harness aligns the two (DatabaseAlignedClock), and this barrier
+    /// keeps the interleaving below independent of that measurement. Test-fixture manipulation, like
+    /// ExpireLeasesAsync.</summary>
     private static Task MakeEligibleAsync(MessagingHarness h, Guid workspace) =>
         h.AdminExecAsync("UPDATE messaging.dispatch_queue SET available_at = now() - interval '1 second' WHERE workspace_hint_id = $1", workspace);
 
     [Fact]
-    public async Task Separate_test_class_contexts_never_claim_each_others_pointers()
+    public async Task Separate_test_contexts_never_claim_each_others_pointers()
     {
         await using var dbA = await IsolatedDatabase.CreateAsync(fixture, "isoA");
         await using var dbB = await IsolatedDatabase.CreateAsync(fixture, "isoB");

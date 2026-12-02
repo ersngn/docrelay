@@ -108,7 +108,17 @@ public sealed class ClamAvFixture : IAsyncLifetime
 
     public async ValueTask DisposeAsync()
     {
-        await _container.DisposeAsync();
-        await _network.DisposeAsync();
+        try
+        {
+            // Null when the container never started (the start error is what xUnit reports).
+            if (_container is not null)
+            {
+                await _container.DisposeAsync();
+            }
+        }
+        finally
+        {
+            await _network.DisposeAsync();
+        }
     }
 }

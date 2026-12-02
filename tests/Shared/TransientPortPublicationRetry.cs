@@ -12,7 +12,8 @@ namespace DocRelay.Tests.Shared;
 /// <item>Only container start is retried, never a test or an assertion.</item>
 /// <item>Only that exact error qualifies; every other error propagates unchanged on the first attempt.</item>
 /// <item>At most <see cref="MaxAttempts"/> attempts in total; the last error propagates.</item>
-/// <item>Each failed test container is disposed (only that container); no host-wide Docker change, no prune.</item>
+/// <item>Each failed test container is disposed (only that container) before another is built; if that disposal
+/// fails, both errors surface and nothing is retried. No host-wide Docker change, no prune.</item>
 /// <item>Each retry writes one sanitized record (fixture name and attempt; no container id, port or message).</item>
 /// </list>
 /// </summary>
@@ -65,14 +66,28 @@ internal static class TransientPortPublicationRetry
             }
             catch (Exception error) when (attempt < MaxAttempts && IsPortPublicationConflict(error))
             {
-                await container.DisposeAsync();
+                await DisposeFailedAsync(container, error);
                 Record($"[fixture-retry] {fixtureName}: container start hit a transient Docker port-publication conflict (attempt {attempt} of {MaxAttempts}); the failed test container was disposed and a new one is started");
             }
-            catch
+            catch (Exception error)
             {
-                await container.DisposeAsync();
+                await DisposeFailedAsync(container, error);
                 throw;
             }
+        }
+    }
+
+    /// <summary>Disposes only the failed test container. If that fails too, both errors surface (start error first)
+    /// and no further attempt is made.</summary>
+    private static async Task DisposeFailedAsync(IAsyncDisposable container, Exception startError)
+    {
+        try
+        {
+            await container.DisposeAsync();
+        }
+        catch (Exception disposeError)
+        {
+            throw new AggregateException("Container start failed, and disposing the failed test container failed too.", startError, disposeError);
         }
     }
 

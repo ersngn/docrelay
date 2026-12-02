@@ -191,7 +191,8 @@ internal sealed class MessagingHarness : IAsyncDisposable
     public JobOrchestrator Orchestrator => Worker.GetRequiredService<JobOrchestrator>();
 
     public static MessagingHarness Create(IDatabaseEndpoints db, string subject = "member", JobRuntimeOptions? options = null,
-        Action<NpgsqlConnectionStringBuilder>? runtime = null, bool faultingStore = false, ScriptedLeases? leases = null)
+        Action<NpgsqlConnectionStringBuilder>? runtime = null, bool faultingStore = false, ScriptedLeases? leases = null,
+        TimeProvider? hostClock = null)
     {
         var faults = new Faults { Admin = () => new NpgsqlConnection(db.AdminConnectionString) };
         var runtimeCsb = new NpgsqlConnectionStringBuilder(db.RuntimeConnectionString);
@@ -203,10 +204,15 @@ internal sealed class MessagingHarness : IAsyncDisposable
         }).Build();
         options ??= new JobRuntimeOptions();
 
+        // Application clock aligned to the database clock (available_at vs now(); see DatabaseAlignedClock).
+        // hostClock simulates a skewed test host (regression tests only).
+        var clock = DatabaseAlignedClock.Measure(db.AdminConnectionString, hostClock ?? TimeProvider.System);
+
         ServiceProvider Build(bool worker)
         {
             var services = new ServiceCollection();
             services.AddSingleton(faults);
+            services.AddSingleton<TimeProvider>(clock);
             services.AddSingleton(options);
             services.AddDocRelayCqrs();
             services.AddDocRelayMessaging(configuration, durableIdempotency: true);

@@ -186,7 +186,14 @@ public sealed class SeaweedFsFixture : IAsyncLifetime
         });
     }
 
-    public async ValueTask DisposeAsync() => await _container.DisposeAsync();
+    public async ValueTask DisposeAsync()
+    {
+        // Null when the container never started (the start error is what xUnit reports).
+        if (_container is not null)
+        {
+            await _container.DisposeAsync();
+        }
+    }
 
     public AmazonS3Client Client(StorageCredentials credentials) => new(
         new BasicAWSCredentials(credentials.AccessKey, credentials.SecretKey),
