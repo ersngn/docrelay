@@ -129,8 +129,13 @@ TenantScopeInterceptor ──failed/cancelled command, scope failure┘ (reports
 1. **Recorded failure.** `TenantScopeInterceptor` implements `CommandFailed` and `CommandCanceled`, synchronous and
    asynchronous, covering reader, scalar and non-query execution. It reports to the live generation only if the
    command's transaction is that generation's (`TenantTransaction.Owns`).
+   - The same interceptor also reports every failed or cancelled `SaveChanges`, including a concurrency failure
+     (`ThrowingConcurrencyException`). That covers a `SaveChanges` that fails without any failed command: an UPDATE
+     affecting no row, after the INSERT of the same call succeeded (found by the independent review).
    - A failed scope application on an executor transaction marks it failed instead of rolling it back.
    - Any enlistment failure marks it failed.
+   - Joined work that tries to commit or roll back the executor's transaction through EF (`Database.CommitTransaction`,
+     `IDbContextTransaction.Commit`/`Rollback`) is refused, which also marks the transaction failed.
    - The commit is then refused before anything is sent: rollback, then `InvalidOperationException` "…aborted…".
 2. **Verified commit** (`VerifiedCommitAsync`; RS-21/RS-22): the commit is one pipelined batch, `SELECT 1; COMMIT`,
    executed with `CancellationToken.None`.
@@ -174,7 +179,8 @@ next transaction. It ends first in cleanup, so later reports are ignored. Proven
   executor's. For the standalone path this is checked before a pooled connection is taken; the scope check comes first.
 
 **Steps of the enlistment:**
-1. The context is recorded together with its savepoint setting, so a partially enlisted context is always reset.
+1. The context is recorded together with its savepoint setting, so a partially enlisted context is always reset. The
+   records are thread-safe: parallel joins from the owner's flow cannot lose a record.
 2. Its connection is switched (`contextOwnsConnection: false`).
 3. Savepoints are turned off.
 4. `UseTransactionAsync`: the interceptor applies `app.workspace_id` transaction-locally, and binds the scope marker to
@@ -193,7 +199,7 @@ next transaction. It ends first in cleanup, so later reports are ignored. Proven
 (PostgreSQL already ended the transaction).
 
 **End, whatever the outcome:**
-1. The generation ends, so its markers and failure reports go stale.
+1. The generation ends, so its markers and failure reports go stale, and its enlistment records are released.
 2. Each context is reset:
    - the change tracker is cleared after a rollback; a committed tracker is kept (existing semantics);
    - the transaction is detached;
@@ -217,7 +223,7 @@ next transaction. It ends first in cleanup, so later reports are ignored. Proven
 
 | Transaction kind | Marker | How it ends |
 |---|---|---|
-| Executor-owned | the generation object | valid only while the generation is live and owns the transaction object, so a stale marker on an object Npgsql reused never authorizes a command |
+| Executor-owned | the generation's `ScopeMarker`: a tiny liveness token with no reference back to the generation or its contexts | valid only while the generation is live, so a stale marker on an object Npgsql reused never authorizes a command. The token outlives the request (it lives as long as the provider object, that is, the physical connection) but keeps nothing alive; the first version stored the generation itself, which kept every request's contexts reachable (found by the independent review) |
 | EF-native (F02) | a native marker | removed by EF's commit, rollback and failure events (unchanged) |
 
 - `app.workspace_id` stays transaction-local (`set_config(…, true)`), with a bind parameter. RS-07/08 are unchanged.
@@ -246,11 +252,12 @@ next transaction. It ends first in cleanup, so later reports are ignored. Proven
 
 ### 9.2 New tests (real PostgreSQL, real `docrelay_app` role, isolated database per class)
 
-**`TenantAbortedTransactionTests` (11):**
+**`TenantAbortedTransactionTests` (12):**
 - the unit of work refuses after a swallowed failed statement;
 - a non-idempotent pipeline command (`TransactionBehavior`) whose handler swallows a failure;
 - the standalone path refuses;
 - a swallowed `SaveChanges` failure never commits the earlier flush;
+- a swallowed `SaveChanges` concurrency failure with no failed command never commits its executed INSERT;
 - a swallowed cancelled command;
 - a command cancelled before reaching the server (a healthy server transaction: layer 1 alone refuses);
 - a failure in one context with another context enlisted;
@@ -259,7 +266,7 @@ next transaction. It ends first in cleanup, so later reports are ignored. Proven
 - no failure leaks into the next transaction in the same scope;
 - the idempotent-command protection is kept.
 
-**`TenantTransactionExecutorTests` (16):**
+**`TenantTransactionExecutorTests` (19):**
 - commit and rollback outcomes; joined work never commits on its own;
 - an exception rolls back;
 - repeated enlistment shares one backend, transaction and scope;
@@ -275,9 +282,13 @@ next transaction. It ends first in cleanup, so later reports are ignored. Proven
 - a scope-initialization failure (backend terminated while a context joins);
 - **the pooled connection carries nothing to the next tenant**, with a pool of one, after each of: a rollback outcome,
   an exception, cancellation before the commit, a refused commit, and a failed enlistment;
-- a reused provider transaction object carries neither scope nor failure into the next transaction.
+- a reused provider transaction object carries neither scope nor failure into the next transaction;
+- an ended generation's scope marker never authorizes a command on the reused provider object (calls the context's own
+  interceptor);
+- joined work cannot commit or roll back the executor's transaction through EF;
+- after a request, the context is garbage-collected although the pooled connection, and its transaction object, live on.
 
-**`TenantTransactionFaultTests` (11):**
+**`TenantTransactionFaultTests` (12):**
 - **Cleanup after a commit:** a detach failure keeps the commit and every remaining step still runs (checked step by
   step); only the affected context becomes unusable, and the other context and the executor work again.
 - **Each other cleanup step, failing alone after a commit:** transaction dispose, connection dispose, savepoint
@@ -289,12 +300,21 @@ next transaction. It ends first in cleanup, so later reports are ignored. Proven
 - **Change-tracker reset failure:** the context becomes unusable.
 - **Partial enlistment:** the transaction fails, and the context is reset and joins the next one.
 - **Partial enlistment with a failed reset:** the context stays unusable.
+- **Scope failure while joining:** it never ends the executor's transaction behind its back; the executor's own rollback
+  succeeds, with no cleanup failure logged.
+- **Unusable contexts** are rejected with the specific unusable message, both directly and when joining.
 - **Logs:** event 41002 records only the step and exception type, with no detail and no exception object.
 
 **Architecture (`BackendStandardsTests`, 3 new):**
 - `Only_the_transaction_executors_control_transaction_lifecycles` (IL): begin, adopt, commit and rollback calls in
   production code are owned only by `ControlPlaneTransaction`, `TenantScopeInterceptor` (F02 native rollback) and
-  `TenantUnitOfWork`. **Baseline shrank:** `TenantTransactionExtensions` is no longer an owner.
+  `TenantUnitOfWork`. The calls covered:
+  - `DbTransaction`, `NpgsqlTransaction`, `IDbContextTransaction` and `RelationalTransaction` `Commit*`/`Rollback*`;
+  - `DbConnection` `BeginTransaction*` and `EnlistTransaction`;
+  - `DatabaseFacade` `Begin`/`Commit`/`RollbackTransaction*`;
+  - `UseTransaction*`.
+
+  **Baseline shrank:** `TenantTransactionExtensions` is no longer an owner.
 - `The_tenant_executor_port_exposes_explicit_outcomes_only`.
 - `The_tenant_executor_manual_steps_and_fault_hook_have_no_production_callers`.
 
@@ -303,7 +323,8 @@ next transaction. It ends first in cleanup, so later reports are ignored. Proven
 - `Runtime_raw_sql_matches_the_reviewed_inventory_exactly` passes.
 
 **Fault injection, how it works:** the internal hook `TenantUnitOfWork.FaultPoint` (test-only, null in production) is
-invoked before each protected step and during enlistment. Rollback and connection loss are also tested with real
+invoked before each protected step and during enlistment. A failing step therefore means the step did not run at all;
+a step that runs partly and then throws is not simulated. Rollback and connection loss are also tested with real
 faults (`pg_terminate_backend`).
 
 **Not implementable reliably:**
@@ -314,7 +335,40 @@ Both disposal steps are covered by the hook; pool recovery after a real disposal
 
 ## 10. Mutation and negative controls
 
-Recorded in §13 with the actual run results.
+**Method:**
+- Each mutant is applied to `src/`, then built: `dotnet build` must report "0 Error(s)" and a fresh
+  `DocRelay.BuildingBlocks.Infrastructure.dll` newer than the mutation.
+- The suite then runs: the 9 transaction-related classes (91–96 tests), including P1-E's `TenantCommitCancellationTests`,
+  the unit-of-work, idempotency and review regressions, `FailClosedTests` and `ConnectionPoolReuseTests`.
+- Then `git checkout -- src`. After each batch the final tree is rebuilt and verified fresh.
+- Driver: a scratch script outside the repository.
+
+**Result: 20 of 20 killed.**
+
+| Mutant | Killed by |
+|---|---|
+| M01 no refusal of a recorded failure | the cancelled-before-the-server test (layer 1 alone), the partial-enlistment tests, the pooled-connection test (6 failures) |
+| M02 failed or cancelled commands ignored | `A_command_cancelled_before_reaching_the_server_still_refuses_the_commit` |
+| M03 failure state leaks into the next transaction | the fault and enlistment tests (6) |
+| M04 final cancellation check removed | P1-E `A_pipeline_cancellation_before_commit…`, `A_standalone_cancellation_after_save_changes…`, the pooled-connection test |
+| M05 request token passed into the commit | P1-E `B_standalone…`, `B_pipeline…` (commit not abandoned), `E_after_a_cancellation_during_commit…` |
+| M06 partial enlistment not tracked | both partial-enlistment fault tests |
+| M07 cleanup failure masks the original | the rollback-failure test and others (10) |
+| M08 reset stops at the first failed step | `A_context_reset_failure_after_a_commit_keeps_the_commit_and_runs_every_remaining_step` |
+| M09 stale scope marker accepted | **survived the first run** (only defence in depth covered it); killed after adding `An_ended_generations_scope_marker_never_authorizes_…` |
+| M10 independent nesting allowed | `Independent_nesting_is_rejected`; `L2_an_independent_transaction_is_refused…` |
+| M11 savepoints left on | `A_failed_SaveChanges_aborts_the_whole_transaction…`; `Enlisted_contexts_run_without_automatic_savepoints…` |
+| M12 unverified commit (no probe) | `A_reader_failing_mid_stream_refuses_the_commit…` |
+| M13 unusable flag ignored | the unusable-context fault tests (5) |
+| M14 tracker kept after rollback | `Change_trackers_are_cleared_after_a_rollback_and_kept_after_a_commit`; the clear-failure fault test |
+| M15 joins from a foreign flow allowed | `Concurrent_ownership_and_joins_from_another_flow_are_rejected` |
+| M16 interceptor rolls back the executor's transaction | **survived the first run**; killed after adding `A_scope_failure_while_joining_never_ends_the_executors_transaction_behind_it` |
+| M17 concurrent owners allowed | `U3_…`, `Independent_nesting_is_rejected`, the concurrency test |
+| M18 `SaveChanges` failures ignored (review fix) | `A_swallowed_SaveChanges_failure_without_a_failed_command…` |
+| M19 EF may end the executor's transaction (review fix) | `Joined_work_cannot_commit_or_roll_back_the_executors_transaction_through_ef` |
+| M20 marker keeps the request alive (review fix) | `A_finished_request_leaves_no_context_reachable_from_the_pooled_connection` |
+
+**Not mutated:** the thread-safety of the enlistment records (a lock), which cannot be tested deterministically.
 
 ## 11. Security regression assessment
 
@@ -345,7 +399,7 @@ SQL access exists.
 |---|---|
 | `src/BuildingBlocks/Application/Transactions/TenantUnitOfWork.cs` | the port (`ExecuteAsync` with explicit outcomes); `UnavailableTenantUnitOfWork`; `TransactionBehavior` maps `Result` to an outcome |
 | `src/BuildingBlocks/Infrastructure/Persistence/TenantUnitOfWorkImpl.cs` | the executor (ownership, enlistment, verified commit, protected cleanup, internal test steps and hook); `TenantUnitOfWorkAccess.For` |
-| `src/BuildingBlocks/Infrastructure/Persistence/TenantTransaction.cs` | new: the generation object and `Enlistment` |
+| `src/BuildingBlocks/Infrastructure/Persistence/TenantTransaction.cs` | new: the generation object, thread-safe `Enlistment` records and the `ScopeMarker` liveness token |
 | `src/BuildingBlocks/Infrastructure/Persistence/TenantScopeInterceptor.cs` | failure reporting; generation-bound markers; no rollback of executor transactions; unusable contexts rejected (connection, transaction, command) |
 | `src/BuildingBlocks/Infrastructure/Persistence/TenantTransactionExtensions.cs` | delegates to the executor (join or exclusive standalone) |
 | `src/BuildingBlocks/Infrastructure/Persistence/TenantDbContext.cs` | the internal unusable flag |
@@ -356,16 +410,52 @@ SQL access exists.
 | `docs/development/P1_FOUNDATION_REMEDIATION_PLAN.md` | the sequencing decision, and P1-D status |
 | `docs/evidence/CI-OPT-01.md` §14 | the backend-only automatic CI observation (after the PR run) |
 
-## 13. Verification and mutation results
+## 13. Verification (final tree)
 
-Filled in after the final runs (below).
+| Check | Result |
+|---|---|
+| `dotnet restore DocRelay.slnx --locked-mode` | OK, no lockfile or package change |
+| `dotnet build DocRelay.slnx -c Release --no-incremental` | 0 warnings, 0 errors |
+| Full backend, CI filter (`dotnet test --solution DocRelay.slnx -c Release --no-build --filter-not-trait "Category=RemoteAws"`) | **1631/1631 passed**, 0 failed, 0 skipped (main `8d7678a`: 1587; +44). Includes the F02 isolation, RLS, fail-closed and pool-reuse suites; F03/F04 pipeline, unit-of-work, idempotency, outbox, inbox, dispatch-queue, job, lease, fencing and poison suites; P1-E; I01-T01 (control plane); the offline storage suites |
+| P1-D classes | `TenantAbortedTransactionTests` 12/12; `TenantTransactionExecutorTests` 19/19; `TenantTransactionFaultTests` 12/12; `ConnectionPoolReuseTests` 6/6; architecture 87/87 |
+| Python script tests; `backlog.py validate`; `check_dependency_plan.py`; problem resources; hygiene; `git diff --check` | 183 OK; OK; OK; OK; OK (1586 files); OK |
+| Change classification of the branch diff (`ci_scope.py --classify`) | backend only (frontend and contract false) |
+| **Not run** | RemoteAws (excluded, operator-gated); frontend, E2E and visual (not selected); production or deployment checks |
 
-## 14. Remaining limitations and owner decisions
+**Change-aware CI:** the PR's automatic run is recorded in `docs/evidence/CI-OPT-01.md` §14 and in the PR description.
+
+## 14. Independent focused review (read-only agent, commit `2e54f78`)
+
+**Verdict:** no blocker. It found no case in which a transaction with a failed command that PostgreSQL saw is
+reported as committed. Confirmed correct:
+- the verified-commit outcomes, including ambiguous commits;
+- P1-E;
+- flow ownership;
+- manual steps unreachable from production;
+- the claim and `_current` handling;
+- the interceptor ordering;
+- the CQRS order;
+- the standalone contract;
+- the savepoint scoping;
+- the enlistment and cleanup guarantees;
+- no package, RLS, grant or role change.
+
+| Finding | Resolution (`8b16195`) |
+|---|---|
+| **Major:** the scope marker stored the generation, which (through its enlistments) kept every request's contexts, interceptor and scope reachable for as long as the pooled connection lives (a memory leak) | The marker is a tiny `ScopeMarker` liveness token, and the enlistment records are released at the end. Test `A_finished_request_leaves_no_context_reachable_…` (`WeakReference` collected); mutant M20 |
+| **Major:** a `SaveChanges` that fails without a failed command (concurrency: 0 rows affected) was not recorded. Without savepoints, a swallowed exception could commit its executed INSERT | The interceptor reports `SaveChangesFailed`, `SaveChangesCanceled` and `ThrowingConcurrencyException`. The first fix missed the last hook; the new test caught it. Test plus mutant M18 |
+| Minor: the IL allowlist missed `DatabaseFacade.CommitTransaction*`/`RollbackTransaction*`, and joined work could commit the shared transaction through EF | The interceptor refuses EF commit and rollback of an executor transaction at runtime (test, M19); the architecture test covers those APIs, `RelationalTransaction` and `EnlistTransaction` |
+| Minor: parallel joins from the owner's flow race on an unsynchronized list | Thread-safe enlistment records. Concurrent commands on one physical connection are still refused by Npgsql and then fail the transaction |
+| Minor: weak assertions | The unusable checks assert the specific message; the mid-stream test asserts the wrapped 25P02 (layer 2); the pooled test reads the setting raw before any scope and no longer over-claims (transaction-locality is proven by the adapted held-open test); the reuse test's comment is corrected; the fault-hook placement is documented |
+| Nit: errors thrown synchronously instead of as faulted tasks | The extension and the standalone path are `async` again |
+
+## 15. Remaining limitations and owner decisions
 
 - **"Success but roll back"** is still not expressible through `TransactionBehavior`: the pipeline maps
   `Result.IsSuccess`. A handler-level outcome would change the CQRS contract and needs an owner decision. Not required
   today.
-- **Defence in depth** (honest mutation results, §13): some layers are proven only together.
+- **Defence in depth:** two mutants (M09, M16) survived the first run because another layer masked them; dedicated
+  tests now kill both (§10).
 - **The manual executor steps and the fault hook** remain internal, for tests. Production cannot call them (architecture
   test).
 - **A context with an open connection of its own** can no longer run the standalone transaction on that connection.
@@ -374,5 +464,12 @@ Filled in after the final runs (below).
   `FailClosedTests`). Such a context can then not join a tenant transaction in that scope (fail closed with a clear
   message). This happens only after a programming error.
 - **Pool recovery** after a genuinely failed provider disposal is not claimed (§9.2).
+- **Client-side materialization failures** after a statement the server completed successfully (for example a raw
+  `INSERT … RETURNING` whose result cannot be mapped) are not database failures. The server transaction is valid and
+  committable, and work that swallows such an exception owns that decision. EF's savepoints never covered this case
+  either.
+- **Parallel commands** on one tenant transaction (`Task.WhenAll` inside the work) are not an executor feature. The
+  enlistment records are thread-safe, and Npgsql refuses concurrent commands on one connection, which then disqualifies
+  the transaction.
 - **Out of scope** (P1 plan): P1-H (shared test infrastructure), P1-C, P1-B, P1-A, P1-F, P1-G and the P2 service-locator
   redesign.
