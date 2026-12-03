@@ -85,7 +85,11 @@ public sealed class TenantUnitOfWork(IServiceProvider services, IWorkspaceScope 
         var transaction = _transaction ?? throw new InvalidOperationException("No tenant unit of work is active.");
         try
         {
-            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            // P1-E: request cancellation applies until the commit starts (then everything rolls back); a started commit
+            // is never abandoned because the request was cancelled. A commit that fails still throws: its outcome may be
+            // ambiguous (for example a connection lost after COMMIT was sent), so it is never reported as success.
+            cancellationToken.ThrowIfCancellationRequested();
+            await transaction.CommitAsync(CancellationToken.None).ConfigureAwait(false);
         }
         catch
         {

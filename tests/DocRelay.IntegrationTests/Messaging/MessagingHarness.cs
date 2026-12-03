@@ -39,6 +39,15 @@ internal sealed class Faults
     public Guid? LockParent { get; set; }
 
     public Func<NpgsqlConnection>? Admin { get; set; }
+
+    /// <summary>P1-E: runs after every write of the handler (for example, cancels the request token before the commit).</summary>
+    public Action? AfterWrites { get; set; }
+
+    /// <summary>P1-E: writes the parent under another workspace id (RLS WITH CHECK rejects it in SaveChanges).</summary>
+    public Guid? ForeignWorkspace { get; set; }
+
+    /// <summary>P1-E §7 characterization: the handler catches a failed raw statement and still reports success.</summary>
+    public bool SwallowDatabaseError { get; set; }
 }
 
 /// <summary>Idempotent probe mutation: inserts a parent (business effect) and an outbox event, atomically.</summary>
@@ -58,7 +67,7 @@ internal sealed class CreateParentHandler(ProbeDbContext probe, IOutbox outbox, 
         var id = Guid.CreateVersion7();
         await probe.ExecuteInTenantTransactionAsync(async ct =>
         {
-            probe.Parents.Add(new ProbeParent { Id = id, WorkspaceId = command.WorkspaceSelector, Name = command.Name });
+            probe.Parents.Add(new ProbeParent { Id = id, WorkspaceId = faults.ForeignWorkspace ?? command.WorkspaceSelector, Name = command.Name });
             await probe.SaveChangesAsync(ct);
             if (faults.LockParent is { } locked)
             {
@@ -76,6 +85,19 @@ internal sealed class CreateParentHandler(ProbeDbContext probe, IOutbox outbox, 
             }
         }, cancellationToken);
         await outbox.EnqueueAsync(new ProbeParentCreated(id), new IntegrationEventMetadata(id, 1, Guid.CreateVersion7()), cancellationToken);
+        if (faults.SwallowDatabaseError)
+        {
+            try
+            {
+                await probe.ExecuteInTenantTransactionAsync(ct => probe.Database.ExecuteSqlAsync($"SELECT 1 / 0", ct), cancellationToken);
+            }
+            catch (Exception)
+            {
+                // Deliberately wrong handler code (characterization): PostgreSQL has aborted the transaction.
+            }
+        }
+
+        faults.AfterWrites?.Invoke();
 
         if (faults.ThrowAfterWrites)
         {

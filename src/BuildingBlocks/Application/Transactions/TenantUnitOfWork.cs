@@ -18,6 +18,11 @@ public interface ITenantUnitOfWork
 
     Task BeginAsync(CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Commits the unit of work. <paramref name="cancellationToken"/> is honoured only until the commit starts (then
+    /// everything rolls back); a started commit is never abandoned because of it (P1-E). A failing commit throws and is
+    /// never reported as success, even when its outcome is ambiguous.
+    /// </summary>
     Task CommitAsync(CancellationToken cancellationToken);
 
     Task RollbackAsync(CancellationToken cancellationToken);
