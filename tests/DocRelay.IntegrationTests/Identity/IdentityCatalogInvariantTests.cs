@@ -97,6 +97,52 @@ public sealed class IdentityCatalogInvariantTests(PostgresFixture fixture) : IAs
     [InlineData("""
         GRANT EXECUTE ON FUNCTION identity.users_activation_guard() TO docrelay_control;
         """, "identity.users: EXECUTE by an application role is missing or altered")]
+    // Remediation §8: independent structure and expression assertions (the reviewed IdentityCatalogExpectation, never the
+    // migration scripts under test), each with a meaningful mutation.
+    [InlineData("""
+        ALTER POLICY outbound_self_insert ON identity.outbound_messages
+          WITH CHECK (user_id = NULLIF(current_setting('app.user_id', true), '')::uuid AND status = 'queued');
+        """, "identity.outbound_messages: reviewed policy outbound_self_insert is missing or altered")]
+    [InlineData("""
+        ALTER POLICY outbound_mailer_select ON identity.outbound_messages USING (status IN ('queued', 'sending'));
+        """, "identity.outbound_messages: reviewed policy outbound_mailer_select is missing or altered")]
+    [InlineData("""
+        ALTER POLICY outbound_self_select ON identity.outbound_messages TO docrelay_control, docrelay_mailer;
+        """, "identity.outbound_messages: reviewed policy outbound_self_select is missing or altered")]
+    [InlineData("""
+        ALTER TABLE identity.outbound_messages ALTER COLUMN recipient_email TYPE varchar(512);
+        """, "identity: reviewed column missing or altered [outbound_messages|4|recipient_email|character varying(256)|t|]")]
+    [InlineData("""
+        ALTER TABLE identity.users ALTER COLUMN locale DROP NOT NULL;
+        """, "identity: reviewed column missing or altered [users|3|locale|character varying(10)|t|]")]
+    [InlineData("""
+        ALTER TABLE identity.users ADD COLUMN backup_password text;
+        """, "identity: unexpected or altered column [users|20|backup_password|text|f|]")]
+    [InlineData("""
+        ALTER TABLE identity.outbound_messages ALTER COLUMN status SET DEFAULT 'sent';
+        """, "identity: reviewed column missing or altered [outbound_messages|8|status")]
+    [InlineData("""
+        DROP INDEX identity.ix_outbound_messages_queued;
+        CREATE INDEX ix_outbound_messages_queued ON identity.outbound_messages (available_at, id);
+        """, "identity: reviewed index missing or altered [outbound_messages|ix_outbound_messages_queued|")]
+    [InlineData("""
+        DROP INDEX identity.ux_users_normalized_email;
+        CREATE INDEX ux_users_normalized_email ON identity.users (normalized_email);
+        """, "identity: reviewed index missing or altered [users|ux_users_normalized_email|")]
+    [InlineData("""
+        ALTER TABLE identity.outbound_messages DROP CONSTRAINT ck_outbound_messages_attempts;
+        """, "identity: reviewed constraint missing or altered [outbound_messages|ck_outbound_messages_attempts|")]
+    [InlineData("""
+        ALTER TABLE identity.user_tokens DROP CONSTRAINT fk_user_tokens_users;
+        ALTER TABLE identity.user_tokens ADD CONSTRAINT fk_user_tokens_users FOREIGN KEY (user_id) REFERENCES identity.users (id) ON DELETE CASCADE;
+        """, "identity: reviewed constraint missing or altered [user_tokens|fk_user_tokens_users|")]
+    [InlineData("""
+        ALTER TABLE identity.outbound_messages DROP CONSTRAINT ck_outbound_messages_id_uuidv7;
+        ALTER TABLE identity.outbound_messages ADD CONSTRAINT ck_outbound_messages_id_uuidv7 CHECK (id IS NOT NULL);
+        """, "identity: reviewed constraint missing or altered [outbound_messages|ck_outbound_messages_id_uuidv7|")]
+    [InlineData("""
+        GRANT UPDATE (value, name) ON identity.user_tokens TO docrelay_control;
+        """, "identity.user_tokens: docrelay_control UPDATE columns")]
     public async Task Each_identity_rule_detects_a_matching_violation(string mutation, string expected)
     {
         var violations = await ViolationsAfterAsync(mutation);

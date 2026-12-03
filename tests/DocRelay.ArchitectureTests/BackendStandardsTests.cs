@@ -1,0 +1,248 @@
+using System.Reflection;
+using System.Text.RegularExpressions;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Design;
+using Microsoft.EntityFrameworkCore.Migrations;
+
+namespace DocRelay.ArchitectureTests;
+
+/// <summary>
+/// Automated gates of docs/development/BACKEND_ENGINEERING_STANDARDS.md that the project-reference rules cannot see. They
+/// read compiled IL and metadata (<see cref="IlCalls"/>), not source text. What cannot be automated is listed in the
+/// standard's review checklist.
+/// </summary>
+public sealed partial class BackendStandardsTests
+{
+    private static readonly List<Assembly> Assemblies = IlCalls.DocRelayAssemblies();
+    private static readonly string Root = ProjectGraph.FindRepositoryRoot();
+
+    // ---- Use-case placement -----------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// F04 job machinery (merged baseline, standard §Technical debt): generic handlers of the BuildingBlocks job runtime, not
+    /// module use cases. A new entry needs review against the standard.
+    /// </summary>
+    private static readonly HashSet<string> HandlerBaseline = new(StringComparer.Ordinal)
+    {
+        "DocRelay.BuildingBlocks.Infrastructure.Jobs.StartJobHandler",
+        "DocRelay.BuildingBlocks.Infrastructure.Jobs.CompleteJobHandler",
+        "DocRelay.BuildingBlocks.Infrastructure.Jobs.FinalizeDeadJobHandler",
+    };
+
+    private static readonly string[] HandlerContracts =
+    [
+        "DocRelay.BuildingBlocks.Application.Cqrs.ICommandHandler`2",
+        "DocRelay.BuildingBlocks.Application.Cqrs.IQueryHandler`2",
+        "DocRelay.BuildingBlocks.Application.Messaging.IIntegrationEventHandler`1",
+        "DocRelay.BuildingBlocks.Application.Idempotency.IIdempotentHandler`2",
+    ];
+
+    [Fact]
+    public void Use_case_handlers_live_in_their_module_application_layer()
+    {
+        var handlers = Assemblies.SelectMany(static a => a.GetTypes())
+            .Where(static t => t is { IsClass: true, IsAbstract: false } && t.GetInterfaces()
+                .Any(static i => i.IsGenericType && HandlerContracts.Contains(i.GetGenericTypeDefinition().FullName)))
+            .ToList();
+        Assert.Contains(handlers, static t => t.Name == "RegisterHandler"); // the scan sees module handlers
+
+        var misplaced = handlers
+            .Where(static t => DependencyRules.Classify(t.Assembly.GetName().Name!) is not { Kind: ProjectKind.Module, Layer: Layer.Application })
+            .Select(static t => t.FullName!)
+            .Where(static name => !HandlerBaseline.Contains(name))
+            .ToList();
+
+        Assert.True(misplaced.Count == 0, "handlers outside a module Application layer: " + string.Join(", ", misplaced));
+        Assert.All(HandlerBaseline, name => Assert.Contains(handlers, t => t.FullName == name)); // no stale baseline entries
+    }
+
+    // ---- Module persistence ownership --------------------------------------------------------------------------------
+
+    [Fact]
+    public void Module_contexts_live_in_infrastructure_and_map_only_their_own_entities()
+    {
+        var factories = Assemblies.SelectMany(static a => a.GetTypes())
+            .Where(static t => !t.IsAbstract && t.GetInterfaces().Any(static i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IDesignTimeDbContextFactory<>)))
+            .ToList();
+        Assert.Contains(factories, static f => f.Name == "IdentityModuleDbContextDesignTimeFactory");
+
+        var violations = new List<string>();
+        foreach (var factory in factories)
+        {
+            using var context = (DbContext)factory.GetMethod("CreateDbContext")!.Invoke(Activator.CreateInstance(factory, nonPublic: true), [Array.Empty<string>()])!;
+            var owner = context.GetType().Assembly;
+            if (DependencyRules.Classify(owner.GetName().Name!) is not ({ Kind: ProjectKind.Module, Layer: Layer.Infrastructure } or { Kind: ProjectKind.BuildingBlocksInfrastructure }))
+            {
+                violations.Add($"{context.GetType().FullName} is not in an Infrastructure assembly");
+            }
+
+            // Entities are the context's own types or framework types (ASP.NET Core Identity's token row), never another
+            // module's (no cross-module EF entity access).
+            violations.AddRange(context.Model.GetEntityTypes()
+                .Select(static e => e.ClrType)
+                .Where(t => t.Assembly != owner && t.Assembly.GetName().Name!.StartsWith("DocRelay.", StringComparison.Ordinal))
+                .Select(t => $"{context.GetType().Name} maps {t.FullName} from {t.Assembly.GetName().Name}"));
+        }
+
+        Assert.True(violations.Count == 0, string.Join(Environment.NewLine, violations));
+    }
+
+    [Fact]
+    public void No_code_outside_a_module_infrastructure_uses_that_module_context()
+    {
+        var contexts = Assemblies.SelectMany(static a => a.GetTypes()).Where(static t => typeof(DbContext).IsAssignableFrom(t)).ToHashSet();
+        var violations = Assemblies
+            .SelectMany(IlCalls.CallSites)
+            .Where(c => c.Callee.DeclaringType is { } d && contexts.Contains(d) && c.OwnerType.Assembly != d.Assembly
+                && !typeof(DbContext).IsAssignableFrom(c.OwnerType) && !IsHost(c.OwnerType.Assembly))
+            .Select(static c => $"{c.Owner} -> {c.Callee.DeclaringType!.Name}.{c.Callee.Name}")
+            .Distinct()
+            .ToList();
+
+        Assert.True(violations.Count == 0, string.Join(Environment.NewLine, violations));
+    }
+
+    private static bool IsHost(Assembly assembly) => DependencyRules.Classify(assembly.GetName().Name!).Kind == ProjectKind.Host;
+
+    // ---- Raw SQL inventory -------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Every runtime raw-SQL call site (EF raw SQL APIs and ADO.NET commands), per owning member and API, matches
+    /// docs/development/RAW_SQL_INVENTORY.md exactly. Migrations are governed separately (frozen scripts).
+    /// </summary>
+    [Fact]
+    public void Runtime_raw_sql_matches_the_reviewed_inventory_exactly()
+    {
+        var scanned = RawSqlSites()
+            .GroupBy(static s => (s.Owner, s.Api))
+            .ToDictionary(static g => g.Key, static g => g.Count());
+        var inventory = Inventory().ToDictionary(static e => (e.Member, e.Api), static e => e.Sites);
+
+        var unlisted = scanned.Where(s => !inventory.TryGetValue(s.Key, out var n) || n != s.Value)
+            .Select(static s => $"| {s.Key.Owner} | {s.Key.Api} | {s.Value} |");
+        var stale = inventory.Where(e => !scanned.TryGetValue(e.Key, out var n) || n != e.Value)
+            .Select(static e => $"{e.Key.Member} {e.Key.Api} ×{e.Value}");
+
+        Assert.True(!unlisted.Any() && !stale.Any(),
+            "raw SQL not matching the inventory:\n" + string.Join("\n", unlisted) + "\nstale inventory entries:\n" + string.Join("\n", stale));
+    }
+
+    [Fact]
+    public void The_raw_sql_scan_detects_known_call_sites()
+    {
+        // Negative control of the scanner itself: known statements in a state machine, a lambda and a constructor call.
+        var sites = RawSqlSites().Select(static s => (s.Owner, s.Api)).ToHashSet();
+        Assert.Contains(("DocRelay.Identity.Infrastructure.Verification.DatabaseVerificationClock.UtcNowAsync", "SqlQuery"), sites);
+        Assert.Contains(("DocRelay.Identity.Infrastructure.Verification.VerificationTokenStore.ReadForUpdateAsync", "FromSql"), sites);
+        Assert.Contains(("DocRelay.BuildingBlocks.Infrastructure.ControlPlane.ControlPlaneTransaction.BeginAsync", "new Npgsql.NpgsqlCommand"), sites);
+    }
+
+    [Fact]
+    public void Every_inventory_entry_documents_owner_rationale_privileges_constraints_and_evidence() =>
+        Assert.All(Inventory(), static e => Assert.True(e.Documented, $"{e.Id} has an empty column"));
+
+    private sealed record InventoryEntry(string Id, string Member, string Api, int Sites, bool Documented);
+
+    private static IEnumerable<InventoryEntry> Inventory()
+    {
+        var path = Path.Combine(Root, "docs", "development", "RAW_SQL_INVENTORY.md");
+        foreach (var line in File.ReadLines(path).Where(static l => l.StartsWith("| RS-", StringComparison.Ordinal)))
+        {
+            var cells = line.Trim('|').Split('|').Select(static c => c.Trim().Trim('`')).ToArray();
+            // | ID | Status | Owner | Member | API | Sites | Operation | Rationale | Privileges | Security constraints | Evidence |
+            Assert.True(cells.Length == 11, $"malformed inventory row: {line}");
+            yield return new InventoryEntry(cells[0], cells[3], cells[4], int.Parse(cells[5], System.Globalization.CultureInfo.InvariantCulture),
+                cells.All(static c => c.Length > 0));
+        }
+    }
+
+    private static IEnumerable<(string Owner, string Api)> RawSqlSites() =>
+        Assemblies.SelectMany(IlCalls.CallSites)
+            .Where(static c => !typeof(Migration).IsAssignableFrom(c.OwnerType))
+            .Select(static c => (c.Owner, Api: RawSqlApi(c.Callee)))
+            .Where(static s => s.Api is not null)
+            .Select(static s => (s.Owner, s.Api!));
+
+    private static string? RawSqlApi(MethodBase callee) => (callee.DeclaringType?.FullName, callee.Name) switch
+    {
+        ("Microsoft.EntityFrameworkCore.RelationalDatabaseFacadeExtensions", var n) when n.StartsWith("ExecuteSql", StringComparison.Ordinal) => "ExecuteSql",
+        ("Microsoft.EntityFrameworkCore.RelationalDatabaseFacadeExtensions", var n) when n.StartsWith("SqlQuery", StringComparison.Ordinal) => "SqlQuery",
+        ("Microsoft.EntityFrameworkCore.RelationalQueryableExtensions", var n) when n.StartsWith("FromSql", StringComparison.Ordinal) => "FromSql",
+        ("Npgsql.NpgsqlCommand" or "Npgsql.NpgsqlBatch" or "Npgsql.NpgsqlBatchCommand", ".ctor") => "new " + callee.DeclaringType!.FullName,
+        ("Npgsql.NpgsqlConnection" or "Npgsql.NpgsqlDataSource" or "System.Data.Common.DbConnection" or "System.Data.Common.DbDataSource",
+            "CreateCommand" or "CreateBatch") => callee.DeclaringType!.Name + "." + callee.Name,
+        ("System.Data.Common.DbCommand" or "Npgsql.NpgsqlCommand" or "System.Data.IDbCommand", "set_CommandText") => "CommandText",
+        _ => null,
+    };
+
+    // ---- Migrations ---------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Merged migrations that still render SQL through mutable C# helpers (audit H7; P1 work package A). They are
+    /// immutable history: never edited here, frozen by P1 with byte-equivalence proof.
+    /// </summary>
+    private static readonly HashSet<string> MigrationHelperBaseline = new(
+        DependencyRules.Modules.Select(static m => $"DocRelay.{m}.Infrastructure.Persistence.Migrations.InitialSchema")
+            .Concat(
+            [
+                "DocRelay.BuildingBlocks.Infrastructure.Messaging.Migrations.MessagingSchema",
+                "DocRelay.Workspaces.Infrastructure.Persistence.Migrations.WorkspaceRegistry",
+            ]),
+        StringComparer.Ordinal);
+
+    [Fact]
+    public void Migrations_call_no_mutable_sql_helpers()
+    {
+        var migrations = Assemblies.SelectMany(static a => a.GetTypes())
+            .Where(static t => !t.IsAbstract && typeof(Migration).IsAssignableFrom(t)).ToList();
+        Assert.Contains(migrations, static m => m.Name == "IdentityAccounts");
+
+        var calls = Assemblies.SelectMany(IlCalls.CallSites)
+            .Where(c => migrations.Contains(c.OwnerType)
+                && c.Callee.DeclaringType is { } d && d.Assembly.GetName().Name!.StartsWith("DocRelay.", StringComparison.Ordinal)
+                && d != c.OwnerType && !d.Name.StartsWith('<')) // compiler-generated closures: their bodies are scanned as the migration's
+            .ToList();
+        var violations = calls
+            .Where(static c => c.Callee.DeclaringType!.FullName != "DocRelay.BuildingBlocks.Infrastructure.Persistence.MigrationScripts")
+            .Where(c => !MigrationHelperBaseline.Contains(c.OwnerType.FullName!))
+            .Select(static c => $"{c.Owner} -> {c.Callee.DeclaringType!.Name}.{c.Callee.Name}")
+            .Distinct()
+            .ToList();
+
+        Assert.True(violations.Count == 0, "migrations calling mutable helpers:\n" + string.Join("\n", violations));
+        Assert.All(MigrationHelperBaseline, name => Assert.Contains(migrations, m => m.FullName == name)); // no stale baseline entries
+        Assert.Contains(calls, static c => c.OwnerType.Name == "IdentityAccounts" && c.Callee.Name == "Load"); // scan sees the scripts
+    }
+
+    // ---- New modules follow the Identity layout ------------------------------------------------------------------------
+
+    [Fact]
+    public void Domain_and_application_types_carry_no_persistence_or_framework_types_in_their_signatures()
+    {
+        var forbidden = new[] { "Microsoft.EntityFrameworkCore", "Npgsql", "Microsoft.AspNetCore", "FluentValidation", "System.Data" };
+        var violations = Assemblies
+            .Where(static a => DependencyRules.Classify(a.GetName().Name!) is { Kind: ProjectKind.Module, Layer: Layer.Domain or Layer.Application })
+            .SelectMany(static a => a.GetTypes())
+            .SelectMany(static t => t.GetMembers(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly)
+                .SelectMany(Signature).Select(s => (Type: t, Signature: s)))
+            .Where(x => forbidden.Any(f => x.Signature.Namespace?.StartsWith(f, StringComparison.Ordinal) == true))
+            .Select(static x => $"{x.Type.FullName} uses {x.Signature.FullName}")
+            .Distinct()
+            .ToList();
+
+        Assert.True(violations.Count == 0, string.Join(Environment.NewLine, violations));
+    }
+
+    private static IEnumerable<Type> Signature(MemberInfo member) => (member switch
+    {
+        MethodBase m => m.GetParameters().Select(static p => p.ParameterType).Append((m as MethodInfo)?.ReturnType ?? typeof(void)),
+        PropertyInfo p => [p.PropertyType],
+        FieldInfo f => [f.FieldType],
+        _ => [],
+    }).SelectMany(Flatten);
+
+    private static IEnumerable<Type> Flatten(Type type) =>
+        type.HasElementType ? Flatten(type.GetElementType()!)
+        : type.IsGenericType ? new[] { type }.Concat(type.GetGenericArguments().SelectMany(Flatten))
+        : [type];
+}
