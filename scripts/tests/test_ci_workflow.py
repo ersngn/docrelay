@@ -59,7 +59,20 @@ def evaluate_gate_name(event, scope, visual_mode):
             raise AssertionError(f"unexpected token {token!r} in the gate name expression")
     fmt = lambda template, *values: template.format(*values)  # noqa: E731 (GitHub's format(): {0}, {1}, ...)
     return eval("".join(python), {"__builtins__": {}},  # tokens validated above
-                {"event": event, "scope": scope, "visual_mode": visual_mode, "fmt": fmt})
+                {"event": Ci(event), "scope": Ci(scope), "visual_mode": Ci(visual_mode), "fmt": fmt})
+
+
+class Ci(str):
+    """A context value with GitHub's case-insensitive string == and != (Python tries a str subclass's reflected
+    __eq__/__ne__ first, so `'literal' == Ci(value)` also uses it). Truthiness and format() stay those of str."""
+
+    def __eq__(self, other):
+        return isinstance(other, str) and self.lower() == other.lower()
+
+    def __ne__(self, other):
+        return not self.__eq__(other)
+
+    __hash__ = str.__hash__
 
 
 class WorkflowGateAgreementTests(unittest.TestCase):
@@ -95,6 +108,7 @@ class WorkflowGateAgreementTests(unittest.TestCase):
             expected[("workflow_dispatch", scope, "compare")] = f"CI gate (manual {scope})"
             expected[("workflow_dispatch", scope, "candidates")] = "Visual candidates (not merge evidence)"
         expected[("workflow_dispatch", "", "compare")] = "CI gate (manual auto)"  # API dispatch without inputs
+        expected[("WORKFLOW_DISPATCH", "full", "compare")] = "CI gate (manual full)"  # GitHub compares case-insensitively
         for (event, scope, visual_mode), name in expected.items():
             self.assertEqual(evaluate_gate_name(event, scope, visual_mode), name, (event, scope, visual_mode))
         manual = [n for (event, _, _), n in expected.items() if event == "workflow_dispatch"]

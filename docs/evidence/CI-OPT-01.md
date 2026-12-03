@@ -315,11 +315,29 @@ Exit 2 for a base that is not a commit was already correct. "Base has no spec �
 | dispatch `auto`, `full`, `backend`, `frontend`, `contract` | `CI gate (manual <scope>)` | that exact commit and scope; `manual full` is release evidence |
 | dispatch candidates | `Visual candidates (not merge evidence)` | nothing (rendering only) |
 
-### 13.5 Final CI for round 2
+### 13.5 Independent focused review (read-only agent, commit `2178d35`)
+
+**Verdict:** no blocker or major. All five requested areas were verified:
+- **Fail-closed gate:** including API dispatches without inputs, where the gate and the classifier agree on
+  auto/compare.
+- **Check identities:** the gate is never skipped, and an unevaluated name is never `CI gate`.
+- **Baseline:**
+  - every range case is correct, and an unresolved baseline can never pass;
+  - the exception controls C1–C7 pass unchanged after the script reorder;
+  - the CR-I01-05 semantics are untouched.
+- **Coverage:** every pre-existing step of `c7fd489` is present.
+- **Selection:** `RULES`, the path functions and the range resolution are byte-identical to `5d2d281`.
+
+| Finding | Resolution |
+|---|---|
+| Minor: the first-parent reason said "run on main" also for a branch with no commits of its own | Reason reworded; policy §3.1 and §8 updated |
+| Minor: a baseline that predates the spec passed with no label | The step now emits a `Contract introduced` notice |
+| Minor: the test's name evaluator compared case-sensitively, unlike GitHub | Context values now compare case-insensitively; case added |
+| Nit: narrowed manual runs said a contract check would fail on an unresolved baseline | Note added only when contract is selected |
+
+### 13.6 Final CI for round 2
 - Recorded in the PR description once the runs complete.
 - The final commit is the one that adds this section.
-- An independent focused review covers fail-closed gate behaviour, check identities, baseline correctness, coverage
-  preservation and selection completeness.
 
 ## 14. Automatic skip acceptance observations (post-merge)
 

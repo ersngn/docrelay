@@ -108,7 +108,7 @@ it from the same ranges as the scope decision and passes it to the `contract` jo
 | PR, head checked out | merge-base(base, head) |
 | Push to `main` | `before`, which covers multi-commit pushes |
 | Manual auto, full or contract, on a branch | merge-base(`origin/main`, ref) |
-| Manual run on `main` itself (the merge base is the candidate) | the candidate's first parent: the change that commit introduced. Earlier commits are covered by their own push runs (§9) |
+| Manual run whose candidate is already in `origin/main` (the merge base is the candidate: a run on `main`, or a branch with no commits of its own) | the candidate's first parent: the change that commit introduced. Earlier commits are covered by their own push runs (§9) |
 | Missing, zero, invalid or unreachable `before`; foreign PR revision; unrelated histories; no `origin/main`; a parentless candidate; any baseline equal to the candidate | **unresolved** |
 
 - **Unresolved means failed, never passed.** When the contract scope is selected and the baseline is unresolved, the
@@ -122,7 +122,7 @@ it from the same ranges as the scope decision and passes it to the `contract` jo
 - **Legitimate no-change:** with a resolved baseline, an identical spec is a real comparison with no change, and the
   step labels it with a notice.
 - **Spec introduced:** a resolved baseline that predates `docs/api/openapi.yaml` keeps the existing "nothing to
-  compare" result.
+  compare" result, labelled with a `Contract introduced` notice so it is never mistaken for a comparison.
 - **Unchanged:** the approved exception semantics (CR-I01-05: exact base and candidate SHA-256, exactly the listed ERR
   changes) and controls C1–C7.
 
@@ -208,7 +208,8 @@ A backend-only PR that becomes ready does **not** render the visual matrix.
 ## 8. Release-level validation
 
 - **Every release candidate** needs an explicit `scope=full` run (`CI gate (manual full)` green) on the exact release
-  commit. Its contract baseline is the commit's first parent on `main`, or the merge base on a release branch (§3.1).
+  commit. Its contract baseline (§3.1) is the merge base for a release branch with commits of its own, otherwise the
+  commit's first parent (a commit on `main`, or a branch cut from `main` with no commits of its own).
 - **Normal development PRs** stay change-aware.
 - **Pushes to `main`** stay change-aware.
 

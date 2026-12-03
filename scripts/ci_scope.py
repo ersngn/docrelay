@@ -205,7 +205,8 @@ def contract_baseline(event: str, before: str, pr_head: str, pr_base: str, cwd: 
         if base == head and event == "workflow_dispatch":
             if not is_commit("HEAD^1", cwd):
                 return "", "the candidate is the merge base with origin/main and has no parent"
-            return git("rev-parse", "HEAD^1", cwd=cwd).strip(), "first parent of the tested commit (run on main)"
+            return (git("rev-parse", "HEAD^1", cwd=cwd).strip(),
+                    "the candidate is already in origin/main (merge base = candidate): its first parent")
         if base == head:
             return "", "the baseline resolves to the candidate commit itself"
         return base, {"pull_request": "PR base the tested revision was merged onto",
@@ -223,7 +224,8 @@ def classify(event: str, mode: str, visual_mode: str, visual_grep: str, before: 
         base, why = contract_baseline(event, before, pr_head, pr_base, cwd)
         result.contract_base, result.contract_base_status = base, ("resolved" if base else "unresolved")
         result.notes.append(f"contract baseline {base or 'UNRESOLVED'}: {why}"
-                            + ("" if base else " (a selected contract check fails instead of comparing)"))
+                            + (" (the contract check fails instead of comparing)"
+                               if not base and CONTRACT in result.scopes else ""))
     return result
 
 

@@ -133,7 +133,9 @@ jobs:
             echo "::error title=Contract baseline is the candidate::Comparing a commit with itself proves nothing."
             exit 1
           fi
-          if [[ "$(git rev-parse "${CONTRACT_BASE}:docs/api/openapi.yaml" 2>/dev/null)" == "$(git rev-parse HEAD:docs/api/openapi.yaml)" ]]; then
+          if ! git cat-file -e "${CONTRACT_BASE}:docs/api/openapi.yaml" 2>/dev/null; then
+            echo "::notice title=Contract introduced::The baseline has no docs/api/openapi.yaml: the spec is new, nothing was compared."
+          elif [[ "$(git rev-parse "${CONTRACT_BASE}:docs/api/openapi.yaml")" == "$(git rev-parse HEAD:docs/api/openapi.yaml)" ]]; then
             echo "::notice title=Contract unchanged::docs/api/openapi.yaml is identical in the baseline and the candidate (legitimate no-change comparison)."
           fi
           scripts/check_openapi_breaking.sh "${CONTRACT_BASE}"
