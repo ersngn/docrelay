@@ -7,7 +7,8 @@ public static class TenantTransactionExtensions
     /// <summary>
     /// Runs <paramref name="work"/> in one workspace-scoped transaction on one connection: begin
     /// (interceptor sets <c>app.workspace_id</c> transaction-locally), work, SaveChanges, commit.
-    /// Any exception rolls back. Independent nesting is rejected. When the DI scope has an active
+    /// Any exception rolls back. <paramref name="cancellationToken"/> applies to the work, SaveChanges and up to the
+    /// start of the commit; the commit itself is never abandoned because of it (P1-E). Independent nesting is rejected. When the DI scope has an active
     /// <see cref="TenantUnitOfWork"/>, the context <b>joins</b> it instead (no commit here). Callers must already
     /// have verified membership or grant and entered the <c>WorkspaceScope</c>.
     /// </summary>
@@ -36,7 +37,10 @@ public static class TenantTransactionExtensions
         {
             var result = await work(cancellationToken).ConfigureAwait(false);
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            // P1-E: cancellation applies until the commit starts (disposal then rolls back); a started commit is never
+            // abandoned. A failing commit still throws and is never reported as success.
+            cancellationToken.ThrowIfCancellationRequested();
+            await transaction.CommitAsync(CancellationToken.None).ConfigureAwait(false);
             return result;
         }
     }

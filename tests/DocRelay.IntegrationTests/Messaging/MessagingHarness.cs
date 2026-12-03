@@ -39,6 +39,18 @@ internal sealed class Faults
     public Guid? LockParent { get; set; }
 
     public Func<NpgsqlConnection>? Admin { get; set; }
+
+    /// <summary>P1-E: runs after every write of the handler (for example, cancels the request token before the commit).</summary>
+    public Action? AfterWrites { get; set; }
+
+    /// <summary>P1-E: writes the parent under another workspace id (RLS WITH CHECK rejects it in SaveChanges).</summary>
+    public Guid? ForeignWorkspace { get; set; }
+
+    /// <summary>P1-E: runs right after a probe SaveChanges completed (the window just before a standalone commit).</summary>
+    public Action? AfterSave { get; set; }
+
+    /// <summary>P1-E §7 characterization: the handler catches a failed raw statement and still reports success.</summary>
+    public bool SwallowDatabaseError { get; set; }
 }
 
 /// <summary>Idempotent probe mutation: inserts a parent (business effect) and an outbox event, atomically.</summary>
@@ -58,7 +70,7 @@ internal sealed class CreateParentHandler(ProbeDbContext probe, IOutbox outbox, 
         var id = Guid.CreateVersion7();
         await probe.ExecuteInTenantTransactionAsync(async ct =>
         {
-            probe.Parents.Add(new ProbeParent { Id = id, WorkspaceId = command.WorkspaceSelector, Name = command.Name });
+            probe.Parents.Add(new ProbeParent { Id = id, WorkspaceId = faults.ForeignWorkspace ?? command.WorkspaceSelector, Name = command.Name });
             await probe.SaveChangesAsync(ct);
             if (faults.LockParent is { } locked)
             {
@@ -76,6 +88,19 @@ internal sealed class CreateParentHandler(ProbeDbContext probe, IOutbox outbox, 
             }
         }, cancellationToken);
         await outbox.EnqueueAsync(new ProbeParentCreated(id), new IntegrationEventMetadata(id, 1, Guid.CreateVersion7()), cancellationToken);
+        if (faults.SwallowDatabaseError)
+        {
+            try
+            {
+                await probe.ExecuteInTenantTransactionAsync(ct => probe.Database.ExecuteSqlAsync($"SELECT 1 / 0", ct), cancellationToken);
+            }
+            catch (Exception)
+            {
+                // Deliberately wrong handler code (characterization): PostgreSQL has aborted the transaction.
+            }
+        }
+
+        faults.AfterWrites?.Invoke();
 
         if (faults.ThrowAfterWrites)
         {
@@ -166,6 +191,17 @@ internal sealed class MemberActor(string subject) : ICurrentActor
     public string? SubjectId => subject;
 }
 
+/// <summary>P1-E test hook: invokes <see cref="Faults.AfterSave"/> once SaveChanges has completed.</summary>
+internal sealed class SavedChangesHook(Faults faults) : Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor
+{
+    public override ValueTask<int> SavedChangesAsync(
+        Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
+    {
+        faults.AfterSave?.Invoke();
+        return ValueTask.FromResult(result);
+    }
+}
+
 /// <summary>
 /// Two service graphs on the same database: <see cref="Api"/> (a business actor, durable idempotency) and
 /// <see cref="Worker"/> (job runtime, System actor), each composed exactly as the hosts compose them.
@@ -217,6 +253,7 @@ internal sealed class MessagingHarness : IAsyncDisposable
             services.AddDocRelayCqrs();
             services.AddDocRelayMessaging(configuration, durableIdempotency: true);
             services.AddTenantDbContext<ProbeDbContext>(ProbeDbContext.SchemaName);
+            services.ConfigureDbContext<ProbeDbContext>(o => o.AddInterceptors(new SavedChangesHook(faults)));
             services.AddIntegrationEvent<ProbeParentCreated>("probe.parent_created");
             services.AddIntegrationEventHandler<ProbeParentCreated, ParentCreatedConsumer>("probe.parent_created", ParentCreatedConsumer.Name);
             if (worker)
