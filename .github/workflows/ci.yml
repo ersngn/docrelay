@@ -8,6 +8,11 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      scope:
+        description: "auto = change-aware (compares with origin/main); backend / frontend / contract = that scope only (not merge evidence for other scopes); full = every check. See docs/development/CI_EXECUTION_POLICY.md."
+        type: choice
+        options: [auto, backend, frontend, contract, full]
+        default: auto
       visual_mode:
         description: "compare = normal CI. candidates = only render the UI visual matrix for human baseline review (never committed by CI)."
         type: choice
@@ -33,6 +38,42 @@ env:
   NEXT_TELEMETRY_DISABLED: "1"
 
 jobs:
+  # Change-aware CI (CI-OPT-01, docs/development/CI_EXECUTION_POLICY.md): decides which scopes this change needs.
+  # Unknown paths, unresolvable ranges and empty diffs select every scope; invalid manual inputs fail the run.
+  classify:
+    name: Change classification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      backend: ${{ steps.scope.outputs.backend }}
+      frontend: ${{ steps.scope.outputs.frontend }}
+      contract: ${{ steps.scope.outputs.contract }}
+      candidates: ${{ steps.scope.outputs.candidates }}
+      status: ${{ steps.scope.outputs.status }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Full history: push ranges (before..after) and the manual auto mode (merge base with origin/main).
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Classify the change
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          MODE: ${{ inputs.scope }}
+          VISUAL_MODE: ${{ inputs.visual_mode }}
+          VISUAL_GREP: ${{ inputs.visual_grep }}
+          BEFORE: ${{ github.event.before }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: >-
+          python3 scripts/ci_scope.py --event "$EVENT" --mode "${MODE:-auto}" --visual-mode "${VISUAL_MODE:-compare}"
+          --visual-grep "$VISUAL_GREP" --before "$BEFORE" --pr-head "$PR_HEAD" --pr-base "$PR_BASE"
+          --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+
   hygiene:
     name: Repository hygiene and backlog scripts
     if: github.event_name != 'workflow_dispatch' || inputs.visual_mode != 'candidates'
@@ -60,7 +101,8 @@ jobs:
 
   contract:
     name: OpenAPI breaking-change check (oasdiff)
-    if: github.event_name != 'workflow_dispatch' || inputs.visual_mode != 'candidates'
+    needs: classify
+    if: needs.classify.outputs.contract == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -84,7 +126,8 @@ jobs:
 
   backend:
     name: .NET build, unit, architecture and integration tests
-    if: github.event_name != 'workflow_dispatch' || inputs.visual_mode != 'candidates'
+    needs: classify
+    if: needs.classify.outputs.backend == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -105,10 +148,16 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
-      - name: Install the packages/ui dependency tree only (frozen lockfile; source of the pinned Playwright)
-        run: pnpm install --frozen-lockfile --filter "@docrelay/ui..."
+      # Backend test dependencies only (no frontend suite runs here): the packages/ui tree for the storage CORS browser
+      # tests and the apps/portal tree, from which the D01 harness resolves the same pinned @playwright/test.
+      - name: Install the packages/ui and apps/portal dependency trees (frozen lockfile; source of the pinned Playwright)
+        run: pnpm install --frozen-lockfile --filter "@docrelay/ui..." --filter "@docrelay/portal..."
       - name: Install Chromium for the storage CORS browser tests (Playwright version from the lockfile)
         run: pnpm --filter @docrelay/ui exec playwright install --with-deps chromium
+      # Moved from portal-e2e by CI-OPT-01 (unchanged): it is a backend storage-harness regression, not a portal test.
+      - name: D01 harness offline browser test-origin regression (loopback stand-in only; no AWS, no credentials)
+        timeout-minutes: 4
+        run: node tests/DocRelay.Spikes.StorageRemote/Browser/origin-evaluation.mjs
       # The D01 remote storage harness (tests/DocRelay.Spikes.StorageRemote) runs its OFFLINE tests here. Its remote
       # entry test is Explicit, carries Category=RemoteAws and is gated by an operator opt-in; CI also excludes the
       # trait. No CI job has AWS credentials, secrets or OIDC.
@@ -117,7 +166,8 @@ jobs:
 
   frontend:
     name: Frontend lint, typecheck, build and tests
-    if: github.event_name != 'workflow_dispatch' || inputs.visual_mode != 'candidates'
+    needs: classify
+    if: needs.classify.outputs.frontend == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -138,7 +188,8 @@ jobs:
     # Browser smoke tests for the static marketing preview (MKT-01). Isolated from backend and
     # database jobs: no services, no secrets, synthetic form input only.
     name: Marketing browser E2E (Playwright Chromium)
-    if: github.event_name != 'workflow_dispatch' || inputs.visual_mode != 'candidates'
+    needs: classify
+    if: needs.classify.outputs.frontend == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -191,7 +242,8 @@ jobs:
     # route for the error-boundary tests; guards stay the production (fail-closed) ones. No services,
     # no secrets, synthetic ids and tokens only.
     name: Portal browser E2E (Playwright Chromium)
-    if: github.event_name != 'workflow_dispatch' || inputs.visual_mode != 'candidates'
+    needs: classify
+    if: needs.classify.outputs.frontend == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -207,9 +259,6 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Install Chromium and system dependencies (Playwright version from the lockfile)
         run: pnpm --filter @docrelay/portal exec playwright install --with-deps chromium
-      - name: D01 harness offline browser test-origin regression (loopback stand-in only; no AWS, no credentials)
-        timeout-minutes: 4
-        run: node tests/DocRelay.Spikes.StorageRemote/Browser/origin-evaluation.mjs
       - name: Build portal with e2e error fixtures
         env:
           DOCRELAY_PORTAL_E2E_FIXTURES: "1"
@@ -250,11 +299,15 @@ jobs:
     # Two tiers:
     #  - Draft PR commits: story tests and the preflight only. The full matrix is NOT run, and the job
     #    summary says so; drafts cannot be merged.
+    #  - Runs only when the change classification selects the frontend scope (or for candidates): a backend-only PR
+    #    that becomes ready does not render the matrix.
     #  - Ready-for-review PRs, main and manual runs: the full matrix, once, over every baseline that
     #    exists. Missing, orphaned or malformed baselines fail the job via the preflight instead of
     #    being rendered just to fail.
     #  - Manual "candidates" mode (workflow_dispatch): one render pass, uploaded for human review only.
     name: UI components (Storybook a11y and visual regression)
+    needs: classify
+    if: needs.classify.outputs.frontend == 'true' || needs.classify.outputs.candidates == 'true'
     runs-on: ubuntu-24.04
     # Measured: setup + story tests ~1.5 min, one full matrix pass ~11.5 min (run 46402578974).
     timeout-minutes: 25
@@ -264,7 +317,7 @@ jobs:
     env:
       STORYBOOK_DISABLE_TELEMETRY: "1"
       HOME: /root
-      CANDIDATES: ${{ github.event_name == 'workflow_dispatch' && inputs.visual_mode == 'candidates' }}
+      CANDIDATES: ${{ needs.classify.outputs.candidates == 'true' }}
       FULL_MATRIX: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -336,3 +389,24 @@ jobs:
             packages/ui/test-results/**/error-context.md
           retention-days: 7
           if-no-files-found: ignore
+
+  # The stable aggregate result of a run (the future required check). It runs even when jobs were skipped and passes
+  # only if the classification succeeded and every job it selected ran and succeeded. A manually narrowed run gets a
+  # different check name, and candidate rendering gets none: neither is merge evidence.
+  gate:
+    name: ${{ (github.event_name == 'workflow_dispatch' && inputs.scope != 'auto' && inputs.scope != 'full' && inputs.scope != '') && 'CI gate (manual narrowed run, not merge evidence)' || 'CI gate' }}
+    needs: [classify, hygiene, contract, backend, frontend, marketing-e2e, portal-e2e, ui-components]
+    if: always() && !(github.event_name == 'workflow_dispatch' && inputs.visual_mode == 'candidates')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Verify every selected job ran and succeeded
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: python3 scripts/ci_gate.py --summary "$GITHUB_STEP_SUMMARY"

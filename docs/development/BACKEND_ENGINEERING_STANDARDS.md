@@ -287,8 +287,9 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
 
 ## 17. Definition of Done (backend)
 
-- The acceptance criteria are covered by tests. Unit, integration, architecture and contract checks pass on the final
-  commit (full-tier CI).
+- The acceptance criteria are covered by tests. All applicable checks selected by change-aware CI pass on the final
+  commit, with `CI gate` green (`docs/development/CI_EXECUTION_POLICY.md`). Full cross-stack CI is required when both
+  scopes are affected, when the classification requires it, or when explicitly authorized.
 - There is no new layer violation, unexplained raw SQL or migration edit, and the inventory and expectations are
   updated in the same PR.
 - Evidence is written (commands run, results, limitations). Human review is done.

@@ -1,0 +1,300 @@
+"""CI-OPT-01: change classification and comparison ranges (scripts/ci_scope.py).
+
+Expectations are written out literally here (they are never derived from ci_scope.RULES). Range tests use temporary
+Git repositories, so the real ``git diff`` parsing, rename handling and merge-commit logic are exercised.
+"""
+
+import importlib.util
+import os
+import sys
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module  # dataclasses resolve annotations through sys.modules
+    spec.loader.exec_module(module)
+    return module
+
+
+scope = load("ci_scope")
+B, F, C = "backend", "frontend", "contract"
+
+
+def scopes_of(*paths):
+    return set(scope.classify_paths(list(paths)).scopes)
+
+
+class PathClassificationTests(unittest.TestCase):
+    """Cases 1–20 and 23 of the CI-OPT-01 brief, with literal expectations."""
+
+    def test_01_backend_source_only(self):
+        self.assertEqual(scopes_of("src/Modules/Identity/DocRelay.Identity.Domain/Accounts/AccountRules.cs"), {B})
+
+    def test_02_backend_tests_only(self):
+        self.assertEqual(scopes_of("tests/DocRelay.IntegrationTests/Messaging/TenantCommitCancellationTests.cs"), {B})
+        self.assertEqual(scopes_of("tests/DocRelay.Spikes.StorageRemote/Browser/origin-evaluation.mjs"), {B})
+
+    def test_03_frontend_portal_only(self):
+        self.assertEqual(scopes_of("apps/portal/app/[locale]/page.tsx"), {F})
+
+    def test_04_frontend_marketing_only(self):
+        self.assertEqual(scopes_of("apps/marketing/content/en.ts"), {F})
+
+    def test_05_shared_ui(self):
+        self.assertEqual(scopes_of("packages/ui/src/status/statuses.ts"), {F})
+        self.assertEqual(scopes_of("tests/fixtures/synthetic/ui-visual/Forms-Button-light-en-320.png"), {F})
+
+    def test_06_backend_and_frontend(self):
+        self.assertEqual(scopes_of("src/BuildingBlocks/Application/Results/Result.cs", "apps/portal/lib/guards/ports.ts"), {B, F})
+
+    def test_07_root_readme_only(self):
+        self.assertEqual(scopes_of("README.md"), set())
+
+    def test_08_evidence_markdown_only(self):
+        self.assertEqual(scopes_of("docs/evidence/P1-E.md", "docs/evidence/MKT-01/screenshots/home-en.png"), set())
+
+    def test_09_adr_prose_only(self):
+        self.assertEqual(scopes_of("docs/decisions/ADR-015-workspace-bootstrap-authorization-and-registry-prerequisite.md"), set())
+
+    def test_10_markdown_inside_source_directories(self):
+        self.assertEqual(scopes_of("src/Modules/Identity/README.md", "tests/DocRelay.Spikes.StorageRemote/README.md",
+                                   "packages/ui/README.md", "apps/portal/NOTES.md"), set())
+
+    def test_10b_markdown_that_is_an_executable_test_input(self):
+        self.assertEqual(scopes_of("docs/development/RAW_SQL_INVENTORY.md"), {B})
+        self.assertEqual(scopes_of("docs/architecture/storage-remote-validation-matrix.md"), {B})
+
+    def test_11_openapi_specification(self):
+        # Contract check plus its consumers: the backend route test and the frontend api-types/ui packages.
+        self.assertEqual(scopes_of("docs/api/openapi.yaml"), {B, F, C})
+        self.assertEqual(scopes_of("docs/api/API_Specification.md"), set())
+
+    def test_12_compatibility_exception(self):
+        self.assertEqual(scopes_of("docs/api/compatibility-exceptions/CR-I01-05.json"), {C})
+        self.assertEqual(scopes_of("scripts/check_openapi_breaking.sh"), {C})
+        self.assertEqual(scopes_of("scripts/openapi_exception_controls.py"), {C})
+
+    def test_13_error_catalog(self):
+        self.assertEqual(scopes_of("docs/api/error_catalog.json"), {B})
+
+    def test_14_design_token_sources(self):
+        self.assertEqual(scopes_of("docs/design/tokens.json"), {F})
+        self.assertEqual(scopes_of("docs/design/tailwind.css"), {F})
+        self.assertEqual(scopes_of("docs/design/UI_Design_System.md"), set())
+
+    def test_15_shared_dependency_lockfile(self):
+        # The backend job installs the pinned Playwright through pnpm for its browser tests.
+        self.assertEqual(scopes_of("pnpm-lock.yaml"), {B, F})
+        self.assertEqual(scopes_of(".nvmrc"), {B, F})
+        self.assertEqual(scopes_of("apps/portal/package.json"), {B, F})
+        self.assertEqual(scopes_of("apps/marketing/package.json"), {F})
+
+    def test_16_backend_dependency_lockfiles(self):
+        self.assertEqual(scopes_of("Directory.Packages.props"), {B})
+        self.assertEqual(scopes_of("src/Hosts/DocRelay.Api/packages.lock.json"), {B})
+        self.assertEqual(scopes_of("global.json", ".config/dotnet-tools.json", "DocRelay.slnx"), {B})
+
+    def test_17_workflow_configuration(self):
+        self.assertEqual(scopes_of(".github/workflows/ci.yml"), {B, F, C})
+        self.assertEqual(scopes_of("scripts/ci_scope.py"), {B, F, C})
+        self.assertEqual(scopes_of(".github/CODEOWNERS"), set())
+
+    def test_18_19_20_deleted_renamed_and_cross_scope_paths_classify_like_any_path(self):
+        # Deletions and both sides of renames reach classify_paths as plain paths (see GitRangeTests).
+        self.assertEqual(scopes_of("src/Old.cs", "apps/portal/New.tsx"), {B, F})
+
+    def test_23_unknown_paths_select_every_scope(self):
+        result = scope.classify_paths(["tools/new-generator.rb"])
+        self.assertEqual(set(result.scopes), {B, F, C})
+        self.assertEqual(result.status, "fallback")
+
+    def test_repository_infrastructure_inputs(self):
+        self.assertEqual(scopes_of("infra/db/bootstrap-roles.sql"), {B})
+        self.assertEqual(scopes_of(".editorconfig"), {B})
+        self.assertEqual(scopes_of(".gitattributes"), {B, F})
+        self.assertEqual(scopes_of("scripts/backlog.py", "docs/backlog/progress.json", "CLAUDE.md", ".claude/rules/backend.md"), set())
+
+    def test_every_tracked_file_is_classified_by_an_explicit_rule(self):
+        files = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, check=True, capture_output=True, text=True).stdout
+        unknown = [p for p in files.split("\0") if p and not scope.classify_path(p)[2]]
+        self.assertEqual(unknown, [], "add an explicit rule (and a test) for these paths")
+
+    def test_negative_control_a_backend_change_never_selects_nothing(self):
+        # Mutation guard: classification of real backend inputs must never come back empty.
+        for path in ("src/BuildingBlocks/Infrastructure/Persistence/TenantUnitOfWorkImpl.cs", "Directory.Build.props",
+                     "infra/db/bootstrap-roles.sql", "tests/DocRelay.UnitTests/DocRelay.UnitTests.csproj"):
+            self.assertIn(B, scopes_of(path), path)
+
+
+def run(cwd, *args, env=None):
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, env=env).stdout.strip()
+
+
+class GitRangeTests(unittest.TestCase):
+    """Cases 18–22, 24 and 25 against real temporary repositories."""
+
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        self.repo = self._dir.name
+        self.env = {**os.environ, "GIT_AUTHOR_NAME": "ci", "GIT_AUTHOR_EMAIL": "ci@example.invalid",
+                    "GIT_COMMITTER_NAME": "ci", "GIT_COMMITTER_EMAIL": "ci@example.invalid"}
+        run(self.repo, "init", "-q", "-b", "main", env=self.env)
+        self.write("README.md", "readme\n")
+        self.write("src/A.cs", "class A {}\n" * 20)
+        self.write("apps/portal/page.tsx", "export {}\n" * 20)
+        self.base = self.commit("base")
+
+    def tearDown(self):
+        self._dir.cleanup()
+
+    def write(self, path, text):
+        full = Path(self.repo, path)
+        full.parent.mkdir(parents=True, exist_ok=True)
+        full.write_text(text)
+
+    def commit(self, message):
+        run(self.repo, "add", "-A", env=self.env)
+        run(self.repo, "commit", "-q", "--allow-empty", "-m", message, env=self.env)
+        return run(self.repo, "rev-parse", "HEAD", env=self.env)
+
+    def classify(self, event, **kwargs):
+        return scope.classify(event, "auto", "compare", "", cwd=self.repo, **kwargs)
+
+    def test_18_deleted_source_file(self):
+        Path(self.repo, "src/A.cs").unlink()
+        self.commit("delete")
+        self.assertEqual(scope.changed_paths(self.base, "HEAD", cwd=self.repo), ["src/A.cs"])
+        self.assertEqual(set(self.classify("push", before=self.base).scopes), {B})
+
+    def test_19_renamed_source_file_classifies_both_paths(self):
+        run(self.repo, "mv", "src/A.cs", "src/B.cs", env=self.env)
+        self.commit("rename")
+        self.assertEqual(sorted(scope.changed_paths(self.base, "HEAD", cwd=self.repo)), ["src/A.cs", "src/B.cs"])
+
+    def test_20_cross_scope_rename_selects_both_scopes(self):
+        Path(self.repo, "apps/portal").mkdir(parents=True, exist_ok=True)
+        run(self.repo, "mv", "src/A.cs", "apps/portal/A.cs", env=self.env)
+        self.commit("move")
+        self.assertEqual(set(self.classify("push", before=self.base).scopes), {B, F})
+
+    def test_21_multi_commit_pull_request_uses_the_cumulative_merge_commit_diff(self):
+        run(self.repo, "checkout", "-q", "-b", "feature", env=self.env)
+        self.write("src/A.cs", "class A { int x; }\n")
+        self.commit("backend")
+        self.write("README.md", "docs only in the last commit\n")
+        pr_head = self.commit("docs")
+        run(self.repo, "checkout", "-q", "main", env=self.env)
+        self.write("docs/notes.md", "main moved on\n")
+        main_tip = self.commit("main docs")
+        run(self.repo, "merge", "-q", "--no-ff", "-m", "merge", pr_head, env=self.env)  # what GitHub tests
+        result = self.classify("pull_request", pr_head=pr_head, pr_base=main_tip)
+        self.assertEqual(set(result.scopes), {B})  # the earlier backend commit is not missed
+        self.assertEqual(result.status, "classified")
+        self.assertTrue(result.range.startswith(main_tip))  # main's own change is not attributed to the PR
+
+    def test_21b_pull_request_head_checkout_uses_the_merge_base(self):
+        run(self.repo, "checkout", "-q", "-b", "feature", env=self.env)
+        self.write("apps/portal/page.tsx", "changed\n")
+        pr_head = self.commit("frontend")
+        result = self.classify("pull_request", pr_head=pr_head, pr_base=self.base)
+        self.assertEqual(set(result.scopes), {F})
+
+    def test_21c_unrelated_pull_request_revision_fails_closed(self):
+        result = self.classify("pull_request", pr_head="1" * 40, pr_base=self.base)
+        self.assertEqual((result.status, set(result.scopes)), ("fallback", {B, F, C}))
+
+    def test_22_main_merge_commit_push_covers_every_merged_commit(self):
+        run(self.repo, "checkout", "-q", "-b", "feature", env=self.env)
+        self.write("apps/portal/page.tsx", "changed\n")
+        self.commit("frontend")
+        self.write("src/A.cs", "changed\n")
+        feature = self.commit("backend")
+        run(self.repo, "checkout", "-q", "main", env=self.env)
+        run(self.repo, "merge", "-q", "--no-ff", "-m", "Merge pull request", feature, env=self.env)
+        self.assertEqual(set(self.classify("push", before=self.base).scopes), {B, F})
+
+    def test_24_missing_or_invalid_before_revision_fails_closed(self):
+        self.write("README.md", "docs\n")
+        self.commit("docs")
+        for before in ("", scope.ZERO_SHA, "deadbeef" * 5):
+            result = self.classify("push", before=before)
+            self.assertEqual((result.status, set(result.scopes)), ("fallback", {B, F, C}), before)
+
+    def test_25_empty_diff_is_not_documentation_only(self):
+        self.commit("empty")
+        result = self.classify("push", before=self.base)
+        self.assertEqual((result.status, set(result.scopes)), ("fallback", {B, F, C}))
+
+    def test_docs_only_push_selects_no_scope(self):
+        self.write("README.md", "docs\n")
+        self.write("docs/decisions/ADR-999.md", "adr\n")
+        self.commit("docs")
+        result = self.classify("push", before=self.base)
+        self.assertEqual((result.status, set(result.scopes)), ("classified", set()))
+
+    def test_manual_auto_mode_compares_with_origin_main(self):
+        run(self.repo, "update-ref", "refs/remotes/origin/main", self.base, env=self.env)
+        run(self.repo, "checkout", "-q", "-b", "feature", env=self.env)
+        self.write("src/A.cs", "changed\n")
+        self.commit("backend")
+        self.assertEqual(set(scope.classify("workflow_dispatch", "auto", "compare", "", cwd=self.repo).scopes), {B})
+
+    def test_manual_auto_mode_without_origin_main_fails_closed(self):
+        result = scope.classify("workflow_dispatch", "auto", "compare", "", cwd=self.repo)
+        self.assertEqual((result.status, set(result.scopes)), ("fallback", {B, F, C}))
+
+    def test_file_names_are_never_interpreted(self):
+        weird = "src/$(touch pwned); `x` |y|.cs"
+        self.write(weird, "x\n")
+        self.commit("weird")
+        result = self.classify("push", before=self.base)
+        self.assertEqual(set(result.scopes), {B})
+        self.assertFalse(Path(self.repo, "pwned").exists())
+        self.assertNotIn("\n", result.outputs()["reasons"])
+
+
+class ManualModeTests(unittest.TestCase):
+    """Cases 26–29 and input validation."""
+
+    def test_26_manual_backend(self):
+        result = scope.classify("workflow_dispatch", "backend", "compare", "")
+        self.assertEqual((result.status, set(result.scopes)), ("manual", {B}))
+
+    def test_27_manual_frontend(self):
+        self.assertEqual(set(scope.classify("workflow_dispatch", "frontend", "compare", "").scopes), {F})
+
+    def test_28_manual_full(self):
+        self.assertEqual(set(scope.classify("workflow_dispatch", "full", "compare", "").scopes), {B, F, C})
+
+    def test_29_visual_candidates_select_no_merge_scope(self):
+        result = scope.classify("workflow_dispatch", "auto", "candidates", "Forms/Button")
+        self.assertEqual((result.status, result.candidates, set(result.scopes)), ("candidates", True, set()))
+        self.assertEqual(result.outputs()["candidates"], "true")
+
+    def test_conflicting_or_unsupported_inputs_fail_classification(self):
+        for args in (("workflow_dispatch", "backend", "candidates", ""),   # candidates render the UI only
+                     ("workflow_dispatch", "full", "candidates", ""),
+                     ("workflow_dispatch", "auto", "compare", "Forms"),    # visual_grep without candidates
+                     ("workflow_dispatch", "everything", "compare", ""),   # unknown mode
+                     ("workflow_dispatch", "auto", "render", ""),          # unknown visual mode
+                     ("pull_request", "backend", "compare", "")):         # manual inputs on a PR
+            with self.assertRaises(ValueError, msg=str(args)):
+                scope.classify(*args)
+
+    def test_30_invalid_inputs_exit_non_zero_and_write_no_outputs(self):
+        with tempfile.NamedTemporaryFile("r", suffix=".out") as out:
+            code = scope.main(["--event", "workflow_dispatch", "--mode", "backend", "--visual-mode", "candidates",
+                               "--github-output", out.name])
+            self.assertEqual(code, 2)
+            self.assertEqual(Path(out.name).read_text(), "")
+
+
+if __name__ == "__main__":
+    unittest.main()
