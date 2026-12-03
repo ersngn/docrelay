@@ -233,14 +233,16 @@ public sealed class ControlPlaneTransactionTests(PostgresFixture fixture) : IAsy
     {
         await using var scope = _h.Services.CreateAsyncScope();
         var transaction = scope.ServiceProvider.GetRequiredService<IControlPlaneTransaction>();
+        var context = scope.ServiceProvider.GetRequiredService<IdentityModuleDbContext>();
         var entered = new TaskCompletionSource();
         var release = new TaskCompletionSource();
 
-        var first = transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped, async _ =>
+        var first = transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped, async ct =>
         {
             entered.SetResult();
             await release.Task;
-            return TransactionOutcome.Rollback(1);
+            // The refused call must not have touched this transaction: its context is still enlisted and usable.
+            return TransactionOutcome.Rollback(await context.Set<DocRelayUser>().CountAsync(ct));
         }, Ct);
         await entered.Task;
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
