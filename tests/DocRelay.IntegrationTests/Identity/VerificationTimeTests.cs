@@ -2,6 +2,8 @@ using DocRelay.BuildingBlocks.Application.Results;
 using DocRelay.Identity.Application.Verification;
 using DocRelay.Identity.Infrastructure.Verification;
 using DocRelay.IntegrationTests.Database;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
 
 namespace DocRelay.IntegrationTests.Identity;
@@ -191,5 +193,59 @@ public sealed class VerificationTimeTests(PostgresFixture fixture) : IAsyncLifet
         }
 
         throw new TimeoutException("Verification never waited for the row lock.");
+    }
+
+    /// <summary>
+    /// ADR-015 A4.7 (owner's final review §5A): <c>available_at</c> is the issuance's database-clock reading (taken after
+    /// the locks, before the writes) instead of <c>clock_timestamp()</c> evaluated in the INSERT. It equals the token's
+    /// issue time, is never later than the commit, and lies strictly before <c>expires_at</c>, which is unchanged (the
+    /// token's expiry). The row is invisible to the relay until the commit, so it cannot become eligible early.
+    /// </summary>
+    [Fact]
+    public async Task The_outbound_row_is_available_from_the_issuance_time_and_expires_with_the_token()
+    {
+        var before = await Admin.ScalarAsync<DateTimeOffset>(db, "SELECT date_trunc('milliseconds', clock_timestamp())");
+        Assert.True((await _h.RegisterAsync("available@example.test")).IsSuccess);
+        var after = await Admin.ScalarAsync<DateTimeOffset>(db, "SELECT clock_timestamp()");
+
+        var state = VerificationTokenStateCodec.Parse(await Admin.ScalarAsync<string>(db, "SELECT value FROM identity.user_tokens")).State!;
+        var availableAt = await Admin.ScalarAsync<DateTimeOffset>(db, "SELECT available_at FROM identity.outbound_messages");
+        var expiresAt = await Admin.ScalarAsync<DateTimeOffset>(db, "SELECT expires_at FROM identity.outbound_messages");
+
+        Assert.Equal(state.IssuedAt, availableAt);
+        Assert.Equal(state.ExpiresAt, expiresAt);
+        Assert.InRange(availableAt, before, after);
+        Assert.True(availableAt < expiresAt);
+    }
+
+    /// <summary>
+    /// ADR-015 A4.3 (owner's final review §5B): when the database clock steps back between the issuance decision and the
+    /// store's re-check, nothing is issued and the request still gets the generic acknowledgement (round-3 N2 behaviour).
+    /// Registration of a new email then creates nothing at all; the mailbox owner can simply register again.
+    /// </summary>
+    [Fact]
+    public async Task A_clock_step_back_between_the_two_readings_issues_nothing_and_still_acknowledges()
+    {
+        await using var stepping = IdentityHarness.Create(db, keyDirectory: _h.KeyDirectory, configure: services =>
+            services.Replace(ServiceDescriptor.Scoped<IVerificationClock, SteppingBackClock>()));
+
+        var result = await stepping.RegisterAsync("stepping@example.test");
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(0L, await Admin.CountAsync(db, "identity.users"));
+        Assert.Equal(0L, await Admin.CountAsync(db, "identity.user_tokens"));
+        Assert.Equal(0L, await Admin.CountAsync(db, "identity.outbound_messages"));
+    }
+
+    /// <summary>The database clock, stepping back by 5 s after its first reading in a scope.</summary>
+    private sealed class SteppingBackClock(DatabaseVerificationClock database) : IVerificationClock
+    {
+        private int _readings;
+
+        public async Task<DateTimeOffset> UtcNowAsync(CancellationToken cancellationToken)
+        {
+            var now = await database.UtcNowAsync(cancellationToken);
+            return Interlocked.Increment(ref _readings) == 1 ? now : now.AddSeconds(-5);
+        }
     }
 }

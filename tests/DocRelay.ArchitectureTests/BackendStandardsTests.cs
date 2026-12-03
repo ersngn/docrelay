@@ -164,6 +164,30 @@ public sealed partial class BackendStandardsTests
         Assert.Equal(["DocRelay.Identity.Application.Accounts.VerifyEmail.VerifyEmailHandler.HandleAsync"], callers);
     }
 
+    /// <summary>
+    /// The token-store lock contract (owner's final review §6): only the reviewed use cases read or write verification
+    /// token state, and each of them locks the account first (pinned by the ordered statement shapes of
+    /// <c>GeneratedSqlTests</c>). A new caller must be reviewed for transaction and lock order before it is added here.
+    /// </summary>
+    [Fact]
+    public void Only_reviewed_use_cases_use_the_verification_token_store()
+    {
+        string[] Callers(string type, params string[] methods) => Assemblies.SelectMany(IlCalls.CallSites)
+            .Where(c => c.Callee.DeclaringType?.FullName == type && methods.Contains(c.Callee.Name))
+            .Select(static c => c.Owner).Distinct().Order(StringComparer.Ordinal).ToArray();
+
+        Assert.Equal(
+        [
+            "DocRelay.Identity.Application.Accounts.VerifyEmail.VerifyEmailHandler.HandleAsync",
+            "DocRelay.Identity.Application.Verification.VerificationIssuer.IssueIfAllowedAsync",
+        ], Callers("DocRelay.Identity.Application.Verification.IVerificationTokenStore", "ReadForUpdateAsync", "SaveAsync"));
+        Assert.Equal(
+        [
+            "DocRelay.Identity.Application.Accounts.Register.RegisterHandler.HandleAsync",
+            "DocRelay.Identity.Application.Verification.VerificationReissue.ReissueAsync",
+        ], Callers("DocRelay.Identity.Application.Verification.VerificationIssuer", "IssueIfAllowedAsync"));
+    }
+
     /// <summary>Every module model agrees with its migration snapshot (no hidden pending change for the next migration).</summary>
     [Fact]
     public void Module_models_have_no_pending_changes_against_their_migrations()

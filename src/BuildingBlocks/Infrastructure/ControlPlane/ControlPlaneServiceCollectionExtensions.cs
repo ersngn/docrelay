@@ -38,7 +38,7 @@ public static class ControlPlaneServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
         services.AddDbContext<TContext>((sp, options) => options
             .UseModuleNpgsql(sp.GetRequiredService<ControlPlaneDataSource>().DataSource, schema)
-            .AddInterceptors(new ControlPlaneCommandGuard(() => sp.GetRequiredService<ControlPlaneTransaction>().Current)));
+            .AddInterceptors(new ControlPlaneCommandGuard(() => sp.GetRequiredService<ControlPlaneTransaction>())));
         // Every control-plane context joins every control-plane transaction of its scope.
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IControlPlaneContext, ControlPlaneContext<TContext>>());
         return services;

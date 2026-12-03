@@ -28,6 +28,11 @@ public sealed class VerificationTokenStore(IdentityModuleDbContext db, IVerifica
     public const string LoginProvider = "DocRelay";
     public const string TokenName = "EmailVerification";
 
+    // Accounts whose token row this store locked, with the transaction that holds the lock: the proof that a later write
+    // follows a locked read in the same transaction (a missing tracked row alone proves nothing). EF's transaction id is
+    // new for every enlistment; Npgsql reuses its transaction objects on a pooled connection, so they cannot serve.
+    private readonly Dictionary<Guid, Guid> _locked = [];
+
     public async Task<StoredVerificationToken> ReadForUpdateAsync(Guid accountId, CancellationToken cancellationToken)
     {
         var rows = await db.UserTokens.FromSql($"""
@@ -35,6 +40,8 @@ public sealed class VerificationTokenStore(IdentityModuleDbContext db, IVerifica
             WHERE user_id = {accountId} AND login_provider = {LoginProvider} AND name = {TokenName}
             FOR UPDATE
             """).ToListAsync(cancellationToken).ConfigureAwait(false);
+        _locked[accountId] = ActiveTransaction()
+            ?? throw new InvalidOperationException("The verification-token row is read only inside the active transaction.");
         return rows switch
         {
             [] => StoredVerificationToken.Missing,
@@ -48,9 +55,16 @@ public sealed class VerificationTokenStore(IdentityModuleDbContext db, IVerifica
         ArgumentNullException.ThrowIfNull(read);
         ArgumentNullException.ThrowIfNull(next);
 
-        // The prior state is the row this store locked for this account in this transaction (the change tracker is
-        // cleared after every transaction), never the caller's copy. No tracked row means none was found under the lock:
-        // the INSERT below is then guarded by the primary key.
+        // Only after this store locked the account's token row in this same transaction (lock order: the caller locked the
+        // account first). Then a missing tracked row means "no row under the lock", and the INSERT is still guarded by the
+        // primary key.
+        if (!_locked.TryGetValue(accountId, out var lockedIn) || ActiveTransaction() is not { } active || lockedIn != active)
+        {
+            throw new InvalidOperationException("The verification-token row was not read under lock in this transaction.");
+        }
+
+        // The prior state is the row this store locked (the change tracker is cleared after every transaction), never the
+        // caller's copy.
         var tracked = db.UserTokens.Local.SingleOrDefault(t => t.UserId == accountId && t.LoginProvider == LoginProvider && t.Name == TokenName);
         var prior = tracked is null ? StoredVerificationToken.Missing : VerificationTokenStateCodec.Parse(db.Entry(tracked).Property(t => t.Value).OriginalValue);
         if (prior.Status != read.Status)
@@ -78,4 +92,6 @@ public sealed class VerificationTokenStore(IdentityModuleDbContext db, IVerifica
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         return true;
     }
+
+    private Guid? ActiveTransaction() => db.Database.CurrentTransaction?.TransactionId;
 }

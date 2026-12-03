@@ -317,6 +317,29 @@ public sealed class ControlPlaneTransactionTests(PostgresFixture fixture) : IAsy
         Assert.NotEqual(before, after);
     }
 
+    /// <summary>
+    /// Owner's final review §5B: the store's own clock reading must not be earlier than the issuance (a clock step back),
+    /// and the issuance must not be older than <see cref="VerificationIssuancePolicy.IssuanceClockTolerance"/> (30 s).
+    /// Exact millisecond boundaries are pinned in the unit tests; here real clock steps between the two readings.
+    /// </summary>
+    [Theory]
+    [InlineData(-1_000, false)]  // the database clock stepped back 1 s: refused
+    [InlineData(25_000, true)]   // a forward step inside the tolerance: accepted
+    [InlineData(31_000, false)]  // a forward step beyond the tolerance: the issuance is stale, refused
+    public async Task The_token_store_bounds_the_issuance_time_by_its_own_clock(int stepMilliseconds, bool accepted)
+    {
+        _h.Time.Advance(TimeSpan.FromMinutes(2)); // past the cooldown, so only the clock step decides
+        var (saved, before, after) = await SaveDirectlyAsync((services, stored, now) =>
+        {
+            var issued = IssueAt(services, stored, now);
+            _h.Time.Advance(TimeSpan.FromMilliseconds(stepMilliseconds)); // before the store's own reading
+            return issued;
+        });
+
+        Assert.Equal(accepted, saved);
+        Assert.Equal(accepted, before != after);
+    }
+
     [Fact]
     public async Task The_token_store_refuses_a_consumption_expired_at_its_own_clock()
     {
@@ -328,6 +351,45 @@ public sealed class ControlPlaneTransactionTests(PostgresFixture fixture) : IAsy
 
         Assert.False(saved);
         Assert.Equal(before, after);
+    }
+
+    /// <summary>
+    /// Owner's final review §6: a missing tracked row is not proof of a locked missing row. Saving without a locked read
+    /// of the account's token row in the same transaction (here: none at all, then one from an earlier transaction) is a
+    /// caller error and writes nothing.
+    /// </summary>
+    [Fact]
+    public async Task The_token_store_writes_only_after_its_own_locked_read_in_the_same_transaction()
+    {
+        Assert.True((await _h.RegisterAsync("unread@example.test")).IsSuccess);
+        var unread = await Admin.ScalarAsync<Guid>(db, "SELECT id FROM identity.users WHERE normalized_email = 'UNREAD@EXAMPLE.TEST'");
+        await Admin.ExecAsync(db, "DELETE FROM identity.outbound_messages WHERE user_id = $1", unread);
+        await Admin.ExecAsync(db, "DELETE FROM identity.user_tokens WHERE user_id = $1", unread); // a missing row
+        _h.Time.Advance(TimeSpan.FromMinutes(2));
+        await using var scope = _h.Services.CreateAsyncScope();
+        var transaction = scope.ServiceProvider.GetRequiredService<IControlPlaneTransaction>();
+        var tokens = scope.ServiceProvider.GetRequiredService<IVerificationTokenStore>();
+        var clock = scope.ServiceProvider.GetRequiredService<IVerificationClock>();
+
+        // No locked read at all.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => transaction.ExecuteAsync(ControlPlaneTransactionOptions.ForUser(unread), async ct =>
+        {
+            var now = await clock.UtcNowAsync(ct);
+            await tokens.SaveAsync(unread, StoredVerificationToken.Missing, IssueAt(scope.ServiceProvider, StoredVerificationToken.Missing, now), ct);
+            return TransactionOutcome.Commit(0);
+        }, Ct));
+
+        // A locked read from an earlier transaction of the same scope proves nothing in the next one.
+        var read = await transaction.ExecuteAsync(ControlPlaneTransactionOptions.ForUser(unread),
+            async ct => TransactionOutcome.Rollback(await tokens.ReadForUpdateAsync(unread, ct)), Ct);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => transaction.ExecuteAsync(ControlPlaneTransactionOptions.ForUser(unread), async ct =>
+        {
+            var now = await clock.UtcNowAsync(ct);
+            await tokens.SaveAsync(unread, read, IssueAt(scope.ServiceProvider, read, now), ct);
+            return TransactionOutcome.Commit(0);
+        }, Ct));
+
+        Assert.Equal(0L, await Admin.ScalarAsync<long>(db, "SELECT count(*) FROM identity.user_tokens WHERE user_id = $1", unread));
     }
 
     [Fact]
