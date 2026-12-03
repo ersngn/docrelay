@@ -1,0 +1,303 @@
+# DocRelay backend engineering standards
+
+**Status: mandatory for all backend work.** Owner decision Q7 of the I01-T01 architecture remediation (2026-12-03),
+recorded in ADR-015 Amendment A4.
+
+**Precedence.** The accepted ADRs (012–016), the SAD, the API contract and the database design take precedence.
+Where this standard and an accepted ADR disagree, the ADR wins, and the conflict is raised as a proposed amendment.
+
+**Reference implementation:** the Identity module (`src/Modules/Identity`) after I01-T01.
+
+**How to read it.**
+- **MUST** rules apply to every new or changed line. Most are enforced by tests (the "Gate" column in §18).
+- **Existing technical debt** in merged code (F01–F05, W00) is listed in §19 and in
+  [P1_FOUNDATION_REMEDIATION_PLAN.md](P1_FOUNDATION_REMEDIATION_PLAN.md). Debt is not a precedent: new code must not
+  copy it, and it is not changed except by its own approved work package.
+
+## 1. Clean Architecture and dependency direction (MUST)
+
+| Layer | Owns | May depend on | Must not contain |
+|---|---|---|---|
+| Domain | Entities, value objects, pure policies, invariants, domain enums | SharedKernel, BCL | EF Core, Npgsql, ASP.NET Core, FluentValidation, `System.Data`, I/O, clocks, randomness, logging |
+| Application | Commands, queries, handlers (use cases), narrow ports, application errors | Its own Domain, BuildingBlocks.Application, other modules' **Contracts** | DbContext, SQL, `UserManager`, framework or provider types, provider exceptions |
+| Infrastructure | Port implementations, EF Core model and migrations, PostgreSQL-specific code, framework adapters, cryptography, serialization, validators (FluentValidation, ADR-014) | Its own Application/Domain, BuildingBlocks.Infrastructure | Use-case orchestration (handlers) |
+| Endpoints | HTTP mapping, request→command mapping, Problem Details | Its own Application, BuildingBlocks.Endpoints | Persistence (EF/Npgsql), business rules |
+| Contracts | Cross-module DTOs and integration events | SharedKernel | Persistence entities, internal types |
+
+- **Hosts** (Api, Worker, Migrator) are the only composition roots.
+- Modules talk to each other only through Contracts or events; never through another module's DbContext, entities or
+  internals (SAD §03).
+- Gates:
+  - `SolutionArchitectureTests`;
+  - `DependencyRulesTests`;
+  - `BackendStandardsTests.Use_case_handlers_live_in_their_module_application_layer`;
+  - `…Domain_and_application_types_carry_no_persistence_or_framework_types_in_their_signatures`;
+  - `…Module_contexts_live_in_infrastructure_and_map_only_their_own_entities`;
+  - `…No_code_outside_a_module_infrastructure_uses_that_module_context`.
+
+## 2. Organization and naming (MUST)
+
+- **Folders are organized by feature, inside each layer:**
+  - `Application/Accounts/Register/{RegisterCommand,RegisterHandler}.cs`;
+  - `Domain/Verification/…`;
+  - `Infrastructure/{Accounts,Verification,Outbound,Persistence/Configurations,Validation}`.
+
+  There are no `Helpers`, `Utils` or `Common` folders.
+- **One primary public type per file.** A small private nested type, or a record that exists only for that type, may
+  stay with it.
+- **No empty folders, speculative interfaces or future-feature scaffolding** (YAGNI).
+- **Names say what something is or does:** `ActivateAsync`, `ReadForUpdateAsync`, `PermitsTransition`. Prefixes such as
+  `Manager`, `Helper` and `Processor` are avoided.
+- **English identifiers, comments and commit messages.** User-facing text is TR/EN, in resources only (§11).
+
+## 3. SOLID, DRY, KISS and YAGNI (MUST, reviewed)
+
+- **SRP:** a class has one reason to change. In Identity, token cryptography, the state codec, persistence, the policy
+  and orchestration are separate types.
+- **OCP and DIP:** handlers depend on ports. Variation is a parameter of a policy (`ReissueTrigger`), not a copied
+  class.
+- **ISP:** ports are narrow and purpose-specific: `IAccountStore`, `IVerificationTokenStore`, `IPasswordCredentials`.
+  There are no "god" interfaces.
+- **LSP:** a framework adapter that cannot support an operation throws `NotSupportedException`. It **never** reports
+  success for something it does not do (fail closed).
+- **DRY:** one authoritative source per rule. Limits live in the Domain rules (`AccountRules`, `VerificationRules`),
+  and policies in pure Domain classes.
+- **Defense in depth is not duplication.** Repeating a rule at a persistence or database security boundary is
+  intentional when the boundary must hold for every caller. Examples:
+  - the token store's `PermitsTransition` re-check;
+  - `users_activation_guard`;
+  - CHECK constraints;
+  - grants.
+
+  The repeat **calls** the single policy wherever possible, rather than re-implementing it.
+- **KISS:** no intent inferred from object diffs, no side-channel state, and no exceptions used for control flow.
+- **YAGNI:** no generic framework for unimplemented features. A pattern needs a concrete problem (§6).
+
+## 4. Logical CQRS (MUST)
+
+- Commands mutate and return `Result<T>`; queries project and never mutate.
+- There is one handler per use case, dispatched by the existing dispatcher (ADR-014). No new mediator package.
+- Request validation is a FluentValidation validator in Infrastructure, run by the pipeline.
+- Business rules belong in Domain or in the handler, never in validators.
+
+## 5. Pragmatic DDD (MUST where there are business rules)
+
+- Use **pure Domain policies** for decisions; they are deterministic and take time as a parameter. Example:
+  `VerificationIssuancePolicy.Decide/Plan/PermitsTransition`.
+- Use **immutable value objects and records** for states and values:
+  - `VerificationTokenState` with `Consume()`;
+  - `StoredVerificationToken`, which keeps **Missing distinct from Unreadable**;
+  - `AccountSnapshot`.
+- **Aggregates stay small.** An explicit state machine is an enum plus transition methods, not a library.
+- **Expected business outcomes are typed results** (`IssuanceDecision`, `PendingAccountCreation`, `Result`), not
+  exceptions.
+- **Infrastructure failures are never disguised as business outcomes.** Database errors, invariant violations and
+  cancellation propagate.
+
+## 6. Design patterns: when to use them
+
+| Pattern | Use when | Do not |
+|---|---|---|
+| Repository / store | One purpose-specific port per aggregate or persistence concern (`IAccountStore`) | Generic `IRepository<T>`, or a repository for every table |
+| Unit of Work / transaction executor | One executor per data plane (tenant UoW; `IControlPlaneTransaction`) | Hand-written Begin/Commit/Rollback in handlers |
+| Specification | Many composable, reused query predicates (none yet) | A single simple `Where` |
+| Strategy | Genuinely different algorithms chosen at runtime | Variation expressible as a parameter |
+| Factory | Construction with invariants or validation (`ControlPlaneTransactionOptions.ForUser`) | Wrapping `new` |
+| Adapter | Wrapping a framework behind a port (`PasswordCredentials` around `UserManager`) | Leaking the framework type through the port |
+| Decorator / Pipeline behavior | Cross-cutting concerns for **all** requests (validation, authorization, tenant transaction) | Use-case logic; flows with deliberate multiple transactions (Identity) |
+| Value object | Identity-free values with invariants and redacted `ToString` | Primitive obsession for security values |
+| Aggregate | Consistency boundary with invariants | Large object graphs |
+| Domain event | A fact that other modules react to (via outbox) | In-process control flow |
+| State machine | An explicit lifecycle (pending → confirmed; active → consumed) | Implicit flags spread over layers |
+| Result | Expected failures | Exceptions for business outcomes |
+| Options | Validated, strongly typed configuration (`ValidateOnStart`) | Reading `IConfiguration` in logic |
+| Outbox / Inbox / idempotent consumer | Reliable cross-module or external messaging (F04) | Broker or new infrastructure without an ADR |
+
+- Prefer composition to inheritance.
+- A base class needs at least two real users and a demonstrated benefit.
+- Keep SharedKernel and BuildingBlocks small. **No custom enterprise framework.**
+
+## 7. EF Core-first persistence (MUST)
+
+- **One module-owned DbContext.**
+  - Mappings live in `IEntityTypeConfiguration<T>` classes, written with the Fluent API.
+  - The model maps the approved tables exactly (names, types, nullability, defaults, constraints, keys, partial
+    indexes).
+- **Reads:**
+  - use LINQ projections of **granted columns only**, with `AsNoTracking` for read-only data;
+  - never materialize a full entity from a table with restricted columns.
+- **Writes:**
+  - `SaveChangesAsync` (change tracking) or `ExecuteUpdateAsync` (set-based, immediate, no tracking);
+  - optimistic concurrency through concurrency tokens; null-safe predicates must be proven.
+- **Least privilege beats ORM convenience.**
+  - A column the role may not insert or update is excluded from EF writes (`NotWrittenByTracking`).
+  - Nothing is generated or read back (no `RETURNING`) unless the role may SELECT it.
+  - **Grants are never widened to make EF work.**
+- **Every EF write on a restricted table has a generated-SQL test** that runs as the real role
+  (`GeneratedSqlTests` pattern): exact column lists, predicates, no `RETURNING`.
+- **`ExecuteUpdateAsync` bypasses the change tracker.** Never leave a stale tracked copy of a row that is updated
+  set-based in the same transaction.
+- **A repository may flush explicitly** (`SaveChangesAsync`) when statement order matters, and documents why. Otherwise
+  the transaction executor flushes staged changes before commit.
+
+## 8. Raw SQL: exceptions only (MUST)
+
+- **Allowed only for:**
+  - row locks (`FOR UPDATE`, `SKIP LOCKED`);
+  - atomic upserts, claims and dedupes that EF cannot express;
+  - session and transaction settings (`set_config`, `SET LOCAL`);
+  - database time (`clock_timestamp()`);
+  - catalog and role verification;
+  - in migrations only: RLS, policies, grants, triggers and functions.
+- **Convenience is never a reason.**
+- **Every runtime call site** is parameterized, lives in a clearly named member of an Infrastructure class, and is a row
+  of [RAW_SQL_INVENTORY.md](RAW_SQL_INVENTORY.md). The row gives the owner, member, API, operation, rationale,
+  privileges, security constraints and evidence.
+- **No directory-wide exemption.** Gate: `BackendStandardsTests.Runtime_raw_sql_matches_the_reviewed_inventory_exactly`
+  (IL-based).
+
+## 9. Migrations (MUST)
+
+- **EF migrations and the Fluent API** for everything relational: tables, columns, keys, FKs, CHECKs, defaults, unique
+  and partial indexes.
+- **PostgreSQL-only DDL** (RLS, policies, grants and revokes, trigger functions, triggers) goes in **versioned SQL
+  scripts per migration**:
+  - path: `Persistence/Migrations/Sql/{migration id}/NNN_name.{up|down}.sql`;
+  - embedded with an explicit `LogicalName` (one csproj line per migration);
+  - loaded by `MigrationScripts.Load(assembly, name, sha256)`, which fails closed;
+  - LF line endings are enforced by `.gitattributes`.
+- **Applied migrations and their scripts are immutable.** A change is a new migration with new scripts. Gates:
+  - the pin in the migration;
+  - the reviewed manifest in `MigrationScriptTests`;
+  - `BackendStandardsTests.Migrations_call_no_mutable_sql_helpers` (no C# SQL helper may be called from a migration).
+- **Catalog invariant tests compare against a test-owned, reviewed expectation** (`IdentityCatalogExpectation`).
+  - They never compare against the migration SQL or a production helper.
+  - Every rule has a meaningful negative mutation.
+- **Prove fresh install and the upgrade from the latest main** (schema dump equivalence when a migration is
+  reorganized).
+- **Down migrations are for development only.** Production never runs them.
+
+## 10. Transactions and Unit of Work (MUST)
+
+- **The handler owns the transaction boundary.**
+  - It calls the data plane's executor (tenant `TransactionBehavior`, or `IControlPlaneTransaction.ExecuteAsync`).
+  - Handlers and repositories never call Begin, Commit or Rollback.
+- **Commit and rollback are explicit.**
+  - The work returns `TransactionOutcome.Commit(value)` or `TransactionOutcome.Rollback(value)`.
+  - Denied, read-only and failed-business outcomes roll back.
+  - Exceptions roll back and are rethrown.
+- **The executor owns the whole lifecycle:**
+  - the connection, the transaction-local scope settings and context enlistment;
+  - flushing staged changes before commit;
+  - commit, rollback, and cleanup (detach, `ChangeTracker.Clear()`, a fresh connection object);
+  - **no nesting**, and fail-closed use outside a transaction (command guard).
+- **Commit uses `CancellationToken.None`:** a started commit is never abandoned. Cancellation applies until then.
+  (The tenant side's request-token commit is P1-E debt.)
+- **Deliberate multi-transaction flows** (Identity: an unscoped lookup, then a user-scoped write) are explicit separate
+  executor calls, documented on the handler. Never fold them into a universal behavior.
+- **Document the lock order and keep it.** Identity locks the account, then the token.
+
+## 11. Errors and localization (MUST)
+
+- **Expected failures use `Result`/`Error`** with stable codes from `ErrorCodes`/`FieldErrorCodes`, mapped to RFC 9457
+  by the shared catalog. TR/EN text lives only in the resources.
+- **Framework errors map by explicit rules** (by code set or by source), never by code-name prefixes. Unknown errors are
+  never turned into new user-facing codes.
+- **No exception or database detail** reaches responses, logs or `ToString`.
+
+## 12. Configuration, async and nullability (MUST)
+
+- **Configuration:** strongly typed options per section, validated by `IValidateOptions` with `ValidateOnStart`.
+  - Limits come from Domain rules.
+  - Nothing connects to a service or reads keys at startup; readiness is checked lazily and fails closed (503).
+- **Async:**
+  - async all the way, with `CancellationToken` on every I/O method, passed through;
+  - `ConfigureAwait(false)` in libraries;
+  - no `.Result` or `.Wait()`.
+- **Nullable reference types and warnings-as-errors are on.** No `!` without a proof comment, or an invariant the line
+  above establishes.
+
+## 13. Sensitive data, logging and observability (MUST)
+
+- **Types that hold secrets or PII** override `ToString` to redact their content. This covers commands, tokens, hashes,
+  snapshots, payloads and entities.
+- **Nothing is logged** that could identify someone or grant access: raw tokens, digests, keys, passwords, hashes,
+  email addresses, payloads or SQL parameter values. `LogParameters` and `IncludeErrorDetail` stay off.
+- **Logging uses `LoggerMessage` source generators** with stable event ids.
+- **Tests use synthetic data only.**
+
+## 14. Security and concurrency (MUST)
+
+- **Least privilege:**
+  - per-role connection credentials;
+  - exact column grants;
+  - FORCE RLS for tenant tables;
+  - a non-owner runtime role;
+  - fail-closed role verification when a connection opens.
+- **Persisted security state uses database time.** Locks are taken before reading time-dependent state.
+- **Concurrency correctness** is shown by tests with many concurrent requests across separate DI scopes and data
+  sources (application instances), not by reasoning alone.
+
+## 15. Testing (MUST)
+
+- **Unit:** pure Domain policies at every boundary; codecs and formats with known-answer vectors from an independent
+  implementation; framework adapters against the framework itself as the oracle.
+- **Integration:** real PostgreSQL (Testcontainers) and real restricted roles.
+  - Generated-SQL tests cover restricted writes; catalog invariants run with negative controls.
+  - Rollback is shown by fault injection, and concurrency by real parallel requests.
+- **Architecture:** the gates in §18.
+- **Mutation evidence for security invariants:**
+  - every mutant must **build** (check `0 Error(s)` and fresh binaries) before its test result counts;
+  - tests run against stale binaries are not evidence.
+- **Characterization first:** before a refactoring, the existing suite is the safety net.
+  - Existing tests are not deleted or weakened to make a refactoring pass.
+  - An assertion may only become stronger (for example a root-cause assertion instead of an exception type).
+- **Test counts and green CI are not proof of design quality.**
+
+## 16. Code review checklist (human; cannot be fully automated)
+
+- The responsibility split and naming (SRP, cohesion); the absence of speculative abstractions.
+- The justification of every new port, pattern or base class.
+- The text of every new raw-SQL statement, and its inventory row.
+- Error mapping and localization keys; redaction of new sensitive types.
+- Lock order, transaction boundaries and outcome choice (commit or rollback) in new handlers.
+- That migrations are new rather than edited, and that the catalog expectation changes were deliberate.
+- Security residual risks recorded in the ADR or evidence.
+
+## 17. Definition of Done (backend)
+
+- The acceptance criteria are covered by tests. Unit, integration, architecture and contract checks pass on the final
+  commit (full-tier CI).
+- There is no new layer violation, unexplained raw SQL or migration edit, and the inventory and expectations are
+  updated in the same PR.
+- Evidence is written (commands run, results, limitations). Human review is done.
+- Completion is recorded only per CLAUDE.md, after the merge.
+
+## 18. Automated gates
+
+| Rule | Gate |
+|---|---|
+| Layer dependencies, framework-free Domain/Application, no persistence in Endpoints | `SolutionArchitectureTests`, `DependencyRulesTests` |
+| No framework or persistence types in Domain/Application signatures | `BackendStandardsTests.Domain_and_application_types_carry_no_persistence_or_framework_types_in_their_signatures` |
+| Handlers in a module's Application layer (explicit F04 baseline) | `BackendStandardsTests.Use_case_handlers_live_in_their_module_application_layer` |
+| Module context ownership, no cross-module entities or contexts | `BackendStandardsTests.Module_contexts_*`, `…No_code_outside_*` |
+| Raw SQL only per the inventory | `BackendStandardsTests.Runtime_raw_sql_matches_the_reviewed_inventory_exactly` (with a scanner self-check) |
+| No mutable helpers in migrations (explicit merged baseline) | `BackendStandardsTests.Migrations_call_no_mutable_sql_helpers` |
+| Immutable migration scripts | `MigrationScriptTests` |
+| Tenant and control-plane setting writers, no pooling, no retries | `PersistenceGuardrailTests` |
+| Catalog security contract | `CatalogInvariantTests`, `IdentityCatalogInvariantTests` |
+| Analyzers | the existing `Directory.Build.props` and `.editorconfig` (warnings as errors). Stricter analysis is P1-G, to avoid repository-wide churn in this PR |
+
+## 19. Technical debt management
+
+- **Debt is recorded, never silent:** the inventory status "Baseline", the explicit baselines in
+  `BackendStandardsTests`, and the [P1 plan](P1_FOUNDATION_REMEDIATION_PLAN.md).
+- **Each item has an owner work package and exit criteria.** Removing a baseline entry is part of that work package,
+  which also proves that the baseline list shrank.
+- **Known merged debt (P1, not changed by I01-T01):**
+  - helper-rendered SQL in merged migrations, and catalog tests that partly derive their expectation from production
+    helpers (dispatch queue, tenant probes);
+  - three copies of the role check;
+  - two tenant transaction mechanisms, and commits that use the request token;
+  - two EF-expressible raw UPDATEs (RS-13, RS-15);
+  - the analyzer baseline.

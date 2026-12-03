@@ -1,0 +1,72 @@
+# P1 — Foundation remediation work package (proposal, not authorized for implementation)
+
+- **Status:** **planning only.** Owner decision Q8 of the I01-T01 remediation (2026-12-03) approved the preparation of
+  this plan.
+- **Implementation needs a separate owner instruction:**
+  - no branch or PR exists for it;
+  - nothing here is implemented in PR #23;
+  - merged migration behaviour is never rewritten silently.
+- **Source:** the backend audit of PR #23 (findings H7 and M9–M12, §M), plus what the I01-T01 remediation learned.
+- **Scope:** merged F01/F02/F04/W00 infrastructure only.
+
+## Principles
+
+- **Historical migrations stay as they are.** For an applied migration, "freezing" means:
+  1. capture the SQL its helpers render **today** into versioned scripts;
+  2. prove byte equivalence (pg_dump schema and a catalog deparse) on a fresh install **and** on the upgrade from the
+     previous main;
+  3. only then replace the helper calls.
+
+  The applied behaviour must not change. A behaviour change is a **new** migration.
+- **One small PR per item**, each independently reviewable and revertible, with:
+  - its own evidence;
+  - full-tier CI;
+  - no unrelated refactor.
+- **Each PR shrinks an explicit baseline**, and shows the shrinkage in its diff:
+  - `MigrationHelperBaseline`;
+  - `HandlerBaseline`;
+  - the Baseline rows of `RAW_SQL_INVENTORY.md`.
+
+## Work items
+
+| ID | Item | Scope | Depends on | Risk | Complexity |
+|---|---|---|---|---|---|
+| P1-A | Freeze merged migration SQL (audit H7) | The 12 `InitialSchema` migrations, `MessagingSchema`, `WorkspaceRegistry`: capture the rendered SQL into `Sql/{id}/*.sql`, pin the hashes, extend `MigrationScriptTests`; `TenantMigrationBuilderExtensions` stays only for **new** migrations, or is retired | P1-B (independent expectations first, so equivalence is checked by an oracle that does not move) | High: touches every module's history. Mitigated by byte-equivalence proof on fresh and upgrade paths, and catalog invariants | L (split per module group: Messaging; Workspaces; the 11 empty module schemas) |
+| P1-B | Independent catalog expectations for merged schemas | Replace the canonical scratch copies built from `TenantSql`/`MessagingSql` (`CatalogInvariants.DispatchQueueViolationsAsync`, the tenant policy facts, `ProbeSchema`) with test-owned reviewed expectations, as `IdentityCatalogExpectation` does; add structure, expression and negative mutation controls | — | Medium: test-only, but a wrong snapshot could hide drift. Mitigated by capturing from the merged main and reviewing it line by line against ADR-013/016 | M |
+| P1-C | One role-verification helper (audit M9) | `RuntimeDataSource`, `SchedulerDataSource` (`DispatchQueue.cs`) and `ControlPlaneDataSource` share one `RoleVerifyingDataSource` builder with per-role SQL; the inventory rows RS-05/06/09 collapse | — | Medium: connection-open security path. Mitigated by the existing role-drift, preset and superuser tests on all three roles | S |
+| P1-D | One tenant transaction mechanism (audit M10) | Fold `ExecuteInTenantTransactionAsync` and `TransactionBehavior` onto one internal executor with explicit commit and rollback outcomes, like `IControlPlaneTransaction`; keep the interceptor scope and the pool-reuse guarantees | P1-E | High: every tenant write path. Mitigated by the F02 RLS, pool-reuse and pipeline tests, plus new executor tests mirroring `ControlPlaneTransactionTests` | M |
+| P1-E | Commit cancellation semantics | Commit with `CancellationToken.None` in `TenantUnitOfWorkImpl.CommitAsync` and `TenantTransactionExtensions` (a started commit is never abandoned); cancellation still applies before the commit | — | Low to medium: behaviour under cancellation only. Mitigated by cancellation tests before and after the commit | S |
+| P1-F | EF Core replacement of justified candidates (audit M12) | RS-13 `PostgresIdempotencyStore.CompleteAsync` → `ExecuteUpdateAsync`; RS-15 `JobRows.SetAsync` → `ExecuteUpdateAsync`, **after** proving the `Math.Max` → `GREATEST` translation and `version + 1` in generated SQL as `docrelay_app` | P1-H (generated-SQL test helper) | Medium: the job fencing invariant. Mitigated by generated-SQL tests and the existing job and lease tests | S |
+| P1-G | Analyzer and `.editorconfig` hardening | Evaluate `AnalysisMode=Recommended` and CA1502/CA1506 thresholds (`CodeMetricsConfig.txt`) on a branch; record the warning count; fix in focused batches, or scope to new code with documented suppressions; no package | — | Low risk, high churn. Mitigated by doing it per project | M |
+| P1-H | Shared transaction and test infrastructure consistency | Move `CommandCapture`/generated-SQL assertions to shared test infrastructure; document the tenant and control-plane executors side by side; one place that clears the change tracker and connection | P1-D | Low | S |
+| P1-I | Regression impact review | For each item, list the affected modules and run that module's suites plus full-tier CI; F04 job and lease behaviour and F02 RLS/pool behaviour are the critical regressions | all | — | — |
+| P1-J | Required tests (applies to every item) | Architecture: baseline shrinkage asserted. PostgreSQL: schema equivalence (fresh and upgrade), catalog invariants with mutations, the role tests (P1-C), transaction and cancellation tests (P1-D/E), generated SQL as the real role (P1-F) | — | — | — |
+
+## Suggested sequencing (independently reviewable PRs)
+
+1. **PR 1:** P1-E (small, isolated).
+2. **PR 2:** P1-C.
+3. **PR 3:** P1-B.
+4. **PR 4..6:** P1-A in three groups.
+5. **PR 7:** P1-H, then P1-F.
+6. **PR 8:** P1-D.
+7. **PR 9:** P1-G (may run in parallel after PR 1).
+
+## Acceptance criteria (whole package)
+
+- No applied migration changes its effect. pg_dump `--schema-only` is byte-identical for a fresh install and for the
+  upgrade from the pre-P1 main.
+- No catalog test derives its expectation from production SQL or a helper, and every rule has a negative control.
+- The baselines in `BackendStandardsTests` and the Baseline rows of the inventory shrink to only what is still justified
+  (row locks, atomic upserts, settings, catalog checks, `SKIP LOCKED`).
+- One tenant executor and one role-verification helper; commits never use the request token.
+- Full-tier CI is green on every PR, with evidence per PR. No grant, RLS or contract change.
+
+## Deferred (P2, record only)
+
+- Typed token columns or a verification-token table (owner Q4: keep `user_tokens.value`).
+- Mapping `messaging.dispatch_queue` for the pointer insert (RS-10).
+- The tenant UoW service-locator redesign (audit M11).
+- A single-transaction Register (owner Q5: keep two transactions).
+- Future authentication flows (I02 and later have their own privilege reviews).
+- Additional generic persistence frameworks: not planned.

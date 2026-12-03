@@ -24,6 +24,11 @@
   - **Amendment A3 (I01-T01 final readiness, 2026-12-03):** verification reissue abuse resistance (registration never
     replaces a valid token; persistent per-account issuance cap), the scoped OpenAPI compatibility exception CR-I01-05,
     the timing review, and the T04 and consent handoffs. It supersedes named statements of A2.
+  - **Amendment A4 (I01-T01 architecture remediation, 2026-12-03; unmerged):** owner decisions Q1–Q7. Use cases move
+    to Application behind narrow ports. Explicit activation replaces inferred activation (refines D8). A dedicated
+    verification service replaces the token provider (refines D6); the policy re-check moves to the persistence
+    boundary. A control-plane transaction executor is added; persistence becomes EF Core-first; the migration SQL is
+    frozen. There is no schema, grant, contract or behaviour change. It supersedes the named A1/A3.2 statements.
 - **Owner:** product/engineering owner. A security review is required before the first production
   environment (ADR-013 deferred decisions).
 - **Impacted specs:**
@@ -985,3 +990,175 @@ and subject to the owner's review. Evidence: `docs/evidence/I01-T01.md` §21–�
 - **Gates:** the final consent contract is resolved before I01 completion and the final AUTH-02/AUTH-03
   implementation; production registration stays gated.
 - **Source:** `docs/development/I01-T02-CONSENT-PROPOSAL.md`.
+
+## Amendment A4 — Identity backend architecture remediation (owner-authorized 2026-12-03)
+**Status:** owner decisions Q1–Q7 of the I01-T01 architecture remediation (owner message of 2026-12-03), implemented in
+PR #23. **Unmerged, and subject to the owner's review; not merge-approved.**
+
+**Scope and non-scope:**
+- This amendment refines D6 and D8 (A1), and the A3.2 enforcement wording, as stated below. Nothing else in §1–§11 or
+  A1–A3 is rewritten.
+- **Unchanged:** product behaviour, the public API contract (`openapi.yaml` untouched, so the CR-I01-05 exception still
+  binds the same spec hashes), security policy, database privileges, and the physical schema (pg_dump-identical; see
+  A4.8).
+- **Evidence:** `docs/evidence/I01-T01.md` §26–§33.
+- **Standard:** `docs/development/BACKEND_ENGINEERING_STANDARDS.md`.
+
+**A4.1 Clean Architecture placement (Q1).**
+- **Application:** the Register, VerifyEmail and ResendVerification handlers, the shared issuance step
+  (`VerificationIssuer`) and the reissue flow (`VerificationReissue`) move to `Identity.Application`, behind narrow
+  ports. Each port sits at a framework or database boundary:
+  - `IAccountStore`, `IPasswordCredentials`;
+  - `IVerificationTokenStore`, `IVerificationTokenService`, `IVerificationClock`, `IVerificationEmailQueue`;
+  - `IVerificationReadiness`, `IEnumerationDecoy`;
+  - `IControlPlaneTransaction` (BuildingBlocks.Application).
+- **Domain:** pure rules:
+  - `VerificationIssuancePolicy` (`Decide`, `Plan`, `PermitsTransition`);
+  - `VerificationTokenState`, with `Consume`;
+  - `StoredVerificationToken`, where Missing is distinct from Unreadable;
+  - `AccountRules`, `VerificationRules`.
+- **Infrastructure:** ASP.NET Core Identity, EF Core, Npgsql, cryptography and serialization stay here.
+- **Enforced by tests:** handler placement and framework-free signatures (`BackendStandardsTests`).
+
+**A4.2 Explicit activation (Q2, refines D8).**
+- **What replaced what:** `UserManager.AddPasswordAsync`, routed through the store's generic `UpdateAsync` (which
+  inferred intent from a `ConditionalWeakTable` fingerprint), is replaced by:
+  - `IPasswordCredentials.HashAsync`: the configured framework password validators and the configured framework
+    hasher;
+  - `IAccountStore.ActivateAsync`: one EF `ExecuteUpdateAsync`.
+- **What `ActivateAsync` writes:** `email_confirmed = true`, `password_hash`, `display_name`, a new security stamp and
+  a new concurrency stamp. The WHERE clause is `id`, `NOT email_confirmed`, and the expected concurrency stamp (null-safe).
+- **Unchanged:** `users_activation_guard` and `ck_users_activation_state`.
+- **Equivalence with `AddPasswordAsync` (ASP.NET Core Identity 10), step by step:**
+
+| `AddPasswordAsync` step | Now | Proof |
+|---|---|---|
+| Refuse if the user already has a password | The account is locked and must be pending; the `ActivateAsync` predicate is `NOT email_confirmed`; the CHECK (pending ⇒ no hash) and the guard trigger | `AccountActivationTests` (confirmed-account cases); mutant M04 |
+| `ValidatePasswordAsync`: every configured validator; reject if **any** fails (even with no error); collect the errors | `PasswordCredentials` (same loop and semantics) | `PasswordCredentialsEquivalenceTests` (the framework's own `ValidatePasswordAsync` as oracle, custom and error-less validators); mutant M06 |
+| `PasswordHasher.HashPassword` | The same DI-configured `IPasswordHasher<DocRelayUser>` | Verified with `VerifyHashedPassword` = Success; activation tests use the counting hasher |
+| Security stamp rotation (20 random bytes, base32) | `SecurityStamps.New()`, the same format; the guard rejects an unchanged stamp | Activation stamp tests; mutant M05 |
+| `UpdateUserAsync`: user validators (user name and email), normalization, store update with a new concurrency stamp | User name and email are unchanged by activation, so re-validation is not applicable; new concurrency stamp plus the expected-stamp predicate | `GeneratedSqlTests` (SET list and WHERE); `The_activation_predicate_is_null_safe_on_the_concurrency_stamp` |
+
+- **Unsupported operations fail closed:**
+  - `IdentityUserStore.UpdateAsync` and every claim, login, token and delete operation throw `NotSupportedException`;
+  - `AddPasswordAsync`, `AccessFailedAsync` and `SetEmailAsync` therefore fail closed (tested);
+  - lookups return exactly the 9 granted columns (as at `c708891`), never `password_hash`.
+- **Error mapping:**
+  - unchanged for every configured validator;
+  - password failures are now identified by their **source** (a password validator), not by a `Password*` code prefix;
+  - **one deviation, unreachable today:** a *custom* password validator whose code does not start with `Password` now
+    yields `password` INVALID instead of the token error. No such validator is configured. A validator failure without
+    any error still yields the token error, as before.
+
+**A4.3 Dedicated verification service (Q3, refines D6).**
+- **What replaced the token provider:** `EmailVerificationTokenProvider` (`IUserTwoFactorTokenProvider`) and the
+  `_issued` side channel are removed. Issuance returns token and expiry together (`IssuedVerificationToken`).
+- **Responsibilities are separate:**
+  - cryptography (`VerificationTokenService`: format, CSPRNG, HMAC-SHA256, key versions, constant-time comparison);
+  - the state codec (`VerificationTokenStateCodec`);
+  - policy (Domain);
+  - persistence (`VerificationTokenStore`);
+  - orchestration (`VerificationIssuer`).
+- **The framework token APIs fail closed:** `ConfirmEmailAsync`, `VerifyUserTokenAsync`, `Generate*TokenAsync` throw;
+  no provider is registered.
+- **Formats unchanged:**
+  - token `base64url(account id ‖ 32 random bytes)`;
+  - digest over the same domain label, purpose `EmailConfirmation`, account, key version, times and secret;
+  - persisted `v2` state;
+  - all pinned by known-answer vectors from an independent implementation.
+- **Policy enforcement:**
+  - The policy is evaluated **once** for the decision, under the account and token locks, with **one** database-clock
+    reading.
+  - **The re-check under the locks is preserved**, at the persistence boundary: `VerificationTokenStore.SaveAsync`
+    re-checks every transition, for every caller, with `VerificationIssuancePolicy.PermitsTransition` (the same single
+    policy). The rules: an unreadable state is never replaced; a consumption must be exactly the stored active token;
+    an issuance must satisfy cooldown, cap, expiry and history.
+  - This replaces the A3.2 re-check in `EmailVerificationTokens.IssueAsync`, which read the clock a second time.
+  - Because there is no second clock read, the A3.2 case "refused at the re-check after a clock step → generic
+    acknowledgement" can no longer occur. A refusal by `PermitsTransition` is now an invariant violation (rollback,
+    500), and the handlers cannot reach it (mutant M03; `The_token_store_refuses_a_policy_violating_write_from_any_caller`).
+
+**A4.4 Token persistence (Q4).**
+- **Schema unchanged:** `identity.user_tokens.value` keeps the v2 representation. No new table, column, grant or format.
+- **In memory:** an immutable, typed state plus an isolated codec.
+- **Missing vs unreadable:** Missing (no row) is distinct from Unreadable (a row the codec cannot parse), and Unreadable
+  fails closed.
+- **Deferred (P2):** typed columns.
+
+**A4.5 Retained flows (Q5, Q6).**
+- **Two transactions:** Register and Resend keep the unscoped lookup transaction and the user-scoped write
+  transaction. Enumeration behaviour and acknowledgements are unchanged.
+- **Locks:** the account-then-token lock order and the token-row `FOR UPDATE` are kept.
+- **Statement order is unchanged:** user INSERT → token write → outbound INSERT; consumption UPDATE → activation
+  UPDATE. The token store flushes explicitly to keep that order.
+- **Timing:** re-measured (evidence §31); no artificial delay.
+
+**A4.6 Control-plane transaction executor.**
+- **What replaced what:** `ControlPlaneUnitOfWork` and `ControlPlaneScope` are replaced by `IControlPlaneTransaction`.
+  `ExecuteAsync(ControlPlaneTransactionOptions, work, ct)` is implemented by
+  `BuildingBlocks.Infrastructure.ControlPlane.ControlPlaneTransaction`.
+- **Options:** `Unscoped`, or `ForUser(server-established id)`.
+- **What the executor does:**
+  1. opens the connection and transaction;
+  2. sets `app.user_id` transaction-locally (still the single setter);
+  3. enlists every registered control-plane context;
+  4. runs the work;
+  5. commits **only** for `TransactionOutcome.Commit`, after flushing staged changes, with `CancellationToken.None`;
+  6. rolls back for a rollback outcome, an exception or a cancellation before the commit;
+  7. always detaches, clears change trackers, and gives each context a fresh unopened connection.
+- **Rules:** no nesting; the user never switches within a DI scope; `ControlPlaneCommandGuard` still rejects commands
+  outside the active transaction.
+- **A1.1 wording:** references to `ControlPlaneUnitOfWork` / `ControlPlaneScope.EnterUser` now mean this executor and
+  `ControlPlaneTransactionOptions.ForUser`. The guardrail tests are retargeted with the same exact-file assertions.
+- **Tenant side unchanged:** the merged `TenantUnitOfWork` is not changed (P1-D/E).
+
+**A4.7 EF Core-first persistence.**
+- **Mapping:** `identity.outbound_messages` is mapped in the Identity model. Mapping grants no read.
+- **Writes and their columns:** the producer INSERT lists exactly the 12 granted columns, and the pending-user INSERT
+  exactly the 13. Ungranted columns are excluded from EF writes, and nothing is returned (no `RETURNING`).
+- **EF Core instead of raw SQL:**
+  - activation is `ExecuteUpdateAsync`;
+  - token insert, replace and consume use change tracking, with `value` as the concurrency token.
+- **Raw SQL that remains:** the two row locks and `clock_timestamp()` (inventory RS-01..03).
+- **Proof:** generated SQL captured as `docrelay_control`.
+- **One semantic difference:** `outbound_messages.available_at` is now the issuance's database-clock reading. Before,
+  it was `clock_timestamp()` evaluated in the INSERT. Both are taken after the locks, and they differ by less than a
+  millisecond.
+
+**A4.8 Migration reorganization (unmerged migration only).**
+- **What changed:** `20261202201055_IdentityAccounts` was regenerated from the EF model. It keeps the same id and
+  position; the foreign-key index convention is removed, so no unapproved index is created.
+- **Frozen scripts:** RLS, policies, schema access, grants and the activation trigger function are frozen as
+  embedded, SHA-256-pinned scripts (`MigrationScripts.Load`). The mutable `IdentitySql` helper is deleted.
+- **Equivalence:** pg_dump `--schema-only` is byte-identical to PR head `c708891`, for a fresh install and for the
+  upgrade from main `c553556`.
+- **Catalog invariants:** they compare against a test-owned expectation captured from `c708891`, not against the
+  scripts, and each rule has negative mutations.
+- **Merged migrations:** F02/F04 migrations are untouched (P1-A).
+
+**A4.9 Standards and gates (Q7).**
+- **New mandatory standard:** `docs/development/BACKEND_ENGINEERING_STANDARDS.md`, referenced from `CLAUDE.md` and
+  `.claude/rules/backend.md`.
+- **New gates, using existing tooling only (no package):**
+  - IL-based handler placement;
+  - context ownership;
+  - the raw-SQL inventory (`docs/development/RAW_SQL_INVENTORY.md`);
+  - the migration helper ban;
+  - framework-free signatures;
+  - the immutable migration-script manifest.
+- **Merged debt:** recorded as explicit baselines.
+
+**A4.10 Foundation work (Q8).**
+- **Plan only:** `docs/development/P1_FOUNDATION_REMEDIATION_PLAN.md`.
+- **No P1 implementation, branch or PR.**
+
+**A4.11 Remaining gates (not closed by A4).**
+- the owner's review and merge readiness of PR #23;
+- the I01-T02 consent contract;
+- I01-T03 timing and multi-replica rate limiting;
+- I01-T04 relay and `max_attempts`;
+- the production key store, Data Protection key ring and key rotation operations;
+- deployment and proxy configuration;
+- the CODEOWNERS rule for compatibility-exception manifests.
+
+**Completion:** I01, I01-T01 and I01-T04 are **not** complete.
