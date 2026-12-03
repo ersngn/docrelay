@@ -2,7 +2,8 @@ name: CI
 
 on:
   pull_request:
-    # ready_for_review: a draft that becomes ready re-runs everything, including the full visual matrix.
+    # ready_for_review: a draft that becomes ready re-runs the scopes its change selects; the full visual matrix renders
+    # only when the frontend scope is selected (docs/development/CI_EXECUTION_POLICY.md).
     types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
