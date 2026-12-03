@@ -10,39 +10,40 @@ namespace DocRelay.BuildingBlocks.Infrastructure.Persistence;
 /// provider object alone never identifies a transaction: scope markers and failure reports are bound to this generation
 /// and count only while it is live (<see cref="Owns"/>).
 /// </summary>
-internal sealed class TenantTransaction(NpgsqlConnection connection, NpgsqlTransaction transaction, bool joinable, object? flow)
+internal sealed class TenantTransaction(NpgsqlConnection connection, NpgsqlTransaction transaction, bool joinable, object flow)
 {
     private readonly List<Enlistment> _enlisted = [];
     private int _failed;
+    private int _topLevelBusy;
 
     public NpgsqlConnection Connection { get; } = connection;
 
     public NpgsqlTransaction Transaction { get; } = transaction;
 
     /// <summary>
-    /// True for a unit of work (pipeline or explicit owner): module contexts may join it. False for a standalone
-    /// transaction, which is exclusive: a nested tenant transaction is rejected (F02).
+    /// True for a unit of work (pipeline): module contexts may join it. False for a standalone transaction, which is
+    /// exclusive: a nested tenant transaction is rejected (F02).
     /// </summary>
     public bool Joinable { get; } = joinable;
 
-    /// <summary>The async flow that owns the transaction; joins from any other flow are rejected. Null only for the
-    /// test-choreography steps (<see cref="TenantUnitOfWork.BeginAsync"/>).</summary>
-    public object? Flow { get; } = flow;
+    /// <summary>The async flow that owns the transaction: only it (and flows it starts) may join; any other flow, and any
+    /// flow of an ended generation, is rejected.</summary>
+    public object Flow { get; } = flow;
 
     /// <summary>
     /// The scope interceptor's marker for this generation. Deliberately a tiny object with no reference back to the
     /// generation or its contexts: the marker lives as long as Npgsql's reused provider transaction object (the physical
-    /// connection), so it must not keep a request's contexts and services alive (P1-D review).
+    /// connection), so it must not keep a request's contexts and services alive.
     /// </summary>
     public ScopeMarker Marker { get; } = new();
 
-    /// <summary>A command failed or was cancelled, or a context could not join: PostgreSQL may have aborted the
-    /// transaction, so it must not commit.</summary>
+    /// <summary>A command or SaveChanges failed or was cancelled, a context could not join, or an unsupported overlapping
+    /// operation was rejected: the transaction must not commit.</summary>
     public bool Failed => Volatile.Read(ref _failed) != 0;
 
     public bool IsLive => Marker.IsLive;
 
-    /// <summary>Set once the server confirmed the commit; cleanup then keeps the (consistent) change trackers.</summary>
+    /// <summary>Set the moment the server confirmed the COMMIT; nothing after it can turn the commit into a failure.</summary>
     public bool Committed { get; set; }
 
     /// <summary>Set when the server already ended the transaction (its COMMIT failed): there is nothing to roll back.</summary>
@@ -50,43 +51,8 @@ internal sealed class TenantTransaction(NpgsqlConnection connection, NpgsqlTrans
 
     public void MarkFailed() => Interlocked.Exchange(ref _failed, 1);
 
-    /// <summary>Ends the generation: its marker stops authorizing and its enlistment records are released.</summary>
+    /// <summary>Ends the generation: its marker stops authorizing.</summary>
     public void End() => Marker.End();
-
-    /// <summary>Records <paramref name="context"/> before any of its state changes; false if it is already enlisted.
-    /// Thread-safe: parallel joins from the owner's flow can never lose a record (every record is reset at the end).</summary>
-    public bool TryEnlist(TenantDbContext context, bool autoSavepoints)
-    {
-        lock (_enlisted)
-        {
-            if (_enlisted.Exists(e => ReferenceEquals(e.Context, context)))
-            {
-                return false;
-            }
-
-            _enlisted.Add(new Enlistment(context, autoSavepoints));
-            return true;
-        }
-    }
-
-    public bool IsEnlisted(TenantDbContext context)
-    {
-        lock (_enlisted)
-        {
-            return _enlisted.Exists(e => ReferenceEquals(e.Context, context));
-        }
-    }
-
-    /// <summary>Takes every enlistment record for the final reset and clears the list (no reference survives the end).</summary>
-    public Enlistment[] TakeEnlisted()
-    {
-        lock (_enlisted)
-        {
-            var all = _enlisted.ToArray();
-            _enlisted.Clear();
-            return all;
-        }
-    }
 
     /// <summary>Whether <paramref name="candidate"/> is this live generation's transaction.</summary>
     public bool Owns(DbTransaction? candidate) => IsLive && candidate is not null && ReferenceEquals(candidate, Transaction);
@@ -99,10 +65,79 @@ internal sealed class TenantTransaction(NpgsqlConnection connection, NpgsqlTrans
             MarkFailed();
         }
     }
+
+    /// <summary>
+    /// The single top-level operation lease: joined operations of the owner's work run one at a time. A database
+    /// operation never overlaps another on the same physical connection (EF contexts and Npgsql connections are not
+    /// thread-safe); an overlapping one is rejected (fail closed), not serialized.
+    /// </summary>
+    public bool TryEnterTopLevel() => Interlocked.CompareExchange(ref _topLevelBusy, 1, 0) == 0;
+
+    public void ExitTopLevel() => Volatile.Write(ref _topLevelBusy, 0);
+
+    /// <summary>The context's enlistment record, if any (pending or completed).</summary>
+    public Enlistment? Find(TenantDbContext context)
+    {
+        lock (_enlisted)
+        {
+            return _enlisted.Find(e => ReferenceEquals(e.Context, context));
+        }
+    }
+
+    /// <summary>Records <paramref name="context"/> before any of its state changes, so cleanup always resets it.</summary>
+    public Enlistment Record(TenantDbContext context, bool autoSavepoints)
+    {
+        var enlistment = new Enlistment(context, autoSavepoints);
+        lock (_enlisted)
+        {
+            _enlisted.Add(enlistment);
+        }
+
+        return enlistment;
+    }
+
+    /// <summary>Takes every enlistment record for the final reset and clears the list (no reference survives the end).</summary>
+    public Enlistment[] TakeEnlisted()
+    {
+        lock (_enlisted)
+        {
+            var all = _enlisted.ToArray();
+            _enlisted.Clear();
+            return all;
+        }
+    }
 }
 
-/// <summary>A context enlisted in a tenant transaction, with the savepoint setting it had before enlistment.</summary>
-internal sealed record Enlistment(TenantDbContext Context, bool AutoSavepoints);
+/// <summary>
+/// A context enlisted in a tenant transaction, with the savepoint setting it had before enlistment. It is
+/// <see cref="Completed"/> only once the context has adopted the transaction (scope applied); until then it is pending,
+/// and no operation may treat the context as joined.
+/// </summary>
+internal sealed class Enlistment(TenantDbContext context, bool autoSavepoints)
+{
+    private int _completed;
+
+    public TenantDbContext Context { get; } = context;
+
+    public bool AutoSavepoints { get; } = autoSavepoints;
+
+    public bool Completed => Volatile.Read(ref _completed) != 0;
+
+    public void Complete() => Volatile.Write(ref _completed, 1);
+}
+
+/// <summary>A joined operation in progress. A nested join runs inside it (one at a time: its child lease); its own
+/// operations never overlap. Held in the executor's async-local, so it flows into the operation's work only.</summary>
+internal sealed class JoinedOperation(TenantTransaction transaction)
+{
+    private int _childBusy;
+
+    public TenantTransaction Transaction { get; } = transaction;
+
+    public bool TryEnterChild() => Interlocked.CompareExchange(ref _childBusy, 1, 0) == 0;
+
+    public void ExitChild() => Volatile.Write(ref _childBusy, 0);
+}
 
 /// <summary>The scope marker of one executor generation: authorizes commands only until the generation ends.</summary>
 internal sealed class ScopeMarker

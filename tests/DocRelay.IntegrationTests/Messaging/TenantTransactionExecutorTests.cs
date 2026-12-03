@@ -164,14 +164,39 @@ public sealed class TenantTransactionExecutorTests(PostgresFixture fixture) : IA
         Assert.Equal(0L, await Parents("standalone-throws"));
     }
 
-    /// <summary>After a rollback the change tracker describes changes that no longer exist and is cleared; after a commit
-    /// it is consistent and kept (existing semantics).</summary>
+    /// <summary>
+    /// P1-D review §4: after every completed executor transaction (commit, rollback outcome, exception, refused commit)
+    /// the enlisted contexts track nothing. Returned objects keep their values; a later transaction on the same context
+    /// starts from the database, not from stale tracked state.
+    /// </summary>
     [Fact]
-    public async Task Change_trackers_are_cleared_after_a_rollback_and_kept_after_a_commit()
+    public async Task Change_trackers_are_cleared_after_every_completed_transaction_and_returned_objects_are_kept()
     {
         await using var scope = Scope(_h, _wa);
         var uow = scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>();
         var probe = scope.ServiceProvider.GetRequiredService<ProbeDbContext>();
+
+        var committed = await uow.ExecuteAsync(async ct =>
+        {
+            var parent = new ProbeParent { Id = Guid.CreateVersion7(), WorkspaceId = _wa, Name = "tracked-commit" };
+            await probe.ExecuteInTenantTransactionAsync(c =>
+            {
+                probe.Parents.Add(parent);
+                return Task.CompletedTask;
+            }, ct);
+            return TransactionOutcome.Commit(parent);
+        }, Ct);
+        Assert.Empty(probe.ChangeTracker.Entries());
+        Assert.Equal(EntityState.Detached, probe.Entry(committed).State);
+        Assert.Equal("tracked-commit", committed.Name); // the returned object is intact
+
+        // Changed behind the context's back (immediate SQL, like ExecuteUpdate or a trigger): a later transaction sees the
+        // database value, not the stale tracked one.
+        await _h.AdminScalarAsync("WITH u AS (UPDATE tenancy_probe.parents SET name = 'renamed' WHERE id = $1 RETURNING 1) SELECT count(*) FROM u", committed.Id);
+        var reread = await uow.ExecuteAsync(async ct => TransactionOutcome.Rollback(
+            await probe.ExecuteInTenantTransactionAsync(c => probe.Parents.SingleAsync(p => p.Id == committed.Id, c), ct)), Ct);
+        Assert.Equal("renamed", reread.Name);
+        Assert.Empty(probe.ChangeTracker.Entries());
 
         await uow.ExecuteAsync(async ct =>
         {
@@ -180,17 +205,12 @@ public sealed class TenantTransactionExecutorTests(PostgresFixture fixture) : IA
         }, Ct);
         Assert.Empty(probe.ChangeTracker.Entries());
 
-        var committed = new ProbeParent { Id = Guid.CreateVersion7(), WorkspaceId = _wa, Name = "tracked-commit" };
-        await uow.ExecuteAsync(async ct =>
+        await Assert.ThrowsAsync<TimeZoneNotFoundException>(() => uow.ExecuteAsync<int>(async ct =>
         {
-            await probe.ExecuteInTenantTransactionAsync(c =>
-            {
-                probe.Parents.Add(committed);
-                return Task.CompletedTask;
-            }, ct);
-            return TransactionOutcome.Commit(0);
-        }, Ct);
-        Assert.Equal(EntityState.Unchanged, probe.Entry(committed).State);
+            await WriteAsync(probe, _wa, "tracked-exception", ct);
+            throw new TimeZoneNotFoundException();
+        }, Ct));
+        Assert.Empty(probe.ChangeTracker.Entries());
     }
 
     /// <summary>Joined work never ends the executor's transaction through EF (P1-D review): commit and rollback via the

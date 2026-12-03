@@ -10,37 +10,40 @@ namespace DocRelay.BuildingBlocks.Infrastructure.Persistence;
 
 /// <summary>
 /// The tenant transaction executor (P1-D; ADR-014 F04 amendment A2, ADR-015 §6): the only mechanism that begins, commits
-/// or rolls back a tenant transaction. One per DI scope; one physical <c>docrelay_app</c> connection and one transaction
-/// per execution. Both entry paths delegate to it: <see cref="TransactionBehavior{TRequest,TResult}"/> through
-/// <see cref="ExecuteAsync{T}"/> (explicit outcome), and the standalone
-/// <see cref="TenantTransactionExtensions.ExecuteInTenantTransactionAsync{TResult}"/>.
+/// or rolls back a tenant transaction, and its only lifecycle is <see cref="ExecuteAsync{T}"/> (the standalone path of
+/// <see cref="TenantTransactionExtensions"/> runs the same lifecycle). One per DI scope; one physical <c>docrelay_app</c>
+/// connection and one transaction per execution.
 /// <list type="bullet">
 /// <item><b>Ownership:</b> the instance is claimed atomically (no nesting, no concurrent owner). A unit of work is
 /// joinable: module contexts join it from the owner's async flow (connection + transaction; the scope interceptor
 /// applies <c>app.workspace_id</c> transaction-locally on adoption, ADR-013 decision 4) and never commit on their own.
 /// A standalone transaction is exclusive: nested tenant transactions are rejected (F02).</item>
-/// <item><b>Enlistment</b> is tracked before any context state changes, so a partially enlisted context is always reset.
-/// Enlisted contexts run without EF's automatic savepoints (restored afterwards): the executor owns the whole
-/// transaction, and a failed statement fails all of it. Any enlistment failure disqualifies the transaction.</item>
-/// <item><b>Commit</b> only for a commit outcome and only when safe: refused (rollback, exception) when any command of the
-/// transaction failed or was cancelled (reported by the scope interceptor) or a context failed to join; cancellation is
-/// checked one last time; then the commit runs with <see cref="CancellationToken.None"/> (a started commit is never
-/// abandoned, P1-E) and is <b>verified</b>: a probe pipelined before COMMIT fails on an aborted transaction, which also
-/// covers failures EF interception never sees (a reader failing mid-stream). A plain COMMIT cannot tell: PostgreSQL
-/// answers it with ROLLBACK and Npgsql reports success. A failing or ambiguous commit is reported, never as success,
-/// and never retried.</item>
+/// <item><b>One operation at a time:</b> database operations on the transaction never overlap. Joined operations run one
+/// at a time (a top-level lease, and a child lease per operation for nested joins); an overlapping one, for example a
+/// second join started by a child task of the owner's flow, is rejected and disqualifies the transaction (fail closed).
+/// A flow of an ended generation (a delayed child task) can neither join nor start another transaction.</item>
+/// <item><b>Enlistment</b> is recorded before any context state changes, so a partially enlisted context is always
+/// reset, and it counts as joined only once adoption completed. Enlisted contexts run without EF's automatic savepoints
+/// (restored afterwards): a failed statement fails the whole transaction. Any enlistment failure disqualifies it.</item>
+/// <item><b>Commit</b> only for a commit outcome and only when safe: refused (rollback, exception) when a command or
+/// SaveChanges of the transaction failed or was cancelled, or a context failed to join; cancellation is checked one last
+/// time; then the commit runs with <see cref="CancellationToken.None"/> (a started commit is never abandoned, P1-E) and is
+/// <b>verified</b>: a probe pipelined before COMMIT fails on an aborted transaction, which also covers failures EF
+/// interception never sees (a reader failing mid-stream). The commit counts as confirmed the moment the server answered;
+/// later cleanup never changes that. A failing or ambiguous commit is reported (the provider's error, without claiming a
+/// rollback), never as success, and never retried.</item>
 /// <item><b>Rollback</b> for a rollback outcome, any exception and any refused commit, with
 /// <see cref="CancellationToken.None"/>.</item>
 /// <item><b>End, whatever the outcome:</b> the generation stops counting first (its scope markers and failure reports
-/// become stale); each context is reset (change tracker cleared unless committed, transaction detached, savepoint
-/// setting restored, a fresh unopened connection of its own); then the transaction and the connection are disposed. Each
-/// step is protected: a failure (any non-fatal exception) never skips the others, never replaces the original exception
-/// and never turns a commit into an error. It is logged as event 41002 with the step and the exception type only, and a
-/// context that could not be reset is marked unusable (the scope interceptor and enlistment reject it).</item>
+/// become stale); each context is reset (change tracker cleared, transaction detached, savepoint setting restored, a
+/// fresh unopened connection of its own); then the transaction and the connection are disposed. Each step is protected:
+/// a failure (any non-fatal exception, including one of the logger) never skips the others, never replaces the original
+/// exception and never turns a confirmed commit into an error. It is logged as event 41002 with the step and the
+/// exception type only, and a context that could not be reset is marked unusable (the scope interceptor rejects it).</item>
 /// </list>
 /// </summary>
 public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspaceScope workspaceScope, ILogger<TenantUnitOfWork>? logger = null)
-    : ITenantUnitOfWork, IAsyncDisposable
+    : ITenantUnitOfWork
 {
     private const string CommitProbeSql = "SELECT 1";
     private const string CommitSql = "COMMIT";
@@ -48,17 +51,22 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
     private const string AbortedMessage =
         "A command of this tenant transaction failed or was cancelled, so PostgreSQL aborted it; it was rolled back, not committed (fail closed).";
 
+    private const string OverlapMessage =
+        "Database operations on one tenant transaction never overlap: another operation of this transaction is still running " +
+        "(parallel joins are not supported); the transaction is disqualified (fail closed).";
+
     private readonly ILogger _logger = (ILogger?)logger ?? NullLogger.Instance;
     private readonly AsyncLocal<object?> _flow = new();
+    private readonly AsyncLocal<JoinedOperation?> _operation = new();
     private RuntimeDataSource? _dataSource;
     private TenantTransaction? _current;
     private int _claimed;
 
-    /// <summary>Names of the cleanup and enlistment steps (log field and test fault points).</summary>
+    /// <summary>Names of the cleanup steps (the <c>Step</c> field of event 41002).</summary>
     internal static class Points
     {
-        public const string Enlist = "enlist";
         public const string Rollback = "rollback";
+        public const string BatchDispose = "commit batch dispose";
         public const string ClearTracker = "change tracker";
         public const string Detach = "detach";
         public const string Savepoints = "savepoints";
@@ -73,13 +81,6 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
 
     /// <summary>The live generation, for the scope interceptor (scope markers and failure reports).</summary>
     internal TenantTransaction? Current => Volatile.Read(ref _current);
-
-    /// <summary>
-    /// Test-only fault injection (integration tests via InternalsVisibleTo; always null in production): called with the
-    /// step name and context before each protected cleanup step and during enlistment; a throwing hook simulates that
-    /// step failing.
-    /// </summary>
-    internal Action<string, DbContext?>? FaultPoint { get; set; }
 
     public Task<T> ExecuteAsync<T>(Func<CancellationToken, Task<TransactionOutcome<T>>> work, CancellationToken cancellationToken)
     {
@@ -104,81 +105,62 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
         }, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Joined work inside the active unit of work: enlist, run, flush. Never commits; the owner decides.</summary>
+    /// <summary>
+    /// Joined work inside the active unit of work: enlist, run, flush, holding the operation lease (top-level, or the
+    /// parent operation's child lease for a nested join). Never commits; the owner decides.
+    /// </summary>
     internal async Task<TResult> JoinAsync<TResult>(TenantDbContext context, Func<CancellationToken, Task<TResult>> work, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(work);
         var transaction = RequireJoinable();
-        await EnlistAsync(transaction, context, cancellationToken).ConfigureAwait(false);
-        var result = await work(cancellationToken).ConfigureAwait(false);
-        await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-        return result;
-    }
+        var parent = _operation.Value is { } inherited && ReferenceEquals(inherited.Transaction, transaction) ? inherited : null;
+        if (!(parent?.TryEnterChild() ?? transaction.TryEnterTopLevel()))
+        {
+            transaction.MarkFailed();
+            throw new InvalidOperationException(OverlapMessage);
+        }
 
-    /// <summary>Joins <paramref name="context"/> to the active unit of work (idempotent per context).</summary>
-    internal Task EnlistAsync(TenantDbContext context, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(context);
-        return EnlistAsync(RequireJoinable(), context, cancellationToken);
+        try
+        {
+            _operation.Value = new JoinedOperation(transaction); // flows into this operation's work only
+            await EnlistAsync(transaction, context, cancellationToken).ConfigureAwait(false);
+            var result = await work(cancellationToken).ConfigureAwait(false);
+            await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            return result;
+        }
+        finally
+        {
+            if (parent is null)
+            {
+                transaction.ExitTopLevel();
+            }
+            else
+            {
+                parent.ExitChild();
+            }
+        }
     }
-
-    // ---- manual steps: test choreography only (two concurrent units of work); production uses ExecuteAsync ----------
 
     /// <summary>
-    /// Opens a joinable unit of work for test choreography (two concurrent units of work in one test). It has no flow
-    /// owner: tests begin it in helper methods whose async context does not flow back. Production code cannot call it
-    /// (architecture test) and always runs through <see cref="ExecuteAsync{T}"/> or the standalone path, which enforce
-    /// flow ownership.
+    /// Rejects a flow that belongs to an ended generation (a delayed child task of an earlier transaction): it must
+    /// neither join a later transaction nor start one of its own.
     /// </summary>
-    internal Task BeginAsync(CancellationToken cancellationToken)
+    internal void RejectStaleFlow()
     {
-        Claim();
-        return OpenOrReleaseAsync(cancellationToken);
-    }
-
-    /// <summary>Commits the manually begun unit of work with the same rules as <see cref="ExecuteAsync{T}"/>.</summary>
-    internal async Task CommitAsync(CancellationToken cancellationToken)
-    {
-        var transaction = Current ?? throw new InvalidOperationException("No tenant unit of work is active.");
-        try
+        if (_flow.Value is { } flow && Current?.Flow != flow)
         {
-            await CommitAsync(transaction, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            await EndAsync(transaction).ConfigureAwait(false);
-            Release();
+            throw new InvalidOperationException(
+                "This operation belongs to a tenant transaction that has ended (a delayed child flow); it can neither join nor start a transaction (fail closed).");
         }
     }
-
-    /// <summary>Rolls the manually begun unit of work back (no-op when none is active).</summary>
-    internal async Task RollbackAsync(CancellationToken cancellationToken)
-    {
-        _ = cancellationToken; // rollback always runs to completion
-        if (Current is not { } transaction)
-        {
-            return;
-        }
-
-        try
-        {
-            await RollbackAsync(transaction).ConfigureAwait(false);
-        }
-        finally
-        {
-            await EndAsync(transaction).ConfigureAwait(false);
-            Release();
-        }
-    }
-
-    public async ValueTask DisposeAsync() => await RollbackAsync(CancellationToken.None).ConfigureAwait(false);
 
     // ---- lifecycle -----------------------------------------------------------------------------------------------------
 
     private async Task<T> RunAsync<T>(
         bool joinable, Func<TenantTransaction, CancellationToken, Task<TransactionOutcome<T>>> work, CancellationToken cancellationToken)
     {
+        RejectStaleFlow();
         Claim();
         TenantTransaction? transaction = null;
         try
@@ -186,6 +168,7 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
             var flow = new object();
             transaction = await OpenAsync(joinable, flow, cancellationToken).ConfigureAwait(false);
             _flow.Value = flow; // ownership flows into the work (and nowhere else)
+            _operation.Value = null;
 
             TransactionOutcome<T> outcome;
             try
@@ -224,6 +207,12 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
     {
         if (Interlocked.CompareExchange(ref _claimed, 1, 0) != 0)
         {
+            // A nested attempt from the owner's own flow would otherwise lose that work silently: disqualify.
+            if (Current is { } active && ReferenceEquals(_flow.Value, active.Flow))
+            {
+                active.MarkFailed();
+            }
+
             throw new InvalidOperationException(
                 "A tenant transaction is already active in this scope; tenant transactions do not nest or run concurrently.");
         }
@@ -231,20 +220,7 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
 
     private void Release() => Volatile.Write(ref _claimed, 0);
 
-    private async Task OpenOrReleaseAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            await OpenAsync(joinable: true, flow: null, cancellationToken).ConfigureAwait(false);
-        }
-        catch
-        {
-            Release();
-            throw;
-        }
-    }
-
-    private async Task<TenantTransaction> OpenAsync(bool joinable, object? flow, CancellationToken cancellationToken)
+    private async Task<TenantTransaction> OpenAsync(bool joinable, object flow, CancellationToken cancellationToken)
     {
         RequireScope();
 
@@ -262,7 +238,7 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
         }
         catch
         {
-            await ProtectedAsync(Points.ConnectionDispose, null, () => connection.DisposeAsync().AsTask()).ConfigureAwait(false);
+            await ProtectedAsync(Points.ConnectionDispose, () => connection.DisposeAsync().AsTask()).ConfigureAwait(false);
             throw;
         }
     }
@@ -277,13 +253,14 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
 
     private TenantTransaction RequireJoinable()
     {
+        RejectStaleFlow();
         var transaction = Current ?? throw new InvalidOperationException("No tenant unit of work is active.");
         if (!transaction.Joinable)
         {
             throw new InvalidOperationException("Tenant transactions must not be nested.");
         }
 
-        if (transaction.Flow is not null && !ReferenceEquals(_flow.Value, transaction.Flow))
+        if (!ReferenceEquals(_flow.Value, transaction.Flow))
         {
             throw new InvalidOperationException(
                 "The active tenant transaction belongs to another flow of this scope; tenant transactions are never used concurrently.");
@@ -294,13 +271,19 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
 
     private async Task EnlistAsync(TenantTransaction transaction, TenantDbContext context, CancellationToken cancellationToken)
     {
-        if (transaction.IsEnlisted(context))
-        {
-            return;
-        }
-
         try
         {
+            if (transaction.Find(context) is { } existing)
+            {
+                if (existing.Completed)
+                {
+                    return; // idempotent
+                }
+
+                // Its enlistment has not completed (a reentrant join from inside the adoption): never treat it as joined.
+                throw new InvalidOperationException("The context is still being enlisted; it cannot be used until its enlistment completed.");
+            }
+
             if (context.IsUnusable)
             {
                 throw new InvalidOperationException(TenantDbContext.UnusableMessage);
@@ -313,18 +296,14 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
 
             RejectOwnOpenConnection(context);
 
-            // Tracked before any change, so a partially enlisted context is always reset at the end.
-            if (!transaction.TryEnlist(context, context.Database.AutoSavepointsEnabled))
-            {
-                return; // a parallel join of the same context won the race
-            }
-
+            // Recorded before any change, so a partially enlisted context is always reset at the end.
+            var enlistment = transaction.Record(context, context.Database.AutoSavepointsEnabled);
             context.Database.SetDbConnection(transaction.Connection, contextOwnsConnection: false);
-            FaultPoint?.Invoke(Points.Enlist, context);
             // The executor owns the whole transaction and rolls all of it back on any failure: no per-SaveChanges
             // savepoints, which would keep a failed statement's transaction usable (P1-D §8).
             context.Database.AutoSavepointsEnabled = false;
             await context.Database.UseTransactionAsync(transaction.Transaction, cancellationToken).ConfigureAwait(false);
+            enlistment.Complete();
         }
         catch
         {
@@ -354,9 +333,8 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
             // P1-E: cancellation applies until the commit starts; a started commit is never abandoned.
             cancellationToken.ThrowIfCancellationRequested();
             await VerifiedCommitAsync(transaction).ConfigureAwait(false);
-            transaction.Committed = true;
         }
-        catch
+        catch when (!transaction.Committed)
         {
             await RollbackAsync(transaction).ConfigureAwait(false);
             throw;
@@ -366,37 +344,39 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
     /// <summary>
     /// COMMIT in one round trip with a probe pipelined before it. On an aborted transaction the probe fails (25P02) and
     /// PostgreSQL skips the COMMIT; on a transaction already ended (behind the executor) Npgsql refuses to execute. The
-    /// commit itself is never cancelled.
+    /// commit itself is never cancelled. It is confirmed the moment the batch returns; disposing the batch is cleanup.
     /// </summary>
-    private static async Task VerifiedCommitAsync(TenantTransaction transaction)
+    private async Task VerifiedCommitAsync(TenantTransaction transaction)
     {
         var batch = new NpgsqlBatch(transaction.Connection, transaction.Transaction)
         {
             BatchCommands = { new NpgsqlBatchCommand(CommitProbeSql), new NpgsqlBatchCommand(CommitSql) },
         };
-        await using (batch.ConfigureAwait(false))
+        try
         {
-            try
-            {
-                await batch.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
-            }
-            catch (PostgresException error) when (error.SqlState == PostgresErrorCodes.InFailedSqlTransaction)
-            {
-                transaction.MarkFailed();
-                throw new InvalidOperationException(AbortedMessage, error);
-            }
-            catch (PostgresException error) when (ReferenceEquals(error.BatchCommand, batch.BatchCommands[1]))
-            {
-                transaction.EndedByServer = true; // the COMMIT itself failed: PostgreSQL already ended the transaction
-                throw;
-            }
+            await batch.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+            transaction.Committed = true;
+        }
+        catch (PostgresException error) when (error.SqlState == PostgresErrorCodes.InFailedSqlTransaction)
+        {
+            transaction.MarkFailed();
+            throw new InvalidOperationException(AbortedMessage, error);
+        }
+        catch (PostgresException error) when (ReferenceEquals(error.BatchCommand, batch.BatchCommands[1]))
+        {
+            transaction.EndedByServer = true; // the COMMIT itself failed: PostgreSQL already ended the transaction
+            throw;
+        }
+        finally
+        {
+            await ProtectedAsync(Points.BatchDispose, () => batch.DisposeAsync().AsTask()).ConfigureAwait(false);
         }
     }
 
     private Task RollbackAsync(TenantTransaction transaction) =>
         transaction.EndedByServer || transaction.Committed
             ? Task.CompletedTask
-            : ProtectedAsync(Points.Rollback, null, () => transaction.Transaction.RollbackAsync(CancellationToken.None));
+            : ProtectedAsync(Points.Rollback, () => transaction.Transaction.RollbackAsync(CancellationToken.None));
 
     private async Task EndAsync(TenantTransaction transaction)
     {
@@ -406,41 +386,36 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
 
         foreach (var enlistment in transaction.TakeEnlisted())
         {
-            await ResetAsync(enlistment, clearTracker: !transaction.Committed).ConfigureAwait(false);
+            await ResetAsync(enlistment).ConfigureAwait(false);
         }
 
-        await ProtectedAsync(Points.TransactionDispose, null, () => transaction.Transaction.DisposeAsync().AsTask()).ConfigureAwait(false);
+        await ProtectedAsync(Points.TransactionDispose, () => transaction.Transaction.DisposeAsync().AsTask()).ConfigureAwait(false);
         // Disposing returns the physical connection to the pool, where Npgsql resets it (DISCARD ALL) before reuse.
-        await ProtectedAsync(Points.ConnectionDispose, null, () => transaction.Connection.DisposeAsync().AsTask()).ConfigureAwait(false);
+        await ProtectedAsync(Points.ConnectionDispose, () => transaction.Connection.DisposeAsync().AsTask()).ConfigureAwait(false);
     }
 
     /// <summary>
-    /// Detaches a context from the ended transaction and gives it a fresh, unopened connection of its own, so a later
-    /// query in the same DI scope never touches the disposed shared connection. After a rollback the change tracker is
-    /// cleared (it describes changes that no longer exist); after a commit it is consistent and kept. A context for which
-    /// any step failed is marked unusable (fail closed).
+    /// Detaches a context from the ended transaction: its change tracker is cleared whatever the outcome (tracked state
+    /// may describe rolled-back changes, rows changed by immediate SQL or triggers, or values the database generated),
+    /// then it gets a fresh, unopened connection of its own, so a later query in the same DI scope never touches the
+    /// disposed shared connection. A context for which any step failed is marked unusable (fail closed).
     /// </summary>
-    private async Task ResetAsync(Enlistment enlistment, bool clearTracker)
+    private async Task ResetAsync(Enlistment enlistment)
     {
         var context = enlistment.Context;
-        var reset = true;
-        if (clearTracker)
+        var reset = await ProtectedAsync(Points.ClearTracker, () =>
         {
-            reset &= await ProtectedAsync(Points.ClearTracker, context, () =>
-            {
-                context.ChangeTracker.Clear();
-                return Task.CompletedTask;
-            }).ConfigureAwait(false);
-        }
-
-        reset &= await ProtectedAsync(Points.Detach, context, () =>
+            context.ChangeTracker.Clear();
+            return Task.CompletedTask;
+        }).ConfigureAwait(false);
+        reset &= await ProtectedAsync(Points.Detach, () =>
             context.Database.CurrentTransaction is null ? Task.CompletedTask : context.Database.UseTransactionAsync(null)).ConfigureAwait(false);
-        reset &= await ProtectedAsync(Points.Savepoints, context, () =>
+        reset &= await ProtectedAsync(Points.Savepoints, () =>
         {
             context.Database.AutoSavepointsEnabled = enlistment.AutoSavepoints;
             return Task.CompletedTask;
         }).ConfigureAwait(false);
-        reset &= await ProtectedAsync(Points.ConnectionReset, context, () =>
+        reset &= await ProtectedAsync(Points.ConnectionReset, () =>
         {
             context.Database.SetDbConnection(
                 (_dataSource ?? throw new InvalidOperationException("No runtime data source.")).DataSource.CreateConnection(),
@@ -455,17 +430,24 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
     }
 
     /// <summary>Runs one cleanup step; a non-fatal failure is logged (step and exception type only) and reported as false.</summary>
-    private async Task<bool> ProtectedAsync(string step, DbContext? context, Func<Task> action)
+    private async Task<bool> ProtectedAsync(string step, Func<Task> action)
     {
         try
         {
-            FaultPoint?.Invoke(step, context);
             await action().ConfigureAwait(false);
             return true;
         }
         catch (Exception ex) when (IsCleanupFailure(ex))
         {
-            LogCleanupFailure(_logger, step, ex.GetType().Name);
+            try
+            {
+                LogCleanupFailure(_logger, step, ex.GetType().Name);
+            }
+            catch (Exception logFailure) when (IsCleanupFailure(logFailure))
+            {
+                // A failing logger must not change the outcome either; there is nowhere left to report it.
+            }
+
             return false;
         }
     }

@@ -305,13 +305,11 @@ public sealed class TenantCommitCancellationTests(PostgresFixture fixture) : IAs
 
         await using var next = single.Api.CreateAsyncScope();
         next.ServiceProvider.GetRequiredService<WorkspaceScope>().Enter(_wb);
-        var uow = next.ServiceProvider.GetRequiredService<TenantUnitOfWork>();
+        var uow = next.ServiceProvider.GetRequiredService<ITenantUnitOfWork>();
         var context = next.ServiceProvider.GetRequiredService<ProbeDbContext>();
-        await uow.BeginAsync(Ct);
-        var (setting, visible) = await context.ExecuteInTenantTransactionAsync(async ct => (
-            (await context.Database.SqlQuery<string>($"SELECT current_setting('app.workspace_id', true) AS \"Value\"").ToListAsync(ct)).Single(),
-            await context.Parents.CountAsync(ct)), Ct);
-        await uow.RollbackAsync(CancellationToken.None);
+        var (setting, visible) = await uow.ExecuteAsync(async ct => TransactionOutcome.Rollback(await context.ExecuteInTenantTransactionAsync(async c => (
+            (await context.Database.SqlQuery<string>($"SELECT current_setting('app.workspace_id', true) AS \"Value\"").ToListAsync(c)).Single(),
+            await context.Parents.CountAsync(c)), ct)), Ct);
 
         Assert.Equal(_wb.ToString(), setting);
         Assert.Equal(0, visible); // A's committed row is invisible under B (RLS)

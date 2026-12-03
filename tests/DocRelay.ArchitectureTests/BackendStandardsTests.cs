@@ -175,6 +175,35 @@ public sealed partial class BackendStandardsTests
         Assert.DoesNotContain("DocRelay.BuildingBlocks.Infrastructure.Persistence.TenantTransactionExtensions", owners); // P1-D baseline shrank
     }
 
+    /// <summary>
+    /// P1-D targeted review §6: EF can open a native transaction implicitly (a <c>SaveChanges</c> outside any transaction;
+    /// F02 keeps that path for its tests). In production every <c>SaveChanges</c> runs inside an executor: the tenant
+    /// callers inside <c>ExecuteInTenantTransactionAsync</c> work (<c>Outbox.EnqueueAsync</c>; <c>OutboxPublishJob</c>, run
+    /// only inside <c>CompleteJob</c>'s joined call; the executor's own flush), the Identity callers inside
+    /// <c>IControlPlaneTransaction</c> work, and the context overrides. A new caller must be reviewed for that before it is
+    /// added here.
+    /// </summary>
+    [Fact]
+    public void Only_reviewed_production_code_calls_SaveChanges()
+    {
+        var owners = Assemblies.SelectMany(IlCalls.CallSites)
+            .Where(static c => c.Callee.Name is "SaveChanges" or "SaveChangesAsync"
+                && typeof(DbContext).IsAssignableFrom(c.Callee.DeclaringType))
+            .Select(static c => c.OwnerType.FullName!)
+            .Distinct().Order(StringComparer.Ordinal).ToList();
+
+        Assert.Equal(
+        [
+            "DocRelay.BuildingBlocks.Infrastructure.ControlPlane.ControlPlaneTransaction",
+            "DocRelay.BuildingBlocks.Infrastructure.Jobs.OutboxPublishJob",
+            "DocRelay.BuildingBlocks.Infrastructure.Messaging.Outbox",
+            "DocRelay.BuildingBlocks.Infrastructure.Persistence.TenantDbContext",
+            "DocRelay.BuildingBlocks.Infrastructure.Persistence.TenantUnitOfWork",
+            "DocRelay.Identity.Infrastructure.Accounts.IdentityUserStore",
+            "DocRelay.Identity.Infrastructure.Verification.VerificationTokenStore",
+        ], owners);
+    }
+
     /// <summary>P1-D: the Application port of the tenant executor exposes explicit outcomes only (no Begin, Commit or
     /// Rollback that a caller could sequence by hand), and only Application types.</summary>
     [Fact]
@@ -189,19 +218,21 @@ public sealed partial class BackendStandardsTests
             static t => Assert.DoesNotMatch("EntityFrameworkCore|Npgsql|System.Data", t));
     }
 
-    /// <summary>P1-D: the executor's manual steps and its fault hook exist for test choreography only; no production code
-    /// (other than the executor itself) calls them.</summary>
+    /// <summary>P1-D targeted review §3: the tenant executor has exactly one lifecycle (<c>ExecuteAsync</c>; the standalone
+    /// extension runs the same one), and no test seam: no Begin, Commit, Rollback or Enlist entry point and no fault hook,
+    /// of any visibility.</summary>
     [Fact]
-    public void The_tenant_executor_manual_steps_and_fault_hook_have_no_production_callers()
+    public void The_tenant_executor_has_one_lifecycle_and_no_test_seam()
     {
-        const string Executor = "DocRelay.BuildingBlocks.Infrastructure.Persistence.TenantUnitOfWork";
-        var callers = Assemblies.SelectMany(IlCalls.CallSites)
-            .Where(static c => c.Callee.DeclaringType?.FullName == Executor
-                && c.Callee.Name is "BeginAsync" or "CommitAsync" or "RollbackAsync" or "set_FaultPoint"
-                && c.OwnerType.FullName != Executor)
-            .Select(static c => c.Owner).Distinct().ToList();
-
-        Assert.Empty(callers);
+        var executor = typeof(DocRelay.BuildingBlocks.Infrastructure.Persistence.ITenantRow).Assembly
+            .GetType("DocRelay.BuildingBlocks.Infrastructure.Persistence.TenantUnitOfWork", throwOnError: true)!;
+        const BindingFlags All = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+        Assert.DoesNotContain(executor.GetMembers(All), static m => m.Name.Contains("Fault", StringComparison.Ordinal)); // no hook at all
+        Assert.DoesNotContain(executor.GetInterfaces(), static i => i == typeof(IAsyncDisposable) || i == typeof(IDisposable));
+        // The remaining private helpers are reached only from the lifecycle (no public or internal entry point beyond it).
+        var entryPoints = executor.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly)
+            .Where(static m => !m.IsPrivate && !m.IsSpecialName).Select(static m => m.Name).Order(StringComparer.Ordinal).ToList();
+        Assert.Equal(["ExecuteAsync", "ExecuteStandaloneAsync", "JoinAsync", "RejectStaleFlow"], entryPoints);
     }
 
     /// <summary>

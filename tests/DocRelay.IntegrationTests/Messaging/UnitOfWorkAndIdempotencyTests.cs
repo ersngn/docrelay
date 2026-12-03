@@ -49,16 +49,15 @@ public sealed class UnitOfWorkAndIdempotencyTests(PostgresFixture fixture) : IAs
     {
         await using var scope = _h.Api.CreateAsyncScope();
         scope.ServiceProvider.GetRequiredService<WorkspaceScope>().Enter(_wa);
-        var uow = scope.ServiceProvider.GetRequiredService<TenantUnitOfWork>();
+        var uow = scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>();
         var probe = scope.ServiceProvider.GetRequiredService<ProbeDbContext>();
         var messaging = scope.ServiceProvider.GetRequiredService<MessagingDbContext>();
 
-        await uow.BeginAsync(Ct);
-        var a = await probe.ExecuteInTenantTransactionAsync(ct => probe.Database
-            .SqlQuery<string>($"SELECT pg_backend_pid()::text || ':' || txid_current()::text || ':' || current_setting('app.workspace_id', true) AS \"Value\"").SingleAsync(ct), Ct);
-        var b = await messaging.ExecuteInTenantTransactionAsync(ct => messaging.Database
-            .SqlQuery<string>($"SELECT pg_backend_pid()::text || ':' || txid_current()::text || ':' || current_setting('app.workspace_id', true) AS \"Value\"").SingleAsync(ct), Ct);
-        await uow.RollbackAsync(Ct);
+        var (a, b) = await uow.ExecuteAsync(async ct => TransactionOutcome.Rollback((
+            await probe.ExecuteInTenantTransactionAsync(c => probe.Database
+                .SqlQuery<string>($"SELECT pg_backend_pid()::text || ':' || txid_current()::text || ':' || current_setting('app.workspace_id', true) AS \"Value\"").SingleAsync(c), ct),
+            await messaging.ExecuteInTenantTransactionAsync(c => messaging.Database
+                .SqlQuery<string>($"SELECT pg_backend_pid()::text || ':' || txid_current()::text || ':' || current_setting('app.workspace_id', true) AS \"Value\"").SingleAsync(c), ct))), Ct);
 
         Assert.Equal(a, b);
         Assert.EndsWith(":" + _wa, a, StringComparison.Ordinal);
@@ -83,17 +82,19 @@ public sealed class UnitOfWorkAndIdempotencyTests(PostgresFixture fixture) : IAs
     {
         await using (var scope = _h.Api.CreateAsyncScope())
         {
-            var uow = scope.ServiceProvider.GetRequiredService<TenantUnitOfWork>();
-            await Assert.ThrowsAsync<InvalidOperationException>(() => uow.BeginAsync(Ct));
+            var uow = scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>();
+            await Assert.ThrowsAsync<InvalidOperationException>(() => uow.ExecuteAsync(_ => Task.FromResult(TransactionOutcome.Commit(0)), Ct));
         }
 
         await using (var scope = _h.Api.CreateAsyncScope())
         {
             scope.ServiceProvider.GetRequiredService<WorkspaceScope>().Enter(_wa);
-            var uow = scope.ServiceProvider.GetRequiredService<TenantUnitOfWork>();
-            await uow.BeginAsync(Ct);
-            await Assert.ThrowsAsync<InvalidOperationException>(() => uow.BeginAsync(Ct));
-            await uow.RollbackAsync(Ct);
+            var uow = scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>();
+            await uow.ExecuteAsync(async ct =>
+            {
+                await Assert.ThrowsAsync<InvalidOperationException>(() => uow.ExecuteAsync(_ => Task.FromResult(TransactionOutcome.Commit(0)), ct));
+                return TransactionOutcome.Rollback(0);
+            }, Ct);
         }
 
         await using (var scope = _h.Api.CreateAsyncScope())
@@ -101,10 +102,12 @@ public sealed class UnitOfWorkAndIdempotencyTests(PostgresFixture fixture) : IAs
             scope.ServiceProvider.GetRequiredService<WorkspaceScope>().Enter(_wa);
             var probe = scope.ServiceProvider.GetRequiredService<ProbeDbContext>();
             await using var own = await probe.Database.BeginTransactionAsync(Ct); // the context's own transaction
-            var uow = scope.ServiceProvider.GetRequiredService<TenantUnitOfWork>();
-            await uow.BeginAsync(Ct);
-            await Assert.ThrowsAsync<InvalidOperationException>(() => uow.EnlistAsync(probe, Ct));
-            await uow.RollbackAsync(Ct);
+            var uow = scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>();
+            await uow.ExecuteAsync(async ct =>
+            {
+                await Assert.ThrowsAsync<InvalidOperationException>(() => probe.ExecuteInTenantTransactionAsync(_ => Task.CompletedTask, ct));
+                return TransactionOutcome.Rollback(0);
+            }, Ct);
         }
     }
 

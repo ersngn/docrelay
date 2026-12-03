@@ -1,0 +1,277 @@
+using System.Data.Common;
+using DocRelay.BuildingBlocks.Application.Tenancy;
+using DocRelay.BuildingBlocks.Application.Transactions;
+using DocRelay.BuildingBlocks.Infrastructure.Messaging;
+using DocRelay.BuildingBlocks.Infrastructure.Persistence;
+using DocRelay.IntegrationTests.Database;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
+using static DocRelay.IntegrationTests.Database.TenantTestHelpers;
+
+namespace DocRelay.IntegrationTests.Messaging;
+
+/// <summary>
+/// P1-D targeted review §2: overlapping use of one tenant transaction, on real PostgreSQL. Child tasks created inside the
+/// owner's work inherit its async flow, so flow ownership alone does not make execution exclusive. The executor
+/// therefore lets joined operations run one at a time and rejects (fails closed, disqualifying the transaction) any
+/// overlapping one; parallel database operations are not supported. Every case is synchronized with task completion
+/// sources, never with timing.
+/// </summary>
+[Collection(RegistryDdlCollection.Name)]
+public sealed class TenantTransactionConcurrencyTests(PostgresFixture fixture) : IAsyncLifetime
+{
+    private IsolatedDatabase db = null!;
+    private readonly Guid _wa = Guid.CreateVersion7();
+    private readonly EnlistmentHook _hook = new();
+    private MessagingHarness _h = null!;
+
+    public async ValueTask InitializeAsync()
+    {
+        db = await IsolatedDatabase.CreateAsync(fixture, nameof(TenantTransactionConcurrencyTests));
+        _h = MessagingHarness.Create(db, configureApi: s => s.ConfigureDbContext<ProbeDbContext>(o => o.AddInterceptors(_hook)));
+        await _h.SeedWorkspaceAsync(_wa);
+    }
+
+    public ValueTask DisposeAsync() => TestCleanup.DisposeAllAsync(_h, db);
+
+    private Task<long> Parents(string name) => _h.AdminScalarAsync("SELECT count(*) FROM tenancy_probe.parents WHERE name = $1", name);
+
+    private AsyncServiceScope Scope()
+    {
+        var scope = _h.Api.CreateAsyncScope();
+        scope.ServiceProvider.GetRequiredService<WorkspaceScope>().Enter(_wa);
+        return scope;
+    }
+
+    private static TaskCompletionSource Gate() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private Task WriteAsync(ProbeDbContext probe, string name, CancellationToken ct) =>
+        probe.ExecuteInTenantTransactionAsync(async c =>
+        {
+            probe.Parents.Add(new ProbeParent { Id = Guid.CreateVersion7(), WorkspaceId = _wa, Name = name });
+            await probe.SaveChangesAsync(c);
+        }, ct);
+
+    /// <summary>Runs an action inside the probe's adoption of the transaction (its enlistment is still incomplete).</summary>
+    private sealed class EnlistmentHook : DbTransactionInterceptor
+    {
+        public Func<ProbeDbContext, Task>? DuringAdoption { get; set; }
+
+        public override async ValueTask<DbTransaction> TransactionUsedAsync(
+            DbConnection connection, TransactionEventData eventData, DbTransaction result, CancellationToken cancellationToken = default)
+        {
+            if (DuringAdoption is { } action && eventData.Context is ProbeDbContext probe)
+            {
+                DuringAdoption = null;
+                await action(probe);
+            }
+
+            return result;
+        }
+    }
+
+    // ---------- legitimate use stays supported ----------
+
+    [Fact]
+    public async Task Sequential_and_nested_joins_remain_supported()
+    {
+        await using var scope = Scope();
+        var uow = scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>();
+        var probe = scope.ServiceProvider.GetRequiredService<ProbeDbContext>();
+        var messaging = scope.ServiceProvider.GetRequiredService<MessagingDbContext>();
+
+        await uow.ExecuteAsync(async ct =>
+        {
+            await WriteAsync(probe, "sequential-1", ct);
+            await WriteAsync(probe, "sequential-2", ct);
+            // A join inside a join's work (the job-completion pattern: a consumer effect inside CompleteJob).
+            await messaging.ExecuteInTenantTransactionAsync(async c =>
+            {
+                await WriteAsync(probe, "nested", c);
+                await WriteAsync(probe, "nested-again", c); // sequential inside the nesting level too
+            }, ct);
+            return TransactionOutcome.Commit(0);
+        }, Ct);
+
+        Assert.Equal(1L, await Parents("sequential-1"));
+        Assert.Equal(1L, await Parents("sequential-2"));
+        Assert.Equal(1L, await Parents("nested"));
+        Assert.Equal(1L, await Parents("nested-again"));
+    }
+
+    // ---------- A, B, E: child tasks of the owner overlapping ----------
+
+    [Theory]
+    [InlineData(true)] // A: both children join the same context
+    [InlineData(false)] // B: different contexts on the same physical connection
+    public async Task An_overlapping_child_join_is_rejected_and_even_when_swallowed_nothing_commits(bool sameContext)
+    {
+        await using var scope = Scope();
+        var uow = scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>();
+        var probe = scope.ServiceProvider.GetRequiredService<ProbeDbContext>();
+        var messaging = scope.ServiceProvider.GetRequiredService<MessagingDbContext>();
+        var entered = Gate();
+        var release = Gate();
+        Exception? rejected = null;
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => uow.ExecuteAsync(async ct =>
+        {
+            // Both children inherit the owner's flow (and therefore its ownership).
+            var first = Task.Run(() => probe.ExecuteInTenantTransactionAsync(async c =>
+            {
+                probe.Parents.Add(new ProbeParent { Id = Guid.CreateVersion7(), WorkspaceId = _wa, Name = "overlap-first" });
+                await probe.SaveChangesAsync(c);
+                entered.SetResult();
+                await release.Task;
+            }, ct), ct);
+            await entered.Task;
+            var second = Task.Run(() => sameContext
+                ? WriteAsync(probe, "overlap-second", ct)
+                : messaging.ExecuteInTenantTransactionAsync(c => messaging.Jobs.CountAsync(c), ct), ct);
+            rejected = await Record.ExceptionAsync(() => second); // E: the owner swallows the rejection …
+            release.SetResult();
+            await first;
+            return TransactionOutcome.Commit(0); // … and asks for a commit
+        }, Ct));
+
+        Assert.IsType<InvalidOperationException>(rejected);
+        Assert.Contains("never overlap", rejected!.Message, StringComparison.Ordinal);
+        Assert.Contains("aborted", error.Message, StringComparison.Ordinal); // refused: the rejection disqualified it
+        Assert.Equal(0L, await Parents("overlap-first"));
+        Assert.Equal(0L, await Parents("overlap-second"));
+    }
+
+    [Fact]
+    public async Task Overlapping_children_inside_a_joined_operation_are_rejected_too()
+    {
+        await using var scope = Scope();
+        var uow = scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>();
+        var probe = scope.ServiceProvider.GetRequiredService<ProbeDbContext>();
+        var messaging = scope.ServiceProvider.GetRequiredService<MessagingDbContext>();
+        var entered = Gate();
+        var release = Gate();
+        Exception? rejected = null;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => uow.ExecuteAsync(async ct =>
+        {
+            await messaging.ExecuteInTenantTransactionAsync(async c =>
+            {
+                var first = Task.Run(() => probe.ExecuteInTenantTransactionAsync(async c2 =>
+                {
+                    entered.SetResult();
+                    await release.Task;
+                }, c), c);
+                await entered.Task;
+                rejected = await Record.ExceptionAsync(() => Task.Run(() => WriteAsync(probe, "nested-overlap", c), c));
+                release.SetResult();
+                await first;
+            }, ct);
+            return TransactionOutcome.Commit(0);
+        }, Ct));
+
+        Assert.Contains("never overlap", Assert.IsType<InvalidOperationException>(rejected).Message, StringComparison.Ordinal);
+        Assert.Equal(0L, await Parents("nested-overlap"));
+    }
+
+    // ---------- C: incomplete enlistment ----------
+
+    /// <summary>A second join while the first enlistment has not completed (the first is held inside its adoption).</summary>
+    [Fact]
+    public async Task A_second_join_while_an_enlistment_is_incomplete_is_rejected()
+    {
+        await using var scope = Scope();
+        var uow = scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>();
+        var probe = scope.ServiceProvider.GetRequiredService<ProbeDbContext>();
+        var adopting = Gate();
+        var release = Gate();
+        _hook.DuringAdoption = async _ =>
+        {
+            adopting.SetResult();
+            await release.Task;
+        };
+        Exception? rejected = null;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => uow.ExecuteAsync(async ct =>
+        {
+            var first = Task.Run(() => WriteAsync(probe, "incomplete-first", ct), ct);
+            await adopting.Task; // the probe is recorded but not adopted yet
+            rejected = await Record.ExceptionAsync(() => Task.Run(() => WriteAsync(probe, "incomplete-second", ct), ct));
+            release.SetResult();
+            await first;
+            return TransactionOutcome.Commit(0);
+        }, Ct));
+
+        Assert.IsType<InvalidOperationException>(rejected);
+        Assert.Equal(0L, await Parents("incomplete-first"));
+        Assert.Equal(0L, await Parents("incomplete-second"));
+    }
+
+    /// <summary>A join of the same context from inside its own adoption (a nested call, so no lease conflict) must not
+    /// treat the pending enlistment as joined.</summary>
+    [Fact]
+    public async Task A_reentrant_join_never_treats_a_pending_enlistment_as_joined()
+    {
+        await using var scope = Scope();
+        var uow = scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>();
+        var probe = scope.ServiceProvider.GetRequiredService<ProbeDbContext>();
+        Exception? rejected = null;
+        _hook.DuringAdoption = async p => rejected = await Record.ExceptionAsync(() => WriteAsync(p, "reentrant", Ct));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => uow.ExecuteAsync(async ct =>
+        {
+            await WriteAsync(probe, "reentrant-outer", ct);
+            return TransactionOutcome.Commit(0);
+        }, Ct));
+
+        Assert.Contains("still being enlisted", Assert.IsType<InvalidOperationException>(rejected).Message, StringComparison.Ordinal);
+        Assert.Equal(0L, await Parents("reentrant"));
+        Assert.Equal(0L, await Parents("reentrant-outer"));
+    }
+
+    // ---------- D: delayed child flows ----------
+
+    [Fact]
+    public async Task A_delayed_child_of_an_ended_transaction_can_neither_join_a_later_one_nor_start_its_own()
+    {
+        await using var scope = Scope();
+        var uow = scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>();
+        var probe = scope.ServiceProvider.GetRequiredService<ProbeDbContext>();
+        var afterFirst = Gate();
+        var duringSecond = Gate();
+        Task<Exception?>? alone = null;
+        Task<Exception?>? joining = null;
+
+        await uow.ExecuteAsync(ct =>
+        {
+            // Two children that outlive the transaction which started them (fire-and-forget).
+            alone = Task.Run(async () =>
+            {
+                await afterFirst.Task;
+                return await Record.ExceptionAsync(() => WriteAsync(probe, "late-standalone", CancellationToken.None));
+            });
+            joining = Task.Run(async () =>
+            {
+                await duringSecond.Task;
+                return await Record.ExceptionAsync(() => WriteAsync(probe, "late-join", CancellationToken.None));
+            });
+            return Task.FromResult(TransactionOutcome.Commit(0));
+        }, Ct);
+
+        afterFirst.SetResult(); // no transaction active: it must not start a standalone one
+        Assert.Contains("has ended", Assert.IsType<InvalidOperationException>(await alone!).Message, StringComparison.Ordinal);
+
+        var second = await uow.ExecuteAsync(async ct =>
+        {
+            duringSecond.SetResult(); // a later generation is active: it must not join it
+            var lateError = await joining!;
+            await WriteAsync(probe, "second-owner", ct);
+            return TransactionOutcome.Commit(lateError);
+        }, Ct);
+
+        Assert.Contains("has ended", Assert.IsType<InvalidOperationException>(second).Message, StringComparison.Ordinal);
+        Assert.Equal(0L, await Parents("late-standalone"));
+        Assert.Equal(0L, await Parents("late-join"));
+        Assert.Equal(1L, await Parents("second-owner")); // the later owner was not disqualified by the stray child
+    }
+}
