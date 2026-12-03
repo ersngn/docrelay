@@ -136,9 +136,16 @@ class PathClassificationTests(unittest.TestCase):
         files = [p for p in subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, check=True, capture_output=True,
                                            text=True).stdout.split("\0") if p]
         tracked = set(files)
-        literal = re.compile(r"(?<![\w./-])(?:\.\./)*((?:docs|infra|config|scripts|\.github)/[\w./-]*[\w-])")
+        roots = r"(?:docs|infra|config|scripts|\.github)"
+        # 1. Literal paths: "docs/api/openapi.yaml", "../../../infra/db/x.sql".
+        literal = re.compile(r"(?<![\w./-])(?:\.\./)*(" + roots + r"/[\w./-]*[\w-])")
+        # 2. Segment-built paths: Path.Combine(Root, "docs", "development", "RAW_SQL_INVENTORY.md").
+        segments = re.compile(r'"(' + roots + r')"((?:\s*,\s*"[\w.-]+")+)')
+        # 3. Template helpers: const docs = (p) => ...`../../../docs/design/${p}`...; docs("tokens.json").
+        template = re.compile(r"const (\w+) = \(\w+\) =>[^\n]*?(?:\.\./)*(" + roots + r"/[\w./-]*[\w-])/\$\{\w+\}")
         consumers = {"src/": B, "tests/": B, "apps/": F, "packages/": F}
-        found, unexpected = set(), []
+        found: dict[tuple[str, str], set[str]] = {}
+        unexpected = []
         for path in files:
             consumer = next((sc for prefix, sc in consumers.items() if path.startswith(prefix)), None)
             if consumer is None or path.endswith((".md", ".png")) or path.startswith("tests/fixtures/synthetic/ui-visual/"):
@@ -147,19 +154,30 @@ class PathClassificationTests(unittest.TestCase):
                 text = (ROOT / path).read_text(encoding="utf-8")
             except (UnicodeDecodeError, OSError):
                 continue
-            for reference in {m.group(1) for m in literal.finditer(text)}:
+            references = {(m.group(1), "literal") for m in literal.finditer(text)}
+            references |= {("/".join([m.group(1), *re.findall(r'"([\w.-]+)"', m.group(2))]), "segments")
+                           for m in segments.finditer(text)}
+            for m in template.finditer(text):
+                references.discard((m.group(2), "literal"))  # the base directory: the expanded reads below replace it
+                references |= {(f"{m.group(2)}/{name}", "template")
+                               for name in re.findall(r"\b" + m.group(1) + r'\("([^"]+)"\)', text)}
+            for reference, kind in references:
                 targets = [t for t in tracked if t == reference or t.startswith(reference.rstrip("/") + "/")]
                 if not targets:
                     continue
-                found.add((path, reference))
+                found.setdefault((path, reference), set()).add(kind)
                 if any(consumer not in scope.classify_path(t)[0] for t in targets) and \
                         (path, reference) not in DOCUMENT_POINTERS:
-                    unexpected.append((path, reference))
-        self.assertEqual(unexpected, [], "classify the referenced file into the consumer's scope, or review and list it")
-        self.assertEqual(DOCUMENT_POINTERS - found, set(), "stale exceptions: remove them")
-        # Negative control: the scan really sees executable references.
-        self.assertIn(("tests/DocRelay.ArchitectureTests/BackendStandardsTests.cs", "docs/development/RAW_SQL_INVENTORY.md"), found)
-        self.assertIn(("packages/design-tokens/test/tokens.test.mjs", "docs/design/tokens.json"), found)
+                    unexpected.append((path, reference, kind))
+        self.assertEqual(sorted(unexpected), [], "classify the referenced file into the consumer's scope, or review and list it")
+        self.assertEqual(DOCUMENT_POINTERS - set(found), set(), "stale exceptions: remove them")
+        # Negative controls, anchored on the real read expressions (not on comments that also name the files).
+        self.assertIn("segments", found[("tests/DocRelay.ArchitectureTests/BackendStandardsTests.cs",
+                                         "docs/development/RAW_SQL_INVENTORY.md")])
+        self.assertIn("segments", found[("tests/DocRelay.IntegrationTests/Database/PostgresFixture.cs",
+                                         "infra/db/bootstrap-roles.sql")])
+        self.assertIn("template", found[("packages/design-tokens/test/tokens.test.mjs", "docs/design/tokens.json")])
+        self.assertIn("literal", found[("packages/api-types/test/generated.test.mjs", "docs/api/openapi.yaml")])
 
     def test_negative_control_a_backend_change_never_selects_nothing(self):
         # Mutation guard: classification of real backend inputs must never come back empty.
@@ -173,9 +191,8 @@ DOCUMENT_POINTERS = {
     ("apps/marketing/.env.example", "docs/marketing/PREVIEW_DEPLOYMENT.md"),
     ("apps/marketing/lib/deploy-preflight.mjs", "docs/marketing/PREVIEW_DEPLOYMENT.md"),
     ("apps/marketing/next.config.mjs", "docs/marketing/PREVIEW_DEPLOYMENT.md"),
-    # The directory, in prose and in a path template; the three files the test reads are named literally (frontend).
+    # The package description names the directory its tokens are copied from (the test's reads are scanned).
     ("packages/design-tokens/package.json", "docs/design"),
-    ("packages/design-tokens/test/tokens.test.mjs", "docs/design"),
     ("packages/ui/visual/check-baselines.ts", "docs/development/FRONTEND_TOOLING.md"),
     ("packages/ui/visual/playwright.config.ts", "docs/development/FRONTEND_TOOLING.md"),
     # Generated resources name their generator; the drift check (always-on hygiene) compares them with the catalog.

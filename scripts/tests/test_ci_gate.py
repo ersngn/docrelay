@@ -95,6 +95,12 @@ class GateTruthTableTests(unittest.TestCase):
             self.assertEqual(gate.main([]), 0)
         with mock.patch.dict(os.environ, {"NEEDS_JSON": json.dumps(document)}):  # rendering skipped
             self.assertEqual(gate.main([]), 1)
+        # Invalid candidates inputs: the classification failed and wrote no status; still a failed candidates check.
+        failed = {"classify": {"result": "failure", "outputs": {}}}
+        with mock.patch.dict(os.environ, {"NEEDS_JSON": json.dumps(failed), "CANDIDATES_REQUESTED": "true"}), \
+                mock.patch("builtins.print") as printed:
+            self.assertEqual(gate.main([]), 1)
+        self.assertIn("Visual baseline candidates", str(printed.call_args_list[0]))
 
     def test_main_reads_needs_json_and_exits_non_zero_on_failure(self):
         with mock.patch.dict(os.environ, {"NEEDS_JSON": json.dumps(needs(backend="true"))}):

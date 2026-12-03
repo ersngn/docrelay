@@ -122,7 +122,7 @@ Examples:
 gh workflow run ci.yml --ref <branch>                         # auto
 gh workflow run ci.yml --ref <branch> -f scope=full           # explicit full cross-stack run
 gh workflow run ci.yml --ref <branch> -f scope=backend        # backend only (diagnostic)
-gh workflow run ci.yml --ref <branch> -f visual_mode=candidates -f visual_grep='Forms/Button'
+gh workflow run ci.yml --ref <branch> -f visual_mode=candidates -f visual_grep='Actions/Button / Matrix'
 python3 scripts/ci_scope.py --classify src/Foo.cs docs/README.md   # local dry run of the rules
 python3 scripts/ci_scope.py --event workflow_dispatch --mode auto  # local: HEAD vs origin/main
 ```

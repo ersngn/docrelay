@@ -85,7 +85,9 @@ def main(argv: list[str] | None = None) -> int:
         needs = {}
     needs = needs if isinstance(needs, dict) else {}
     outputs = (needs.get("classify") or {}).get("outputs") or {}
-    if outputs.get("status") == "candidates":
+    # CANDIDATES_REQUESTED mirrors the dispatch inputs that select the check name, so a run whose classification failed
+    # in candidates mode is still reported (and fails) as candidate rendering, never under the merge-gate heading.
+    if outputs.get("status") == "candidates" or os.environ.get("CANDIDATES_REQUESTED") == "true":
         # This job then carries a different check name (ci.yml), and the merge gate below is never evaluated as passed.
         rendered, errors = evaluate_candidates(needs)
         text = ("## Visual baseline candidates\n\n**Not merge evidence:** only candidate rendering ran; no `CI gate` "

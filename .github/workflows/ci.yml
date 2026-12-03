@@ -420,4 +420,5 @@ jobs:
       - name: Verify every selected job ran and succeeded
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
+          CANDIDATES_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.visual_mode == 'candidates' }}
         run: python3 scripts/ci_gate.py --summary "$GITHUB_STEP_SUMMARY"
