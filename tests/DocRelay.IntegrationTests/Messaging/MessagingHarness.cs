@@ -228,7 +228,7 @@ internal sealed class MessagingHarness : IAsyncDisposable
 
     public static MessagingHarness Create(IDatabaseEndpoints db, string subject = "member", JobRuntimeOptions? options = null,
         Action<NpgsqlConnectionStringBuilder>? runtime = null, bool faultingStore = false, ScriptedLeases? leases = null,
-        TimeProvider? hostClock = null)
+        TimeProvider? hostClock = null, Action<IServiceCollection>? configureApi = null)
     {
         var faults = new Faults { Admin = () => new NpgsqlConnection(db.AdminConnectionString) };
         var runtimeCsb = new NpgsqlConnectionStringBuilder(db.RuntimeConnectionString);
@@ -280,6 +280,8 @@ internal sealed class MessagingHarness : IAsyncDisposable
                 {
                     services.Replace(ServiceDescriptor.Scoped<IIdempotencyStore, FaultingStore>());
                 }
+
+                configureApi?.Invoke(services);
             }
 
             return services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });

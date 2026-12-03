@@ -4,6 +4,7 @@ using DocRelay.BuildingBlocks.Application.Idempotency;
 using DocRelay.BuildingBlocks.Application.Tenancy;
 using DocRelay.BuildingBlocks.Application.Transactions;
 using DocRelay.BuildingBlocks.Infrastructure.Messaging;
+using DocRelay.BuildingBlocks.Infrastructure.Persistence;
 using DocRelay.IntegrationTests.Database;
 using Microsoft.Extensions.DependencyInjection;
 using static DocRelay.IntegrationTests.Database.TenantTestHelpers;
@@ -48,11 +49,11 @@ public sealed class PostgresIdempotencyStoreContractTests(PostgresFixture fixtur
         {
             _scope = services.CreateAsyncScope();
             _scope.ServiceProvider.GetRequiredService<WorkspaceScope>().Enter(workspace);
-            UnitOfWork = _scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>();
+            UnitOfWork = _scope.ServiceProvider.GetRequiredService<TenantUnitOfWork>();
             Store = _scope.ServiceProvider.GetRequiredService<PostgresIdempotencyStore>();
         }
 
-        public ITenantUnitOfWork UnitOfWork { get; }
+        public TenantUnitOfWork UnitOfWork { get; }
 
         public PostgresIdempotencyStore Store { get; }
 

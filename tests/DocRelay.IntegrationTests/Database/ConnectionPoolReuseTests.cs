@@ -66,28 +66,52 @@ public sealed class ConnectionPoolReuseTests(PostgresFixture db) : IAsyncLifetim
         Assert.Equal(_parentsB.Order(), idsB.Order());
     }
 
+    /// <summary>
+    /// No pool return happens here, so Npgsql's reset cannot hide a non-local set_config. Since P1-D the tenant executor
+    /// owns its connection (a context can no longer run the standalone transaction on a connection it holds open), so the
+    /// held-open connection is adopted the F02 way: the interceptor applies the scope on adoption, with the same code as for
+    /// the executor's transactions, and after COMMIT the very same physical connection carries no scope.
+    /// </summary>
     [Fact]
     public async Task Interceptor_setting_is_transaction_local_on_a_connection_held_open()
     {
-        // No pool return happens here, so Npgsql's reset cannot hide a non-local set_config.
+        var source = _services.GetRequiredService<RuntimeDataSource>().DataSource;
+        await using var connection = await source.OpenConnectionAsync(Ct);
+        long inside;
+        await using (var scope = _services.CreateAsyncScope())
+        {
+            scope.ServiceProvider.GetRequiredService<DocRelay.BuildingBlocks.Application.Tenancy.WorkspaceScope>().Enter(_a);
+            var context = scope.ServiceProvider.GetRequiredService<ProbeDbContext>();
+            await using var transaction = await connection.BeginTransactionAsync(Ct);
+            context.Database.SetDbConnection(connection, contextOwnsConnection: false);
+            await context.Database.UseTransactionAsync(transaction, Ct);
+            inside = await context.Parents.IgnoreQueryFilters().LongCountAsync(Ct);
+            await transaction.CommitAsync(Ct);
+        }
+
+        await using var after = new NpgsqlCommand(
+            "SELECT coalesce(current_setting('app.workspace_id', true), ''), (SELECT count(*) FROM tenancy_probe.parents)", connection);
+        await using var reader = await after.ExecuteReaderAsync(Ct);
+        await reader.ReadAsync(Ct);
+
+        Assert.Equal(_parentsA.Length, inside);
+        Assert.Equal("", reader.GetString(0));
+        Assert.Equal(0L, reader.GetInt64(1));
+    }
+
+    /// <summary>P1-D: a context holding an open connection of its own cannot join a tenant transaction (its connection
+    /// would stay open behind the executor's); the transaction fails closed.</summary>
+    [Fact]
+    public async Task A_context_holding_its_own_open_connection_cannot_join_a_tenant_transaction()
+    {
         await using var scope = _services.CreateAsyncScope();
         scope.ServiceProvider.GetRequiredService<DocRelay.BuildingBlocks.Application.Tenancy.WorkspaceScope>().Enter(_a);
         var context = scope.ServiceProvider.GetRequiredService<ProbeDbContext>();
         await context.Database.OpenConnectionAsync(Ct);
         try
         {
-            var inside = await context.ExecuteInTenantTransactionAsync(
-                _ => CountAsync(Raw(context, "SELECT count(*) FROM tenancy_probe.parents")), Ct);
-
-            var connection = (NpgsqlConnection)context.Database.GetDbConnection();
-            await using var after = new NpgsqlCommand(
-                "SELECT coalesce(current_setting('app.workspace_id', true), ''), (SELECT count(*) FROM tenancy_probe.parents)", connection);
-            await using var reader = await after.ExecuteReaderAsync(Ct);
-            await reader.ReadAsync(Ct);
-
-            Assert.Equal(_parentsA.Length, inside);
-            Assert.Equal("", reader.GetString(0));
-            Assert.Equal(0L, reader.GetInt64(1));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => context.ExecuteInTenantTransactionAsync(
+                _ => CountAsync(Raw(context, "SELECT count(*) FROM tenancy_probe.parents")), Ct));
         }
         finally
         {

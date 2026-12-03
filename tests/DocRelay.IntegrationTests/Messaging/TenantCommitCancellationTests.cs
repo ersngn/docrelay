@@ -305,7 +305,7 @@ public sealed class TenantCommitCancellationTests(PostgresFixture fixture) : IAs
 
         await using var next = single.Api.CreateAsyncScope();
         next.ServiceProvider.GetRequiredService<WorkspaceScope>().Enter(_wb);
-        var uow = next.ServiceProvider.GetRequiredService<ITenantUnitOfWork>();
+        var uow = next.ServiceProvider.GetRequiredService<TenantUnitOfWork>();
         var context = next.ServiceProvider.GetRequiredService<ProbeDbContext>();
         await uow.BeginAsync(Ct);
         var (setting, visible) = await context.ExecuteInTenantTransactionAsync(async ct => (

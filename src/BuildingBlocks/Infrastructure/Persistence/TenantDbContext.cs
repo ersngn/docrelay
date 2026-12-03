@@ -23,7 +23,11 @@ public abstract class TenantDbContext : ModuleDbContext
 {
     public const string TenantFilterName = "TenantScope";
 
+    internal const string UnusableMessage =
+        "This tenant context could not be reset after an earlier transaction and is unusable (fail closed); use a new scope.";
+
     private readonly IWorkspaceScope _workspaceScope;
+    private volatile bool _unusable;
 
     protected TenantDbContext(DbContextOptions options, IWorkspaceScope workspaceScope)
         : base(options)
@@ -33,6 +37,15 @@ public abstract class TenantDbContext : ModuleDbContext
         // command guard; always wrapping keeps every write inside a scoped transaction.
         Database.AutoTransactionBehavior = AutoTransactionBehavior.Always;
     }
+
+    /// <summary>
+    /// Set by the tenant executor when this context could not be reset after a transaction (P1-D): it may still reference
+    /// the ended transaction or the disposed shared connection. The scope interceptor then rejects every command and
+    /// transaction of this context, and the executor refuses to enlist it, until the DI scope (and the context) is disposed.
+    /// </summary>
+    internal bool IsUnusable => _unusable;
+
+    internal void MarkUnusable() => _unusable = true;
 
     /// <summary>
     /// Read per query by the EF filter (parameterised per context instance). <see cref="Guid.Empty"/>

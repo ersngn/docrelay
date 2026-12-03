@@ -39,7 +39,7 @@ public static class PersistenceServiceCollectionExtensions
         services.AddDbContext<TContext>((sp, options) => options
             .UseModuleNpgsql(sp.GetRequiredService<RuntimeDataSource>().DataSource, schema)
             .AddInterceptors(new TenantScopeInterceptor(sp.GetRequiredService<IWorkspaceScope>(),
-                () => sp.GetService<TenantUnitOfWork>()?.IsActive == true)));
+                () => sp.GetService<TenantUnitOfWork>())));
         return services;
     }
 }

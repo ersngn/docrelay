@@ -3,8 +3,9 @@ using DocRelay.BuildingBlocks.Application.Transactions;
 namespace DocRelay.IntegrationTests.Idempotency;
 
 /// <summary>
-/// TEST DOUBLE for in-memory pipeline tests that have no database: tracks begin, commit and rollback so the
-/// F03 suites keep exercising the pipeline. Real transaction behavior is proven on PostgreSQL (UnitOfWorkTests).
+/// TEST DOUBLE for in-memory pipeline tests that have no database: runs the work and counts the outcome (commit or
+/// rollback, an exception counting as rollback) so the F03 suites keep exercising the pipeline. Real transaction
+/// behaviour is proven on PostgreSQL (<c>TenantTransactionExecutorTests</c>, <c>UnitOfWorkAndIdempotencyTests</c>).
 /// </summary>
 public sealed class TestTenantUnitOfWork : ITenantUnitOfWork
 {
@@ -16,32 +17,38 @@ public sealed class TestTenantUnitOfWork : ITenantUnitOfWork
 
     public int Rollbacks { get; private set; }
 
-    public Task BeginAsync(CancellationToken cancellationToken)
+    public async Task<T> ExecuteAsync<T>(Func<CancellationToken, Task<TransactionOutcome<T>>> work, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(work);
         if (IsActive)
         {
             throw new InvalidOperationException("Nested unit of work.");
         }
 
         IsActive = true;
-        return Task.CompletedTask;
-    }
+        try
+        {
+            var outcome = await work(cancellationToken);
+            if (outcome.Commits)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                Commits++;
+            }
+            else
+            {
+                Rollbacks++;
+            }
 
-    public Task CommitAsync(CancellationToken cancellationToken)
-    {
-        IsActive = false;
-        Commits++;
-        return Task.CompletedTask;
-    }
-
-    public Task RollbackAsync(CancellationToken cancellationToken)
-    {
-        if (IsActive)
+            return outcome.Value;
+        }
+        catch
         {
             Rollbacks++;
+            throw;
         }
-
-        IsActive = false;
-        return Task.CompletedTask;
+        finally
+        {
+            IsActive = false;
+        }
     }
 }

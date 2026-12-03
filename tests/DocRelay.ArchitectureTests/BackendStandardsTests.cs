@@ -134,6 +134,74 @@ public sealed partial class BackendStandardsTests
         Assert.Empty(IlCalls.Unresolved);
     }
 
+    // ---- Transaction lifecycles (P1-D) --------------------------------------------------------------------------------
+
+    private static bool IsTransactionLifecycle(MethodBase callee) => callee.DeclaringType?.FullName switch
+    {
+        "System.Data.Common.DbTransaction" or "Npgsql.NpgsqlTransaction" or "System.Data.IDbTransaction"
+            or "Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction" =>
+            callee.Name is "Commit" or "CommitAsync" or "Rollback" or "RollbackAsync",
+        "System.Data.Common.DbConnection" or "Npgsql.NpgsqlConnection" or "System.Data.IDbConnection" =>
+            callee.Name is "BeginTransaction" or "BeginTransactionAsync" or "BeginDbTransaction" or "BeginDbTransactionAsync",
+        "Microsoft.EntityFrameworkCore.Infrastructure.DatabaseFacade" => callee.Name is "BeginTransaction" or "BeginTransactionAsync",
+        "Microsoft.EntityFrameworkCore.RelationalDatabaseFacadeExtensions" =>
+            callee.Name is "BeginTransaction" or "BeginTransactionAsync" or "UseTransaction" or "UseTransactionAsync",
+        _ => false,
+    };
+
+    /// <summary>
+    /// P1-D: one tenant transaction lifecycle. In production code only the two data-plane executors begin, adopt, commit
+    /// or roll back transactions — <c>TenantUnitOfWork</c> (tenant) and <c>ControlPlaneTransaction</c> (control plane) —
+    /// plus <c>TenantScopeInterceptor</c>, which rolls back an EF-native transaction whose scope could not be applied
+    /// (F02). Baseline shrinkage: <c>TenantTransactionExtensions</c> ran its own EF transaction before P1-D and no longer
+    /// does; it delegates to the tenant executor.
+    /// </summary>
+    [Fact]
+    public void Only_the_transaction_executors_control_transaction_lifecycles()
+    {
+        var owners = Assemblies.SelectMany(IlCalls.CallSites)
+            .Where(static c => IsTransactionLifecycle(c.Callee))
+            .Select(static c => c.OwnerType.FullName!)
+            .Distinct().Order(StringComparer.Ordinal).ToList();
+
+        Assert.Equal(
+        [
+            "DocRelay.BuildingBlocks.Infrastructure.ControlPlane.ControlPlaneTransaction",
+            "DocRelay.BuildingBlocks.Infrastructure.Persistence.TenantScopeInterceptor",
+            "DocRelay.BuildingBlocks.Infrastructure.Persistence.TenantUnitOfWork",
+        ], owners);
+        Assert.DoesNotContain("DocRelay.BuildingBlocks.Infrastructure.Persistence.TenantTransactionExtensions", owners); // P1-D baseline shrank
+    }
+
+    /// <summary>P1-D: the Application port of the tenant executor exposes explicit outcomes only (no Begin, Commit or
+    /// Rollback that a caller could sequence by hand), and only Application types.</summary>
+    [Fact]
+    public void The_tenant_executor_port_exposes_explicit_outcomes_only()
+    {
+        var port = typeof(DocRelay.BuildingBlocks.Application.Transactions.ITenantUnitOfWork);
+        var members = port.GetMembers().Select(static m => m.Name).Order(StringComparer.Ordinal).ToList();
+
+        Assert.Equal(["ExecuteAsync", "IsActive", "IsAvailable", "get_IsActive", "get_IsAvailable"], members);
+        var execute = port.GetMethod("ExecuteAsync")!;
+        Assert.All(execute.GetParameters().Select(static p => p.ParameterType.ToString()).Append(execute.ReturnType.ToString()),
+            static t => Assert.DoesNotMatch("EntityFrameworkCore|Npgsql|System.Data", t));
+    }
+
+    /// <summary>P1-D: the executor's manual steps and its fault hook exist for test choreography only; no production code
+    /// (other than the executor itself) calls them.</summary>
+    [Fact]
+    public void The_tenant_executor_manual_steps_and_fault_hook_have_no_production_callers()
+    {
+        const string Executor = "DocRelay.BuildingBlocks.Infrastructure.Persistence.TenantUnitOfWork";
+        var callers = Assemblies.SelectMany(IlCalls.CallSites)
+            .Where(static c => c.Callee.DeclaringType?.FullName == Executor
+                && c.Callee.Name is "BeginAsync" or "CommitAsync" or "RollbackAsync" or "set_FaultPoint"
+                && c.OwnerType.FullName != Executor)
+            .Select(static c => c.Owner).Distinct().ToList();
+
+        Assert.Empty(callers);
+    }
+
     /// <summary>
     /// ADR-015 §2: a control-plane transaction acts for a user only in the reviewed Identity use cases, with a
     /// server-established id (IL-based: aliases, method groups or <c>using static</c> cannot hide a call).

@@ -25,6 +25,7 @@ Status: **mandatory**, enforced by `tests/DocRelay.ArchitectureTests/BackendStan
   - For the merged rows, the statement text is reviewed by a person (P1).
 - **Status values:**
   - **New**: added by I01-T01 (PR #23, unmerged).
+  - **New (P1-D)**: added by the P1-D tenant executor (draft PR, not merged).
   - **Baseline**: merged F01/F02/F04 code, recorded as it is. It is not changed here; see the P1 work package
     ([P1_FOUNDATION_REMEDIATION_PLAN.md](P1_FOUNDATION_REMEDIATION_PLAN.md)).
   - **Exit** in the Operation column names the planned replacement, if any.
@@ -53,6 +54,8 @@ Status: **mandatory**, enforced by `tests/DocRelay.ArchitectureTests/BackendStan
 | RS-18 | Baseline (F04) | BuildingBlocks / jobs | `DocRelay.BuildingBlocks.Infrastructure.Jobs.DispatchQueueClient.AffectsOneAsync` | `new Npgsql.NpgsqlCommand` | 1 | Lease-fenced single-row updates (complete, release, extend) | As RS-17 | As RS-17 | Affected-row check (exactly 1) | F04 dispatch-queue tests |
 | RS-19 | Baseline (F04) | BuildingBlocks / jobs | `DocRelay.BuildingBlocks.Infrastructure.Jobs.DispatchQueueClient.IsHeldAsync` | `new Npgsql.NpgsqlCommand` | 1 | Lease ownership check (`SELECT EXISTS …`) | As RS-17 | `docrelay_scheduler`: SELECT | Bind parameters | F04 dispatch-queue tests |
 | RS-20 | Baseline (F01/F02) | Migrator host | `DocRelay.Migrator.MigrationRunner.VerifyMigratorRoleAsync` | `new Npgsql.NpgsqlCommand` | 1 | Safety check of the migrator role (catalog) | Refuses superuser, BYPASSRLS and runtime credentials before any DDL | SELECT on `pg_catalog` (PUBLIC) | Fail closed | `MigrationTests` |
+| RS-21 | New (P1-D) | BuildingBlocks / persistence | `DocRelay.BuildingBlocks.Infrastructure.Persistence.TenantUnitOfWork.VerifiedCommitAsync` | `new Npgsql.NpgsqlBatch` | 1 | The tenant commit: one pipelined batch of RS-22's two statements on the executor's own transaction | Npgsql's `NpgsqlTransaction.Commit` reports success when PostgreSQL silently rolls an aborted transaction back (answering COMMIT with ROLLBACK); EF command interception misses a reader failing mid-stream. A probe pipelined before COMMIT fails on an aborted transaction (25P02), so PostgreSQL skips the COMMIT, in the same round trip. No EF equivalent (transaction control) | None beyond the connection (`SELECT 1`, `COMMIT`) | Constant SQL, no parameters; runs only with the transaction of the live executor generation; executed with `CancellationToken.None` (P1-E: a started commit is never abandoned); a transaction ended behind the executor is refused by Npgsql | `TenantAbortedTransactionTests`; `TenantCommitCancellationTests` (COMMIT boundary, failing and ambiguous commits) |
+| RS-22 | New (P1-D) | BuildingBlocks / persistence | `DocRelay.BuildingBlocks.Infrastructure.Persistence.TenantUnitOfWork.VerifiedCommitAsync` | `new Npgsql.NpgsqlBatchCommand` | 2 | `SELECT 1` (probe), then `COMMIT` | Statements of RS-21 | As RS-21 | Constant SQL | As RS-21 |
 
 ## Removed by the I01-T01 remediation (for review)
 

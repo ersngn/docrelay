@@ -49,7 +49,7 @@ public sealed class UnitOfWorkAndIdempotencyTests(PostgresFixture fixture) : IAs
     {
         await using var scope = _h.Api.CreateAsyncScope();
         scope.ServiceProvider.GetRequiredService<WorkspaceScope>().Enter(_wa);
-        var uow = scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>();
+        var uow = scope.ServiceProvider.GetRequiredService<TenantUnitOfWork>();
         var probe = scope.ServiceProvider.GetRequiredService<ProbeDbContext>();
         var messaging = scope.ServiceProvider.GetRequiredService<MessagingDbContext>();
 
@@ -83,14 +83,14 @@ public sealed class UnitOfWorkAndIdempotencyTests(PostgresFixture fixture) : IAs
     {
         await using (var scope = _h.Api.CreateAsyncScope())
         {
-            var uow = scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>();
+            var uow = scope.ServiceProvider.GetRequiredService<TenantUnitOfWork>();
             await Assert.ThrowsAsync<InvalidOperationException>(() => uow.BeginAsync(Ct));
         }
 
         await using (var scope = _h.Api.CreateAsyncScope())
         {
             scope.ServiceProvider.GetRequiredService<WorkspaceScope>().Enter(_wa);
-            var uow = scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>();
+            var uow = scope.ServiceProvider.GetRequiredService<TenantUnitOfWork>();
             await uow.BeginAsync(Ct);
             await Assert.ThrowsAsync<InvalidOperationException>(() => uow.BeginAsync(Ct));
             await uow.RollbackAsync(Ct);
