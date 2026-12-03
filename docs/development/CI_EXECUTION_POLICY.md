@@ -11,6 +11,13 @@
 scopes are affected, when the CI classification requires it, or when it is explicitly authorized. Change-aware CI
 saves runner time by **not running irrelevant scopes**. It never reduces the tests inside a selected scope.
 
+**What "full cross-stack CI" means here:**
+- every check of every affected stack runs, with `CI gate` green;
+- an automatic run whose classification selects backend and frontend (with contract where the contract is affected)
+  satisfies it;
+- `scope=full` is the explicit manual form: it also runs `contract`, and the owner may require it, for example before a
+  release.
+
 ## 1. Jobs and scopes
 
 | Job | Scope | Runs when |
@@ -20,7 +27,7 @@ saves runner time by **not running irrelevant scopes**. It never reduces the tes
 | `contract` (OpenAPI breaking-change check) | `contract` | the contract is selected |
 | `backend` (.NET build, unit, architecture, integration; D01 offline browser regression) | `backend` | the backend is selected |
 | `frontend`, `marketing-e2e`, `portal-e2e`, `ui-components` | `frontend` | the frontend is selected (`ui-components` also for candidates) |
-| `gate` (CI gate) | — | always (except candidate rendering), after every other job |
+| `gate` (`CI gate`) | — | always, after every other job; check name per §4 and §6 |
 
 **Always-on repository checks** (`hygiene`), on every change including documentation:
 - the secret and test-data guard;
@@ -40,7 +47,7 @@ saves runner time by **not running irrelevant scopes**. It never reduces the tes
 | `docs/architecture/storage-remote-validation-matrix.md`, `docs/development/RAW_SQL_INVENTORY.md` | backend | Markdown read by backend tests |
 | `docs/design/tokens.json`, `tokens.css`, `tailwind.css` | frontend | design-token drift test |
 | `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.npmrc`, `.nvmrc`, `packages/{ui,api-types,design-tokens}/package.json`, `apps/portal/package.json` | backend + frontend | the backend job installs these dependency trees for its browser tests (pinned Playwright) |
-| `.gitattributes` | backend + frontend | checkout normalization (hash-pinned scripts, visual baselines) |
+| `.gitattributes` | backend | checkout normalization of the hash-pinned migration SQL |
 | `DocRelay.slnx`, `global.json`, `Directory.*.props/targets`, `NuGet.config`, `.config/dotnet-tools.json`, `.editorconfig` | backend | .NET build, SDK, packages, analyzers |
 | `infra/db/*`, `infra/docker/*` | backend | database bootstrap |
 | `src/*` (except `*.md`) | backend | backend source |
@@ -52,8 +59,17 @@ saves runner time by **not running irrelevant scopes**. It never reduces the tes
 
 - **No blanket `docs/**` exclusion.** Executable inputs under `docs/` are listed explicitly. Unknown file types under
   `docs/` fall to "anything else".
-- **Completeness is enforced:** `test_every_tracked_file_is_classified_by_an_explicit_rule` fails when a tracked file
-  matches no explicit rule. Adding a new kind of file means adding a rule and a literal test case.
+- **Completeness is enforced by two tests:**
+  - `test_every_tracked_file_is_classified_by_an_explicit_rule` fails when a tracked file matches no rule.
+  - `test_files_referenced_by_code_classify_into_the_consuming_scope` scans backend and frontend code for literal
+    repository paths (`docs/`, `infra/`, `config/`, `scripts/`, `.github/`). It fails when such a file does not
+    select the consuming scope, unless the reference was reviewed and listed in `DOCUMENT_POINTERS` (comments and
+    messages that only point a reader at a document).
+- **Limits:**
+  - The documentation rules are wildcards, so the first test cannot detect a new *input* under them; the scan can.
+  - The scan sees only literal paths: a path built from separate segments (`Path.Combine("docs", …)`) needs a rule
+    added by its author.
+  - When code starts reading a new file, add or adjust a rule and a literal test case in the same PR.
 - **Every change is covered:** renames classify both the old and the new path; additions, modifications and deletions
   are all classified.
 
@@ -66,8 +82,18 @@ saves runner time by **not running irrelevant scopes**. It never reduces the tes
 | `workflow_dispatch`, `scope=auto` | merge-base(`origin/main`, ref) → ref |
 
 - **Fail closed:** in every case, an unresolvable range or an empty diff selects **every scope**, with the reason in
-  the summary. Examples: a missing, zero or invalid `before`; a revision that is neither the merge commit nor the head;
-  a missing `origin/main`. Uncertainty never skips a check.
+  the summary. Uncertainty never skips a check. Examples:
+  - a missing, zero or invalid `before`;
+  - a revision that is neither the merge commit nor the head;
+  - a missing `origin/main`;
+  - unrelated histories (no merge base);
+  - any failing git command.
+- **Pushes to `main` never cancel each other:** each push has its own concurrency group (`ci-<sha>`). The reason is
+  that a push run covers only `before..after`: a later push, or a run dispatched on `main`, must not cancel the run
+  that validates an earlier merge.
+  - Every push run on `main` must end green, not only the tip's.
+  - Do not use `[skip ci]` on `main`: the skipped push's range would never be validated after integration.
+  - Branch and PR runs still cancel superseded runs of the same ref.
 - **Git invocation:** without a shell, with NUL-separated output; file names are never interpreted.
 
 ## 4. Manual runs (`workflow_dispatch`)
@@ -79,8 +105,12 @@ saves runner time by **not running irrelevant scopes**. It never reduces the tes
 | `backend` / `frontend` / `contract` | that scope only | `CI gate (manual narrowed run, not merge evidence)` |
 
 - **Visual candidates:** `visual_mode=candidates` (with `scope` `auto` or `frontend`, optional `visual_grep`) renders
-  UI baseline candidates only. Every other job is skipped and no `CI gate` check is created: it is never merge
-  evidence.
+  UI baseline candidates only.
+  - Every other job is skipped.
+  - The gate job runs under the check name `Visual candidates (not merge evidence)` and reports only whether
+    rendering succeeded.
+  - No `CI gate` check is created, not even a skipped one: GitHub counts a skipped check as passing.
+  - It is never merge evidence.
 - **Invalid combinations fail the classification:**
   - candidates with `backend`, `contract` or `full`;
   - `visual_grep` without candidates;
@@ -107,7 +137,8 @@ A backend-only PR that becomes ready does **not** render the visual matrix.
 
 ## 6. CI gate
 
-- **What it does:** `gate` (`CI gate`) runs after every job, even when jobs were skipped. It passes only if:
+- **What it does:** `gate` (`CI gate`) always runs after every job, even when jobs were skipped or the run was
+  cancelled; it is never skipped. It passes only if:
   - the classification succeeded (`classified`, `fallback` or `manual`);
   - every job it selected ran and succeeded (skipped, cancelled or failed fails the gate);
   - `hygiene` succeeded;

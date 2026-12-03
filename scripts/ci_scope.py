@@ -53,7 +53,7 @@ RULES: list[tuple[tuple[str, ...], frozenset[str], str]] = [
       "packages/ui/package.json", "packages/api-types/package.json", "packages/design-tokens/package.json",
       "apps/portal/package.json"),
      frozenset({BACKEND, FRONTEND}), "Node toolchain or a package manifest installed by the backend browser tests"),
-    ((".gitattributes",), frozenset({BACKEND, FRONTEND}), "checkout normalization (hash-pinned scripts, visual baselines)"),
+    ((".gitattributes",), frozenset({BACKEND}), "checkout normalization of the hash-pinned migration SQL"),
     # --- Backend.
     (("DocRelay.slnx", "global.json", "Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props",
       "NuGet.config", "nuget.config", ".config/dotnet-tools.json", ".editorconfig"), frozenset({BACKEND}),
@@ -205,17 +205,19 @@ def classify(event: str, mode: str, visual_mode: str, visual_grep: str, before: 
         return Classification(status="manual", scopes={mode},
                               notes=[f"manual {mode} run: not merge evidence for changes in other scopes"])
 
-    resolved = resolve_range(event, before, pr_head, pr_base, cwd)
-    if isinstance(resolved, str):
-        return Classification(status="fallback", scopes=set(ALL), notes=[f"{resolved}: every scope runs (fail closed)"])
-    base, head = resolved
     try:
+        resolved = resolve_range(event, before, pr_head, pr_base, cwd)
+        if isinstance(resolved, str):
+            return Classification(status="fallback", scopes=set(ALL), notes=[f"{resolved}: every scope runs (fail closed)"])
+        base, head = resolved
         result = classify_paths(changed_paths(base, head, cwd))
+        result.range = f"{base}..{git('rev-parse', head, cwd=cwd).strip()}"
+        return result
     except subprocess.CalledProcessError as error:
+        # e.g. unrelated histories (no merge base), an unreachable revision or a git failure: never guess a scope.
+        command = " ".join(error.cmd[:2]) if isinstance(error.cmd, list) else "git"
         return Classification(status="fallback", scopes=set(ALL),
-                              notes=[f"git diff failed ({error.returncode}): every scope runs (fail closed)"])
-    result.range = f"{base}..{git('rev-parse', head, cwd=cwd).strip()}"
-    return result
+                              notes=[f"{command} failed ({error.returncode}): every scope runs (fail closed)"])
 
 
 # ---------------------------------------------------------------- output

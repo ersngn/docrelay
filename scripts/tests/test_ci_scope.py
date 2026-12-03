@@ -5,6 +5,7 @@ Git repositories, so the real ``git diff`` parsing, rename handling and merge-co
 """
 
 import importlib.util
+import re
 import os
 import sys
 import subprocess
@@ -118,7 +119,7 @@ class PathClassificationTests(unittest.TestCase):
     def test_repository_infrastructure_inputs(self):
         self.assertEqual(scopes_of("infra/db/bootstrap-roles.sql"), {B})
         self.assertEqual(scopes_of(".editorconfig"), {B})
-        self.assertEqual(scopes_of(".gitattributes"), {B, F})
+        self.assertEqual(scopes_of(".gitattributes"), {B})  # it only normalizes the hash-pinned migration SQL
         self.assertEqual(scopes_of("scripts/backlog.py", "docs/backlog/progress.json", "CLAUDE.md", ".claude/rules/backend.md"), set())
 
     def test_every_tracked_file_is_classified_by_an_explicit_rule(self):
@@ -126,11 +127,72 @@ class PathClassificationTests(unittest.TestCase):
         unknown = [p for p in files.split("\0") if p and not scope.classify_path(p)[2]]
         self.assertEqual(unknown, [], "add an explicit rule (and a test) for these paths")
 
+    def test_files_referenced_by_code_classify_into_the_consuming_scope(self):
+        """A repository path named in backend or frontend code must select that scope, or be a reviewed exception.
+
+        This catches the gap a wildcard documentation rule cannot: a test that starts reading, say, a docs/ file. The
+        exceptions below were reviewed (CI-OPT-01): each is a comment or message that only points a reader at a document.
+        """
+        files = [p for p in subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, check=True, capture_output=True,
+                                           text=True).stdout.split("\0") if p]
+        tracked = set(files)
+        literal = re.compile(r"(?<![\w./-])(?:\.\./)*((?:docs|infra|config|scripts|\.github)/[\w./-]*[\w-])")
+        consumers = {"src/": B, "tests/": B, "apps/": F, "packages/": F}
+        found, unexpected = set(), []
+        for path in files:
+            consumer = next((sc for prefix, sc in consumers.items() if path.startswith(prefix)), None)
+            if consumer is None or path.endswith((".md", ".png")) or path.startswith("tests/fixtures/synthetic/ui-visual/"):
+                continue
+            try:
+                text = (ROOT / path).read_text(encoding="utf-8")
+            except (UnicodeDecodeError, OSError):
+                continue
+            for reference in {m.group(1) for m in literal.finditer(text)}:
+                targets = [t for t in tracked if t == reference or t.startswith(reference.rstrip("/") + "/")]
+                if not targets:
+                    continue
+                found.add((path, reference))
+                if any(consumer not in scope.classify_path(t)[0] for t in targets) and \
+                        (path, reference) not in DOCUMENT_POINTERS:
+                    unexpected.append((path, reference))
+        self.assertEqual(unexpected, [], "classify the referenced file into the consumer's scope, or review and list it")
+        self.assertEqual(DOCUMENT_POINTERS - found, set(), "stale exceptions: remove them")
+        # Negative control: the scan really sees executable references.
+        self.assertIn(("tests/DocRelay.ArchitectureTests/BackendStandardsTests.cs", "docs/development/RAW_SQL_INVENTORY.md"), found)
+        self.assertIn(("packages/design-tokens/test/tokens.test.mjs", "docs/design/tokens.json"), found)
+
     def test_negative_control_a_backend_change_never_selects_nothing(self):
         # Mutation guard: classification of real backend inputs must never come back empty.
         for path in ("src/BuildingBlocks/Infrastructure/Persistence/TenantUnitOfWorkImpl.cs", "Directory.Build.props",
                      "infra/db/bootstrap-roles.sql", "tests/DocRelay.UnitTests/DocRelay.UnitTests.csproj"):
             self.assertIn(B, scopes_of(path), path)
+
+
+# (consumer, referenced path) pairs reviewed as pointers for readers (comments or messages), not inputs.
+DOCUMENT_POINTERS = {
+    ("apps/marketing/.env.example", "docs/marketing/PREVIEW_DEPLOYMENT.md"),
+    ("apps/marketing/lib/deploy-preflight.mjs", "docs/marketing/PREVIEW_DEPLOYMENT.md"),
+    ("apps/marketing/next.config.mjs", "docs/marketing/PREVIEW_DEPLOYMENT.md"),
+    # The directory, in prose and in a path template; the three files the test reads are named literally (frontend).
+    ("packages/design-tokens/package.json", "docs/design"),
+    ("packages/design-tokens/test/tokens.test.mjs", "docs/design"),
+    ("packages/ui/visual/check-baselines.ts", "docs/development/FRONTEND_TOOLING.md"),
+    ("packages/ui/visual/playwright.config.ts", "docs/development/FRONTEND_TOOLING.md"),
+    # Generated resources name their generator; the drift check (always-on hygiene) compares them with the catalog.
+    ("src/BuildingBlocks/Endpoints/Resources/ProblemMessages.resx", "scripts/generate_problem_resources.py"),
+    ("src/BuildingBlocks/Endpoints/Resources/ProblemMessages.tr.resx", "scripts/generate_problem_resources.py"),
+    ("src/BuildingBlocks/Infrastructure/Persistence/TenantSql.cs", "docs/database/schema.reference.sql"),
+    ("tests/DocRelay.ArchitectureTests/BackendStandardsTests.cs", "docs/development/BACKEND_ENGINEERING_STANDARDS.md"),
+    ("tests/DocRelay.IntegrationTests/Messaging/DatabaseAlignedClock.cs", "docs/evidence/D01-TEST-INFRASTRUCTURE-RELIABILITY.md"),
+    ("tests/DocRelay.IntegrationTests/Messaging/DatabaseClockAlignmentTests.cs", "docs/evidence/D01-TEST-INFRASTRUCTURE-RELIABILITY.md"),
+    ("tests/DocRelay.IntegrationTests/Messaging/TestContextIsolationTests.cs", "docs/evidence/D01-TEST-INFRASTRUCTURE-RELIABILITY.md"),
+    ("tests/DocRelay.Spikes.StorageRemote/Clients/ExplicitCredentials.cs", "docs/evidence/D01-REMOTE-TEST-HARNESS.md"),
+    ("tests/DocRelay.Spikes.StorageRemote/OfflineTests/CredentialContainmentTests.cs", "docs/evidence/D01-REMOTE-TEST-HARNESS.md"),
+    ("tests/DocRelay.Spikes.StorageScanner/Fixtures/ProviderClock.cs", "docs/evidence/D01-TEST-INFRASTRUCTURE-RELIABILITY.md"),
+    ("tests/DocRelay.Spikes.StorageScanner/IamMatrixTests.cs", "docs/evidence/D01-T02.md"),
+    ("tests/DocRelay.Spikes.StorageScanner/ProviderBehaviourTests.cs", "docs/development/LOCAL_ENVIRONMENT.md"),
+    ("tests/Shared/TransientPortPublicationRetry.cs", "docs/evidence/D01-TEST-INFRASTRUCTURE-RELIABILITY.md"),
+}
 
 
 def run(cwd, *args, env=None):
@@ -226,6 +288,8 @@ class GitRangeTests(unittest.TestCase):
         for before in ("", scope.ZERO_SHA, "deadbeef" * 5):
             result = self.classify("push", before=before)
             self.assertEqual((result.status, set(result.scopes)), ("fallback", {B, F, C}), before)
+            # Rejected up front (not only by a failing git diff later), with the reason in the summary.
+            self.assertIn("'before' revision", " ".join(result.notes), before)
 
     def test_25_empty_diff_is_not_documentation_only(self):
         self.commit("empty")
@@ -249,6 +313,18 @@ class GitRangeTests(unittest.TestCase):
     def test_manual_auto_mode_without_origin_main_fails_closed(self):
         result = scope.classify("workflow_dispatch", "auto", "compare", "", cwd=self.repo)
         self.assertEqual((result.status, set(result.scopes)), ("fallback", {B, F, C}))
+
+    def test_unrelated_histories_fail_closed_with_a_reason(self):
+        # No merge base: git merge-base fails; the classification must fall back, not crash without outputs.
+        run(self.repo, "checkout", "-q", "--orphan", "other", env=self.env)
+        run(self.repo, "rm", "-rfq", ".", env=self.env)
+        self.write("README.md", "unrelated\n")
+        other = self.commit("unrelated root")
+        run(self.repo, "update-ref", "refs/remotes/origin/main", self.base, env=self.env)
+        for result in (scope.classify("workflow_dispatch", "auto", "compare", "", cwd=self.repo),
+                       self.classify("pull_request", pr_head=other, pr_base=self.base)):
+            self.assertEqual((result.status, set(result.scopes)), ("fallback", {B, F, C}))
+            self.assertIn("git merge-base failed", " ".join(result.notes))
 
     def test_file_names_are_never_interpreted(self):
         weird = "src/$(touch pwned); `x` |y|.cs"

@@ -84,6 +84,18 @@ class GateTruthTableTests(unittest.TestCase):
         self.assertGate(document, False)
         self.assertGate({}, False)
 
+    def test_candidate_rendering_reports_only_the_rendering_and_never_passes_the_merge_gate(self):
+        document = needs(status="candidates") | {"hygiene": {"result": "skipped"}}
+        rendered = document | {"ui-components": {"result": "success"}}
+        self.assertFalse(gate.evaluate(rendered)[0])  # never merge evidence
+        self.assertEqual(gate.evaluate_candidates(rendered), (True, []))
+        self.assertFalse(gate.evaluate_candidates(document | {"ui-components": {"result": "failure"}})[0])
+        self.assertFalse(gate.evaluate_candidates(rendered | {"classify": {"result": "failure"}})[0])
+        with mock.patch.dict(os.environ, {"NEEDS_JSON": json.dumps(rendered)}):
+            self.assertEqual(gate.main([]), 0)
+        with mock.patch.dict(os.environ, {"NEEDS_JSON": json.dumps(document)}):  # rendering skipped
+            self.assertEqual(gate.main([]), 1)
+
     def test_main_reads_needs_json_and_exits_non_zero_on_failure(self):
         with mock.patch.dict(os.environ, {"NEEDS_JSON": json.dumps(needs(backend="true"))}):
             self.assertEqual(gate.main([]), 1)

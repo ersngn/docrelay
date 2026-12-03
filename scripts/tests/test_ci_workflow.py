@@ -44,7 +44,10 @@ class WorkflowGateAgreementTests(unittest.TestCase):
                 continue
             match = re.search(r"^    if: (.+)$", JOBS[job], flags=re.M)
             self.assertIsNotNone(match, job)
-            self.assertIn(f"needs.classify.outputs.{flag} == 'true'", match.group(1), job)
+            expected = f"needs.classify.outputs.{flag} == 'true'"
+            if job == "ui-components":
+                expected += " || needs.classify.outputs.candidates == 'true'"
+            self.assertEqual(match.group(1), expected, job)
             self.assertRegex(JOBS[job], r"(?m)^    needs: classify$", job)
 
     def test_hygiene_does_not_depend_on_the_classification(self):
@@ -52,16 +55,20 @@ class WorkflowGateAgreementTests(unittest.TestCase):
 
     def test_the_gate_always_runs_after_every_job(self):
         gate_job = JOBS["gate"]
-        self.assertRegex(gate_job, r"(?m)^    if: always\(\)")
+        self.assertRegex(gate_job, r"(?m)^    if: always\(\)$")  # never skipped: a skipped check counts as passing
         needs = re.search(r"^    needs: \[(.+)\]$", gate_job, flags=re.M).group(1).split(", ")
         self.assertEqual(set(needs), set(gate.REQUIREMENTS) | {"classify"})
         self.assertIn("NEEDS_JSON: ${{ toJSON(needs) }}", gate_job)
 
     def test_candidate_rendering_and_narrowed_runs_never_produce_the_merge_check(self):
-        gate_job = JOBS["gate"]
-        self.assertIn("inputs.visual_mode == 'candidates'", gate_job.split("\n    runs-on", 1)[0])
-        self.assertIn("'CI gate (manual narrowed run, not merge evidence)'", gate_job)
-        self.assertIn("needs.classify.outputs.candidates == 'true'", JOBS["ui-components"])
+        name = re.search(r"^    name: (.+)$", JOBS["gate"], flags=re.M).group(1)
+        self.assertEqual(name, "${{ (github.event_name == 'workflow_dispatch' && inputs.visual_mode == 'candidates') && "
+                               "'Visual candidates (not merge evidence)' || ((github.event_name == 'workflow_dispatch' && "
+                               "inputs.scope != 'auto' && inputs.scope != 'full' && inputs.scope != '') && "
+                               "'CI gate (manual narrowed run, not merge evidence)' || 'CI gate') }}")
+
+    def test_pushes_to_main_never_cancel_each_other(self):
+        self.assertIn("group: ci-${{ github.event_name == 'push' && github.sha || github.ref }}", WORKFLOW)
 
 
 class WorkflowSecurityTests(unittest.TestCase):
@@ -88,6 +95,7 @@ class WorkflowSecurityTests(unittest.TestCase):
     def test_untrusted_inputs_reach_the_classifier_only_through_the_environment(self):
         run = JOBS["classify"].split("run: >-", 1)[1]
         self.assertNotIn("${{", run)
+        self.assertIn('--visual-grep="$VISUAL_GREP"', run)  # a grep starting with "-" is a value, not an option
 
 
 class WorkflowTestPreservationTests(unittest.TestCase):
@@ -95,6 +103,8 @@ class WorkflowTestPreservationTests(unittest.TestCase):
         self.assertIn('--filter-not-trait "Category=RemoteAws"', JOBS["backend"])
         self.assertIn("node tests/DocRelay.Spikes.StorageRemote/Browser/origin-evaluation.mjs", JOBS["backend"])
         self.assertNotIn("origin-evaluation.mjs", JOBS["portal-e2e"])
+        self.assertIn("pnpm --filter @docrelay/portal exec playwright install chromium", JOBS["backend"])
+        self.assertIn("if: ${{ !cancelled() && steps.build.outcome == 'success' }}", JOBS["backend"])
 
     def test_every_existing_check_is_still_present(self):
         for step in ("python3 scripts/check_repo_hygiene.py", "python3 -m unittest discover -s scripts/tests -p 'test_*.py'",

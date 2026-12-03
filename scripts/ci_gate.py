@@ -31,6 +31,18 @@ REQUIREMENTS: dict[str, str | None] = {
 KNOWN_STATUSES = {"classified", "fallback", "manual"}
 
 
+def evaluate_candidates(needs: dict) -> tuple[bool, list[str]]:
+    """Visual-candidate rendering (never merge evidence): did the classification and the rendering job succeed?"""
+    classify = needs.get("classify") if isinstance(needs.get("classify"), dict) else {}
+    rendering = needs.get("ui-components") if isinstance(needs.get("ui-components"), dict) else {}
+    errors = []
+    if classify.get("result") != "success":
+        errors.append(f"change classification failed (result={classify.get('result')!r})")
+    if rendering.get("result") != "success":
+        errors.append(f"candidate rendering did not succeed (result={rendering.get('result')!r})")
+    return not errors, errors
+
+
 def evaluate(needs: dict) -> tuple[bool, list[tuple[str, str, str, str]], list[str]]:
     """(passed, rows of (job, required, result, verdict), errors)."""
     errors: list[str] = []
@@ -71,9 +83,23 @@ def main(argv: list[str] | None = None) -> int:
         needs = json.loads(os.environ.get("NEEDS_JSON", ""))
     except json.JSONDecodeError:
         needs = {}
-    passed, rows, errors = evaluate(needs if isinstance(needs, dict) else {})
+    needs = needs if isinstance(needs, dict) else {}
+    outputs = (needs.get("classify") or {}).get("outputs") or {}
+    if outputs.get("status") == "candidates":
+        # This job then carries a different check name (ci.yml), and the merge gate below is never evaluated as passed.
+        rendered, errors = evaluate_candidates(needs)
+        text = ("## Visual baseline candidates\n\n**Not merge evidence:** only candidate rendering ran; no `CI gate` "
+                f"result exists for this run.\n\nRendering: {'succeeded' if rendered else 'FAILED'}\n"
+                + "".join(f"- {e}\n" for e in errors))
+        if args.summary:
+            with open(args.summary, "a", encoding="utf-8") as out:
+                out.write(text)
+        print(text)
+        for error in errors:
+            print(f"::error title=Visual candidates::{error}")
+        return 0 if rendered else 1
 
-    outputs = (needs.get("classify") or {}).get("outputs") or {} if isinstance(needs, dict) else {}
+    passed, rows, errors = evaluate(needs)
     lines = ["## CI gate", "",
              f"- **Classification:** `{outputs.get('status', 'unknown')}`; scopes: backend={outputs.get('backend')}, "
              f"frontend={outputs.get('frontend')}, contract={outputs.get('contract')}",

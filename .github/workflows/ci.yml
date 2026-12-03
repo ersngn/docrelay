@@ -28,8 +28,10 @@ on:
 permissions:
   contents: read
 
+# Pushes to main get one group per commit: change-aware push runs cover only before..after, so a later push must never
+# cancel (or replace as pending) the run that validates an earlier one. Branch and PR runs supersede older runs.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -72,7 +74,7 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: >-
           python3 scripts/ci_scope.py --event "$EVENT" --mode "${MODE:-auto}" --visual-mode "${VISUAL_MODE:-compare}"
-          --visual-grep "$VISUAL_GREP" --before "$BEFORE" --pr-head "$PR_HEAD" --pr-base "$PR_BASE"
+          --visual-grep="$VISUAL_GREP" --before "$BEFORE" --pr-head "$PR_HEAD" --pr-base "$PR_BASE"
           --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
 
   hygiene:
@@ -141,6 +143,7 @@ jobs:
       - name: Restore (locked mode)
         run: dotnet restore DocRelay.slnx --locked-mode
       - name: Build (warnings as errors)
+        id: build
         run: dotnet build DocRelay.slnx -c Release --no-restore
       # D01-T02 real-browser CORS tests (tests/DocRelay.Spikes.StorageScanner) drive Chromium through the
       # repository's pinned Playwright (packages/ui). Node and the browser are required; absence fails the run.
@@ -155,6 +158,10 @@ jobs:
         run: pnpm install --frozen-lockfile --filter "@docrelay/ui..." --filter "@docrelay/portal..."
       - name: Install Chromium for the storage CORS browser tests (Playwright version from the lockfile)
         run: pnpm --filter @docrelay/ui exec playwright install --with-deps chromium
+      # The D01 harness imports apps/portal's @playwright/test: install the browser for that pin too (a no-op while the
+      # ui and portal pins are equal, so a pin divergence cannot silently change what the regression needs).
+      - name: Install Chromium for the D01 harness (apps/portal's Playwright pin)
+        run: pnpm --filter @docrelay/portal exec playwright install chromium
       # Moved from portal-e2e by CI-OPT-01 (unchanged): it is a backend storage-harness regression, not a portal test.
       - name: D01 harness offline browser test-origin regression (loopback stand-in only; no AWS, no credentials)
         timeout-minutes: 4
@@ -163,6 +170,8 @@ jobs:
       # entry test is Explicit, carries Category=RemoteAws and is gated by an operator opt-in; CI also excludes the
       # trait. No CI job has AWS credentials, secrets or OIDC.
       - name: Test
+        # Runs even if the D01 regression above failed, so one failure never hides the .NET results.
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: dotnet test --solution DocRelay.slnx -c Release --no-build --filter-not-trait "Category=RemoteAws"
 
   frontend:
@@ -391,13 +400,14 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # The stable aggregate result of a run (the future required check). It runs even when jobs were skipped and passes
-  # only if the classification succeeded and every job it selected ran and succeeded. A manually narrowed run gets a
-  # different check name, and candidate rendering gets none: neither is merge evidence.
+  # The stable aggregate result of a run (the future required check). It always runs, even when jobs were skipped, and
+  # passes only if the classification succeeded and every job it selected ran and succeeded. A manually narrowed run
+  # and candidate rendering run it under other check names (a skipped job would still create a check that GitHub
+  # counts as passing, so this job is never skipped under the name 'CI gate'): neither is merge evidence.
   gate:
-    name: ${{ (github.event_name == 'workflow_dispatch' && inputs.scope != 'auto' && inputs.scope != 'full' && inputs.scope != '') && 'CI gate (manual narrowed run, not merge evidence)' || 'CI gate' }}
+    name: ${{ (github.event_name == 'workflow_dispatch' && inputs.visual_mode == 'candidates') && 'Visual candidates (not merge evidence)' || ((github.event_name == 'workflow_dispatch' && inputs.scope != 'auto' && inputs.scope != 'full' && inputs.scope != '') && 'CI gate (manual narrowed run, not merge evidence)' || 'CI gate') }}
     needs: [classify, hygiene, contract, backend, frontend, marketing-e2e, portal-e2e, ui-components]
-    if: always() && !(github.event_name == 'workflow_dispatch' && inputs.visual_mode == 'candidates')
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
