@@ -216,8 +216,8 @@ def run(cwd, *args, env=None):
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, env=env).stdout.strip()
 
 
-class GitRangeTests(unittest.TestCase):
-    """Cases 18–22, 24 and 25 against real temporary repositories."""
+class GitRepositoryFixture(unittest.TestCase):
+    """A temporary repository with a base commit (README.md, src/A.cs, apps/portal/page.tsx); no tests of its own."""
 
     def setUp(self):
         self._dir = tempfile.TemporaryDirectory()
@@ -245,6 +245,10 @@ class GitRangeTests(unittest.TestCase):
 
     def classify(self, event, **kwargs):
         return scope.classify(event, "auto", "compare", "", cwd=self.repo, **kwargs)
+
+
+class GitRangeTests(GitRepositoryFixture):
+    """Cases 18–22, 24 and 25 against real temporary repositories."""
 
     def test_18_deleted_source_file(self):
         Path(self.repo, "src/A.cs").unlink()
@@ -351,6 +355,128 @@ class GitRangeTests(unittest.TestCase):
         self.assertEqual(set(result.scopes), {B})
         self.assertFalse(Path(self.repo, "pwned").exists())
         self.assertNotIn("\n", result.outputs()["reasons"])
+
+
+class ContractBaselineTests(GitRepositoryFixture):
+    """Owner review §4: the contract check compares against the classification's baseline, never the candidate itself."""
+
+    def baseline(self, event, **kwargs):
+        return scope.contract_baseline(event, kwargs.get("before", ""), kwargs.get("pr_head", ""),
+                                       kwargs.get("pr_base", ""), cwd=self.repo)
+
+    def test_pull_request_merge_commit_uses_its_first_parent_not_the_event_base(self):
+        run(self.repo, "checkout", "-q", "-b", "feature", env=self.env)
+        self.write("docs/api/openapi.yaml", "openapi: 3.1.0\n")
+        pr_head = self.commit("contract")
+        run(self.repo, "checkout", "-q", "main", env=self.env)
+        self.write("README.md", "main moved after the event\n")
+        main_tip = self.commit("main")
+        run(self.repo, "merge", "-q", "--no-ff", "-m", "merge", pr_head, env=self.env)
+        # The event payload's base (self.base) is stale; the tested merge commit was built on main_tip.
+        self.assertEqual(self.baseline("pull_request", pr_head=pr_head, pr_base=self.base)[0], main_tip)
+        result = self.classify("pull_request", pr_head=pr_head, pr_base=self.base)
+        self.assertEqual((result.contract_base, result.contract_base_status), (main_tip, "resolved"))
+        self.assertEqual(result.range.split("..")[0], result.contract_base)  # scope and contract agree
+
+    def test_pull_request_head_checkout_uses_the_merge_base(self):
+        run(self.repo, "checkout", "-q", "-b", "feature", env=self.env)
+        self.write("src/A.cs", "changed\n")
+        self.commit("one")
+        self.write("src/A.cs", "changed again\n")
+        pr_head = self.commit("two")
+        self.assertEqual(self.baseline("pull_request", pr_head=pr_head, pr_base=self.base)[0], self.base)
+
+    def test_push_uses_before_including_multi_commit_pushes(self):
+        self.write("src/A.cs", "one\n")
+        self.commit("one")
+        self.write("src/A.cs", "two\n")
+        self.commit("two")
+        self.assertEqual(self.baseline("push", before=self.base)[0], self.base)  # not HEAD~1
+
+    def test_missing_invalid_or_self_baselines_are_unresolved(self):
+        self.write("README.md", "x\n")
+        head = self.commit("x")
+        for before in ("", scope.ZERO_SHA, "deadbeef" * 5, head):
+            base, why = self.baseline("push", before=before)
+            self.assertEqual(base, "", (before, why))
+        result = self.classify("push", before=scope.ZERO_SHA)
+        self.assertEqual((result.contract_base, result.contract_base_status), ("", "unresolved"))
+        self.assertIn("contract baseline UNRESOLVED", " ".join(result.notes))
+        self.assertEqual(result.outputs()["contract_base_status"], "unresolved")
+        self.assertEqual(self.baseline("pull_request", pr_head="1" * 40, pr_base=self.base)[0], "")
+
+    def test_manual_runs_use_the_merge_base_or_on_main_the_first_parent(self):
+        run(self.repo, "update-ref", "refs/remotes/origin/main", self.base, env=self.env)
+        run(self.repo, "checkout", "-q", "-b", "feature", env=self.env)
+        self.write("src/A.cs", "changed\n")
+        self.commit("feature")
+        self.assertEqual(self.baseline("workflow_dispatch")[0], self.base)
+        for mode in ("auto", "full", "contract"):
+            result = scope.classify("workflow_dispatch", mode, "compare", "", cwd=self.repo)
+            self.assertEqual((result.contract_base, result.contract_base_status), (self.base, "resolved"), mode)
+        # A run on main itself: the merge base IS the candidate; the first parent is the baseline instead.
+        run(self.repo, "checkout", "-q", "main", env=self.env)
+        self.write("README.md", "on main\n")
+        main_head = self.commit("main change")
+        run(self.repo, "update-ref", "refs/remotes/origin/main", main_head, env=self.env)
+        base, why = self.baseline("workflow_dispatch")
+        self.assertEqual(base, self.base)
+        self.assertNotEqual(base, main_head)
+        self.assertIn("first parent", why)
+
+    def test_a_parentless_candidate_on_main_is_unresolved(self):
+        run(self.repo, "update-ref", "refs/remotes/origin/main", self.base, env=self.env)  # HEAD is the root commit
+        self.assertEqual(self.baseline("workflow_dispatch")[0], "")
+
+    def test_unrelated_histories_leave_the_baseline_unresolved(self):
+        run(self.repo, "checkout", "-q", "--orphan", "other", env=self.env)
+        run(self.repo, "rm", "-rfq", ".", env=self.env)
+        self.write("README.md", "unrelated\n")
+        self.commit("unrelated root")
+        run(self.repo, "update-ref", "refs/remotes/origin/main", self.base, env=self.env)
+        self.assertEqual(self.baseline("workflow_dispatch"), ("", "git merge-base failed (1)"))
+
+    def test_candidate_rendering_has_no_contract_baseline(self):
+        result = scope.classify("workflow_dispatch", "auto", "candidates", "", cwd=self.repo)
+        self.assertEqual((result.contract_base, result.contract_base_status), ("", "not-applicable"))
+
+    def _check_script(self, base):
+        """Run check_openapi_breaking.sh in the temporary repository with a fake curl (no network).
+
+        Returns (exit code, stderr, download attempted). The fake curl records its call outside the repository, so an
+        attempted download proves the base was accepted; a refused base never reaches it.
+        """
+        tools = tempfile.TemporaryDirectory()
+        self.addCleanup(tools.cleanup)
+        marker = Path(tools.name, "curl-called")
+        curl = Path(tools.name, "curl")
+        curl.write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 42\n")
+        curl.chmod(0o755)
+        env = {**self.env, "PATH": f"{tools.name}:{os.environ['PATH']}", "OASDIFF_CACHE": str(Path(tools.name, "cache"))}
+        completed = subprocess.run(["bash", str(ROOT / "scripts" / "check_openapi_breaking.sh"), base], cwd=self.repo,
+                                   env=env, capture_output=True, text=True)
+        return completed.returncode, completed.stderr, marker.exists()
+
+    def test_breaking_check_refuses_the_candidate_itself_or_a_non_commit_without_downloading(self):
+        self.write("docs/api/openapi.yaml", "openapi: 3.1.0\n")
+        head = self.commit("spec")
+        for base in (head, "HEAD", "deadbeef" * 5):
+            code, stderr, downloaded = self._check_script(base)
+            self.assertEqual((code, downloaded), (2, False), (base, stderr))
+        self.assertIn("is the candidate commit itself", self._check_script("HEAD")[1])
+
+    def test_breaking_check_accepts_a_distinct_base_or_a_modified_working_tree(self):
+        self.write("docs/api/openapi.yaml", "openapi: 3.1.0\n")
+        spec_base = self.commit("spec")
+        # A base that predates the spec: the existing, legitimate "spec introduced" path (exit 0, nothing to compare).
+        code, stderr, downloaded = self._check_script(self.base)
+        self.assertEqual((code, downloaded), (0, False), stderr)
+        self.assertIn("has no docs/api/openapi.yaml; nothing to compare", stderr)
+        self.write("docs/api/openapi.yaml", "openapi: 3.1.0\ninfo: {}\n")
+        head = self.commit("spec change")
+        self.assertTrue(self._check_script(spec_base)[2])  # distinct base: accepted, the comparison tool is fetched
+        Path(self.repo, "docs/api/openapi.yaml").write_text("openapi: 3.1.0\ninfo: {title: x}\n")
+        self.assertTrue(self._check_script(head)[2])  # base = HEAD but the candidate is the modified working tree
 
 
 class ManualModeTests(unittest.TestCase):

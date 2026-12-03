@@ -53,6 +53,8 @@ jobs:
       contract: ${{ steps.scope.outputs.contract }}
       candidates: ${{ steps.scope.outputs.candidates }}
       status: ${{ steps.scope.outputs.status }}
+      contract_base: ${{ steps.scope.outputs.contract_base }}
+      contract_base_status: ${{ steps.scope.outputs.contract_base_status }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -113,18 +115,32 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      # oasdiff is version- and SHA-256-pinned inside the script (ADR-014 §5).
+      # oasdiff is version- and SHA-256-pinned inside the script (ADR-014 §5). The baseline comes from the classification
+      # (scripts/ci_scope.py contract_baseline): the same revisions the scope decision used, never the candidate itself.
+      # Without a trustworthy baseline the comparison FAILS: a fallback that selects every scope is not API-compatibility
+      # evidence. An unchanged spec against a resolved baseline is a legitimate no-change comparison and is labelled so.
       - name: oasdiff breaking (contract vs base)
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CONTRACT_BASE: ${{ needs.classify.outputs.contract_base }}
+          CONTRACT_BASE_STATUS: ${{ needs.classify.outputs.contract_base_status }}
           OASDIFF_FORMAT: githubactions
         run: |
-          base="${BASE_SHA}"
-          if [ -z "${base}" ] || [ "${base}" = "0000000000000000000000000000000000000000" ]; then base="origin/main"; fi
-          scripts/check_openapi_breaking.sh "${base}"
+          if [[ "${CONTRACT_BASE_STATUS}" != "resolved" || ! "${CONTRACT_BASE}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error title=Contract baseline unresolved::No trustworthy baseline (status ${CONTRACT_BASE_STATUS:-missing}); API compatibility was NOT verified. The classification summary gives the reason."
+            exit 1
+          fi
+          if [[ "$(git rev-parse HEAD)" == "${CONTRACT_BASE}" ]]; then
+            echo "::error title=Contract baseline is the candidate::Comparing a commit with itself proves nothing."
+            exit 1
+          fi
+          if [[ "$(git rev-parse "${CONTRACT_BASE}:docs/api/openapi.yaml" 2>/dev/null)" == "$(git rev-parse HEAD:docs/api/openapi.yaml)" ]]; then
+            echo "::notice title=Contract unchanged::docs/api/openapi.yaml is identical in the baseline and the candidate (legitimate no-change comparison)."
+          fi
+          scripts/check_openapi_breaking.sh "${CONTRACT_BASE}"
       # Compatibility exceptions stay narrow: unrelated breaking changes, stale or broad lines and inapplicable
-      # exceptions must fail (synthetic specs, real pinned oasdiff).
+      # exceptions must fail (synthetic specs, real pinned oasdiff). Runs even when the comparison above failed.
       - name: OpenAPI exception controls
+        if: ${{ !cancelled() }}
         run: python3 scripts/openapi_exception_controls.py
 
   backend:
@@ -400,12 +416,15 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # The stable aggregate result of a run (the future required check). It always runs, even when jobs were skipped, and
-  # passes only if the classification succeeded and every job it selected ran and succeeded. A manually narrowed run
-  # and candidate rendering run it under other check names (a skipped job would still create a check that GitHub
-  # counts as passing, so this job is never skipped under the name 'CI gate'): neither is merge evidence.
+  # The aggregate result of a run. It always runs, even when jobs were skipped (a skipped job would still create a check
+  # that GitHub counts as passing), and passes only if the classification is valid and consistent with the request and
+  # every job it selected ran and succeeded. Check identities:
+  #  - 'CI gate': automatic pull_request and push runs only, the stable future required check;
+  #  - 'CI gate (manual <scope>)': every manual run (auto, full, backend, frontend, contract), so a manually tested
+  #    branch head never stands in for a PR merge revision; a manual full run is release evidence for its exact commit;
+  #  - 'Visual candidates (not merge evidence)': candidate rendering.
   gate:
-    name: ${{ (github.event_name == 'workflow_dispatch' && inputs.visual_mode == 'candidates') && 'Visual candidates (not merge evidence)' || ((github.event_name == 'workflow_dispatch' && inputs.scope != 'auto' && inputs.scope != 'full' && inputs.scope != '') && 'CI gate (manual narrowed run, not merge evidence)' || 'CI gate') }}
+    name: ${{ github.event_name != 'workflow_dispatch' && 'CI gate' || (inputs.visual_mode == 'candidates' && 'Visual candidates (not merge evidence)' || format('CI gate (manual {0})', inputs.scope || 'auto')) }}
     needs: [classify, hygiene, contract, backend, frontend, marketing-e2e, portal-e2e, ui-components]
     if: always()
     runs-on: ubuntu-24.04
@@ -420,5 +439,7 @@ jobs:
       - name: Verify every selected job ran and succeeded
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-          CANDIDATES_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.visual_mode == 'candidates' }}
+          GATE_EVENT: ${{ github.event_name }}
+          GATE_SCOPE: ${{ github.event_name == 'workflow_dispatch' && (inputs.scope || 'auto') || '' }}
+          GATE_VISUAL_MODE: ${{ github.event_name == 'workflow_dispatch' && (inputs.visual_mode || 'compare') || '' }}
         run: python3 scripts/ci_gate.py --summary "$GITHUB_STEP_SUMMARY"

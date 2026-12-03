@@ -223,5 +223,109 @@ Billing rounds each job up to whole minutes. That makes small jobs relatively mo
 | `actionlint .github/workflows/ci.yml` | clean |
 | `git diff --check` | clean |
 
-## 12. Final-commit CI
-Recorded in the PR description after the runs complete. The final commit is the one that adds this file.
+## 12. Final-commit CI (round 1, head `5d2d281`)
+- Full manual run 47133752327: success. Backend 1587 tests, 0 failed. UI: 103 story tests plus 755 visual tests,
+  matching main.
+- PR run 47133769720: success.
+- Recorded in the PR description at that time.
+
+## 13. Owner final targeted review (round 2, reviewed head `5d2d281`)
+
+### 13.1 Confirmed findings
+
+| # | Finding | Where (before the fix) | Effect |
+|---|---|---|---|
+| F1 | The gate read a missing, empty or malformed flag as "not selected" (`required = flag is None or outputs.get(flag) == "true"`). Output `{status: classified}` with no flags passed on hygiene alone | `scripts/ci_gate.py` | **Fail-open:** an unexpectedly skipped job could pass |
+| F2 | The status was only checked against a set. A `fallback` without every scope, a `candidates` flag contradicting the status, and a status or selection inconsistent with the event or manual inputs were all accepted | `scripts/ci_gate.py` | Inconsistent selections could pass |
+| F3 | Manual `auto` and `full` runs produced the check name `CI gate` | `.github/workflows/ci.yml` (gate `name:`) | A manually tested branch head could stand in for a PR merge-revision verification |
+| F4 | A push with a missing or zero `before` fell back to `origin/main`, which is the candidate itself on a push to `main` | `.github/workflows/ci.yml` (contract step) | **False pass:** a commit compared with itself |
+| F5 | Every manual run fell back to `origin/main`. On `main` that is the candidate itself; on a branch it is main's tip, not the merge base the classifier uses | contract step | False pass on main; inconsistent ranges elsewhere |
+| F6 | The PR baseline was the event's `pull_request.base.sha`, while the classifier used the merge commit's first parent; they differ when the payload is stale | contract step vs `scripts/ci_scope.py` | Inconsistent revisions |
+| F7 | `check_openapi_breaking.sh` accepted a base equal to the checked-out commit, so it compared an unmodified spec with itself | `scripts/check_openapi_breaking.sh` | Defence in depth missing |
+
+Exit 2 for a base that is not a commit was already correct. "Base has no spec → exit 0" is the legitimate
+"spec introduced" case and is kept.
+
+### 13.2 Corrections
+
+- **Gate** (`scripts/ci_gate.py`):
+  - `validate()` requires all four flags to be exactly `"true"` or `"false"` and a supported status.
+  - `fallback` must select every scope, and `candidates` must agree with the status.
+  - The status and selection must match the request passed by the workflow (`GATE_EVENT`, `GATE_SCOPE`,
+    `GATE_VISUAL_MODE`), per policy §6.
+  - Requirements are evaluated only after validation; `outputs[flag] == "true"` now runs on validated values.
+  - Candidate requests are reported under the candidates heading even when classification fails.
+- **Check names** (`.github/workflows/ci.yml`, gate `name:`):
+  - `CI gate` only for events other than `workflow_dispatch`;
+  - `CI gate (manual <scope>)` for every manual run;
+  - `Visual candidates (not merge evidence)` for candidate rendering.
+- **Contract baseline** (`scripts/ci_scope.py` `contract_baseline`, outputs `contract_base` and `contract_base_status`;
+  `.github/workflows/ci.yml` contract job):
+  - one baseline, resolved from the classifier's ranges (policy §3.1), never the candidate;
+  - an unresolved baseline fails the comparison step explicitly;
+  - an identical spec is labelled a legitimate no-change comparison;
+  - the exception controls run even after a failed comparison;
+  - `check_openapi_breaking.sh` resolves and validates the base before fetching oasdiff, and exits 2 when the base is
+    the unmodified candidate.
+- **Unchanged:** the exception semantics, the pinned oasdiff and controls C1–C7.
+- **Policy:**
+  - `CI_EXECUTION_POLICY.md` §3.1, §4, §6, §8, and new §9 (owner decisions, with what is enforced automatically and
+    what is convention) and §10 (post-merge acceptance cases);
+  - `CLAUDE.md` CI line.
+
+### 13.3 Tests and negative controls
+
+- **Totals:** 93 CI tests:
+  - `test_ci_scope.py`: 54, including 11 contract-baseline tests;
+  - `test_ci_gate.py`: 23, including 10 strict-validation tests;
+  - `test_ci_workflow.py`: 16.
+
+  The full script suite runs 183 tests: OK. `actionlint` is clean.
+- **New cases:**
+  - every flag missing; 11 malformed values per flag; 7 malformed statuses; outputs absent or not an object;
+  - partial `fallback`; contradictory `candidates`; manual or candidate status on automatic events;
+  - manual inputs on automatic events; unknown events, scopes and visual modes;
+  - manual `full`, narrowed and `auto` mismatches;
+  - legitimate documentation-only passes on PR, push and manual auto runs.
+- **Gate check-name test:** evaluates the expression with GitHub's `&&`/`||` operand semantics for every event and
+  input combination. No manual combination yields `CI gate`.
+- **Contract-baseline tests** (real temporary repositories):
+  - a PR merge commit on a moved base (the first parent wins over a stale event base);
+  - PR head checkout; a multi-commit push;
+  - missing, zero, invalid and self `before`; a foreign PR head;
+  - manual branch, manual on `main` (first parent), parentless, unrelated histories;
+  - candidates (not applicable).
+- **Script tests** run `check_openapi_breaking.sh` with a fake `curl` that records any call:
+  - refused without fetching: self base (`HEAD`, own SHA) and a non-commit;
+  - "spec introduced": exit 0;
+  - accepted: a distinct base, or a modified working tree against `HEAD`.
+- **Mutants: 15 of 15 killed.**
+
+  | Area | Mutants |
+  |---|---|
+  | Gate | G1 old fail-open flags, G2 partial fallback, G3 candidates/status, G4 manual selection, G5 manual status on automatic events, G6 manual inputs on push, G7 loose status set (equivalent at first; killed after asserting the specific reason) |
+  | Baseline | C1 self baseline, C2 event base instead of first parent, C3 no first parent on main, C4 script self-guard removed |
+  | Workflow | W1 manual run named `CI gate`, W2 status unchecked, W3 controls skipped after failure, W4 event base restored |
+
+### 13.4 Check identities
+
+| Run | Gate check name | Evidence for |
+|---|---|---|
+| `pull_request`, `push` | `CI gate` | the PR merge revision or the pushed range (future required check) |
+| dispatch `auto`, `full`, `backend`, `frontend`, `contract` | `CI gate (manual <scope>)` | that exact commit and scope; `manual full` is release evidence |
+| dispatch candidates | `Visual candidates (not merge evidence)` | nothing (rendering only) |
+
+### 13.5 Final CI for round 2
+- Recorded in the PR description once the runs complete.
+- The final commit is the one that adds this section.
+- An independent focused review covers fail-closed gate behaviour, check identities, baseline correctness, coverage
+  preservation and selection completeness.
+
+## 14. Automatic skip acceptance observations (post-merge)
+
+| Case | Status |
+|---|---|
+| Documentation-only PR | not yet observed; fixtures and manual runs only |
+| Backend-only PR (expected: P1-D) | not yet observed; fixtures and manual narrowed run 47130210821 only |
+| Backend-only PR becoming ready | not yet observed; fixtures only |
+| Frontend-only PR | not yet observed; fixtures only |

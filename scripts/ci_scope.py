@@ -94,6 +94,9 @@ class Classification:
     scopes: set[str] = field(default_factory=set)
     candidates: bool = False
     range: str = ""
+    # The revision the contract job compares docs/api/openapi.yaml against (always distinct from the candidate).
+    contract_base: str = ""
+    contract_base_status: str = "not-applicable"  # resolved | unresolved | not-applicable (candidate rendering)
     reasons: list[dict[str, object]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
@@ -105,6 +108,8 @@ class Classification:
             "candidates": str(self.candidates).lower(),
             "status": self.status,
             "range": self.range,
+            "contract_base": self.contract_base,
+            "contract_base_status": self.contract_base_status,
             "reasons": json.dumps({"notes": self.notes, "paths": self.reasons[:200]}, separators=(",", ":")),
         }
 
@@ -183,9 +188,47 @@ def resolve_range(event: str, before: str, pr_head: str, pr_base: str, cwd: str 
     return f"unsupported event {event!r}"
 
 
+def contract_baseline(event: str, before: str, pr_head: str, pr_base: str, cwd: str | None = None) -> tuple[str, str]:
+    """(base SHA, explanation) for the OpenAPI compatibility check; an empty SHA means no trustworthy baseline.
+
+    The same ranges as the scope classification: PR merge commit -> first parent (PR head checkout -> merge base);
+    push -> before; manual run -> merge base with origin/main. A baseline equal to the candidate proves nothing, so it is
+    never returned; on a manual run whose merge base is the candidate itself (a run on main), the candidate's first
+    parent is the baseline: the change that commit introduced (earlier main commits are covered by their push runs).
+    """
+    try:
+        resolved = resolve_range(event, before, pr_head, pr_base, cwd)
+        if isinstance(resolved, str):
+            return "", resolved
+        head = git("rev-parse", "HEAD", cwd=cwd).strip()
+        base = git("rev-parse", f"{resolved[0]}^{{commit}}", cwd=cwd).strip()
+        if base == head and event == "workflow_dispatch":
+            if not is_commit("HEAD^1", cwd):
+                return "", "the candidate is the merge base with origin/main and has no parent"
+            return git("rev-parse", "HEAD^1", cwd=cwd).strip(), "first parent of the tested commit (run on main)"
+        if base == head:
+            return "", "the baseline resolves to the candidate commit itself"
+        return base, {"pull_request": "PR base the tested revision was merged onto",
+                      "push": "push 'before' revision"}.get(event, "merge base with origin/main")
+    except subprocess.CalledProcessError as error:
+        command = " ".join(error.cmd[:2]) if isinstance(error.cmd, list) else "git"
+        return "", f"{command} failed ({error.returncode})"
+
+
 def classify(event: str, mode: str, visual_mode: str, visual_grep: str, before: str = "", pr_head: str = "",
              pr_base: str = "", cwd: str | None = None) -> Classification:
-    """The classification for a CI run. Raises ValueError for invalid input combinations."""
+    """The classification for a CI run, with the contract baseline. Raises ValueError for invalid input combinations."""
+    result = _select(event, mode, visual_mode, visual_grep, before, pr_head, pr_base, cwd)
+    if result.status != "candidates":
+        base, why = contract_baseline(event, before, pr_head, pr_base, cwd)
+        result.contract_base, result.contract_base_status = base, ("resolved" if base else "unresolved")
+        result.notes.append(f"contract baseline {base or 'UNRESOLVED'}: {why}"
+                            + ("" if base else " (a selected contract check fails instead of comparing)"))
+    return result
+
+
+def _select(event: str, mode: str, visual_mode: str, visual_grep: str, before: str, pr_head: str, pr_base: str,
+            cwd: str | None) -> Classification:
     if mode not in MODES:
         raise ValueError(f"unsupported mode {mode!r}")
     if visual_mode not in ("compare", "candidates"):
@@ -231,7 +274,8 @@ def summary(c: Classification) -> str:
     lines = ["## CI change classification", "",
              f"- **Status:** `{c.status}`" + (f" (range `{c.range}`)" if c.range else ""),
              f"- **Scopes:** {', '.join(sorted(c.scopes)) or 'none (documentation or repository metadata only)'}",
-             f"- **Visual candidates:** {c.candidates}"]
+             f"- **Visual candidates:** {c.candidates}",
+             f"- **Contract baseline:** `{c.contract_base_status}`" + (f" (`{c.contract_base}`)" if c.contract_base else "")]
     lines += [f"- {note}" for note in c.notes]
     if c.reasons:
         lines += ["", "| Path | Scopes | Reason |", "|---|---|---|"]

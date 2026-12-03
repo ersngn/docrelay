@@ -14,9 +14,10 @@ saves runner time by **not running irrelevant scopes**. It never reduces the tes
 **What "full cross-stack CI" means here:**
 - every check of every affected stack runs, with `CI gate` green;
 - an automatic run whose classification selects backend and frontend (with contract where the contract is affected)
-  satisfies it;
-- `scope=full` is the explicit manual form: it also runs `contract`, and the owner may require it, for example before a
-  release.
+  satisfies it for a development PR;
+- `scope=full` is the explicit manual form. It also runs `contract`, and it is **required for every release candidate**
+  on the exact release commit (§8).
+- A backend-only PR never needs frontend tests to become ready, and the reverse holds too.
 
 ## 1. Jobs and scopes
 
@@ -90,19 +91,56 @@ saves runner time by **not running irrelevant scopes**. It never reduces the tes
   - any failing git command.
 - **Pushes to `main` never cancel each other:** each push has its own concurrency group (`ci-<sha>`). The reason is
   that a push run covers only `before..after`: a later push, or a run dispatched on `main`, must not cancel the run
-  that validates an earlier merge.
-  - Every push run on `main` must end green, not only the tip's.
-  - Do not use `[skip ci]` on `main`: the skipped push's range would never be validated after integration.
-  - Branch and PR runs still cancel superseded runs of the same ref.
+  that validates an earlier merge. Branch and PR runs still cancel superseded runs of the same ref. The rules for
+  `main` are in §9.
 - **Git invocation:** without a shell, with NUL-separated output; file names are never interpreted.
+
+### 3.1 Contract baseline (`contract_baseline`)
+
+The OpenAPI compatibility check compares `docs/api/openapi.yaml` against one baseline revision. The classifier resolves
+it from the same ranges as the scope decision and passes it to the `contract` job as the outputs `contract_base` and
+`contract_base_status`. The event payload's `base.sha` or `before` is no longer used directly, and neither is an
+`origin/main` fallback.
+
+| Run | Baseline |
+|---|---|
+| PR, merge commit tested | first parent of the merge commit: the base the tested revision was built on, even if the event payload's `base.sha` is stale |
+| PR, head checked out | merge-base(base, head) |
+| Push to `main` | `before`, which covers multi-commit pushes |
+| Manual auto, full or contract, on a branch | merge-base(`origin/main`, ref) |
+| Manual run on `main` itself (the merge base is the candidate) | the candidate's first parent: the change that commit introduced. Earlier commits are covered by their own push runs (§9) |
+| Missing, zero, invalid or unreachable `before`; foreign PR revision; unrelated histories; no `origin/main`; a parentless candidate; any baseline equal to the candidate | **unresolved** |
+
+- **Unresolved means failed, never passed.** When the contract scope is selected and the baseline is unresolved, the
+  comparison step fails with "API compatibility was NOT verified". A conservative fallback that selects every scope
+  runs the job, but it is not compatibility evidence. The exception controls (C1–C7) still run (`!cancelled()`).
+- **The candidate is never its own baseline:**
+  - the classifier never returns the candidate as the baseline;
+  - the workflow step refuses a baseline equal to `HEAD`;
+  - `scripts/check_openapi_breaking.sh` exits 2, before fetching oasdiff, when its base commit is `HEAD` and the spec is
+    unmodified.
+- **Legitimate no-change:** with a resolved baseline, an identical spec is a real comparison with no change, and the
+  step labels it with a notice.
+- **Spec introduced:** a resolved baseline that predates `docs/api/openapi.yaml` keeps the existing "nothing to
+  compare" result.
+- **Unchanged:** the approved exception semantics (CR-I01-05: exact base and candidate SHA-256, exactly the listed ERR
+  changes) and controls C1–C7.
 
 ## 4. Manual runs (`workflow_dispatch`)
 
-| `scope` | Runs | Check name |
+| `scope` | Runs | Gate check name |
 |---|---|---|
-| `auto` (default) | change-aware, relative to `origin/main` (on `main` itself: the empty diff selects every scope) | `CI gate` |
-| `full` | every scope | `CI gate` |
-| `backend` / `frontend` / `contract` | that scope only | `CI gate (manual narrowed run, not merge evidence)` |
+| `auto` (default) | change-aware, relative to `origin/main` (on `main` itself: the empty diff selects every scope) | `CI gate (manual auto)` |
+| `full` | every scope | `CI gate (manual full)` |
+| `backend` / `frontend` / `contract` | that scope only | `CI gate (manual backend)` / `(manual frontend)` / `(manual contract)` |
+
+- **Check identity:**
+  - `CI gate` belongs to automatic `pull_request` and `push` runs only.
+  - A manual run never produces a check named `CI gate`, whether it is successful, failed or skipped. This prevents a
+    manually tested branch head from standing in for verification of a PR merge revision, which is a different
+    commit.
+  - `CI gate (manual full)` is release evidence for the exact commit it tested (§8). It is not evidence for a PR merge
+    revision.
 
 - **Visual candidates:** `visual_mode=candidates` (with `scope` `auto` or `frontend`, optional `visual_grep`) renders
   UI baseline candidates only.
@@ -137,16 +175,27 @@ A backend-only PR that becomes ready does **not** render the visual matrix.
 
 ## 6. CI gate
 
-- **What it does:** `gate` (`CI gate`) always runs after every job, even when jobs were skipped or the run was
-  cancelled; it is never skipped. It passes only if:
-  - the classification succeeded (`classified`, `fallback` or `manual`);
-  - every job it selected ran and succeeded (skipped, cancelled or failed fails the gate);
-  - `hygiene` succeeded;
-  - no job that ran unselected failed.
+- **What it does:** `gate` always runs after every job, even when jobs were skipped or the run was cancelled; it is
+  never skipped. It receives `toJSON(needs)` and the run's request: event, manual `scope`, `visual_mode`.
+- **Strict output validation, before any job is evaluated.** It fails if:
+  - the classification job did not succeed;
+  - any of `backend`, `frontend`, `contract` or `candidates` is missing, empty or not exactly `"true"` or `"false"`;
+  - `status` is not one of `classified`, `fallback`, `manual` or `candidates`;
+  - `fallback` does not select every scope;
+  - `candidates` contradicts the status;
+  - the status or selection does not match the request:
+    - automatic events: `classified` or `fallback`, with no manual inputs;
+    - manual `auto`: `classified` or `fallback`;
+    - manual `full`: `manual` with every scope;
+    - manual `backend`, `frontend` or `contract`: `manual` with exactly that scope;
+    - candidates: `candidates` with no scope.
+- **Malformed output is never read as "nothing selected"**, so it never becomes a documentation-only pass. A
+  legitimate documentation-only change (`classified`, every scope `"false"`) still passes on hygiene alone.
+- **Job requirements:** the gate then passes only if every selected job ran and succeeded (skipped, cancelled or
+  failed fails the gate), `hygiene` succeeded, and no job that ran unselected failed.
 - **The summary** lists the scopes, the reasons, the selected and skipped jobs, and the result.
-- **The future required check is `CI gate`.** Making it required is an owner decision about repository protection,
-  which this plan cannot enforce today. Workflow-level path filters are not used, so a required check never stays
-  pending.
+- **The future required check is `CI gate`** (§9.A). Workflow-level path filters are not used, so a required check
+  never stays pending.
 
 ## 7. Required coverage within a scope (unchanged)
 
@@ -158,5 +207,35 @@ A backend-only PR that becomes ready does **not** render the visual matrix.
 
 ## 8. Release-level validation
 
-Before a release, or when the owner asks, run `scope=full` on the release commit. Pushes to `main` stay change-aware.
-A full run is the explicit cross-stack evidence.
+- **Every release candidate** needs an explicit `scope=full` run (`CI gate (manual full)` green) on the exact release
+  commit. Its contract baseline is the commit's first parent on `main`, or the merge base on a release branch (§3.1).
+- **Normal development PRs** stay change-aware.
+- **Pushes to `main`** stay change-aware.
+
+## 9. Owner policy decisions (2026-12-03) and how they are enforced
+
+| Policy | Enforcement |
+|---|---|
+| **A. Protection:** the repository stays private, the GitHub plan is not upgraded, protection settings and rulesets are not modified | Owner convention (no automation touches them) |
+| **A.** `CI gate` becomes the required check once the repository's capabilities allow enforcement | Owner action later; today the branch-protection and rulesets APIs return 403 on this plan |
+| **A.** Until then, owner review is mandatory before every merge | Owner convention (human gate) |
+| **B.** Every release candidate requires `scope=full` on the exact release commit | Owner convention; the `CI gate (manual full)` check identifies the evidence |
+| **B.** Development PRs stay change-aware; a backend-only PR never needs frontend tests to become ready | **Automatic:** classifier, job conditions and gate |
+| **C.** A later push never cancels an earlier `main` run | **Automatic:** per-commit concurrency group (tested) |
+| **C.** Every applicable `main` push run is checked and must be green | Owner convention: each push run validates only its own range |
+| **C.** No CI-skipping directives (`[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]`, `[actions skip]`) on `main` or in PRs meant for merge | Owner convention (not enforced; a skipped push leaves its range unvalidated) |
+| Malformed classification output, an unresolved contract baseline, a skipped selected job, or a manual run under `CI gate` | **Automatic:** gate, contract step and check names (tested) |
+
+## 10. Automatic skip acceptance (after merge)
+
+PR #25 changes CI orchestration, so it correctly selects every scope and cannot show an automatic skip. The classifier
+was not weakened to demonstrate one.
+
+Until each of the following cases is observed on a real GitHub Actions run after the merge, it counts as tested only
+through fixtures (`scripts/tests`) and manual narrowed runs:
+- a documentation-only PR: only classify, hygiene and `CI gate`;
+- a backend-only PR, expected to be P1-D: no frontend, E2E, Storybook or visual jobs;
+- a backend-only PR becoming ready for review: still no visual matrix;
+- a frontend-only PR, when one occurs: no backend.
+
+Record each observation, with its run URL, in `docs/evidence/CI-OPT-01.md` §14.
