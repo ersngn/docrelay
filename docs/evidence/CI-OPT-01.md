@@ -344,6 +344,31 @@ Exit 2 for a base that is not a commit was already correct. "Base has no spec �
 | Case | Status |
 |---|---|
 | Documentation-only PR | not yet observed; fixtures and manual runs only |
-| Backend-only PR (expected: P1-D) | not yet observed; fixtures and manual narrowed run 47130210821 only |
+| Backend-only PR (P1-D, PR #26) | **observed** on 2026-12-03, details below |
 | Backend-only PR becoming ready | not yet observed; fixtures only |
 | Frontend-only PR | not yet observed; fixtures only |
+
+### 14.1 First automatic backend-only PR (P1-D, PR #26)
+
+- **Run:** [47200722390](https://github.com/ersngn/docrelay/actions/runs/47200722390), event `pull_request` (draft),
+  commit `67b5065` (the tested merge commit's range `8d7678a..73236de`).
+- **Classification:** `classified`; backend `true`, frontend `false`, contract `false`. The diff touches only `src/**`,
+  backend `tests/**` and documentation, and contains no OpenAPI input.
+- **Jobs:**
+
+  | Job | Result | Measured minutes |
+  |---|---|---|
+  | Change classification | success | 0.10 |
+  | Repository hygiene and backlog scripts | success | 0.27 |
+  | .NET build, unit, architecture and integration tests | success (1631/1631) | 4.27 |
+  | Frontend lint, typecheck, build and tests | skipped | — |
+  | Marketing browser E2E | skipped | — |
+  | Portal browser E2E | skipped | — |
+  | UI components (Storybook and visual regression) | skipped | — |
+  | OpenAPI breaking-change check | skipped | — |
+  | `CI gate` | **success** (gate table: backend and hygiene required, the rest "not required, skipped, ok") | 0.15 |
+
+- **Runner minutes:** 4.78 measured, as the sum of job durations from the GitHub API, not billing data. This compares
+  with 12.6–12.9 for draft PR runs before CI-OPT-01 (§7), and matches the ≈4–5 projected for a backend-only change.
+- **Still not observed:** the ready-for-review event of a backend-only PR, a documentation-only PR and a frontend-only
+  PR. P1-D stays a draft, so its ready-for-review case has not occurred.

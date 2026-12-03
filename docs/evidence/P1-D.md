@@ -422,7 +422,15 @@ SQL access exists.
 | Change classification of the branch diff (`ci_scope.py --classify`) | backend only (frontend and contract false) |
 | **Not run** | RemoteAws (excluded, operator-gated); frontend, E2E and visual (not selected); production or deployment checks |
 
-**Change-aware CI:** the PR's automatic run is recorded in `docs/evidence/CI-OPT-01.md` §14 and in the PR description.
+**Change-aware CI (first automatic backend-only PR):**
+- **Run:** [47200722390](https://github.com/ersngn/docrelay/actions/runs/47200722390), on `67b5065`.
+- **Classification:** backend only.
+- **Ran:** classification, hygiene and backend (1631/1631, D01 regression passed).
+- **Skipped:** frontend, both E2E suites, Storybook and visual, and OpenAPI.
+- **Gate:** `CI gate` passed.
+- **Measured:** 4.78 runner minutes (job durations).
+
+Details are in `docs/evidence/CI-OPT-01.md` §14.1. No manual full run was triggered.
 
 ## 14. Independent focused review (read-only agent, commit `2e54f78`)
 
