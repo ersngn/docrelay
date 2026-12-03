@@ -139,11 +139,13 @@ public sealed partial class BackendStandardsTests
     private static bool IsTransactionLifecycle(MethodBase callee) => callee.DeclaringType?.FullName switch
     {
         "System.Data.Common.DbTransaction" or "Npgsql.NpgsqlTransaction" or "System.Data.IDbTransaction"
-            or "Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction" =>
+            or "Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction" or "Microsoft.EntityFrameworkCore.Storage.RelationalTransaction" =>
             callee.Name is "Commit" or "CommitAsync" or "Rollback" or "RollbackAsync",
         "System.Data.Common.DbConnection" or "Npgsql.NpgsqlConnection" or "System.Data.IDbConnection" =>
-            callee.Name is "BeginTransaction" or "BeginTransactionAsync" or "BeginDbTransaction" or "BeginDbTransactionAsync",
-        "Microsoft.EntityFrameworkCore.Infrastructure.DatabaseFacade" => callee.Name is "BeginTransaction" or "BeginTransactionAsync",
+            callee.Name is "BeginTransaction" or "BeginTransactionAsync" or "BeginDbTransaction" or "BeginDbTransactionAsync" or "EnlistTransaction",
+        "Microsoft.EntityFrameworkCore.Infrastructure.DatabaseFacade" =>
+            callee.Name is "BeginTransaction" or "BeginTransactionAsync" or "CommitTransaction" or "CommitTransactionAsync"
+                or "RollbackTransaction" or "RollbackTransactionAsync",
         "Microsoft.EntityFrameworkCore.RelationalDatabaseFacadeExtensions" =>
             callee.Name is "BeginTransaction" or "BeginTransactionAsync" or "UseTransaction" or "UseTransactionAsync",
         _ => false,

@@ -15,7 +15,7 @@ public static class TenantTransactionExtensions
     /// commit is never abandoned (P1-E). A transaction in which a command failed or was cancelled is never reported as
     /// committed. Callers must already have verified membership or grant and entered the <c>WorkspaceScope</c>.
     /// </summary>
-    public static Task<TResult> ExecuteInTenantTransactionAsync<TResult>(
+    public static async Task<TResult> ExecuteInTenantTransactionAsync<TResult>(
         this TenantDbContext db, Func<CancellationToken, Task<TResult>> work, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(db);
@@ -25,7 +25,7 @@ public static class TenantTransactionExtensions
             ?? throw new InvalidOperationException("Tenant persistence is not configured for this context (fail closed).");
         if (executor.IsActive)
         {
-            return executor.JoinAsync(db, work, cancellationToken);
+            return await executor.JoinAsync(db, work, cancellationToken).ConfigureAwait(false);
         }
 
         if (db.Database.CurrentTransaction is not null)
@@ -33,7 +33,7 @@ public static class TenantTransactionExtensions
             throw new InvalidOperationException("Tenant transactions must not be nested.");
         }
 
-        return executor.ExecuteStandaloneAsync(db, work, cancellationToken);
+        return await executor.ExecuteStandaloneAsync(db, work, cancellationToken).ConfigureAwait(false);
     }
 
     public static Task ExecuteInTenantTransactionAsync(

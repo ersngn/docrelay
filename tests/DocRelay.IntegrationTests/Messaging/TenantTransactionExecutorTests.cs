@@ -193,6 +193,65 @@ public sealed class TenantTransactionExecutorTests(PostgresFixture fixture) : IA
         Assert.Equal(EntityState.Unchanged, probe.Entry(committed).State);
     }
 
+    /// <summary>Joined work never ends the executor's transaction through EF (P1-D review): commit and rollback via the
+    /// context are refused, and the transaction cannot commit afterwards.</summary>
+    [Fact]
+    public async Task Joined_work_cannot_commit_or_roll_back_the_executors_transaction_through_ef()
+    {
+        await using var scope = Scope(_h, _wa);
+        var uow = scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>();
+        var probe = scope.ServiceProvider.GetRequiredService<ProbeDbContext>();
+
+        foreach (var end in new Func<CancellationToken, Task>[] { probe.Database.CommitTransactionAsync, probe.Database.RollbackTransactionAsync })
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => uow.ExecuteAsync(async ct =>
+            {
+                await WriteAsync(probe, _wa, "ef-ended", ct);
+                await Assert.ThrowsAsync<InvalidOperationException>(() => end(ct));
+                return TransactionOutcome.Commit(0);
+            }, Ct));
+        }
+
+        Assert.Equal(0L, await Parents("ef-ended"));
+    }
+
+    /// <summary>
+    /// P1-D review: the scope marker lives as long as Npgsql's reused provider transaction object (the physical
+    /// connection), so it must not keep a request's contexts alive. After the scope is disposed, the context is collected
+    /// although the pooled connection (and its transaction object) lives on.
+    /// </summary>
+    [Fact]
+    public async Task A_finished_request_leaves_no_context_reachable_from_the_pooled_connection()
+    {
+        await using var single = MessagingHarness.Create(db, runtime: csb => csb.MaxPoolSize = 1);
+        var context = await RunAndForgetAsync(single);
+
+        for (var i = 0; i < 5 && context.IsAlive; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            await Task.Delay(50, Ct);
+        }
+
+        Assert.False(context.IsAlive);
+        await using var again = Scope(single, _wa); // the pooled connection is still in use afterwards
+        Assert.Equal(0, await again.ServiceProvider.GetRequiredService<ITenantUnitOfWork>().ExecuteAsync(async ct =>
+            TransactionOutcome.Rollback(await again.ServiceProvider.GetRequiredService<ProbeDbContext>().ExecuteInTenantTransactionAsync(_ => Task.FromResult(0), ct)), Ct));
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private async Task<WeakReference> RunAndForgetAsync(MessagingHarness single)
+    {
+        await using var scope = Scope(single, _wa);
+        var probe = scope.ServiceProvider.GetRequiredService<ProbeDbContext>();
+        await scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>().ExecuteAsync(async ct =>
+        {
+            await probe.ExecuteInTenantTransactionAsync(_ => Task.CompletedTask, ct);
+            return TransactionOutcome.Rollback(0);
+        }, Ct);
+        return new WeakReference(probe);
+    }
+
     // ---------- ownership, nesting, concurrency ----------
 
     [Fact]
@@ -382,9 +441,11 @@ public sealed class TenantTransactionExecutorTests(PostgresFixture fixture) : IA
     // ---------- isolation of pooled connections ----------
 
     /// <summary>
-    /// With one physical connection, every kind of ended tenant transaction (rollback outcome, exception, cancellation
-    /// before the commit, refused commit, failed enlistment) hands the connection back without the tenant setting, and
-    /// the next tenant sees only its own rows.
+    /// With one physical connection, after every kind of ended tenant transaction (rollback outcome, exception,
+    /// cancellation before the commit, refused commit, failed enlistment) the next user of the pooled connection finds no
+    /// tenant setting, and the next tenant sees only its own rows. Npgsql's pool reset is part of this path; that the
+    /// setting is transaction-local without any reset is proven separately
+    /// (<c>ConnectionPoolReuseTests.Interceptor_setting_is_transaction_local_on_a_connection_held_open</c>).
     /// </summary>
     [Fact]
     public async Task The_pooled_connection_carries_nothing_to_the_next_tenant_after_any_failure()
@@ -431,6 +492,13 @@ public sealed class TenantTransactionExecutorTests(PostgresFixture fixture) : IA
                     a.ServiceProvider.GetRequiredService<MessagingDbContext>());
             }
 
+            var raw = single.Api.GetRequiredService<RuntimeDataSource>().DataSource;
+            await using (var reused = await raw.OpenConnectionAsync(Ct)) // the single physical connection, before any scope
+            await using (var read = new NpgsqlCommand("SELECT coalesce(current_setting('app.workspace_id', true), '')", reused))
+            {
+                Assert.Equal("", (string)(await read.ExecuteScalarAsync(Ct))!);
+            }
+
             await using var b = Scope(single, _wb);
             var probeB = b.ServiceProvider.GetRequiredService<ProbeDbContext>();
             var (setting, visible) = await b.ServiceProvider.GetRequiredService<ITenantUnitOfWork>().ExecuteAsync(async ct =>
@@ -468,7 +536,8 @@ public sealed class TenantTransactionExecutorTests(PostgresFixture fixture) : IA
             return TransactionOutcome.Commit(0);
         }, Ct));
 
-        // messaging was enlisted only in the first transaction: outside any transaction its commands fail closed.
+        // messaging was reset after the first transaction: outside any transaction its commands fail closed (the stale
+        // marker itself is covered by An_ended_generations_scope_marker_never_authorizes_…).
         await Assert.ThrowsAsync<InvalidOperationException>(() => messaging.Jobs.CountAsync(Ct));
 
         var second = await uow.ExecuteAsync(async ct =>

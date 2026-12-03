@@ -12,8 +12,8 @@ namespace DocRelay.BuildingBlocks.Infrastructure.Persistence;
 /// </summary>
 internal sealed class TenantTransaction(NpgsqlConnection connection, NpgsqlTransaction transaction, bool joinable, object? flow)
 {
+    private readonly List<Enlistment> _enlisted = [];
     private int _failed;
-    private int _ended;
 
     public NpgsqlConnection Connection { get; } = connection;
 
@@ -29,14 +29,18 @@ internal sealed class TenantTransaction(NpgsqlConnection connection, NpgsqlTrans
     /// test-choreography steps (<see cref="TenantUnitOfWork.BeginAsync"/>).</summary>
     public object? Flow { get; } = flow;
 
-    /// <summary>Every context whose connection or transaction was touched, in enlistment order (reset at the end).</summary>
-    public List<Enlistment> Enlisted { get; } = [];
+    /// <summary>
+    /// The scope interceptor's marker for this generation. Deliberately a tiny object with no reference back to the
+    /// generation or its contexts: the marker lives as long as Npgsql's reused provider transaction object (the physical
+    /// connection), so it must not keep a request's contexts and services alive (P1-D review).
+    /// </summary>
+    public ScopeMarker Marker { get; } = new();
 
     /// <summary>A command failed or was cancelled, or a context could not join: PostgreSQL may have aborted the
     /// transaction, so it must not commit.</summary>
     public bool Failed => Volatile.Read(ref _failed) != 0;
 
-    public bool IsLive => Volatile.Read(ref _ended) == 0;
+    public bool IsLive => Marker.IsLive;
 
     /// <summary>Set once the server confirmed the commit; cleanup then keeps the (consistent) change trackers.</summary>
     public bool Committed { get; set; }
@@ -46,7 +50,43 @@ internal sealed class TenantTransaction(NpgsqlConnection connection, NpgsqlTrans
 
     public void MarkFailed() => Interlocked.Exchange(ref _failed, 1);
 
-    public void End() => Interlocked.Exchange(ref _ended, 1);
+    /// <summary>Ends the generation: its marker stops authorizing and its enlistment records are released.</summary>
+    public void End() => Marker.End();
+
+    /// <summary>Records <paramref name="context"/> before any of its state changes; false if it is already enlisted.
+    /// Thread-safe: parallel joins from the owner's flow can never lose a record (every record is reset at the end).</summary>
+    public bool TryEnlist(TenantDbContext context, bool autoSavepoints)
+    {
+        lock (_enlisted)
+        {
+            if (_enlisted.Exists(e => ReferenceEquals(e.Context, context)))
+            {
+                return false;
+            }
+
+            _enlisted.Add(new Enlistment(context, autoSavepoints));
+            return true;
+        }
+    }
+
+    public bool IsEnlisted(TenantDbContext context)
+    {
+        lock (_enlisted)
+        {
+            return _enlisted.Exists(e => ReferenceEquals(e.Context, context));
+        }
+    }
+
+    /// <summary>Takes every enlistment record for the final reset and clears the list (no reference survives the end).</summary>
+    public Enlistment[] TakeEnlisted()
+    {
+        lock (_enlisted)
+        {
+            var all = _enlisted.ToArray();
+            _enlisted.Clear();
+            return all;
+        }
+    }
 
     /// <summary>Whether <paramref name="candidate"/> is this live generation's transaction.</summary>
     public bool Owns(DbTransaction? candidate) => IsLive && candidate is not null && ReferenceEquals(candidate, Transaction);
@@ -63,3 +103,13 @@ internal sealed class TenantTransaction(NpgsqlConnection connection, NpgsqlTrans
 
 /// <summary>A context enlisted in a tenant transaction, with the savepoint setting it had before enlistment.</summary>
 internal sealed record Enlistment(TenantDbContext Context, bool AutoSavepoints);
+
+/// <summary>The scope marker of one executor generation: authorizes commands only until the generation ends.</summary>
+internal sealed class ScopeMarker
+{
+    private int _ended;
+
+    public bool IsLive => Volatile.Read(ref _ended) == 0;
+
+    public void End() => Interlocked.Exchange(ref _ended, 1);
+}

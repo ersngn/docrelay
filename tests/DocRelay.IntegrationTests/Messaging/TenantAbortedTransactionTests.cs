@@ -7,6 +7,7 @@ using DocRelay.BuildingBlocks.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using DocRelay.IntegrationTests.Database;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 using static DocRelay.IntegrationTests.Database.TenantTestHelpers;
 
 namespace DocRelay.IntegrationTests.Messaging;
@@ -243,7 +244,32 @@ public sealed class TenantAbortedTransactionTests(PostgresFixture fixture) : IAs
         }, Ct));
 
         Assert.Contains("aborted", error.Message, StringComparison.Ordinal);
+        // Refused by the verified commit (layer 2): its probe failed with 25P02, which the executor wraps.
+        Assert.Equal(PostgresErrorCodes.InFailedSqlTransaction, Assert.IsType<PostgresException>(error.InnerException).SqlState);
         Assert.Equal(0L, await Parents("midstream-lost"));
+    }
+
+    /// <summary>
+    /// A SaveChanges can fail although no command failed: an UPDATE that affects no row raises a concurrency exception
+    /// after the INSERT of the same SaveChanges succeeded. Without savepoints that INSERT is still in the (healthy)
+    /// transaction; the recorded SaveChanges failure refuses the commit (P1-D review).
+    /// </summary>
+    [Fact]
+    public async Task A_swallowed_SaveChanges_failure_without_a_failed_command_never_commits_its_executed_statements()
+    {
+        await using var scope = Scope();
+        var probe = scope.ServiceProvider.GetRequiredService<ProbeDbContext>();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => probe.ExecuteInTenantTransactionAsync(async ct =>
+        {
+            probe.Parents.Add(Parent("concurrency-insert"));
+            probe.Parents.Attach(Parent("missing-row")).State = EntityState.Modified; // UPDATE … affects 0 rows
+            await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => probe.SaveChangesAsync(ct));
+            probe.ChangeTracker.Clear();
+            Assert.Equal(1, (await probe.Database.SqlQuery<int>($"SELECT 1 AS \"Value\"").ToListAsync(ct)).Single()); // healthy
+        }, Ct));
+
+        Assert.Equal(0L, await Parents("concurrency-insert"));
     }
 
     /// <summary>A transaction ended behind the executor (here by a raw ROLLBACK) is never reported as committed.</summary>

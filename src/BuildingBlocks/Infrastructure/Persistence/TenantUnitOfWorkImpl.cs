@@ -89,19 +89,19 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
 
     /// <summary>The standalone transaction of <see cref="TenantTransactionExtensions"/>: exclusive; commits whenever the
     /// work returns (it has no outcome; unchanged contract), after flushing the context.</summary>
-    internal Task<TResult> ExecuteStandaloneAsync<TResult>(TenantDbContext context, Func<CancellationToken, Task<TResult>> work, CancellationToken cancellationToken)
+    internal async Task<TResult> ExecuteStandaloneAsync<TResult>(TenantDbContext context, Func<CancellationToken, Task<TResult>> work, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(work);
         RequireScope(); // fail closed for a missing scope first (F02), before anything else is checked or opened
         RejectOwnOpenConnection(context); // before a connection is taken from the pool for the executor
-        return RunAsync(joinable: false, async (transaction, ct) =>
+        return await RunAsync(joinable: false, async (transaction, ct) =>
         {
             await EnlistAsync(transaction, context, ct).ConfigureAwait(false);
             var result = await work(ct).ConfigureAwait(false);
             await context.SaveChangesAsync(ct).ConfigureAwait(false);
             return TransactionOutcome.Commit(result);
-        }, cancellationToken);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Joined work inside the active unit of work: enlist, run, flush. Never commits; the owner decides.</summary>
@@ -294,7 +294,7 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
 
     private async Task EnlistAsync(TenantTransaction transaction, TenantDbContext context, CancellationToken cancellationToken)
     {
-        if (transaction.Enlisted.Exists(e => ReferenceEquals(e.Context, context)))
+        if (transaction.IsEnlisted(context))
         {
             return;
         }
@@ -314,7 +314,11 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
             RejectOwnOpenConnection(context);
 
             // Tracked before any change, so a partially enlisted context is always reset at the end.
-            transaction.Enlisted.Add(new Enlistment(context, context.Database.AutoSavepointsEnabled));
+            if (!transaction.TryEnlist(context, context.Database.AutoSavepointsEnabled))
+            {
+                return; // a parallel join of the same context won the race
+            }
+
             context.Database.SetDbConnection(transaction.Connection, contextOwnsConnection: false);
             FaultPoint?.Invoke(Points.Enlist, context);
             // The executor owns the whole transaction and rolls all of it back on any failure: no per-SaveChanges
@@ -400,7 +404,7 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
         transaction.End();
         Interlocked.CompareExchange(ref _current, null, transaction);
 
-        foreach (var enlistment in transaction.Enlisted)
+        foreach (var enlistment in transaction.TakeEnlisted())
         {
             await ResetAsync(enlistment, clearTracker: !transaction.Committed).ConfigureAwait(false);
         }

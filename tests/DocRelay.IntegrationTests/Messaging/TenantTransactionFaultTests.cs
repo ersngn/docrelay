@@ -112,15 +112,20 @@ public sealed class TenantTransactionFaultTests(PostgresFixture fixture) : IAsyn
         return line.Message;
     }
 
+    /// <summary>Rejected for being unusable (not merely for running outside a transaction): directly, and when it tries to
+    /// join a new transaction.</summary>
     private static async Task AssertUnusableAsync(Run x)
     {
         x.Faults.Disarm();
-        await Assert.ThrowsAsync<InvalidOperationException>(() => x.Probe.Parents.CountAsync(Ct));
+        var direct = await Assert.ThrowsAsync<InvalidOperationException>(() => x.Probe.Parents.CountAsync(Ct));
+        Assert.Equal(TenantDbContext.UnusableMessage, direct.Message);
+        InvalidOperationException? joined = null;
         await Assert.ThrowsAsync<InvalidOperationException>(() => x.Executor.ExecuteAsync(async ct =>
         {
-            await x.Probe.ExecuteInTenantTransactionAsync(_ => Task.CompletedTask, ct);
-            return TransactionOutcome.Commit(0);
+            joined = await Assert.ThrowsAsync<InvalidOperationException>(() => x.Probe.ExecuteInTenantTransactionAsync(_ => Task.CompletedTask, ct));
+            return TransactionOutcome.Commit(0); // refused: the failed enlistment disqualifies the transaction
         }, Ct));
+        Assert.Equal(TenantDbContext.UnusableMessage, joined!.Message);
     }
 
     // ---------- cleanup after a commit ----------

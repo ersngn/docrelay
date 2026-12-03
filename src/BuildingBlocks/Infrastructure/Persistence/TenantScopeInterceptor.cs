@@ -2,6 +2,7 @@ using System.Data.Common;
 using System.Runtime.CompilerServices;
 using DocRelay.BuildingBlocks.Application.Tenancy;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace DocRelay.BuildingBlocks.Infrastructure.Persistence;
 
@@ -17,16 +18,17 @@ namespace DocRelay.BuildingBlocks.Infrastructure.Persistence;
 /// </list>
 /// The workspace id is sent as a bind parameter, never interpolated.
 /// <para><b>Tenant executor (P1-D).</b> For a transaction owned by <see cref="TenantUnitOfWork"/>, the scope marker is
-/// that executor generation, so it authorizes commands only while the generation is live (Npgsql reuses the provider
+/// that executor generation's liveness token, so it authorizes commands only while the generation is live (Npgsql reuses the provider
 /// transaction object on a pooled connection, which therefore never identifies a transaction by itself); every failed or
-/// cancelled command of the generation is reported to it, so it refuses to commit; and a failed scope application is
-/// reported, not rolled back here (the executor owns the transaction). EF-native transactions (F02: implicit SaveChanges,
+/// cancelled command, and every failed or cancelled SaveChanges, of the generation is reported to it, so it refuses to
+/// commit; a failed scope application is reported, not rolled back here; and joined work can never commit or roll back
+/// the executor's transaction through EF (the executor owns it). EF-native transactions (F02: implicit SaveChanges,
 /// <c>BeginTransaction</c>, an adopted external transaction) keep their behaviour: markers end with EF's commit and
 /// rollback events, and a failed scope application rolls the transaction back. Contexts the executor marked unusable are
 /// rejected.</para>
 /// </summary>
 public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<TenantUnitOfWork?>? executor = null)
-    : DbTransactionInterceptor, IDbCommandInterceptor, IDbConnectionInterceptor
+    : DbTransactionInterceptor, IDbCommandInterceptor, IDbConnectionInterceptor, ISaveChangesInterceptor
 {
     private const string SetScopeSql = "SELECT set_config('" + TenantSql.WorkspaceSetting + "', $1, true)";
 
@@ -98,6 +100,34 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
         RequireUsable(eventData?.Context);
         await ApplyScopeAsync(connection, result, cancellationToken).ConfigureAwait(false);
         return result;
+    }
+
+    // Only the executor ends its transactions: joined work that tries to commit or roll back the shared transaction
+    // through EF (Database.CommitTransaction, IDbContextTransaction.Commit, …) is refused and disqualifies it.
+    public override InterceptionResult TransactionCommitting(DbTransaction transaction, TransactionEventData eventData, InterceptionResult result)
+    {
+        RefuseForeignEnd(transaction);
+        return result;
+    }
+
+    public override ValueTask<InterceptionResult> TransactionCommittingAsync(
+        DbTransaction transaction, TransactionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
+    {
+        RefuseForeignEnd(transaction);
+        return ValueTask.FromResult(result);
+    }
+
+    public override InterceptionResult TransactionRollingBack(DbTransaction transaction, TransactionEventData eventData, InterceptionResult result)
+    {
+        RefuseForeignEnd(transaction);
+        return result;
+    }
+
+    public override ValueTask<InterceptionResult> TransactionRollingBackAsync(
+        DbTransaction transaction, TransactionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
+    {
+        RefuseForeignEnd(transaction);
+        return ValueTask.FromResult(result);
     }
 
     // A finished EF-native transaction must never authorize later commands, even if its object were reused.
@@ -185,6 +215,40 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
         return Task.CompletedTask;
     }
 
+    // ---- SaveChanges ----------------------------------------------------------------------------
+
+    // A SaveChanges can fail without any failed command (an UPDATE that affected no row: DbUpdateConcurrencyException).
+    // Without savepoints, the statements it already executed stay in the transaction, so the failure disqualifies it.
+    void ISaveChangesInterceptor.SaveChangesFailed(DbContextErrorEventData eventData) => ReportFailure(eventData?.Context);
+
+    Task ISaveChangesInterceptor.SaveChangesFailedAsync(DbContextErrorEventData eventData, CancellationToken cancellationToken)
+    {
+        ReportFailure(eventData?.Context);
+        return Task.CompletedTask;
+    }
+
+    // A concurrency failure (an UPDATE or DELETE that affected no row) is raised through this hook, not SaveChangesFailed.
+    InterceptionResult ISaveChangesInterceptor.ThrowingConcurrencyException(ConcurrencyExceptionEventData eventData, InterceptionResult result)
+    {
+        ReportFailure(eventData?.Context);
+        return result;
+    }
+
+    ValueTask<InterceptionResult> ISaveChangesInterceptor.ThrowingConcurrencyExceptionAsync(
+        ConcurrencyExceptionEventData eventData, InterceptionResult result, CancellationToken cancellationToken)
+    {
+        ReportFailure(eventData?.Context);
+        return ValueTask.FromResult(result);
+    }
+
+    void ISaveChangesInterceptor.SaveChangesCanceled(DbContextEventData eventData) => ReportFailure(eventData?.Context);
+
+    Task ISaveChangesInterceptor.SaveChangesCanceledAsync(DbContextEventData eventData, CancellationToken cancellationToken)
+    {
+        ReportFailure(eventData?.Context);
+        return Task.CompletedTask;
+    }
+
     // ---- helpers ------------------------------------------------------------------------------
 
     // While the scope's tenant executor is active, contexts must join it (ExecuteInTenantTransactionAsync) rather than
@@ -213,11 +277,11 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
     private void RequireScopedTransaction(DbCommand command, CommandEventData eventData)
     {
         RequireUsable(eventData?.Context);
-        // An executor generation authorizes only while it is live and only for its own transaction: an ended generation's
-        // marker on a reused provider object is stale. An EF-native marker ends with EF's commit and rollback events.
+        // An executor generation's marker authorizes only while the generation is live: an ended generation's marker on a
+        // reused provider object is stale. An EF-native marker ends with EF's commit and rollback events.
         if (command.Transaction is not { } transaction
             || !_scopedTransactions.TryGetValue(transaction, out var marker)
-            || (marker is TenantTransaction generation && !generation.Owns(transaction)))
+            || marker is ScopeMarker { IsLive: false })
         {
             throw new InvalidOperationException(
                 "Tenant commands must run inside a workspace-scoped transaction (use ExecuteInTenantTransactionAsync).");
@@ -225,6 +289,23 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
     }
 
     private void ReportFailure(DbCommand command) => executor?.Invoke()?.Current?.ReportFailure(command.Transaction);
+
+    private void ReportFailure(Microsoft.EntityFrameworkCore.DbContext? context)
+    {
+        if (context?.Database.CurrentTransaction is { } current)
+        {
+            executor?.Invoke()?.Current?.ReportFailure(current.GetDbTransaction());
+        }
+    }
+
+    private void RefuseForeignEnd(DbTransaction transaction)
+    {
+        if (OwnerOf(transaction) is { } owner)
+        {
+            owner.MarkFailed();
+            throw new InvalidOperationException("Only the tenant executor commits or rolls back its transaction; joined work never ends it.");
+        }
+    }
 
     /// <summary>The live executor generation that owns <paramref name="transaction"/>, or null for an EF-native one.</summary>
     private TenantTransaction? OwnerOf(DbTransaction transaction) =>
@@ -253,7 +334,7 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
             throw;
         }
 
-        _scopedTransactions.AddOrUpdate(transaction, (object?)owner ?? NativeMarker);
+        _scopedTransactions.AddOrUpdate(transaction, (object?)owner?.Marker ?? NativeMarker);
     }
 
     private async Task ApplyScopeAsync(DbConnection connection, DbTransaction transaction, CancellationToken cancellationToken)
@@ -281,7 +362,7 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
             throw;
         }
 
-        _scopedTransactions.AddOrUpdate(transaction, (object?)owner ?? NativeMarker);
+        _scopedTransactions.AddOrUpdate(transaction, (object?)owner?.Marker ?? NativeMarker);
     }
 
     private void Unmark(DbTransaction transaction) => _scopedTransactions.Remove(transaction);
