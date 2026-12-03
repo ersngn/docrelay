@@ -201,9 +201,10 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
   - the connection, the transaction-local scope settings and context enlistment;
   - flushing staged changes before commit (control plane: the executor flushes; tenant plane: each joined or standalone
     `ExecuteInTenantTransactionAsync` call flushes its context, and P1-D added no extra `SaveChanges`);
-  - commit, rollback, and cleanup (detach, a fresh connection object, and `ChangeTracker.Clear()`: always on the control
-    plane; on the tenant plane after a rollback, while a committed tracker is kept);
-  - **no nesting or concurrent use** (an atomic claim), and fail-closed use outside a transaction (command guard);
+  - commit, rollback, and cleanup (detach, `ChangeTracker.Clear()` and a fresh connection object, after every outcome on
+    both planes);
+  - **no nesting or concurrent use** (an atomic claim), and fail-closed use outside a transaction (command guard); on the
+    tenant plane, joined operations never overlap (parallel database operations on one transaction are rejected);
   - exception-safe cleanup that never overrides a committed outcome.
 - **A database error aborts the PostgreSQL transaction** (no savepoints in executor-owned transactions), and PostgreSQL
   answers a later COMMIT with a silent rollback. Both executors therefore refuse to commit after any failed or cancelled

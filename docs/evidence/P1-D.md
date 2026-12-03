@@ -109,9 +109,12 @@ TenantScopeInterceptor ──failed/cancelled command, scope failure┘ (reports
   3. ownership: the work's async flow becomes the only flow allowed to join;
   4. explicit commit or rollback;
   5. protected cleanup.
-- **Internal steps:** `BeginAsync`, `CommitAsync` and `RollbackAsync` remain internal for test choreography (two
-  concurrent units of work in the idempotency contract tests). They use the same lifecycle and carry no flow owner. An
-  architecture test proves that no production code calls them, or the fault hook.
+- **One lifecycle, no test seam** (targeted review §3): the executor has no Begin, Commit, Rollback or Enlist entry point
+  and no fault hook, of any visibility (architecture test `The_tenant_executor_has_one_lifecycle_and_no_test_seam`).
+  The first version kept internal manual steps and a `FaultPoint` hook for tests; both were removed (§16).
+- **One operation at a time** (targeted review §2): joined operations hold a lease (top-level, or a child lease of the
+  parent operation for nested joins). An overlapping operation is rejected and disqualifies the transaction. A flow of an
+  ended generation can neither join a later transaction nor start its own.
 - **Standalone extension:**
   - inside an active joinable unit of work it joins, from the owner's flow only;
   - otherwise it runs an exclusive transaction on the same executor;
@@ -180,10 +183,12 @@ next transaction. It ends first in cleanup, so later reports are ignored. Proven
 
 **Steps of the enlistment:**
 1. The context is recorded together with its savepoint setting, so a partially enlisted context is always reset. The
-   records are thread-safe: parallel joins from the owner's flow cannot lose a record.
+   record is **pending** until adoption completed: no operation treats a pending enlistment as joined (a reentrant join
+   of that context is rejected).
 2. Its connection is switched (`contextOwnsConnection: false`).
 3. Savepoints are turned off.
-4. `UseTransactionAsync`: the interceptor applies `app.workspace_id` transaction-locally, and binds the scope marker to
+4. `UseTransactionAsync`, then the record is marked complete. The interceptor applies `app.workspace_id`
+   transaction-locally, and binds the scope marker to
    the generation.
 
 **What is preserved:**
@@ -201,7 +206,7 @@ next transaction. It ends first in cleanup, so later reports are ignored. Proven
 **End, whatever the outcome:**
 1. The generation ends, so its markers and failure reports go stale, and its enlistment records are released.
 2. Each context is reset:
-   - the change tracker is cleared after a rollback; a committed tracker is kept (existing semantics);
+   - the change tracker is cleared, whatever the outcome (targeted review §4, §16.3);
    - the transaction is detached;
    - the savepoint setting is restored;
    - the context gets a fresh, unopened connection of its own.
@@ -236,9 +241,11 @@ next transaction. It ends first in cleanup, so later reports are ignored. Proven
 
 - `TenantAbortedTransactionCharacterizationTests` (trait `KnownRisk-P1D`) is **inverted** and renamed
   `TenantAbortedTransactionTests`, without the trait.
-- The tests that drive the manual steps use the concrete executor (`UnitOfWorkAndIdempotencyTests`,
+- The tests that drove manual unit-of-work steps run through the production `ExecuteAsync` (`UnitOfWorkAndIdempotencyTests`,
   `PostgresIdempotencyStoreContractTests`, `ReviewRegressionTests`, `TenantCommitCancellationTests`). Their assertions
-  are unchanged, including the deterministic COMMIT-boundary tests.
+  are unchanged, including the deterministic COMMIT-boundary tests. The idempotency contract tests keep two concurrent
+  units of work open through a test-side `Request` helper: each request's `ExecuteAsync` work processes the queued store
+  operations inside its own owner flow until the test commits or rolls back (separate DI scopes, real PostgreSQL locks).
 - The in-memory pipeline double `TestTenantUnitOfWork` implements `ExecuteAsync`.
 - **Adapted F02 test (`Interceptor_setting_is_transaction_local_on_a_connection_held_open`):**
   - **Why:** the original ran the standalone transaction on a connection the context itself held open. The executor
@@ -316,22 +323,28 @@ next transaction. It ends first in cleanup, so later reports are ignored. Proven
 
   **Baseline shrank:** `TenantTransactionExtensions` is no longer an owner.
 - `The_tenant_executor_port_exposes_explicit_outcomes_only`.
-- `The_tenant_executor_manual_steps_and_fault_hook_have_no_production_callers`.
+- `The_tenant_executor_has_one_lifecycle_and_no_test_seam` (replaces the first version's "manual steps have no
+  production callers" test).
+- `Only_reviewed_production_code_calls_SaveChanges` (§16.5).
 
 **Raw-SQL inventory:**
 - RS-21/RS-22 added (the verified commit);
 - `Runtime_raw_sql_matches_the_reviewed_inventory_exactly` passes.
 
-**Fault injection, how it works:** the internal hook `TenantUnitOfWork.FaultPoint` (test-only, null in production) is
-invoked before each protected step and during enlistment. A failing step therefore means the step did not run at all;
-a step that runs partly and then throws is not simulated. Rollback and connection loss are also tested with real
-faults (`pg_terminate_backend`).
+**Fault injection, how it works (no production seam since §16):**
+- a test tenant context (`FaultyContext`) whose `ChangeTracker` or `Database` facade throws once armed, as the
+  control-plane fault tests do;
+- an EF transaction interceptor that fails the adoption after the scope was applied (partial enlistment);
+- a terminated backend (`pg_terminate_backend`) for rollback and connection loss;
+- a throwing logger provider.
 
-**Not implementable reliably:**
-- a genuine provider failure inside `NpgsqlTransaction.DisposeAsync` or `NpgsqlConnection.DisposeAsync`;
+With one physical connection, a later transaction proves that the transaction and the connection were still disposed.
+
+**Not deterministically simulated** (documented, not claimed):
+- a genuine provider failure inside `NpgsqlTransaction.DisposeAsync`, `NpgsqlConnection.DisposeAsync` or
+  `NpgsqlBatch.DisposeAsync`. These steps use the same protected cleanup as the tested ones; a dedicated hook was
+  removed (§16.2);
 - pool behaviour after a disposal that genuinely failed.
-
-Both disposal steps are covered by the hook; pool recovery after a real disposal failure is not claimed.
 
 ## 10. Mutation and negative controls
 
@@ -464,8 +477,6 @@ reported as committed. Confirmed correct:
   today.
 - **Defence in depth:** two mutants (M09, M16) survived the first run because another layer masked them; dedicated
   tests now kill both (§10).
-- **The manual executor steps and the fault hook** remain internal, for tests. Production cannot call them (architecture
-  test).
 - **A context with an open connection of its own** can no longer run the standalone transaction on that connection.
   No production code does this; the F02 test was adapted (§9.1).
 - **EF behaviour:** after EF rejects a native `BeginTransaction`, it leaves the context's connection open (observed in
@@ -476,8 +487,7 @@ reported as committed. Confirmed correct:
   `INSERT … RETURNING` whose result cannot be mapped) are not database failures. The server transaction is valid and
   committable, and work that swallows such an exception owns that decision. EF's savepoints never covered this case
   either.
-- **Parallel commands** on one tenant transaction (`Task.WhenAll` inside the work) are not an executor feature. The
-  enlistment records are thread-safe, and Npgsql refuses concurrent commands on one connection, which then disqualifies
-  the transaction.
+- **Parallel database operations** on one tenant transaction are not supported (§16.1). What is enforced and what remains a
+  programming contract is listed in §16.1.
 - **Out of scope** (P1 plan): P1-H (shared test infrastructure), P1-C, P1-B, P1-A, P1-F, P1-G and the P2 service-locator
   redesign.

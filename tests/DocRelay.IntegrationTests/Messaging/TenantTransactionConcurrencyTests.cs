@@ -174,6 +174,31 @@ public sealed class TenantTransactionConcurrencyTests(PostgresFixture fixture) :
         Assert.Equal(0L, await Parents("nested-overlap"));
     }
 
+    /// <summary>A nested owner attempt from the owner's own flow is rejected; if the work swallows that and asks for a
+    /// commit, the work it meant to do silently did not happen, so the transaction is refused.</summary>
+    [Fact]
+    public async Task A_swallowed_nested_owner_attempt_disqualifies_the_transaction()
+    {
+        await using var scope = Scope();
+        var uow = scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>();
+        var probe = scope.ServiceProvider.GetRequiredService<ProbeDbContext>();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => uow.ExecuteAsync(async ct =>
+        {
+            await WriteAsync(probe, "nested-owner-outer", ct);
+            var nested = await Record.ExceptionAsync(() => uow.ExecuteAsync(async c =>
+            {
+                await WriteAsync(probe, "nested-owner-inner", c);
+                return TransactionOutcome.Commit(0);
+            }, ct));
+            Assert.IsType<InvalidOperationException>(nested);
+            return TransactionOutcome.Commit(0);
+        }, Ct));
+
+        Assert.Equal(0L, await Parents("nested-owner-outer"));
+        Assert.Equal(0L, await Parents("nested-owner-inner"));
+    }
+
     // ---------- C: incomplete enlistment ----------
 
     /// <summary>A second join while the first enlistment has not completed (the first is held inside its adoption).</summary>
