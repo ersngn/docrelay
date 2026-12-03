@@ -302,6 +302,39 @@ public sealed class TenantTransactionFaultTests(PostgresFixture fixture) : IAsyn
         await AssertUnusableAsync(x);
     }
 
+    /// <summary>
+    /// A context joining an aborted transaction cannot apply its scope (25P02). The interceptor reports that to the
+    /// executor and never ends the executor's transaction behind it, so the executor's own rollback succeeds (no cleanup
+    /// failure) and nothing commits.
+    /// </summary>
+    [Fact]
+    public async Task A_scope_failure_while_joining_never_ends_the_executors_transaction_behind_it()
+    {
+        await using var x = Start();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => x.Executor.ExecuteAsync(async ct =>
+        {
+            await x.Probe.ExecuteInTenantTransactionAsync(async c =>
+            {
+                x.Probe.Parents.Add(new ProbeParent { Id = Guid.CreateVersion7(), WorkspaceId = _wa, Name = "join-after-abort" });
+                await x.Probe.SaveChangesAsync(c);
+                try
+                {
+                    await x.Probe.Database.ExecuteSqlAsync($"SELECT 1 / 0", c);
+                }
+                catch (Npgsql.PostgresException)
+                {
+                }
+            }, ct);
+            var join = await Assert.ThrowsAsync<Npgsql.PostgresException>(() => x.Messaging.ExecuteInTenantTransactionAsync(_ => Task.CompletedTask, ct));
+            Assert.Equal(Npgsql.PostgresErrorCodes.InFailedSqlTransaction, join.SqlState);
+            return TransactionOutcome.Commit(0);
+        }, Ct));
+
+        Assert.Equal(0L, await Parents("join-after-abort"));
+        Assert.DoesNotContain(_logs.Lines, l => l.EventId == CleanupEventId);
+    }
+
     /// <summary>Captures structured log events (id, rendered message, exception object).</summary>
     private sealed class EventLog : ILoggerProvider
     {

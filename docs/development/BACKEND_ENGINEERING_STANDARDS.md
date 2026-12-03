@@ -187,24 +187,30 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
 - **Commit rule per data plane:**
   - **Control plane** (`IControlPlaneTransaction`): an explicit `TransactionOutcome`, so a successful `Result` may
     still roll back (enumeration-safe denials).
-  - **Tenant plane** (`TransactionBehavior`, merged F02): commits when the command's `Result.IsSuccess`; a failed
-    `Result` rolls back.
-  - A tenant handler that needs "success but roll back" cannot express it today. It must not invent a workaround: it
-    raises the P1-D executor unification first.
-- **Commit and rollback are explicit (control plane).**
+  - **Tenant plane** (`ITenantUnitOfWork.ExecuteAsync`, one executor since P1-D): an explicit `TransactionOutcome`.
+    The pipeline's `TransactionBehavior` maps the command's `Result.IsSuccess` to Commit and a failed `Result` to
+    Rollback (the CQRS rule is unchanged). The standalone `ExecuteInTenantTransactionAsync` joins the active unit of work,
+    or runs an exclusive transaction on the same executor that commits whenever its work returns (unchanged contract).
+  - A tenant command that needs "success but roll back" is not expressible through `TransactionBehavior` today. Raise it
+    with the owner (a handler-level outcome would change the pipeline contract); never invent a workaround.
+- **Commit and rollback are explicit (both planes, P1-D for the tenant plane).**
   - The work returns `TransactionOutcome.Commit(value)` or `TransactionOutcome.Rollback(value)`.
   - Denied, read-only and failed-business outcomes roll back.
   - Exceptions roll back and are rethrown.
 - **The executor owns the whole lifecycle:**
   - the connection, the transaction-local scope settings and context enlistment;
-  - flushing staged changes before commit;
-  - commit, rollback, and cleanup (detach, `ChangeTracker.Clear()`, a fresh connection object);
+  - flushing staged changes before commit (control plane: the executor flushes; tenant plane: each joined or standalone
+    `ExecuteInTenantTransactionAsync` call flushes its context, and P1-D added no extra `SaveChanges`);
+  - commit, rollback, and cleanup (detach, a fresh connection object, and `ChangeTracker.Clear()`: always on the control
+    plane; on the tenant plane after a rollback, while a committed tracker is kept);
   - **no nesting or concurrent use** (an atomic claim), and fail-closed use outside a transaction (command guard);
   - exception-safe cleanup that never overrides a committed outcome.
 - **A database error aborts the PostgreSQL transaction** (no savepoints in executor-owned transactions), and PostgreSQL
-  answers a later COMMIT with a silent rollback. The control-plane executor therefore refuses to commit after any failed
-  or cancelled command (enforced). Code that catches a provider exception still returns a rollback outcome, so that the
-  answer is explicit.
+  answers a later COMMIT with a silent rollback. Both executors therefore refuse to commit after any failed or cancelled
+  command (enforced). The tenant executor also verifies the commit itself: a probe pipelined before COMMIT, in the same
+  round trip, fails on an aborted transaction, which covers failures that EF command interception never sees (a reader
+  failing mid-stream). Code that catches a provider exception still returns a rollback outcome, so that the answer is
+  explicit.
 - **Cleanup never changes an outcome:** a committed result or the original exception always stands, and an
   unrecoverable context fails closed.
 - **Commit uses `CancellationToken.None`:** a started commit is never abandoned. Cancellation applies until then. Both
@@ -320,7 +326,9 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
   - helper-rendered SQL in merged migrations, and catalog tests that partly derive their expectation from production
     helpers (dispatch queue, tenant probes);
   - three copies of the role check;
-  - two tenant transaction mechanisms, commits that use the request token, and a tenant commit rule (`Result.IsSuccess`)
-    that differs from the control plane's explicit outcome;
+  - ~~two tenant transaction mechanisms, commits that use the request token, and a tenant commit rule
+    (`Result.IsSuccess`) that differs from the control plane's explicit outcome~~: resolved by P1-E (commit token) and
+    P1-D (one executor with explicit outcomes; draft PR). The architecture test
+    `Only_the_transaction_executors_control_transaction_lifecycles` pins the remaining owners;
   - two EF-expressible raw UPDATEs (RS-13, RS-15);
   - the analyzer baseline.

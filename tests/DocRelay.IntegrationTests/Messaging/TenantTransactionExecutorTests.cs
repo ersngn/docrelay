@@ -5,6 +5,7 @@ using DocRelay.BuildingBlocks.Infrastructure.Messaging;
 using DocRelay.BuildingBlocks.Infrastructure.Persistence;
 using DocRelay.IntegrationTests.Database;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
@@ -478,5 +479,39 @@ public sealed class TenantTransactionExecutorTests(PostgresFixture fixture) : IA
 
         Assert.Same(first, second); // the provider object was reused …
         Assert.Equal(1L, await Parents("after-reuse")); // … but the earlier failure did not leak into this transaction
+    }
+
+    /// <summary>
+    /// An old scope marker never authorizes a new transaction. With one physical connection the second transaction gets
+    /// the same provider object; a context enlisted only in the first one still holds that object's marker in its own
+    /// interceptor. A command bound to the object is refused, because the marker's generation has ended.
+    /// </summary>
+    [Fact]
+    public async Task An_ended_generations_scope_marker_never_authorizes_the_next_transaction_on_a_reused_object()
+    {
+        await using var single = MessagingHarness.Create(db, runtime: csb => csb.MaxPoolSize = 1);
+        await using var scope = Scope(single, _wa);
+        var uow = scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>();
+        var probe = scope.ServiceProvider.GetRequiredService<ProbeDbContext>();
+        var messaging = scope.ServiceProvider.GetRequiredService<MessagingDbContext>();
+        var probeInterceptor = probe.GetService<Microsoft.EntityFrameworkCore.Infrastructure.IDbContextOptions>()
+            .FindExtension<Microsoft.EntityFrameworkCore.Infrastructure.CoreOptionsExtension>()!.Interceptors!
+            .OfType<TenantScopeInterceptor>().Single();
+
+        var first = await uow.ExecuteAsync(async ct =>
+        {
+            await probe.ExecuteInTenantTransactionAsync(_ => Task.CompletedTask, ct); // marks the object for probe's interceptor
+            return TransactionOutcome.Rollback(probe.Database.CurrentTransaction!.GetDbTransaction());
+        }, Ct);
+
+        await uow.ExecuteAsync(async ct =>
+        {
+            await messaging.ExecuteInTenantTransactionAsync(_ => Task.CompletedTask, ct); // probe does not join
+            var reused = messaging.Database.CurrentTransaction!.GetDbTransaction();
+            Assert.Same(first, reused);
+            using var command = new NpgsqlCommand("SELECT 1") { Transaction = (NpgsqlTransaction)reused };
+            Assert.Throws<InvalidOperationException>(() => probeInterceptor.ReaderExecuting(command, null!, default));
+            return TransactionOutcome.Rollback(0);
+        }, Ct);
     }
 }
