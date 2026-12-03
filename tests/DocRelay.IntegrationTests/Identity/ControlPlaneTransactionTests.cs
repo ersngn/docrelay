@@ -190,4 +190,31 @@ public sealed class ControlPlaneTransactionTests(PostgresFixture fixture) : IAsy
     [Fact]
     public void A_user_scope_needs_a_server_established_id() =>
         Assert.Throws<ArgumentException>(() => ControlPlaneTransactionOptions.ForUser(Guid.Empty));
+
+    /// <summary>
+    /// Defense in depth (ADR-015 A3.2/A4): a token write that bypasses the issuer is re-checked by the store under the
+    /// locks. Here a second issuance inside the cooldown is refused and nothing changes.
+    /// </summary>
+    [Fact]
+    public async Task The_token_store_refuses_a_policy_violating_write_from_any_caller()
+    {
+        var before = await Admin.ScalarAsync<string>(db, "SELECT value FROM identity.user_tokens");
+        await using var scope = _h.Services.CreateAsyncScope();
+        var transaction = scope.ServiceProvider.GetRequiredService<IControlPlaneTransaction>();
+        var tokens = scope.ServiceProvider.GetRequiredService<IVerificationTokenStore>();
+        var service = scope.ServiceProvider.GetRequiredService<IVerificationTokenService>();
+        var clock = scope.ServiceProvider.GetRequiredService<IVerificationClock>();
+        var settings = scope.ServiceProvider.GetRequiredService<DocRelay.Identity.Domain.Verification.IssuanceSettings>();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => transaction.ExecuteAsync(ControlPlaneTransactionOptions.ForUser(_account), async ct =>
+        {
+            var stored = await tokens.ReadForUpdateAsync(_account, ct);
+            var now = await clock.UtcNowAsync(ct);
+            var issued = service.Issue(_account, DocRelay.Identity.Domain.Verification.VerificationIssuancePolicy.Plan(stored, now, settings));
+            await tokens.SaveAsync(_account, stored, issued.State, ct);
+            return TransactionOutcome.Commit(0);
+        }, Ct));
+
+        Assert.Equal(before, await Admin.ScalarAsync<string>(db, "SELECT value FROM identity.user_tokens"));
+    }
 }

@@ -112,4 +112,38 @@ public sealed class VerificationIssuancePolicyTests
         Assert.DoesNotContain("digest", state.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain("digest", state.Credential.ToString(), StringComparison.Ordinal);
     }
+
+    // ---- The persistence-boundary re-check (PermitsTransition) ----
+
+    private static VerificationTokenState Issued(StoredVerificationToken stored, DateTimeOffset at)
+    {
+        var plan = VerificationIssuancePolicy.Plan(stored, at, Settings);
+        return new VerificationTokenState(new VerificationCredential(2, "new-digest"), plan.IssuedAt, plan.ExpiresAt, false, plan.Issuances);
+    }
+
+    [Fact]
+    public void The_store_check_accepts_exactly_what_the_issuer_produces()
+    {
+        Assert.True(VerificationIssuancePolicy.PermitsTransition(StoredVerificationToken.Missing, Issued(StoredVerificationToken.Missing, T0), Settings));
+        var stored = Stored(T0);
+        Assert.True(VerificationIssuancePolicy.PermitsTransition(stored, Issued(stored, T0.AddSeconds(60)), Settings));
+        Assert.True(VerificationIssuancePolicy.PermitsTransition(stored, stored.State!.Consume(), Settings));
+    }
+
+    [Fact]
+    public void The_store_check_refuses_every_transition_the_policy_forbids()
+    {
+        var stored = Stored(T0);
+        var capped = Stored(T0.AddMinutes(2), false, T0, T0.AddMinutes(1), T0.AddMinutes(2));
+        var issued = Issued(stored, T0.AddSeconds(60));
+
+        Assert.False(VerificationIssuancePolicy.PermitsTransition(stored, Issued(stored, T0.AddSeconds(59)), Settings));          // cooldown
+        Assert.False(VerificationIssuancePolicy.PermitsTransition(capped, Issued(capped, T0.AddMinutes(14)), Settings));         // cap
+        Assert.False(VerificationIssuancePolicy.PermitsTransition(StoredVerificationToken.Unreadable, Issued(StoredVerificationToken.Missing, T0), Settings));
+        Assert.False(VerificationIssuancePolicy.PermitsTransition(stored, issued with { ExpiresAt = issued.ExpiresAt.AddDays(30) }, Settings));
+        Assert.False(VerificationIssuancePolicy.PermitsTransition(stored, issued with { Issuances = [issued.IssuedAt] }, Settings)); // history reset
+        Assert.False(VerificationIssuancePolicy.PermitsTransition(Stored(T0, consumed: true), Issued(stored, T0.AddDays(2)), Settings));
+        Assert.False(VerificationIssuancePolicy.PermitsTransition(StoredVerificationToken.Missing, issued with { Consumed = true }, Settings));
+        Assert.False(VerificationIssuancePolicy.PermitsTransition(stored, issued with { Consumed = true }, Settings));             // consume a different token
+    }
 }

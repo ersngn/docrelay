@@ -17,9 +17,12 @@ namespace DocRelay.Identity.Infrastructure.Verification;
 /// original position, before the activation UPDATE and before the outbound INSERT). <c>value</c> is the entity's
 /// concurrency token, so the UPDATE replaces exactly the state that was read (<c>WHERE … AND value = @original</c>); a
 /// first issuance is an INSERT of the four columns, guarded by the primary key. No RETURNING.</item>
+/// <item><b>Re-check:</b> before writing, the store re-checks the transition against
+/// <see cref="VerificationIssuancePolicy.PermitsTransition"/> under the same locks, for every caller (defense in depth,
+/// ADR-015 Amendment A4). A refusal is an invariant violation: it throws and the transaction rolls back.</item>
 /// </list>
 /// </summary>
-public sealed class VerificationTokenStore(IdentityModuleDbContext db) : IVerificationTokenStore
+public sealed class VerificationTokenStore(IdentityModuleDbContext db, IssuanceSettings settings) : IVerificationTokenStore
 {
     public const string LoginProvider = "DocRelay";
     public const string TokenName = "EmailVerification";
@@ -43,6 +46,11 @@ public sealed class VerificationTokenStore(IdentityModuleDbContext db) : IVerifi
     {
         ArgumentNullException.ThrowIfNull(read);
         ArgumentNullException.ThrowIfNull(next);
+        if (!VerificationIssuancePolicy.PermitsTransition(read, next, settings))
+        {
+            throw new InvalidOperationException("The verification-token transition is refused by the issuance policy (fail closed).");
+        }
+
         var value = VerificationTokenStateCodec.Format(next);
         switch (read.Status)
         {

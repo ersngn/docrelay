@@ -65,6 +65,42 @@ public static class VerificationIssuancePolicy
         return new IssuancePlan(now, expiresAt, issuances);
     }
 
+    /// <summary>
+    /// The persistence-boundary re-check under the row locks (defense in depth, ADR-015 Amendments A3.2/A4): whether
+    /// <paramref name="next"/> may replace <paramref name="stored"/>, whoever writes it. It uses the rules above, so there
+    /// is still one source of the policy:
+    /// <list type="bullet">
+    /// <item>an unreadable state is never replaced;</item>
+    /// <item>a consumption is exactly the stored, still active token, consumed;</item>
+    /// <item>an issuance is a fresh active state that <see cref="Decide"/> allows at its own issue time (cooldown and
+    /// cap; the registration-only "keep a valid token" rule is a use-case choice, not a persistence invariant), with the
+    /// expiry and window history <see cref="Plan"/> prescribes.</item>
+    /// </list>
+    /// </summary>
+    public static bool PermitsTransition(StoredVerificationToken stored, VerificationTokenState next, IssuanceSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(stored);
+        ArgumentNullException.ThrowIfNull(next);
+        ArgumentNullException.ThrowIfNull(settings);
+        if (stored.Status == StoredTokenStatus.Unreadable)
+        {
+            return false;
+        }
+
+        if (next.Consumed)
+        {
+            return stored.State is { Consumed: false } current && next == current.Consume();
+        }
+
+        if (Decide(accountIsPending: true, stored, next.IssuedAt, ReissueTrigger.Resend, settings) != IssuanceDecision.Issue)
+        {
+            return false;
+        }
+
+        var plan = Plan(stored, next.IssuedAt, settings);
+        return next.ExpiresAt == plan.ExpiresAt && next.Issuances.SequenceEqual(plan.Issuances);
+    }
+
     private static List<DateTimeOffset> InWindow(VerificationTokenState state, DateTimeOffset now, IssuanceSettings settings)
     {
         var windowStart = Milliseconds(now) - WholeMilliseconds(settings.IssuanceWindow);
