@@ -116,6 +116,20 @@ public sealed class PostgresIdempotencyStoreContractTests(PostgresFixture fixtur
 
     private Request BeginAsync(Guid workspace) => new(_h.Api, workspace);
 
+    /// <summary>Waits (condition, not a fixed delay) until a backend of this database waits for a lock.</summary>
+    private async Task WaitForLockWaitAsync()
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        while (await _h.AdminScalarAsync("""
+            SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+            WHERE NOT l.granted AND a.datname = current_database()
+            """) == 0)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "no backend ever waited for the owner's lock");
+            await Task.Delay(20, Ct);
+        }
+    }
+
     private static IdempotencyScope Scope(Guid workspace, string actor = "a1", string operation = "op", string key = "contract-key-000001") =>
         new(workspace, Actor(actor), operation, key);
 
@@ -181,8 +195,8 @@ public sealed class PostgresIdempotencyStoreContractTests(PostgresFixture fixtur
         await using var waiter = BeginAsync(_wa);
 
         var pending = waiter.RunAsync(s => s.ReserveAsync(Scope(_wa), Fingerprint("a"), Expiry, Ct));
-        await Task.Delay(300, Ct);
-        Assert.False(pending.IsCompleted); // blocked on the unique key, not answered from an application lock
+        await WaitForLockWaitAsync(); // the waiter's backend waits on a PostgreSQL lock (the unique key) …
+        Assert.False(pending.IsCompleted); // … not answered from an application lock
 
         await owner.RunAsync(async s =>
         {
@@ -204,7 +218,8 @@ public sealed class PostgresIdempotencyStoreContractTests(PostgresFixture fixtur
         await using var waiter = BeginAsync(_wa);
 
         var pending = waiter.RunAsync(s => s.ReserveAsync(Scope(_wa), Fingerprint("b"), Expiry, Ct));
-        await Task.Delay(300, Ct);
+        await WaitForLockWaitAsync();
+        Assert.False(pending.IsCompleted);
         await owner.RollbackAsync();
 
         Assert.Equal(IdempotencyReservationStatus.Reserved, (await pending).Status);

@@ -18,10 +18,15 @@ namespace DocRelay.BuildingBlocks.Infrastructure.Persistence;
 /// joinable: module contexts join it from the owner's async flow (connection + transaction; the scope interceptor
 /// applies <c>app.workspace_id</c> transaction-locally on adoption, ADR-013 decision 4) and never commit on their own.
 /// A standalone transaction is exclusive: nested tenant transactions are rejected (F02).</item>
-/// <item><b>One operation at a time:</b> database operations on the transaction never overlap. Joined operations run one
-/// at a time (a top-level lease, and a child lease per operation for nested joins); an overlapping one, for example a
-/// second join started by a child task of the owner's flow, is rejected and disqualifies the transaction (fail closed).
-/// A flow of an ended generation (a delayed child task) can neither join nor start another transaction.</item>
+/// <item><b>One joined operation at a time:</b> joined operations hold a lease (a top-level lease, and a child lease per
+/// operation for nested joins); an overlapping one, for example a second join started by a child task of the owner's
+/// flow, or by a child task that outlived the operation which started it, is rejected and disqualifies the transaction.
+/// Before the outcome the executor takes the top-level lease itself: an operation still running then (a child task the
+/// work did not await) disqualifies the transaction, which is never committed partially. A flow of an ended generation (a
+/// delayed child task) can neither join nor start another transaction, EF-native ones included. <b>Programming
+/// contract:</b> parallel database operations are not supported; direct commands of an operation's own work that overlap
+/// its child operations are not leased, and fail closed only through the provider (Npgsql refuses concurrent use of a
+/// connection; the failed command disqualifies the transaction).</item>
 /// <item><b>Enlistment</b> is recorded before any context state changes, so a partially enlisted context is always
 /// reset, and it counts as joined only once adoption completed. Enlisted contexts run without EF's automatic savepoints
 /// (restored afterwards): a failed statement fails the whole transaction. Any enlistment failure disqualifies it.</item>
@@ -134,7 +139,11 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
         }
         finally
         {
-            operation.Finish(); // a child task it started can no longer use its child lease
+            if (operation.Finish()) // a child task it started can no longer use its child lease …
+            {
+                transaction.MarkFailed(); // … and one still running would overlap whatever comes next
+            }
+
             if (parent is null)
             {
                 transaction.ExitTopLevel();
@@ -181,9 +190,12 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
             }
             catch
             {
+                Quiesce(transaction);
                 await RollbackAsync(transaction).ConfigureAwait(false);
                 throw;
             }
+
+            Quiesce(transaction);
 
             if (outcome.Commits)
             {
@@ -204,6 +216,19 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
             }
 
             Release();
+        }
+    }
+
+    /// <summary>
+    /// Before the outcome: takes the top-level lease and keeps it through the end, so no joined operation can start during
+    /// commit, rollback or cleanup. If an operation is still running (a child task the work did not await), its effects are
+    /// incomplete: the transaction is disqualified, never committed partially.
+    /// </summary>
+    private static void Quiesce(TenantTransaction transaction)
+    {
+        if (!transaction.TryEnterTopLevel())
+        {
+            transaction.MarkFailed();
         }
     }
 
@@ -261,6 +286,12 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
         var transaction = Current ?? throw new InvalidOperationException("No tenant unit of work is active.");
         if (!transaction.Joinable)
         {
+            // A nested attempt from the standalone transaction's own work would otherwise lose that work silently.
+            if (ReferenceEquals(_flow.Value, transaction.Flow))
+            {
+                transaction.MarkFailed();
+            }
+
             throw new InvalidOperationException("Tenant transactions must not be nested.");
         }
 
@@ -300,8 +331,9 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
 
             RejectOwnOpenConnection(context);
 
-            // Recorded before any change, so a partially enlisted context is always reset at the end.
-            var enlistment = transaction.Record(context, context.Database.AutoSavepointsEnabled);
+            // Recorded (atomically) before any change, so a partially enlisted context is always reset at the end.
+            var enlistment = transaction.TryRecord(context, context.Database.AutoSavepointsEnabled)
+                ?? throw new InvalidOperationException(OverlapMessage); // another operation enlists it right now
             context.Database.SetDbConnection(transaction.Connection, contextOwnsConnection: false);
             // The executor owns the whole transaction and rolls all of it back on any failure: no per-SaveChanges
             // savepoints, which would keep a failed statement's transaction usable (P1-D §8).

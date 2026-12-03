@@ -298,6 +298,25 @@ public sealed class TenantTransactionExecutorTests(PostgresFixture fixture) : IA
         }, Ct));
     }
 
+    /// <summary>A nested tenant transaction inside a standalone one is rejected; if the work swallows that and returns, the
+    /// work it meant to do silently did not happen, so nothing commits (P1-D targeted review, minor 2).</summary>
+    [Fact]
+    public async Task A_swallowed_nested_call_inside_a_standalone_transaction_disqualifies_it()
+    {
+        await using var scope = Scope(_h, _wa);
+        var probe = scope.ServiceProvider.GetRequiredService<ProbeDbContext>();
+        var messaging = scope.ServiceProvider.GetRequiredService<MessagingDbContext>();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => probe.ExecuteInTenantTransactionAsync(async ct =>
+        {
+            probe.Parents.Add(new ProbeParent { Id = Guid.CreateVersion7(), WorkspaceId = _wa, Name = "standalone-outer" });
+            await probe.SaveChangesAsync(ct);
+            Assert.IsType<InvalidOperationException>(await Record.ExceptionAsync(() => messaging.ExecuteInTenantTransactionAsync(_ => Task.CompletedTask, ct)));
+        }, Ct));
+
+        Assert.Equal(0L, await Parents("standalone-outer"));
+    }
+
     [Fact]
     public async Task Concurrent_ownership_and_joins_from_another_flow_are_rejected()
     {

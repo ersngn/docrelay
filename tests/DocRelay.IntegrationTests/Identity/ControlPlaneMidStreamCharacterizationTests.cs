@@ -50,8 +50,8 @@ public sealed class ControlPlaneMidStreamCharacterizationTests(PostgresFixture f
 
         var reported = await transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped, async ct =>
         {
-            await context.Set<DocRelayUser>().Where(u => u.Id == _account)
-                .ExecuteUpdateAsync(s => s.SetProperty(u => u.ConcurrencyStamp, "lost"), ct);
+            Assert.Equal(1, await context.Set<DocRelayUser>().Where(u => u.Id == _account)
+                .ExecuteUpdateAsync(s => s.SetProperty(u => u.ConcurrencyStamp, "lost"), ct)); // the write really happened
             try
             {
                 // Fails at row 1500 while the rows are read: no command-failed event, yet PostgreSQL aborts the transaction.
@@ -67,5 +67,25 @@ public sealed class ControlPlaneMidStreamCharacterizationTests(PostgresFixture f
 
         Assert.Equal("committed", reported); // reported as committed …
         Assert.Equal(before, await StampAsync()); // … but PostgreSQL rolled the aborted transaction back
+    }
+
+    /// <summary>Positive control: the same work without the failing reader commits, so the lost write above is lost because
+    /// of the abort, not because the update did nothing.</summary>
+    [Fact]
+    public async Task Control_the_same_work_without_the_failing_reader_commits()
+    {
+        await using var scope = _h.Services.CreateAsyncScope();
+        var transaction = scope.ServiceProvider.GetRequiredService<IControlPlaneTransaction>();
+        var context = scope.ServiceProvider.GetRequiredService<IdentityModuleDbContext>();
+
+        await transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped, async ct =>
+        {
+            Assert.Equal(1, await context.Set<DocRelayUser>().Where(u => u.Id == _account)
+                .ExecuteUpdateAsync(s => s.SetProperty(u => u.ConcurrencyStamp, "kept"), ct));
+            await context.Database.SqlQuery<int>($"SELECT 1 / (3001 - g) AS \"Value\" FROM generate_series(1, 3000) g").ToListAsync(ct);
+            return TransactionOutcome.Commit(0);
+        }, Ct);
+
+        Assert.Equal("kept", await StampAsync());
     }
 }

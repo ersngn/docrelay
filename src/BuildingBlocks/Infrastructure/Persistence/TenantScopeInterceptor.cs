@@ -61,6 +61,7 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
         RequireUsable(eventData?.Context);
         RequireScope();
         RejectWhileExecutorActive();
+        executor?.Invoke()?.RejectStaleFlow(); // a delayed child of an ended executor transaction must not open its own
         return result;
     }
 
@@ -71,6 +72,7 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
         RequireUsable(eventData?.Context);
         RequireScope();
         RejectWhileExecutorActive();
+        executor?.Invoke()?.RejectStaleFlow(); // a delayed child of an ended executor transaction must not open its own
         return ValueTask.FromResult(result);
     }
 

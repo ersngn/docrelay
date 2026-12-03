@@ -229,10 +229,12 @@ public sealed partial class BackendStandardsTests
         const BindingFlags All = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
         Assert.DoesNotContain(executor.GetMembers(All), static m => m.Name.Contains("Fault", StringComparison.Ordinal)); // no hook at all
         Assert.DoesNotContain(executor.GetInterfaces(), static i => i == typeof(IAsyncDisposable) || i == typeof(IDisposable));
-        // The remaining private helpers are reached only from the lifecycle (no public or internal entry point beyond it).
-        var entryPoints = executor.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly)
-            .Where(static m => !m.IsPrivate && !m.IsSpecialName).Select(static m => m.Name).Order(StringComparer.Ordinal).ToList();
-        Assert.Equal(["ExecuteAsync", "ExecuteStandaloneAsync", "JoinAsync", "RejectStaleFlow"], entryPoints);
+        // Exactly these non-private members (property accessors included): the lifecycle, the joined and standalone paths
+        // of the extension, the stale-flow check of the interceptor, and the read-only state the interceptor needs. A new
+        // internal member (a hook, a manual step, a setter) fails here and must be reviewed.
+        var members = executor.GetMethods(All).Where(static m => !m.IsPrivate).Select(static m => m.Name)
+            .Order(StringComparer.Ordinal).ToList();
+        Assert.Equal(["ExecuteAsync", "ExecuteStandaloneAsync", "JoinAsync", "RejectStaleFlow", "get_Current", "get_IsActive", "get_IsAvailable"], members);
     }
 
     /// <summary>

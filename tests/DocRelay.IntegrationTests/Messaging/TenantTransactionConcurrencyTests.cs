@@ -214,6 +214,75 @@ public sealed class TenantTransactionConcurrencyTests(PostgresFixture fixture) :
         Assert.Equal(0L, await Parents("outliving-child"));
     }
 
+    /// <summary>
+    /// Review scenario A: the owner returns Commit while a child join it did not await is still inside its work. The
+    /// executor takes the operation lease before the outcome, finds the child still running and refuses: no partial
+    /// commit. The child's later writes fail too (its flow belongs to the ended transaction, EF-native ones included).
+    /// </summary>
+    [Fact]
+    public async Task A_commit_while_a_child_join_is_still_running_is_refused_and_nothing_commits()
+    {
+        await using var scope = Scope();
+        var uow = scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>();
+        var probe = scope.ServiceProvider.GetRequiredService<ProbeDbContext>();
+        var entered = Gate();
+        var release = Gate();
+        Task? child = null;
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => uow.ExecuteAsync(async ct =>
+        {
+            child = Task.Run(() => probe.ExecuteInTenantTransactionAsync(async c =>
+            {
+                probe.Parents.Add(new ProbeParent { Id = Guid.CreateVersion7(), WorkspaceId = _wa, Name = "running-a" });
+                await probe.SaveChangesAsync(c);
+                entered.SetResult();
+                await release.Task;
+                probe.Parents.Add(new ProbeParent { Id = Guid.CreateVersion7(), WorkspaceId = _wa, Name = "running-b" });
+            }, CancellationToken.None), ct);
+            await entered.Task;
+            return TransactionOutcome.Commit(0); // the child is still running
+        }, Ct));
+        release.SetResult();
+        await Record.ExceptionAsync(() => child!);
+
+        Assert.Contains("aborted", error.Message, StringComparison.Ordinal);
+        Assert.Equal(0L, await Parents("running-a"));
+        Assert.Equal(0L, await Parents("running-b"));
+    }
+
+    /// <summary>A joined operation that returns while a child operation it started is still running disqualifies the
+    /// transaction (that child would overlap whatever comes next).</summary>
+    [Fact]
+    public async Task An_operation_returning_while_its_child_still_runs_disqualifies_the_transaction()
+    {
+        await using var scope = Scope();
+        var uow = scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>();
+        var probe = scope.ServiceProvider.GetRequiredService<ProbeDbContext>();
+        var messaging = scope.ServiceProvider.GetRequiredService<MessagingDbContext>();
+        var entered = Gate();
+        var release = Gate();
+        Task? child = null;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => uow.ExecuteAsync(async ct =>
+        {
+            await messaging.ExecuteInTenantTransactionAsync(async c =>
+            {
+                child = Task.Run(() => probe.ExecuteInTenantTransactionAsync(async c2 =>
+                {
+                    entered.SetResult();
+                    await release.Task;
+                }, c), c);
+                await entered.Task; // returns with the child still inside its join
+            }, ct);
+            release.SetResult();
+            await child!;
+            await WriteAsync(probe, "after-unfinished-child", ct);
+            return TransactionOutcome.Commit(0);
+        }, Ct));
+
+        Assert.Equal(0L, await Parents("after-unfinished-child"));
+    }
+
     /// <summary>A nested owner attempt from the owner's own flow is rejected; if the work swallows that and asks for a
     /// commit, the work it meant to do silently did not happen, so the transaction is refused.</summary>
     [Fact]
@@ -241,9 +310,10 @@ public sealed class TenantTransactionConcurrencyTests(PostgresFixture fixture) :
 
     // ---------- C: incomplete enlistment ----------
 
-    /// <summary>A second join while the first enlistment has not completed (the first is held inside its adoption).</summary>
+    /// <summary>A second join while the first enlistment has not completed (the first is held inside its adoption): the
+    /// operation lease rejects it (the pending-enlistment check itself is proven by the reentrant test below).</summary>
     [Fact]
-    public async Task A_second_join_while_an_enlistment_is_incomplete_is_rejected()
+    public async Task A_second_join_while_an_enlistment_is_incomplete_is_rejected_by_the_operation_lease()
     {
         await using var scope = Scope();
         var uow = scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>();
@@ -267,7 +337,7 @@ public sealed class TenantTransactionConcurrencyTests(PostgresFixture fixture) :
             return TransactionOutcome.Commit(0);
         }, Ct));
 
-        Assert.IsType<InvalidOperationException>(rejected);
+        Assert.Contains("never overlap", Assert.IsType<InvalidOperationException>(rejected).Message, StringComparison.Ordinal);
         Assert.Equal(0L, await Parents("incomplete-first"));
         Assert.Equal(0L, await Parents("incomplete-second"));
     }

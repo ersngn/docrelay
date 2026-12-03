@@ -13,6 +13,7 @@ namespace DocRelay.BuildingBlocks.Infrastructure.Persistence;
 internal sealed class TenantTransaction(NpgsqlConnection connection, NpgsqlTransaction transaction, bool joinable, object flow)
 {
     private readonly List<Enlistment> _enlisted = [];
+    private bool _enlistmentClosed;
     private int _failed;
     private int _topLevelBusy;
 
@@ -84,23 +85,38 @@ internal sealed class TenantTransaction(NpgsqlConnection connection, NpgsqlTrans
         }
     }
 
-    /// <summary>Records <paramref name="context"/> before any of its state changes, so cleanup always resets it.</summary>
-    public Enlistment Record(TenantDbContext context, bool autoSavepoints)
+    /// <summary>
+    /// Records <paramref name="context"/> before any of its state changes, so cleanup always resets it. Atomic: returns
+    /// null if the context was recorded meanwhile (two racing joins never both record it). Refused once cleanup took the
+    /// records, because a late enlistment would otherwise escape the reset.
+    /// </summary>
+    public Enlistment? TryRecord(TenantDbContext context, bool autoSavepoints)
     {
-        var enlistment = new Enlistment(context, autoSavepoints);
         lock (_enlisted)
         {
-            _enlisted.Add(enlistment);
-        }
+            if (_enlistmentClosed)
+            {
+                throw new InvalidOperationException("The tenant transaction has ended; no context can enlist in it any more.");
+            }
 
-        return enlistment;
+            if (_enlisted.Exists(e => ReferenceEquals(e.Context, context)))
+            {
+                return null;
+            }
+
+            var enlistment = new Enlistment(context, autoSavepoints);
+            _enlisted.Add(enlistment);
+            return enlistment;
+        }
     }
 
-    /// <summary>Takes every enlistment record for the final reset and clears the list (no reference survives the end).</summary>
+    /// <summary>Takes every enlistment record for the final reset, clears the list (no reference survives the end) and
+    /// refuses later enlistments.</summary>
     public Enlistment[] TakeEnlisted()
     {
         lock (_enlisted)
         {
+            _enlistmentClosed = true;
             var all = _enlisted.ToArray();
             _enlisted.Clear();
             return all;
@@ -144,7 +160,12 @@ internal sealed class JoinedOperation(TenantTransaction transaction)
 
     public void ExitChild() => Volatile.Write(ref _childBusy, 0);
 
-    public void Finish() => Volatile.Write(ref _finished, 1);
+    /// <summary>Marks the operation finished; true if a child operation it started is still running (an overlap).</summary>
+    public bool Finish()
+    {
+        Volatile.Write(ref _finished, 1);
+        return Volatile.Read(ref _childBusy) != 0;
+    }
 }
 
 /// <summary>The scope marker of one executor generation: authorizes commands only until the generation ends.</summary>
