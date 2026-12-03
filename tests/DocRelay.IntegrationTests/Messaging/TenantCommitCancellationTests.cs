@@ -74,9 +74,11 @@ public sealed class TenantCommitCancellationTests(PostgresFixture fixture) : IAs
             .SendAsync(new CreateParent(_wa, name, MessagingHarness.Key(key, name)), cancellationToken);
     }
 
-    private async Task<Guid> StandaloneInsertAsync(string name, CancellationToken cancellationToken)
+    private Task<Guid> StandaloneInsertAsync(string name, CancellationToken cancellationToken) => StandaloneInsertAsync(_h, name, cancellationToken);
+
+    private async Task<Guid> StandaloneInsertAsync(MessagingHarness harness, string name, CancellationToken cancellationToken)
     {
-        await using var scope = _h.Api.CreateAsyncScope();
+        await using var scope = harness.Api.CreateAsyncScope();
         scope.ServiceProvider.GetRequiredService<WorkspaceScope>().Enter(_wa);
         Assert.False(scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>().IsActive); // the standalone path commits itself
         var probe = scope.ServiceProvider.GetRequiredService<ProbeDbContext>();
@@ -136,7 +138,19 @@ public sealed class TenantCommitCancellationTests(PostgresFixture fixture) : IAs
     /// the deferred trigger), cancels the request token, gives a cancellation up to 2 s to reach the server (it would end
     /// the wait), then releases the lock. The proof is the final state, not the delay: the commit completes.
     /// </summary>
-    private async Task<Task<T>> CancelDuringCommitAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationTokenSource request)
+    private Task<Task<T>> CancelDuringCommitAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationTokenSource request) =>
+        DuringCommitAsync(operation, request.Token, async _ =>
+        {
+            await request.CancelAsync();
+            return true;
+        });
+
+    /// <summary>
+    /// Holds the commit lock, starts <paramref name="operation"/>, waits until its backend executes COMMIT (blocked in
+    /// the deferred trigger), runs <paramref name="atCommit"/> (it returns whether a server-side effect should be awaited),
+    /// waits up to 2 s for the waiting COMMIT to end, then releases the lock.
+    /// </summary>
+    private async Task<Task<T>> DuringCommitAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationToken token, Func<NpgsqlConnection, Task<bool>> atCommit)
     {
         await using var admin = new NpgsqlConnection(db.AdminConnectionString);
         await admin.OpenAsync(Ct);
@@ -145,14 +159,15 @@ public sealed class TenantCommitCancellationTests(PostgresFixture fixture) : IAs
             await take.ExecuteNonQueryAsync(Ct);
         }
 
-        var running = operation(request.Token);
+        var running = operation(token);
         Assert.True(await WaitAsync(admin, "COMMIT waits in the deferred trigger", """
             SELECT count(*) > 0 FROM pg_stat_activity a JOIN pg_locks l ON l.pid = a.pid
-            WHERE l.locktype = 'advisory' AND NOT l.granted AND a.query = 'COMMIT'
+            WHERE l.locktype = 'advisory' AND NOT l.granted AND a.query = 'COMMIT' AND a.datname = current_database()
             """, TimeSpan.FromSeconds(30)));
-        await request.CancelAsync();
+        await atCommit(admin);
         await WaitAsync(admin, "the waiting COMMIT ended", """
-            SELECT NOT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted)
+            SELECT NOT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_database d ON d.oid = l.database
+                               WHERE l.locktype = 'advisory' AND NOT l.granted AND d.datname = current_database())
             """, TimeSpan.FromSeconds(2));
         await using (var release = new NpgsqlCommand($"SELECT pg_advisory_unlock({CommitLock})", admin))
         {
@@ -234,38 +249,78 @@ public sealed class TenantCommitCancellationTests(PostgresFixture fixture) : IAs
         Assert.Equal(0L, await Messaging("idempotency_requests"));
     }
 
+    /// <summary>
+    /// D, ambiguous outcome: the connection is lost while COMMIT executes (backend terminated). The client cannot know the
+    /// outcome; it must see a failure, never a success, and nothing is retried. Here the server had not finished the
+    /// commit, so nothing is committed; a later unit of work on the same single-connection pool works normally.
+    /// </summary>
+    [Fact]
+    public async Task D_a_connection_lost_during_commit_is_reported_as_a_failure_never_as_success()
+    {
+        await using var single = MessagingHarness.Create(db, runtime: csb => csb.MaxPoolSize = 1);
+        Task<bool> Terminate(NpgsqlConnection admin) => TerminateCommittingBackendAsync(admin);
+
+        var pipeline = await DuringCommitAsync(ct => SendThroughAsync(single, "commit-wait-lost-pipeline", "k-p1e-d-000000002", ct), Ct, Terminate);
+        await Assert.ThrowsAnyAsync<Exception>(() => pipeline);
+        var standalone = await DuringCommitAsync(ct => StandaloneInsertAsync(single, "commit-wait-lost-standalone", ct), Ct, Terminate);
+        await Assert.ThrowsAnyAsync<Exception>(() => standalone);
+
+        Assert.Equal(0L, await _h.AdminScalarAsync("SELECT count(*) FROM tenancy_probe.parents WHERE name LIKE 'commit-wait-lost%'"));
+        Assert.True((await SendThroughAsync(single, "after-lost", "k-p1e-d-000000003", Ct)).IsSuccess); // the pool recovered
+        Assert.Equal(1L, await Parents("after-lost"));
+    }
+
+    private static async Task<bool> TerminateCommittingBackendAsync(NpgsqlConnection admin)
+    {
+        await using var kill = new NpgsqlCommand("""
+            SELECT pg_terminate_backend(a.pid) FROM pg_stat_activity a
+            WHERE a.query = 'COMMIT' AND a.wait_event_type = 'Lock' AND a.datname = current_database()
+            """, admin);
+        await kill.ExecuteNonQueryAsync(Ct);
+        return true;
+    }
+
     // ---------- E. Tenant isolation after cancellation ----------
 
+    /// <summary>
+    /// On a single pooled runtime connection: a row committed for workspace A by a commit that was cancelled while
+    /// running (and therefore completed), then the reused physical connection carries no workspace setting outside a
+    /// transaction, and a unit of work for workspace B sees B's scope only and none of A's rows under RLS.
+    /// </summary>
     [Fact]
-    public async Task E_after_a_cancelled_commit_the_next_transaction_sees_only_its_own_workspace()
+    public async Task E_after_a_cancellation_during_commit_the_reused_connection_leaks_no_scope_or_rows()
     {
-        await using var single = await IsolatedSinglePoolHarnessAsync();
+        await using var single = MessagingHarness.Create(db, runtime: csb => csb.MaxPoolSize = 1);
         using var request = CancellationTokenSource.CreateLinkedTokenSource(Ct);
-        single.Faults.AfterWrites = request.Cancel;
-        await using (var scope = single.Api.CreateAsyncScope())
+        var running = await CancelDuringCommitAsync(ct => SendThroughAsync(single, "commit-wait-isolation", "k-p1e-e-000000001", ct), request);
+        Assert.True((await running).IsSuccess);
+        Assert.Equal(1L, await Parents("commit-wait-isolation")); // workspace A has a committed row
+
+        var source = single.Api.GetRequiredService<RuntimeDataSource>().DataSource;
+        await using (var reused = await source.OpenConnectionAsync(Ct))
+        await using (var probe = new NpgsqlCommand("SELECT coalesce(current_setting('app.workspace_id', true), '')", reused))
         {
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => scope.ServiceProvider.GetRequiredService<IDispatcher>()
-                .SendAsync(new CreateParent(_wa, "e-cancelled", MessagingHarness.Key("k-p1e-e-000000001", "e-cancelled")), request.Token));
+            Assert.Equal("", (string)(await probe.ExecuteScalarAsync(Ct))!); // nothing survives on the reused connection
         }
 
-        single.Faults.AfterWrites = null;
-
-        // One physical runtime connection: the next unit of work reuses it, with workspace B only.
         await using var next = single.Api.CreateAsyncScope();
         next.ServiceProvider.GetRequiredService<WorkspaceScope>().Enter(_wb);
         var uow = next.ServiceProvider.GetRequiredService<ITenantUnitOfWork>();
-        var probe = next.ServiceProvider.GetRequiredService<ProbeDbContext>();
+        var context = next.ServiceProvider.GetRequiredService<ProbeDbContext>();
         await uow.BeginAsync(Ct);
-        var (setting, visible) = await probe.ExecuteInTenantTransactionAsync(async ct => (
-            (await probe.Database.SqlQuery<string>($"SELECT current_setting('app.workspace_id', true) AS \"Value\"").ToListAsync(ct)).Single(),
-            await probe.Parents.CountAsync(ct)), Ct);
+        var (setting, visible) = await context.ExecuteInTenantTransactionAsync(async ct => (
+            (await context.Database.SqlQuery<string>($"SELECT current_setting('app.workspace_id', true) AS \"Value\"").ToListAsync(ct)).Single(),
+            await context.Parents.CountAsync(ct)), Ct);
         await uow.RollbackAsync(CancellationToken.None);
 
         Assert.Equal(_wb.ToString(), setting);
-        Assert.Equal(0, visible); // workspace A's rows are invisible under RLS (and the cancelled one was never committed)
-        Assert.Equal(0L, await Parents("e-cancelled"));
+        Assert.Equal(0, visible); // A's committed row is invisible under B (RLS)
     }
 
-    private async Task<MessagingHarness> IsolatedSinglePoolHarnessAsync() =>
-        await Task.FromResult(MessagingHarness.Create(db, runtime: csb => csb.MaxPoolSize = 1));
+    private async Task<Result<Guid>> SendThroughAsync(MessagingHarness harness, string name, string key, CancellationToken cancellationToken)
+    {
+        await using var scope = harness.Api.CreateAsyncScope();
+        return await scope.ServiceProvider.GetRequiredService<IDispatcher>()
+            .SendAsync(new CreateParent(_wa, name, MessagingHarness.Key(key, name)), cancellationToken);
+    }
 }

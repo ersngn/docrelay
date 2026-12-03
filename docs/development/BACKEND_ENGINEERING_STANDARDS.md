@@ -207,8 +207,8 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
   answer is explicit.
 - **Cleanup never changes an outcome:** a committed result or the original exception always stands, and an
   unrecoverable context fails closed.
-- **Commit uses `CancellationToken.None`:** a started commit is never abandoned. Cancellation applies until then.
-  (The tenant side's request-token commit is P1-E debt.)
+- **Commit uses `CancellationToken.None`:** a started commit is never abandoned. Cancellation applies until then. Both
+  data planes follow this (control plane since PR #23, tenant plane since P1-E).
 - **Deliberate multi-transaction flows** (Identity: an unscoped lookup, then a user-scoped write) are explicit separate
   executor calls, documented on the handler. Never fold them into a universal behavior.
 - **Document the lock order and keep it.** Identity locks the account, then the token.

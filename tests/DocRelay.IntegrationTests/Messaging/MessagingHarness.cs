@@ -191,10 +191,6 @@ internal sealed class MemberActor(string subject) : ICurrentActor
     public string? SubjectId => subject;
 }
 
-/// <summary>
-/// Two service graphs on the same database: <see cref="Api"/> (a business actor, durable idempotency) and
-/// <see cref="Worker"/> (job runtime, System actor), each composed exactly as the hosts compose them.
-/// </summary>
 /// <summary>P1-E test hook: invokes <see cref="Faults.AfterSave"/> once SaveChanges has completed.</summary>
 internal sealed class SavedChangesHook(Faults faults) : Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor
 {
@@ -206,6 +202,10 @@ internal sealed class SavedChangesHook(Faults faults) : Microsoft.EntityFramewor
     }
 }
 
+/// <summary>
+/// Two service graphs on the same database: <see cref="Api"/> (a business actor, durable idempotency) and
+/// <see cref="Worker"/> (job runtime, System actor), each composed exactly as the hosts compose them.
+/// </summary>
 internal sealed class MessagingHarness : IAsyncDisposable
 {
     private readonly IDatabaseEndpoints _db;
