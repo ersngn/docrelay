@@ -44,7 +44,8 @@ pnpm --filter @docrelay/ui test:visual        # visual/axe/overflow; needs build
 - **Environment:** baselines and comparisons both run in the CI job `ui-components`. It uses the pinned image `mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc…f525579`. The job asserts that the container's Playwright equals the locked `@playwright/test` 1.65.1.
 - **Expected set:** `visual/matrix.ts` derives it from the built Storybook index: every story not tagged `no-visual`, at every theme, locale and width (`<story-id>--<theme>-<locale>-<width>.png`). The spec and the preflight share this module, and no count is hard-coded.
 - **Fast preflight:** `node visual/check-baselines.ts` (run from `packages/ui` after `build-storybook`). It takes seconds and starts no browser. It lists missing, orphaned and malformed baselines and incomplete stories, and exits 1 on any of them.
-- **CI tiers (`ci.yml`, `ui-components`):**
+- **CI tiers (`ci.yml`, `ui-components`):** the job runs only when change-aware CI selects the frontend scope (or for
+  candidates; `docs/development/CI_EXECUTION_POLICY.md`). A backend-only PR that becomes ready renders no matrix.
   | Event | Story tests + axe | Preflight | Visual matrix |
   |---|---|---|---|
   | Draft PR commit | ✔ | ✔ (fails the job on gaps) | **not run**: the job summary says so explicitly; drafts cannot be merged |

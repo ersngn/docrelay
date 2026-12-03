@@ -17,3 +17,6 @@ Domain remains independent of EF/ASP.NET; Contracts-only cross-module dependenci
 - Transactions go through the data plane's executor with explicit commit or rollback outcomes. Handlers never call
   Begin, Commit or Rollback.
 - Merged debt (P1 plan) is not a precedent.
+
+**CI:** change-aware (`docs/development/CI_EXECUTION_POLICY.md`). The selected checks and `CI gate` must pass. When code
+starts reading a repository file, give it a classifier rule and a test in `scripts/ci_scope.py` in the same PR.

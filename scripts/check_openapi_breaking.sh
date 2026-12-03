@@ -10,6 +10,7 @@
 # to oasdiff --err-ignore, and every other ERR change still fails. Warnings are never ignored.
 # Test overrides (used by scripts/openapi_exception_controls.py): OPENAPI_BASE_FILE, OPENAPI_CANDIDATE,
 # OPENAPI_EXCEPTIONS_DIR.
+# Exit 2 (never a pass) when the base is not a commit, or is the candidate commit itself with an unmodified spec.
 #
 # oasdiff (Apache-2.0) is downloaded from its GitHub release at a pinned version, verified against the
 # SHA-256 below and cached outside the repository. It is never committed or installed system-wide. The cached archive is
@@ -58,15 +59,21 @@ base_ref="${1:-origin/main}"
 
 workdir="$(mktemp -d)"
 trap 'rm -rf "${workdir}"' EXIT
-binary="$(verified_oasdiff "${workdir}")"
 
 candidate="${OPENAPI_CANDIDATE:-${root}/${spec}}"
 exceptions="${OPENAPI_EXCEPTIONS_DIR:-${root}/docs/api/compatibility-exceptions}"
+# The base is resolved before oasdiff is fetched, so an unusable base fails fast and never reads as a comparison.
 if [[ -n "${OPENAPI_BASE_FILE:-}" ]]; then
   cp "${OPENAPI_BASE_FILE}" "${workdir}/base.yaml"
   base_ref="${OPENAPI_BASE_FILE}"
 elif ! git -C "${root}" rev-parse --quiet --verify "${base_ref}^{commit}" >/dev/null; then
   echo "Base ${base_ref} is not a commit in this checkout; refusing to skip the comparison." >&2
+  exit 2
+elif [[ -z "${OPENAPI_CANDIDATE:-}" \
+      && "$(git -C "${root}" rev-parse "${base_ref}^{commit}")" == "$(git -C "${root}" rev-parse HEAD)" ]] \
+    && git -C "${root}" diff --quiet HEAD -- "${spec}"; then
+  # Comparing the candidate with itself always "passes": that is an unresolved baseline, not compatibility evidence.
+  echo "Base ${base_ref} is the candidate commit itself (unmodified ${spec}); no baseline to compare against." >&2
   exit 2
 elif ! git -C "${root}" cat-file -e "${base_ref}:${spec}" 2>/dev/null; then
   echo "Base ${base_ref} has no ${spec}; nothing to compare." >&2
@@ -74,6 +81,7 @@ elif ! git -C "${root}" cat-file -e "${base_ref}:${spec}" 2>/dev/null; then
 else
   git -C "${root}" show "${base_ref}:${spec}" > "${workdir}/base.yaml"
 fi
+binary="$(verified_oasdiff "${workdir}")"
 
 echo "oasdiff ${OASDIFF_VERSION}: ${spec} (${base_ref} → working tree)"
 echo "--- Unfiltered comparison (all levels, evidence) ---"

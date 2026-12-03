@@ -1,10 +1,10 @@
 # P1 — Foundation remediation work package (proposal; each item needs its own owner authorization)
 
-- **Status:** **planning only**, except P1-E, which the owner authorized separately (2026-12-03) and which is in a draft PR.
+- **Status:** **planning only**, except P1-E, which the owner authorized separately (2026-12-03) and merged (PR #24).
   Owner decision Q8 of the I01-T01 remediation (2026-12-03) approved the preparation of this plan. Each further item
   needs its own owner instruction.
 - **Implementation needs a separate owner instruction per item:**
-  - only P1-E has a branch and a draft PR (`task/P1-E-commit-cancellation-semantics`);
+  - only P1-E has been implemented (PR #24, merged);
   - nothing here was implemented in PR #23;
   - merged migration behaviour is never rewritten silently.
 - **Source:** the backend audit of PR #23 (findings H7 and M9–M12, §M), plus what the I01-T01 remediation learned.
@@ -21,7 +21,9 @@
   The applied behaviour must not change. A behaviour change is a **new** migration.
 - **One small PR per item**, each independently reviewable and revertible, with:
   - its own evidence;
-  - full-tier CI;
+  - all applicable checks selected by change-aware CI, with `CI gate` green (`docs/development/CI_EXECUTION_POLICY.md`);
+    full cross-stack CI when both scopes are affected, when the classification requires it, or when explicitly
+    authorized;
   - no unrelated refactor.
 - **Each PR shrinks an explicit baseline**, and shows the shrinkage in its diff:
   - `MigrationHelperBaseline`;
@@ -40,7 +42,7 @@
 | P1-F | EF Core replacement of justified candidates (audit M12) | RS-13 `PostgresIdempotencyStore.CompleteAsync` → `ExecuteUpdateAsync`; RS-15 `JobRows.SetAsync` → `ExecuteUpdateAsync`, **after** proving the `Math.Max` → `GREATEST` translation and `version + 1` in generated SQL as `docrelay_app` | P1-H (generated-SQL test helper) | Medium: the job fencing invariant. Mitigated by generated-SQL tests and the existing job and lease tests | S |
 | P1-G | Analyzer and `.editorconfig` hardening | Evaluate `AnalysisMode=Recommended` and CA1502/CA1506 thresholds (`CodeMetricsConfig.txt`) on a branch; record the warning count; fix in focused batches, or scope to new code with documented suppressions; no package | — | Low risk, high churn. Mitigated by doing it per project | M |
 | P1-H | Shared transaction and test infrastructure consistency | Move `CommandCapture`/generated-SQL assertions to shared test infrastructure; document the tenant and control-plane executors side by side; one place that clears the change tracker and connection | P1-D | Low | S |
-| P1-I | Regression impact review | For each item, list the affected modules and run that module's suites plus full-tier CI; F04 job and lease behaviour and F02 RLS/pool behaviour are the critical regressions | all | — | — |
+| P1-I | Regression impact review | For each item, list the affected modules and run that module's suites plus the checks change-aware CI selects (full cross-stack when required); F04 job and lease behaviour and F02 RLS/pool behaviour are the critical regressions | all | — | — |
 | P1-J | Required tests (applies to every item) | Architecture: baseline shrinkage asserted. PostgreSQL: schema equivalence (fresh and upgrade), catalog invariants with mutations, the role tests (P1-C), transaction and cancellation tests (P1-D/E), generated SQL as the real role (P1-F) | — | — | — |
 
 ## Sequencing (dependency-checked)
@@ -54,7 +56,7 @@ P1-C and P1-G depend on nothing. A topological order with one small, independent
 
 | Step | Item | Requires | Status |
 |---|---|---|---|
-| 1 | P1-E: commit cancellation semantics | — | **Implemented in a draft PR, not merged** (owner-authorized 2026-12-03; evidence `docs/evidence/P1-E.md`) |
+| 1 | P1-E: commit cancellation semantics | — | **Merged** (PR #24, merge commit `c7fd489`, 2026-12-03; evidence `docs/evidence/P1-E.md`) |
 | 2 | P1-C: one role-verification helper | — | Not started |
 | 3 | P1-B: independent catalog expectations for merged schemas | — | Not started |
 | 4 | P1-A.1: freeze the Messaging migration SQL | P1-B | Not started |
@@ -81,7 +83,8 @@ P1-C and P1-G depend on nothing. A topological order with one small, independent
 - The baselines in `BackendStandardsTests` and the Baseline rows of the inventory shrink to only what is still justified
   (row locks, atomic upserts, settings, catalog checks, `SKIP LOCKED`).
 - One tenant executor and one role-verification helper; commits never use the request token.
-- Full-tier CI is green on every PR, with evidence per PR. No grant, RLS or contract change.
+- All applicable checks selected by change-aware CI pass on every PR (`CI gate` green), with evidence per PR; full
+  cross-stack CI where required. No grant, RLS or contract change.
 
 ## Deferred (P2, record only)
 
