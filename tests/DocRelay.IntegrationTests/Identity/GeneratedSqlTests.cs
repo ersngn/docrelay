@@ -17,6 +17,7 @@ namespace DocRelay.IntegrationTests.Identity;
 public sealed partial class GeneratedSqlTests(PostgresFixture fixture) : IAsyncLifetime
 {
     private readonly CommandCapture _capture = new();
+    private readonly SavepointCapture _savepoints = new();
     private IsolatedDatabase db = null!;
     private IdentityHarness _h = null!;
 
@@ -24,7 +25,7 @@ public sealed partial class GeneratedSqlTests(PostgresFixture fixture) : IAsyncL
     {
         db = await IsolatedDatabase.CreateAsync(fixture, nameof(GeneratedSqlTests));
         _h = IdentityHarness.Create(db, configure: services =>
-            services.ConfigureDbContext<IdentityModuleDbContext>(options => options.AddInterceptors(_capture)));
+            services.ConfigureDbContext<IdentityModuleDbContext>(options => options.AddInterceptors(_capture, _savepoints)));
     }
 
     public ValueTask DisposeAsync() => TestCleanup.DisposeAllAsync(_h, db);
@@ -67,6 +68,9 @@ public sealed partial class GeneratedSqlTests(PostgresFixture fixture) : IAsyncL
         Assert.Matches(@"u\.id = @\w+ AND NOT \(u\.email_confirmed\) AND u\.concurrency_stamp = @\w+$", activation.Trim());
 
         var all = register.Concat(resend).Concat(verify).ToList();
+        // The executor owns the transaction: EF must not wrap SaveChanges in savepoints (extra round trips on the issuing
+        // paths, which widened the enumeration timing gap, and a unique violation must abort the transaction as before).
+        Assert.Empty(_savepoints.Savepoints);
         Assert.All(all, c => Assert.DoesNotContain("RETURNING", c, StringComparison.OrdinalIgnoreCase));
         Assert.All(all, c => Assert.DoesNotMatch(@"SELECT\s+\*|\b\w+\.\*", c));
         Assert.All(all.Where(c => c.Contains("password_hash", StringComparison.Ordinal)), c => Assert.Same(activation, c));

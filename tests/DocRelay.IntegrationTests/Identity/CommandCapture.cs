@@ -32,3 +32,22 @@ internal sealed class CommandCapture : DbCommandInterceptor
         return ValueTask.FromResult(result);
     }
 }
+
+/// <summary>Records savepoints EF creates inside an externally owned transaction (each costs extra round trips).</summary>
+internal sealed class SavepointCapture : DbTransactionInterceptor
+{
+    public ConcurrentQueue<string> Savepoints { get; } = new();
+
+    public override ValueTask<InterceptionResult> CreatingSavepointAsync(
+        DbTransaction transaction, TransactionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
+    {
+        Savepoints.Enqueue("savepoint");
+        return ValueTask.FromResult(result);
+    }
+
+    public override InterceptionResult CreatingSavepoint(DbTransaction transaction, TransactionEventData eventData, InterceptionResult result)
+    {
+        Savepoints.Enqueue("savepoint");
+        return result;
+    }
+}

@@ -9,7 +9,8 @@ namespace DocRelay.BuildingBlocks.Infrastructure.ControlPlane;
 /// The control-plane transaction executor (ADR-015 §2; replaces the hand-written unit-of-work calls of I01-T01). One
 /// <c>docrelay_control</c> connection and transaction per <see cref="ExecuteAsync{T}"/> call. When it starts:
 /// <c>set_config('app.user_id', …, true)</c> for a scoped transaction (the only writer of that setting), then every
-/// registered control-plane context joins it. Staged EF changes are flushed before commit. When it ends, whatever the
+/// registered control-plane context joins it (without EF's automatic savepoints). Staged EF changes are flushed before
+/// commit. When it ends, whatever the
 /// outcome: transaction detached, change trackers cleared, contexts given a fresh unopened connection, the shared
 /// connection disposed (pooled connections reset with DISCARD ALL). Commands outside the active transaction are
 /// rejected by <see cref="ControlPlaneCommandGuard"/>.
@@ -109,6 +110,9 @@ public sealed class ControlPlaneTransaction(ControlPlaneDataSource dataSource, I
 
         context.Database.SetDbConnection(_connection, contextOwnsConnection: false);
         await context.Database.UseTransactionAsync(_transaction, cancellationToken).ConfigureAwait(false);
+        // The executor owns the transaction and rolls all of it back on any failure: no per-SaveChanges savepoints (they
+        // cost two extra round trips per flush and would keep a failed statement's transaction usable).
+        context.Database.AutoSavepointsEnabled = false;
     }
 
     private async Task RollbackAsync()
