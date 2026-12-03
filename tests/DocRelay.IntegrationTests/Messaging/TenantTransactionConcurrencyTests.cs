@@ -174,6 +174,46 @@ public sealed class TenantTransactionConcurrencyTests(PostgresFixture fixture) :
         Assert.Equal(0L, await Parents("nested-overlap"));
     }
 
+    /// <summary>
+    /// A child task started inside a joined operation that outlives it still carries that finished operation. It must not
+    /// take the finished operation's (free) child lease and run beside the owner's next top-level join.
+    /// </summary>
+    [Fact]
+    public async Task A_child_that_outlives_its_joined_operation_cannot_overlap_the_next_one()
+    {
+        await using var scope = Scope();
+        var uow = scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>();
+        var probe = scope.ServiceProvider.GetRequiredService<ProbeDbContext>();
+        var messaging = scope.ServiceProvider.GetRequiredService<MessagingDbContext>();
+        var secondRunning = Gate();
+        var childDone = Gate();
+        Task<Exception?>? child = null;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => uow.ExecuteAsync(async ct =>
+        {
+            await messaging.ExecuteInTenantTransactionAsync(c =>
+            {
+                child = Task.Run(async () =>
+                {
+                    await secondRunning.Task; // the first operation has finished; the next one is running
+                    var error = await Record.ExceptionAsync(() => WriteAsync(probe, "outliving-child", CancellationToken.None));
+                    childDone.SetResult();
+                    return error;
+                }, c);
+                return Task.CompletedTask;
+            }, ct);
+            await probe.ExecuteInTenantTransactionAsync(async c =>
+            {
+                secondRunning.SetResult();
+                await childDone.Task;
+            }, ct);
+            return TransactionOutcome.Commit(0);
+        }, Ct));
+
+        Assert.Contains("never overlap", Assert.IsType<InvalidOperationException>(await child!).Message, StringComparison.Ordinal);
+        Assert.Equal(0L, await Parents("outliving-child"));
+    }
+
     /// <summary>A nested owner attempt from the owner's own flow is rejected; if the work swallows that and asks for a
     /// commit, the work it meant to do silently did not happen, so the transaction is refused.</summary>
     [Fact]

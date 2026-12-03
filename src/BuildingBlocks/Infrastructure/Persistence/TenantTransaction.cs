@@ -127,16 +127,24 @@ internal sealed class Enlistment(TenantDbContext context, bool autoSavepoints)
 }
 
 /// <summary>A joined operation in progress. A nested join runs inside it (one at a time: its child lease); its own
-/// operations never overlap. Held in the executor's async-local, so it flows into the operation's work only.</summary>
+/// operations never overlap. Held in the executor's async-local, so it flows into the operation's work (and into child
+/// tasks that work starts; once the operation finished, such a child can no longer use it).</summary>
 internal sealed class JoinedOperation(TenantTransaction transaction)
 {
     private int _childBusy;
+    private int _finished;
 
     public TenantTransaction Transaction { get; } = transaction;
 
-    public bool TryEnterChild() => Interlocked.CompareExchange(ref _childBusy, 1, 0) == 0;
+    /// <summary>The operation returned: a child task it started that is still running must not use it any more.</summary>
+    public bool Finished => Volatile.Read(ref _finished) != 0;
+
+    /// <summary>A nested join takes this operation's single child lease, only while the operation is still running.</summary>
+    public bool TryEnterChild() => !Finished && Interlocked.CompareExchange(ref _childBusy, 1, 0) == 0;
 
     public void ExitChild() => Volatile.Write(ref _childBusy, 0);
+
+    public void Finish() => Volatile.Write(ref _finished, 1);
 }
 
 /// <summary>The scope marker of one executor generation: authorizes commands only until the generation ends.</summary>

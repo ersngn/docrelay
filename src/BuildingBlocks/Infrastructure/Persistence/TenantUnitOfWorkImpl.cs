@@ -114,6 +114,8 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(work);
         var transaction = RequireJoinable();
+        // A nested join takes its parent operation's child lease; a join at the owner's level takes the top-level lease. A
+        // child task that outlived the operation which started it has no lease to take (overlap: rejected).
         var parent = _operation.Value is { } inherited && ReferenceEquals(inherited.Transaction, transaction) ? inherited : null;
         if (!(parent?.TryEnterChild() ?? transaction.TryEnterTopLevel()))
         {
@@ -121,9 +123,10 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
             throw new InvalidOperationException(OverlapMessage);
         }
 
+        var operation = new JoinedOperation(transaction);
         try
         {
-            _operation.Value = new JoinedOperation(transaction); // flows into this operation's work only
+            _operation.Value = operation; // flows into this operation's work only
             await EnlistAsync(transaction, context, cancellationToken).ConfigureAwait(false);
             var result = await work(cancellationToken).ConfigureAwait(false);
             await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
@@ -131,6 +134,7 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
         }
         finally
         {
+            operation.Finish(); // a child task it started can no longer use its child lease
             if (parent is null)
             {
                 transaction.ExitTopLevel();
