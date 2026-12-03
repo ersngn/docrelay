@@ -10,12 +10,15 @@ namespace DocRelay.Identity.Infrastructure.Persistence.Configurations;
 /// </summary>
 internal static class WriteRestrictions
 {
-    /// <summary>Never inserted or updated by change tracking (only <c>ExecuteUpdate</c> writes it, when granted).</summary>
+    /// <summary>
+    /// Never inserted by change tracking (the column takes its database default), and an attempt to change it on a tracked
+    /// entity fails closed instead of being silently dropped. Only an explicit <c>ExecuteUpdate</c> writes it, when granted.
+    /// </summary>
     public static PropertyBuilder<T> NotWrittenByTracking<T>(this PropertyBuilder<T> property)
     {
         property.ValueGeneratedNever();
         property.Metadata.SetBeforeSaveBehavior(PropertySaveBehavior.Ignore);
-        property.Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Ignore);
+        property.Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Throw);
         return property;
     }
 

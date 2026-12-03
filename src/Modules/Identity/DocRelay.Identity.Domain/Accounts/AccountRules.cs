@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+
 namespace DocRelay.Identity.Domain.Accounts;
 
 /// <summary>
@@ -25,5 +27,5 @@ public static class AccountRules
     /// <summary>The API limit; the column (Database Design §08) is wider, 160, by design.</summary>
     public const int DisplayNameMaxLength = 120;
 
-    public static bool IsSupportedLocale(string? locale) => locale is not null && Locales.Contains(locale, StringComparer.Ordinal);
+    public static bool IsSupportedLocale([NotNullWhen(true)] string? locale) => locale is not null && Locales.Contains(locale, StringComparer.Ordinal);
 }

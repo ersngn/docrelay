@@ -20,6 +20,9 @@ public sealed class VerificationEmailQueue(IdentityModuleDbContext db, OutboundM
         ArgumentNullException.ThrowIfNull(email);
         ArgumentException.ThrowIfNullOrEmpty(email.Recipient);
         ArgumentException.ThrowIfNullOrEmpty(email.Locale);
+        // Both times are always written explicitly (no database default applies): an unset value is a caller error.
+        ArgumentOutOfRangeException.ThrowIfEqual(email.AvailableAt, default);
+        ArgumentOutOfRangeException.ThrowIfEqual(email.ExpiresAt, default);
         var id = Guid.CreateVersion7();
         var binding = new OutboundBinding(id, OutboundMessageKinds.EmailVerification, email.Recipient, email.Locale, email.ExpiresAt);
         db.OutboundMessages.Add(new OutboundMessage

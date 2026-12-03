@@ -41,6 +41,6 @@ public sealed class PasswordCredentials(UserManager<DocRelayUser> users) : IPass
 
         return valid
             ? new PasswordHash(users.PasswordHasher.HashPassword(user, password))
-            : IdentityErrorMapping.PasswordErrors(errors) ?? AccountErrors.InvalidToken;
+            : IdentityErrorMapping.PasswordErrors(errors);
     }
 }

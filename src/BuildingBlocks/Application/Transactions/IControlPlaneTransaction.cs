@@ -9,6 +9,8 @@ namespace DocRelay.BuildingBlocks.Application.Transactions;
 /// <item>Not reentrant: a nested call fails. Sequential transactions in one scope are supported; within one scope the
 /// user never switches to a different account.</item>
 /// <item>Cancellation applies until the commit starts; a started commit is never abandoned.</item>
+/// <item>A database error aborts the PostgreSQL transaction (no savepoints), and a later COMMIT would silently roll back.
+/// Work that catches a provider exception therefore never returns a commit outcome.</item>
 /// </list>
 /// </summary>
 public interface IControlPlaneTransaction

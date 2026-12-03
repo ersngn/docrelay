@@ -22,4 +22,10 @@ public enum IssuanceDecision
 
     /// <summary>The rolling window already holds the configured number of issuances.</summary>
     IssuanceCapReached,
+
+    /// <summary>
+    /// The token store's re-check under the locks refused the new state (for example the database clock stepped back
+    /// between the two readings). Nothing is written; the caller answers like any other denial.
+    /// </summary>
+    RefusedOnRecheck,
 }

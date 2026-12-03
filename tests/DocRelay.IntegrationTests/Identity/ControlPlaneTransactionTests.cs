@@ -1,5 +1,6 @@
 using DocRelay.BuildingBlocks.Application.Transactions;
 using DocRelay.Identity.Application.Verification;
+using DocRelay.Identity.Domain.Verification;
 using DocRelay.Identity.Infrastructure.Accounts;
 using DocRelay.Identity.Infrastructure.Persistence;
 using DocRelay.IntegrationTests.Database;
@@ -191,30 +192,152 @@ public sealed class ControlPlaneTransactionTests(PostgresFixture fixture) : IAsy
     public void A_user_scope_needs_a_server_established_id() =>
         Assert.Throws<ArgumentException>(() => ControlPlaneTransactionOptions.ForUser(Guid.Empty));
 
-    /// <summary>
-    /// Defense in depth (ADR-015 A3.2/A4): a token write that bypasses the issuer is re-checked by the store under the
-    /// locks. Here a second issuance inside the cooldown is refused and nothing changes.
-    /// </summary>
     [Fact]
-    public async Task The_token_store_refuses_a_policy_violating_write_from_any_caller()
+    public async Task An_exception_after_an_immediate_write_rolls_it_back()
     {
-        var before = await Admin.ScalarAsync<string>(db, "SELECT value FROM identity.user_tokens");
+        await using var scope = _h.Services.CreateAsyncScope();
+        var transaction = scope.ServiceProvider.GetRequiredService<IControlPlaneTransaction>();
+        var context = scope.ServiceProvider.GetRequiredService<IdentityModuleDbContext>();
+        var before = await Admin.ScalarAsync<string>(db, "SELECT concurrency_stamp FROM identity.users");
+
+        await Assert.ThrowsAsync<TimeZoneNotFoundException>(() => transaction.ExecuteAsync<int>(ControlPlaneTransactionOptions.Unscoped, async ct =>
+        {
+            await context.Set<DocRelayUser>().Where(u => u.Id == _account).ExecuteUpdateAsync(s => s.SetProperty(u => u.ConcurrencyStamp, "partial"), ct);
+            throw new TimeZoneNotFoundException("synthetic");
+        }, Ct));
+
+        Assert.Equal(before, await Admin.ScalarAsync<string>(db, "SELECT concurrency_stamp FROM identity.users"));
+    }
+
+    [Fact]
+    public async Task Cancellation_after_immediate_writes_only_rolls_back_before_the_commit()
+    {
+        await using var scope = _h.Services.CreateAsyncScope();
+        var transaction = scope.ServiceProvider.GetRequiredService<IControlPlaneTransaction>();
+        var context = scope.ServiceProvider.GetRequiredService<IdentityModuleDbContext>();
+        var before = await Admin.ScalarAsync<string>(db, "SELECT concurrency_stamp FROM identity.users");
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped, async ct =>
+        {
+            await context.Set<DocRelayUser>().Where(u => u.Id == _account).ExecuteUpdateAsync(s => s.SetProperty(u => u.ConcurrencyStamp, "cancelled"), ct);
+            await cancellation.CancelAsync();
+            return TransactionOutcome.Commit(0); // nothing staged: only the pre-commit check can stop it
+        }, cancellation.Token));
+
+        Assert.Equal(before, await Admin.ScalarAsync<string>(db, "SELECT concurrency_stamp FROM identity.users"));
+    }
+
+    [Fact]
+    public async Task Concurrent_use_of_one_executor_is_refused()
+    {
+        await using var scope = _h.Services.CreateAsyncScope();
+        var transaction = scope.ServiceProvider.GetRequiredService<IControlPlaneTransaction>();
+        var entered = new TaskCompletionSource();
+        var release = new TaskCompletionSource();
+
+        var first = transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped, async _ =>
+        {
+            entered.SetResult();
+            await release.Task;
+            return TransactionOutcome.Rollback(1);
+        }, Ct);
+        await entered.Task;
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped, _ => Task.FromResult(TransactionOutcome.Rollback(2)), Ct));
+        release.SetResult();
+
+        Assert.Equal(1, await first);
+        Assert.Equal(3, await transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped, _ => Task.FromResult(TransactionOutcome.Rollback(3)), Ct));
+    }
+
+    [Fact]
+    public async Task Changes_staged_outside_a_transaction_are_refused_not_flushed()
+    {
+        await using var scope = _h.Services.CreateAsyncScope();
+        var transaction = scope.ServiceProvider.GetRequiredService<IControlPlaneTransaction>();
+        scope.ServiceProvider.GetRequiredService<IVerificationEmailQueue>().Enqueue(Email());
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            transaction.ExecuteAsync(ControlPlaneTransactionOptions.ForUser(_account), _ => Task.FromResult(TransactionOutcome.Commit(0)), Ct));
+        Assert.Equal(0L, await QueuedAsync());
+    }
+
+    // ---- The token store's re-check under the locks (ADR-015 A3.2/A4): own locked prior state, own database clock ----
+
+    private async Task<(bool Saved, string Before, string After)> SaveDirectlyAsync(
+        Func<IServiceProvider, StoredVerificationToken, DateTimeOffset, VerificationTokenState> next, Guid? saveFor = null)
+    {
+        var before = await Admin.ScalarAsync<string>(db, "SELECT value FROM identity.user_tokens WHERE user_id = $1", _account);
         await using var scope = _h.Services.CreateAsyncScope();
         var transaction = scope.ServiceProvider.GetRequiredService<IControlPlaneTransaction>();
         var tokens = scope.ServiceProvider.GetRequiredService<IVerificationTokenStore>();
-        var service = scope.ServiceProvider.GetRequiredService<IVerificationTokenService>();
         var clock = scope.ServiceProvider.GetRequiredService<IVerificationClock>();
-        var settings = scope.ServiceProvider.GetRequiredService<DocRelay.Identity.Domain.Verification.IssuanceSettings>();
-
-        await Assert.ThrowsAsync<InvalidOperationException>(() => transaction.ExecuteAsync(ControlPlaneTransactionOptions.ForUser(_account), async ct =>
+        var saved = await transaction.ExecuteAsync(ControlPlaneTransactionOptions.ForUser(_account), async ct =>
         {
             var stored = await tokens.ReadForUpdateAsync(_account, ct);
             var now = await clock.UtcNowAsync(ct);
-            var issued = service.Issue(_account, DocRelay.Identity.Domain.Verification.VerificationIssuancePolicy.Plan(stored, now, settings));
-            await tokens.SaveAsync(_account, stored, issued.State, ct);
-            return TransactionOutcome.Commit(0);
-        }, Ct));
+            return TransactionOutcome.Commit(await tokens.SaveAsync(saveFor ?? _account, stored, next(scope.ServiceProvider, stored, now), ct));
+        }, Ct);
+        return (saved, before, await Admin.ScalarAsync<string>(db, "SELECT value FROM identity.user_tokens WHERE user_id = $1", _account));
+    }
 
-        Assert.Equal(before, await Admin.ScalarAsync<string>(db, "SELECT value FROM identity.user_tokens"));
+    private VerificationTokenState IssueAt(IServiceProvider services, StoredVerificationToken stored, DateTimeOffset at) =>
+        services.GetRequiredService<IVerificationTokenService>().Issue(_account,
+            VerificationIssuancePolicy.Plan(stored, at, services.GetRequiredService<IssuanceSettings>())).State;
+
+    [Fact]
+    public async Task The_token_store_refuses_an_issuance_inside_the_cooldown_from_any_caller()
+    {
+        var (saved, before, after) = await SaveDirectlyAsync((services, stored, now) => IssueAt(services, stored, now));
+
+        Assert.False(saved);
+        Assert.Equal(before, after);
+    }
+
+    [Fact]
+    public async Task The_token_store_refuses_an_issuance_dated_after_its_own_database_clock()
+    {
+        _h.Time.Advance(TimeSpan.FromMinutes(2)); // past the cooldown, so only the date decides
+        var (saved, before, after) = await SaveDirectlyAsync((services, stored, now) => IssueAt(services, stored, now.AddHours(1)));
+
+        Assert.False(saved);
+        Assert.Equal(before, after);
+    }
+
+    [Fact]
+    public async Task The_token_store_accepts_a_correct_issuance_after_the_cooldown()
+    {
+        _h.Time.Advance(TimeSpan.FromMinutes(2));
+        var (saved, before, after) = await SaveDirectlyAsync((services, stored, now) => IssueAt(services, stored, now));
+
+        Assert.True(saved);
+        Assert.NotEqual(before, after);
+    }
+
+    [Fact]
+    public async Task The_token_store_refuses_a_consumption_expired_at_its_own_clock()
+    {
+        var (saved, before, after) = await SaveDirectlyAsync((_, stored, _) =>
+        {
+            _h.Time.Advance(TimeSpan.FromHours(25)); // the store's own reading comes after this
+            return stored.State!.Consume();
+        });
+
+        Assert.False(saved);
+        Assert.Equal(before, after);
+    }
+
+    [Fact]
+    public async Task The_token_store_never_decides_with_another_accounts_state()
+    {
+        // The caller passes account A's locked state for account B (never read under lock): a caller error, nothing written.
+        Assert.True((await _h.RegisterAsync("other@example.test")).IsSuccess);
+        var other = await Admin.ScalarAsync<Guid>(db, "SELECT id FROM identity.users WHERE normalized_email = 'OTHER@EXAMPLE.TEST'");
+        var otherBefore = await Admin.ScalarAsync<string>(db, "SELECT value FROM identity.user_tokens WHERE user_id = $1", other);
+        _h.Time.Advance(TimeSpan.FromMinutes(2));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => SaveDirectlyAsync((services, stored, now) => IssueAt(services, stored, now), saveFor: other));
+        Assert.Equal(otherBefore, await Admin.ScalarAsync<string>(db, "SELECT value FROM identity.user_tokens WHERE user_id = $1", other));
     }
 }

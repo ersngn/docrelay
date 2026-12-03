@@ -39,7 +39,7 @@ public sealed class VerifyEmailHandler(
         // No control-plane user: activation writes no outbound row, and the token's account id is only a lookup key.
         return await transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped, async ct =>
         {
-            var account = await accounts.LockAsync(accountId, ct).ConfigureAwait(false);
+            var account = await accounts.ReadForUpdateAsync(accountId, ct).ConfigureAwait(false);
             if (account is not { IsPending: true })
             {
                 return TransactionOutcome.Rollback(Invalid);
@@ -52,11 +52,17 @@ public sealed class VerifyEmailHandler(
                 return TransactionOutcome.Rollback(Invalid);
             }
 
-            await tokens.SaveAsync(accountId, stored, state.Consume(), ct).ConfigureAwait(false);
+            // The store re-checks the consumption under the locks with its own clock reading (expiry, same token).
+            if (!await tokens.SaveAsync(accountId, stored, state.Consume(), ct).ConfigureAwait(false))
+            {
+                return TransactionOutcome.Rollback(Invalid);
+            }
+
             var hash = await passwords.HashAsync(account, command.Password!, ct).ConfigureAwait(false);
             if (!hash.IsSuccess)
             {
-                return TransactionOutcome.Rollback(Result<Acknowledgement>.Failure(hash.Error));
+                // A rejection without any framework reason keeps the answer it had before A4: the safe token error.
+                return TransactionOutcome.Rollback(hash.Error.FieldErrors.Count == 0 ? Invalid : Result<Acknowledgement>.Failure(hash.Error));
             }
 
             var activated = await accounts.ActivateAsync(

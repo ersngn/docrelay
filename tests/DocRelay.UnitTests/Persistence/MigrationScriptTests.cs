@@ -28,10 +28,10 @@ public sealed class MigrationScriptTests
     [Fact]
     public void Every_embedded_migration_script_is_in_the_immutable_manifest_unchanged()
     {
-        var embedded = AppDomain.CurrentDomain.GetAssemblies()
-            .Where(static a => a.GetName().Name?.StartsWith("DocRelay.", StringComparison.Ordinal) == true)
-            .Append(Identity)
-            .Distinct()
+        // Every DocRelay assembly shipped with the tests, loaded explicitly (independent of what earlier tests loaded).
+        var embedded = Directory.EnumerateFiles(AppContext.BaseDirectory, "DocRelay.*.dll")
+            .Where(static path => !Path.GetFileName(path).Contains("Tests", StringComparison.Ordinal))
+            .Select(Assembly.LoadFrom)
             .SelectMany(static a => a.GetManifestResourceNames()
                 .Where(static n => n.Contains("/Migrations/", StringComparison.Ordinal))
                 .Select(n => (Name: n, Sha256: Sha256(a, n))))

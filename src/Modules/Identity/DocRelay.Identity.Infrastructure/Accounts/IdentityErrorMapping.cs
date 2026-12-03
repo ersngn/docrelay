@@ -32,15 +32,13 @@ internal static class IdentityErrorMapping
     /// <summary>
     /// A failure reported by a configured password validator is a failure of field <c>password</c>, identified by its
     /// source rather than by the naming of its code: TOO_SHORT for the framework's length rule, INVALID for any other rule
-    /// (framework or custom). A failure without any error is not turned into a new field error: null, and the caller
-    /// answers with the safe invalid-token error, as before this refactoring.
+    /// (framework or custom). A failure without any error yields a validation failure without field errors; the use case
+    /// decides how to answer it (VerifyEmail keeps the safe invalid-token error it gave before A4).
     /// </summary>
-    public static Error? PasswordErrors(IReadOnlyCollection<IdentityError> errors) =>
-        errors.Count == 0
-            ? null
-            : Error.Validation(errors
-                .Select(static e => new FieldError("password",
-                    e.Code == nameof(IdentityErrorDescriber.PasswordTooShort) ? FieldErrorCodes.TooShort : FieldErrorCodes.Invalid))
-                .Distinct()
-                .ToList());
+    public static Error PasswordErrors(IReadOnlyCollection<IdentityError> errors) =>
+        Error.Validation(errors
+            .Select(static e => new FieldError("password",
+                e.Code == nameof(IdentityErrorDescriber.PasswordTooShort) ? FieldErrorCodes.TooShort : FieldErrorCodes.Invalid))
+            .Distinct()
+            .ToList());
 }

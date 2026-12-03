@@ -1,25 +1,36 @@
 using System.Data.Common;
 using DocRelay.BuildingBlocks.Application.Transactions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 
 namespace DocRelay.BuildingBlocks.Infrastructure.ControlPlane;
 
 /// <summary>
-/// The control-plane transaction executor (ADR-015 §2; replaces the hand-written unit-of-work calls of I01-T01). One
-/// <c>docrelay_control</c> connection and transaction per <see cref="ExecuteAsync{T}"/> call. When it starts:
-/// <c>set_config('app.user_id', …, true)</c> for a scoped transaction (the only writer of that setting), then every
-/// registered control-plane context joins it (without EF's automatic savepoints). Staged EF changes are flushed before
-/// commit. When it ends, whatever the
-/// outcome: transaction detached, change trackers cleared, contexts given a fresh unopened connection, the shared
-/// connection disposed (pooled connections reset with DISCARD ALL). Commands outside the active transaction are
-/// rejected by <see cref="ControlPlaneCommandGuard"/>.
+/// The control-plane transaction executor (ADR-015 Amendment A4; replaces the hand-written unit-of-work calls of
+/// I01-T01). One <c>docrelay_control</c> connection and transaction per <see cref="ExecuteAsync{T}"/> call.
+/// <list type="bullet">
+/// <item><b>Start:</b> the instance is claimed atomically (no nesting, no concurrent use); the connection and transaction
+/// open; <c>set_config('app.user_id', …, true)</c> runs for a scoped transaction (the only writer of that setting); every
+/// registered control-plane context joins (without EF's automatic savepoints, and only if it has nothing staged).</item>
+/// <item><b>Commit:</b> only for a commit outcome: staged EF changes are flushed, cancellation is checked one last time,
+/// then the commit runs with <see cref="CancellationToken.None"/> (a started commit is never abandoned).</item>
+/// <item><b>Rollback:</b> for a rollback outcome, any exception and any cancellation before the commit.</item>
+/// <item><b>End, whatever the outcome:</b> each context is detached, its change tracker cleared and given a fresh
+/// unopened connection; the transaction and connection are disposed (pooled connections reset with DISCARD ALL). A
+/// failure while cleaning up one context never skips the others, never hides the original exception and never turns a
+/// committed outcome into an error: it is logged, and the context stays unusable (fail closed: the command guard and
+/// the enlistment check reject it).</item>
+/// </list>
+/// Commands outside the active transaction are rejected by <see cref="ControlPlaneCommandGuard"/>.
 /// </summary>
-public sealed class ControlPlaneTransaction(ControlPlaneDataSource dataSource, IEnumerable<IControlPlaneContext> contexts)
+public sealed partial class ControlPlaneTransaction(
+    ControlPlaneDataSource dataSource, IEnumerable<IControlPlaneContext> contexts, ILogger<ControlPlaneTransaction> logger)
     : IControlPlaneTransaction, IAsyncDisposable
 {
     private const string SetUserSql = "SELECT set_config('app.user_id', $1, true)";
 
+    private int _active;
     private NpgsqlConnection? _connection;
     private NpgsqlTransaction? _transaction;
     private Guid? _scopeUser;
@@ -31,25 +42,43 @@ public sealed class ControlPlaneTransaction(ControlPlaneDataSource dataSource, I
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(work);
-        if (_transaction is not null || _connection is not null)
+        if (Interlocked.CompareExchange(ref _active, 1, 0) != 0)
         {
-            throw new InvalidOperationException("A control-plane transaction is already active in this scope; transactions do not nest.");
+            throw new InvalidOperationException("A control-plane transaction is already active in this scope; transactions do not nest or run concurrently.");
         }
 
-        if (options.UserId is { } user)
+        try
         {
-            if (_scopeUser is { } previous && previous != user)
+            if (options.UserId is { } user)
             {
-                throw new InvalidOperationException("This scope already acted for another account; the control-plane user never switches.");
+                if (_scopeUser is { } previous && previous != user)
+                {
+                    throw new InvalidOperationException("This scope already acted for another account; the control-plane user never switches.");
+                }
+
+                _scopeUser = user;
             }
 
-            _scopeUser = user;
+            return await RunAsync(options.UserId, work, cancellationToken).ConfigureAwait(false);
         }
+        finally
+        {
+            Volatile.Write(ref _active, 0);
+        }
+    }
 
+    public async ValueTask DisposeAsync()
+    {
+        await RollbackAsync().ConfigureAwait(false);
+        await DisposeTransactionAsync().ConfigureAwait(false);
+    }
+
+    private async Task<T> RunAsync<T>(Guid? userId, Func<CancellationToken, Task<TransactionOutcome<T>>> work, CancellationToken cancellationToken)
+    {
         var enlisted = contexts.Select(static c => c.Context).ToList();
         try
         {
-            await BeginAsync(options.UserId, cancellationToken).ConfigureAwait(false);
+            await BeginAsync(userId, cancellationToken).ConfigureAwait(false);
             foreach (var context in enlisted)
             {
                 await EnlistAsync(context, cancellationToken).ConfigureAwait(false);
@@ -63,6 +92,8 @@ public sealed class ControlPlaneTransaction(ControlPlaneDataSource dataSource, I
                     await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
                 }
 
+                // Cancellation applies until the commit starts, also for work that only wrote immediately.
+                cancellationToken.ThrowIfCancellationRequested();
                 await _transaction!.CommitAsync(CancellationToken.None).ConfigureAwait(false); // never abandon a started commit
             }
             else
@@ -83,12 +114,6 @@ public sealed class ControlPlaneTransaction(ControlPlaneDataSource dataSource, I
         }
     }
 
-    public async ValueTask DisposeAsync()
-    {
-        await RollbackAsync().ConfigureAwait(false);
-        await EndAsync([]).ConfigureAwait(false);
-    }
-
     private async Task BeginAsync(Guid? userId, CancellationToken cancellationToken)
     {
         _connection = await dataSource.DataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
@@ -106,6 +131,12 @@ public sealed class ControlPlaneTransaction(ControlPlaneDataSource dataSource, I
         if (context.Database.CurrentTransaction is not null)
         {
             throw new InvalidOperationException("The context already has its own transaction; it cannot join the control-plane transaction.");
+        }
+
+        if (context.ChangeTracker.HasChanges())
+        {
+            // Changes staged outside a transaction would otherwise be flushed under this transaction's user scope.
+            throw new InvalidOperationException("The context has changes staged outside a control-plane transaction (fail closed).");
         }
 
         context.Database.SetDbConnection(_connection, contextOwnsConnection: false);
@@ -128,7 +159,9 @@ public sealed class ControlPlaneTransaction(ControlPlaneDataSource dataSource, I
         }
         catch (Exception ex) when (ex is NpgsqlException or InvalidOperationException)
         {
-            // Already completed, or the connection broke: the server discards the transaction either way.
+            // Already completed (committed or rolled back), or the connection broke: the server discards an open
+            // transaction either way. Logged, never rethrown over the original outcome.
+            LogCleanupFailure(logger, "rollback", ex.GetType().Name);
         }
     }
 
@@ -136,27 +169,53 @@ public sealed class ControlPlaneTransaction(ControlPlaneDataSource dataSource, I
     {
         foreach (var context in enlisted)
         {
-            context.ChangeTracker.Clear();
-            if (context.Database.CurrentTransaction is not null)
+            try
             {
-                await context.Database.UseTransactionAsync(null).ConfigureAwait(false);
+                context.ChangeTracker.Clear();
+                if (context.Database.CurrentTransaction is not null)
+                {
+                    await context.Database.UseTransactionAsync(null).ConfigureAwait(false);
+                }
+
+                // Never keep a reference to the disposed shared connection (the guard rejects any command until the next
+                // transaction enlists the context again).
+                context.Database.SetDbConnection(dataSource.DataSource.CreateConnection(), contextOwnsConnection: true);
             }
-
-            // Never keep a reference to the disposed shared connection (the guard rejects any command until the next
-            // transaction enlists the context again).
-            context.Database.SetDbConnection(dataSource.DataSource.CreateConnection(), contextOwnsConnection: true);
+            catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException or DbException)
+            {
+                LogCleanupFailure(logger, "context reset", ex.GetType().Name);
+            }
         }
 
-        if (_transaction is not null)
-        {
-            await _transaction.DisposeAsync().ConfigureAwait(false);
-            _transaction = null;
-        }
+        await DisposeTransactionAsync().ConfigureAwait(false);
+    }
 
-        if (_connection is not null)
+    private async Task DisposeTransactionAsync()
+    {
+        var transaction = _transaction;
+        var connection = _connection;
+        _transaction = null;
+        _connection = null;
+        try
         {
-            await _connection.DisposeAsync().ConfigureAwait(false);
-            _connection = null;
+            if (transaction is not null)
+            {
+                await transaction.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is NpgsqlException or InvalidOperationException or ObjectDisposedException)
+        {
+            LogCleanupFailure(logger, "transaction dispose", ex.GetType().Name);
+        }
+        finally
+        {
+            if (connection is not null)
+            {
+                await connection.DisposeAsync().ConfigureAwait(false);
+            }
         }
     }
+
+    [LoggerMessage(EventId = 41001, Level = LogLevel.Error, Message = "Control-plane transaction cleanup failed ({Step}, {ErrorType}); the outcome stands")]
+    private static partial void LogCleanupFailure(ILogger logger, string step, string errorType);
 }

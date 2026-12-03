@@ -64,11 +64,33 @@ public sealed class PasswordCredentialsEquivalenceTests
         }
     }
 
+    /// <summary>The committed policy as literals (independent of the module's options): 12 characters minimum, no composition rules.</summary>
+    [Theory]
+    [InlineData("elevenchars", FieldErrorCodes.TooShort)]
+    [InlineData("twelve chars", null)]
+    [InlineData("alllowercaseletters", null)]
+    [InlineData("123456789012", null)]
+    public async Task The_configured_policy_is_the_committed_contract(string password, string? expectedCode)
+    {
+        await using var services = Module();
+        await using var scope = services.CreateAsyncScope();
+        var actual = await scope.ServiceProvider.GetRequiredService<IPasswordCredentials>().HashAsync(Account, password, TestContext.Current.CancellationToken);
+
+        if (expectedCode is null)
+        {
+            Assert.True(actual.IsSuccess);
+        }
+        else
+        {
+            Assert.Equal([new FieldError("password", expectedCode)], actual.Error.FieldErrors);
+        }
+    }
+
     public static TheoryData<string, string?> CustomValidators => new()
     {
         { "PasswordRejectedByPolicy", FieldErrorCodes.Invalid },  // as before (pinned by AccountActivationTests)
         { "CompanyBlocklist", FieldErrorCodes.Invalid },          // A4: identified by source, not by code prefix
-        { "", null },                                             // a failure without any error: the safe token error
+        { "", null },                                             // a failure without any error: no field error (VerifyEmail maps it)
     };
 
     [Theory]
@@ -85,7 +107,7 @@ public sealed class PasswordCredentialsEquivalenceTests
 
         Assert.False(expected.Succeeded);
         Assert.False(actual.IsSuccess);
-        Assert.Equal(expectedPasswordCode is null ? AccountErrors.InvalidToken : Error.Validation([new FieldError("password", expectedPasswordCode)]),
+        Assert.Equal(Error.Validation(expectedPasswordCode is null ? [] : [new FieldError("password", expectedPasswordCode)]),
             actual.Error, ErrorComparer.Instance);
     }
 

@@ -227,6 +227,31 @@ public sealed class AccountActivationTests(PostgresFixture fixture) : IAsyncLife
         Assert.False(await PasswordIsAsync(AttackerPassword));
     }
 
+    /// <summary>
+    /// ADR-015 A4.2: a password validator that rejects without any error keeps the pre-A4 answer (the safe token error)
+    /// and rolls everything back.
+    /// </summary>
+    [Fact]
+    public async Task A_password_rejection_without_a_reason_answers_with_the_token_error_and_rolls_back()
+    {
+        await using var strict = IdentityHarness.Create(db, keyDirectory: _h.KeyDirectory, configure: s =>
+            s.AddScoped<IPasswordValidator<DocRelayUser>, RejectWithoutReason>());
+        var email = NewEmail();
+        Assert.True((await strict.RegisterAsync(email)).IsSuccess);
+        var token = Assert.Single(await strict.QueuedTokensAsync(email));
+        var state = await Admin.ScalarAsync<string>(db, "SELECT value FROM identity.user_tokens");
+
+        AssertInvalidToken(await strict.VerifyAsync(token, "Real Owner", OwnerPassword));
+        Assert.Equal(state, await Admin.ScalarAsync<string>(db, "SELECT value FROM identity.user_tokens"));
+        Assert.Equal("false|true", await Admin.ScalarAsync<string>(db, "SELECT email_confirmed || '|' || (password_hash IS NULL) FROM identity.users"));
+    }
+
+    private sealed class RejectWithoutReason : IPasswordValidator<DocRelayUser>
+    {
+        public Task<IdentityResult> ValidateAsync(UserManager<DocRelayUser> manager, DocRelayUser user, string? password) =>
+            Task.FromResult(IdentityResult.Failed());
+    }
+
     private sealed class RejectPasswordContaining : IPasswordValidator<DocRelayUser>
     {
         public Task<IdentityResult> ValidateAsync(UserManager<DocRelayUser> manager, DocRelayUser user, string? password) =>

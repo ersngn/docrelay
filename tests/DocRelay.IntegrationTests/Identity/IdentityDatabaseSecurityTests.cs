@@ -4,6 +4,7 @@ using DocRelay.BuildingBlocks.Infrastructure.Persistence;
 using DocRelay.Identity.Infrastructure.Persistence;
 using DocRelay.IntegrationTests.Database;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 
 namespace DocRelay.IntegrationTests.Identity;
@@ -282,7 +283,7 @@ public sealed class IdentityDatabaseSecurityTests(PostgresFixture fixture) : IAs
         var single = new NpgsqlConnectionStringBuilder(db.ControlConnectionString) { MaxPoolSize = 1 }.ConnectionString;
         await using var source = ControlPlaneDataSource.Create(single);
         await using var context = SettingProbe.CreateContext();
-        await using var transaction = new ControlPlaneTransaction(source, [new SettingProbe(context)]);
+        await using var transaction = new ControlPlaneTransaction(source, [new SettingProbe(context)], NullLogger<ControlPlaneTransaction>.Instance);
 
         Assert.Equal(_a.ToString(), await transaction.ExecuteAsync(ControlPlaneTransactionOptions.ForUser(_a),
             async ct => TransactionOutcome.Commit(await SettingProbe.UserSettingAsync(context, ct)), Ct));
@@ -293,14 +294,14 @@ public sealed class IdentityDatabaseSecurityTests(PostgresFixture fixture) : IAs
         await Assert.ThrowsAsync<InvalidOperationException>(() => transaction.ExecuteAsync(ControlPlaneTransactionOptions.ForUser(_b),
             _ => Task.FromResult(TransactionOutcome.Rollback(0)), Ct));
 
-        await using var fresh = new ControlPlaneTransaction(source, [new SettingProbe(context)]);
+        await using var fresh = new ControlPlaneTransaction(source, [new SettingProbe(context)], NullLogger<ControlPlaneTransaction>.Instance);
         Assert.Equal("", await fresh.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped,
             async ct => TransactionOutcome.Rollback(await SettingProbe.UserSettingAsync(context, ct)), Ct));
     }
 
     private static async Task OpenAsync(ControlPlaneDataSource source)
     {
-        await using var transaction = new ControlPlaneTransaction(source, []);
+        await using var transaction = new ControlPlaneTransaction(source, [], NullLogger<ControlPlaneTransaction>.Instance);
         await transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped, _ => Task.FromResult(TransactionOutcome.Rollback(0)), Ct);
     }
 }

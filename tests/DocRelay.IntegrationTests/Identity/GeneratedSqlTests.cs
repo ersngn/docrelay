@@ -67,6 +67,12 @@ public sealed partial class GeneratedSqlTests(PostgresFixture fixture) : IAsyncL
         Assert.Contains("NOT (u.email_confirmed)", activation, StringComparison.Ordinal);
         Assert.Matches(@"u\.id = @\w+ AND NOT \(u\.email_confirmed\) AND u\.concurrency_stamp = @\w+$", activation.Trim());
 
+        // Lock order (account before token), one decision clock reading plus the store's re-check reading, then the
+        // writes in their original order (ADR-015 A4.5).
+        Assert.Equal(["INSERT users", "LOCK user_tokens", "CLOCK", "CLOCK", "INSERT user_tokens", "INSERT outbound_messages"], Shape(register));
+        Assert.Equal(["LOCK users", "LOCK user_tokens", "CLOCK", "CLOCK", "UPDATE user_tokens", "INSERT outbound_messages"], Shape(resend));
+        Assert.Equal(["LOCK users", "LOCK user_tokens", "CLOCK", "CLOCK", "UPDATE user_tokens", "UPDATE users"], Shape(verify));
+
         var all = register.Concat(resend).Concat(verify).ToList();
         // The executor owns the transaction: EF must not wrap SaveChanges in savepoints (extra round trips on the issuing
         // paths, which widened the enumeration timing gap, and a unique violation must abort the transaction as before).
@@ -112,6 +118,23 @@ public sealed partial class GeneratedSqlTests(PostgresFixture fixture) : IAsyncL
             .Where(s => s.StartsWith(prefix, StringComparison.Ordinal)).ToList();
         return Assert.Single(statements);
     }
+
+    /// <summary>The ordered statements of a flow after its unscoped lookups (plain SELECTs without a lock are omitted).</summary>
+    private static string[] Shape(IEnumerable<string> commands) =>
+        commands.SelectMany(static c => c.Split(";\n", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            .Select(static s => s switch
+            {
+                _ when s.Contains("clock_timestamp()", StringComparison.Ordinal) => "CLOCK",
+                _ when s.EndsWith("FOR UPDATE", StringComparison.Ordinal) => "LOCK " + LockedTable().Match(s).Groups[1].Value,
+                _ when s.StartsWith("INSERT INTO identity.", StringComparison.Ordinal) => "INSERT " + s["INSERT INTO identity.".Length..].Split(' ')[0],
+                _ when s.StartsWith("UPDATE identity.", StringComparison.Ordinal) => "UPDATE " + s["UPDATE identity.".Length..].Split(' ')[0],
+                _ => null,
+            })
+            .OfType<string>()
+            .ToArray();
+
+    [GeneratedRegex(@"FROM identity\.(\w+)", RegexOptions.CultureInvariant)]
+    private static partial Regex LockedTable();
 
     private static string[] InsertColumns(string insert) =>
         InsertList().Match(insert).Groups[1].Value.Split(',', StringSplitOptions.TrimEntries);

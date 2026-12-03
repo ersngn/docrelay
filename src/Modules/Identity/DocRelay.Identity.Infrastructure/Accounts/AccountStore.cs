@@ -30,7 +30,7 @@ public sealed class AccountStore(IdentityModuleDbContext db, UserManager<DocRela
             .SingleOrDefaultAsync(cancellationToken);
     }
 
-    public async Task<AccountSnapshot?> LockAsync(Guid accountId, CancellationToken cancellationToken)
+    public async Task<AccountSnapshot?> ReadForUpdateAsync(Guid accountId, CancellationToken cancellationToken)
     {
         var rows = await db.Database.SqlQuery<LockedAccountRow>($"""
             SELECT id AS "Id", email AS "Email", email_confirmed AS "EmailConfirmed", locale AS "Locale", concurrency_stamp AS "ConcurrencyStamp"

@@ -128,6 +128,57 @@ public sealed partial class BackendStandardsTests
     }
 
     [Fact]
+    public void The_il_scan_resolves_every_call_site()
+    {
+        _ = Assemblies.SelectMany(IlCalls.CallSites).Count();
+        Assert.Empty(IlCalls.Unresolved);
+    }
+
+    /// <summary>
+    /// ADR-015 §2: a control-plane transaction acts for a user only in the reviewed Identity use cases, with a
+    /// server-established id (IL-based: aliases, method groups or <c>using static</c> cannot hide a call).
+    /// </summary>
+    [Fact]
+    public void Only_reviewed_use_cases_scope_a_control_plane_transaction_to_a_user()
+    {
+        var callers = Assemblies.SelectMany(IlCalls.CallSites)
+            .Where(static c => c.Callee.DeclaringType?.FullName == "DocRelay.BuildingBlocks.Application.Transactions.ControlPlaneTransactionOptions"
+                && c.Callee.Name == "ForUser")
+            .Select(static c => c.Owner).Distinct().Order(StringComparer.Ordinal).ToList();
+
+        Assert.Equal(
+        [
+            "DocRelay.Identity.Application.Accounts.Register.RegisterHandler.HandleAsync",
+            "DocRelay.Identity.Application.Verification.VerificationReissue.ReissueAsync",
+        ], callers);
+    }
+
+    /// <summary>The initial activation (choosing the password) is reachable only from the VerifyEmail use case.</summary>
+    [Fact]
+    public void Only_verify_email_activates_an_account()
+    {
+        var callers = Assemblies.SelectMany(IlCalls.CallSites)
+            .Where(static c => c.Callee.Name == "ActivateAsync" && c.Callee.DeclaringType?.Namespace == "DocRelay.Identity.Application.Accounts")
+            .Select(static c => c.Owner).Distinct().ToList();
+
+        Assert.Equal(["DocRelay.Identity.Application.Accounts.VerifyEmail.VerifyEmailHandler.HandleAsync"], callers);
+    }
+
+    /// <summary>Every module model agrees with its migration snapshot (no hidden pending change for the next migration).</summary>
+    [Fact]
+    public void Module_models_have_no_pending_changes_against_their_migrations()
+    {
+        var pending = Assemblies.SelectMany(static a => a.GetTypes())
+            .Where(static t => !t.IsAbstract && t.GetInterfaces().Any(static i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IDesignTimeDbContextFactory<>)))
+            .Select(static f => (DbContext)f.GetMethod("CreateDbContext")!.Invoke(Activator.CreateInstance(f, nonPublic: true), [Array.Empty<string>()])!)
+            .Where(static c => { using (c) { return c.Database.HasPendingModelChanges(); } })
+            .Select(static c => c.GetType().Name)
+            .ToList();
+
+        Assert.True(pending.Count == 0, "pending model changes: " + string.Join(", ", pending));
+    }
+
+    [Fact]
     public void The_raw_sql_scan_detects_known_call_sites()
     {
         // Negative control of the scanner itself: known statements in a state machine, a lambda and a constructor call.
@@ -171,7 +222,12 @@ public sealed partial class BackendStandardsTests
         ("Npgsql.NpgsqlCommand" or "Npgsql.NpgsqlBatch" or "Npgsql.NpgsqlBatchCommand", ".ctor") => "new " + callee.DeclaringType!.FullName,
         ("Npgsql.NpgsqlConnection" or "Npgsql.NpgsqlDataSource" or "System.Data.Common.DbConnection" or "System.Data.Common.DbDataSource",
             "CreateCommand" or "CreateBatch") => callee.DeclaringType!.Name + "." + callee.Name,
-        ("System.Data.Common.DbCommand" or "Npgsql.NpgsqlCommand" or "System.Data.IDbCommand", "set_CommandText") => "CommandText",
+        ("System.Data.Common.DbCommand" or "Npgsql.NpgsqlCommand" or "System.Data.IDbCommand"
+            or "System.Data.Common.DbBatchCommand" or "Npgsql.NpgsqlBatchCommand", "set_CommandText") => "CommandText",
+        ("System.Data.IDbConnection", "CreateCommand") => "IDbConnection.CreateCommand",
+        ("Npgsql.NpgsqlConnection", "BeginBinaryImport" or "BeginBinaryImportAsync" or "BeginBinaryExport" or "BeginBinaryExportAsync"
+            or "BeginTextImport" or "BeginTextImportAsync" or "BeginTextExport" or "BeginTextExportAsync"
+            or "BeginRawBinaryCopy" or "BeginRawBinaryCopyAsync") => "COPY",
         _ => null,
     };
 

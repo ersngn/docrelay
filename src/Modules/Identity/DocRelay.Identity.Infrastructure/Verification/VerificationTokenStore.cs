@@ -17,12 +17,13 @@ namespace DocRelay.Identity.Infrastructure.Verification;
 /// original position, before the activation UPDATE and before the outbound INSERT). <c>value</c> is the entity's
 /// concurrency token, so the UPDATE replaces exactly the state that was read (<c>WHERE … AND value = @original</c>); a
 /// first issuance is an INSERT of the four columns, guarded by the primary key. No RETURNING.</item>
-/// <item><b>Re-check:</b> before writing, the store re-checks the transition against
-/// <see cref="VerificationIssuancePolicy.PermitsTransition"/> under the same locks, for every caller (defense in depth,
-/// ADR-015 Amendment A4). A refusal is an invariant violation: it throws and the transaction rolls back.</item>
+/// <item><b>Re-check:</b> before writing, the store re-checks the transition with
+/// <see cref="VerificationIssuancePolicy.PermitsTransition"/> under the same locks, for every caller, using its own
+/// locked prior state and its own database-clock reading (defense in depth, ADR-015 Amendments A3.2/A4). A refusal
+/// writes nothing and returns false; the caller answers it like any other denial.</item>
 /// </list>
 /// </summary>
-public sealed class VerificationTokenStore(IdentityModuleDbContext db, IssuanceSettings settings) : IVerificationTokenStore
+public sealed class VerificationTokenStore(IdentityModuleDbContext db, IVerificationClock clock, IssuanceSettings settings) : IVerificationTokenStore
 {
     public const string LoginProvider = "DocRelay";
     public const string TokenName = "EmailVerification";
@@ -42,30 +43,39 @@ public sealed class VerificationTokenStore(IdentityModuleDbContext db, IssuanceS
         };
     }
 
-    public async Task SaveAsync(Guid accountId, StoredVerificationToken read, VerificationTokenState next, CancellationToken cancellationToken)
+    public async Task<bool> SaveAsync(Guid accountId, StoredVerificationToken read, VerificationTokenState next, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(read);
         ArgumentNullException.ThrowIfNull(next);
-        if (!VerificationIssuancePolicy.PermitsTransition(read, next, settings))
+
+        // The prior state is the row this store locked for this account in this transaction (the change tracker is
+        // cleared after every transaction), never the caller's copy. No tracked row means none was found under the lock:
+        // the INSERT below is then guarded by the primary key.
+        var tracked = db.UserTokens.Local.SingleOrDefault(t => t.UserId == accountId && t.LoginProvider == LoginProvider && t.Name == TokenName);
+        var prior = tracked is null ? StoredVerificationToken.Missing : VerificationTokenStateCodec.Parse(db.Entry(tracked).Property(t => t.Value).OriginalValue);
+        if (prior.Status != read.Status)
         {
-            throw new InvalidOperationException("The verification-token transition is refused by the issuance policy (fail closed).");
+            throw new InvalidOperationException("The verification-token state passed does not match the row locked for this account.");
+        }
+
+        // The re-check under the locks with this store's own database-clock reading (as the pre-A4 IssueAsync/ConsumeAsync did).
+        var now = await clock.UtcNowAsync(cancellationToken).ConfigureAwait(false);
+        if (!VerificationIssuancePolicy.PermitsTransition(prior, next, now, settings))
+        {
+            return false;
         }
 
         var value = VerificationTokenStateCodec.Format(next);
-        switch (read.Status)
+        if (tracked is null)
         {
-            case StoredTokenStatus.Missing:
-                db.UserTokens.Add(new IdentityUserToken<Guid> { UserId = accountId, LoginProvider = LoginProvider, Name = TokenName, Value = value });
-                break;
-            case StoredTokenStatus.Readable:
-                var tracked = db.UserTokens.Local.SingleOrDefault(t => t.UserId == accountId && t.LoginProvider == LoginProvider && t.Name == TokenName)
-                    ?? throw new InvalidOperationException("The verification-token row was not read under lock in this transaction.");
-                tracked.Value = value;
-                break;
-            default:
-                throw new InvalidOperationException("An unreadable verification-token state is never replaced.");
+            db.UserTokens.Add(new IdentityUserToken<Guid> { UserId = accountId, LoginProvider = LoginProvider, Name = TokenName, Value = value });
+        }
+        else
+        {
+            tracked.Value = value;
         }
 
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        return true;
     }
 }

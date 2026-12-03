@@ -13,11 +13,14 @@ public interface IAccountStore
     /// Locks the account row for the rest of the transaction and reads it (lock order: always the account before its
     /// token). Null when no such account exists.
     /// </summary>
-    Task<AccountSnapshot?> LockAsync(Guid accountId, CancellationToken cancellationToken);
+    Task<AccountSnapshot?> ReadForUpdateAsync(Guid accountId, CancellationToken cancellationToken);
 
     /// <summary>Creates a pending account (no password, no display name, unconfirmed) with the framework's user validation.</summary>
     Task<PendingAccountCreation> CreatePendingAsync(NewPendingAccount account, CancellationToken cancellationToken);
 
-    /// <summary>Applies the initial activation; false when the account is no longer pending with the expected stamp.</summary>
+    /// <summary>
+    /// Applies the initial activation; false when the account is no longer pending with the expected stamp. Only the
+    /// VerifyEmail use case calls it, after consuming a valid token (architecture test).
+    /// </summary>
     Task<bool> ActivateAsync(AccountActivation activation, CancellationToken cancellationToken);
 }

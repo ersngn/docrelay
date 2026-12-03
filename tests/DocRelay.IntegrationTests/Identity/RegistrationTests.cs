@@ -59,7 +59,7 @@ public sealed class RegistrationTests(PostgresFixture fixture) : IAsyncLifetime
         var (binding, payload, userId) = Assert.Single(await _h.QueuedMessagesAsync(email));
         var decrypted = _h.Protector.Unprotect(binding, payload);
         Assert.Equal(userId, decrypted.UserId);
-        Assert.Equal(VerificationTokenService.TokenLength, decrypted.Token.Length);
+        Assert.Equal(64, decrypted.Token.Length); // the committed wire format, not the production constant
         Assert.StartsWith("v2.1.", tokenState, StringComparison.Ordinal);
         Assert.DoesNotContain(decrypted.Token, tokenState, StringComparison.Ordinal);
         Assert.DoesNotContain(decrypted.Token, Encoding.UTF8.GetString(payload), StringComparison.Ordinal);

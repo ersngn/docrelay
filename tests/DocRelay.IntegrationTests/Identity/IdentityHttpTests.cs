@@ -323,7 +323,7 @@ public sealed class IdentityHttpTests(PostgresFixture fixture) : IAsyncLifetime
 
         var tokenState = await Admin.ScalarAsync<string>(db, "SELECT value FROM identity.user_tokens");
         Assert.NotEmpty(_logs.Lines);
-        foreach (var secret in new[] { password, email, email.ToUpperInvariant(), token, tokenState.Split('.')[^1] })
+        foreach (var secret in new[] { password, email, email.ToUpperInvariant(), token, tokenState.Split('.')[^2] }) // [^2] is the digest ([^1] is the issuance history)
         {
             Assert.DoesNotContain(_logs.Lines, line => line.Contains(secret, StringComparison.OrdinalIgnoreCase));
         }

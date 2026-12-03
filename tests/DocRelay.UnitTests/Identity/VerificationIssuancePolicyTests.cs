@@ -113,7 +113,7 @@ public sealed class VerificationIssuancePolicyTests
         Assert.DoesNotContain("digest", state.Credential.ToString(), StringComparison.Ordinal);
     }
 
-    // ---- The persistence-boundary re-check (PermitsTransition) ----
+    // ---- The persistence-boundary re-check (PermitsTransition, with the store's own clock reading) ----
 
     private static VerificationTokenState Issued(StoredVerificationToken stored, DateTimeOffset at)
     {
@@ -121,13 +121,18 @@ public sealed class VerificationIssuancePolicyTests
         return new VerificationTokenState(new VerificationCredential(2, "new-digest"), plan.IssuedAt, plan.ExpiresAt, false, plan.Issuances);
     }
 
+    private static bool Permits(StoredVerificationToken stored, VerificationTokenState next, DateTimeOffset storeNow) =>
+        VerificationIssuancePolicy.PermitsTransition(stored, next, storeNow, Settings);
+
     [Fact]
     public void The_store_check_accepts_exactly_what_the_issuer_produces()
     {
-        Assert.True(VerificationIssuancePolicy.PermitsTransition(StoredVerificationToken.Missing, Issued(StoredVerificationToken.Missing, T0), Settings));
+        Assert.True(Permits(StoredVerificationToken.Missing, Issued(StoredVerificationToken.Missing, T0), T0.AddMilliseconds(3)));
         var stored = Stored(T0);
-        Assert.True(VerificationIssuancePolicy.PermitsTransition(stored, Issued(stored, T0.AddSeconds(60)), Settings));
-        Assert.True(VerificationIssuancePolicy.PermitsTransition(stored, stored.State!.Consume(), Settings));
+        Assert.True(Permits(stored, Issued(stored, T0.AddSeconds(60)), T0.AddSeconds(60)));
+        Assert.True(Permits(stored, stored.State!.Consume(), T0.AddHours(1)));
+        // Consumption is compared by value, not by reference.
+        Assert.True(Permits(stored, stored.State! with { Consumed = true, Issuances = [.. stored.State!.Issuances] }, T0.AddHours(1)));
     }
 
     [Fact]
@@ -136,14 +141,29 @@ public sealed class VerificationIssuancePolicyTests
         var stored = Stored(T0);
         var capped = Stored(T0.AddMinutes(2), false, T0, T0.AddMinutes(1), T0.AddMinutes(2));
         var issued = Issued(stored, T0.AddSeconds(60));
+        var at = T0.AddSeconds(60);
 
-        Assert.False(VerificationIssuancePolicy.PermitsTransition(stored, Issued(stored, T0.AddSeconds(59)), Settings));          // cooldown
-        Assert.False(VerificationIssuancePolicy.PermitsTransition(capped, Issued(capped, T0.AddMinutes(14)), Settings));         // cap
-        Assert.False(VerificationIssuancePolicy.PermitsTransition(StoredVerificationToken.Unreadable, Issued(StoredVerificationToken.Missing, T0), Settings));
-        Assert.False(VerificationIssuancePolicy.PermitsTransition(stored, issued with { ExpiresAt = issued.ExpiresAt.AddDays(30) }, Settings));
-        Assert.False(VerificationIssuancePolicy.PermitsTransition(stored, issued with { Issuances = [issued.IssuedAt] }, Settings)); // history reset
-        Assert.False(VerificationIssuancePolicy.PermitsTransition(Stored(T0, consumed: true), Issued(stored, T0.AddDays(2)), Settings));
-        Assert.False(VerificationIssuancePolicy.PermitsTransition(StoredVerificationToken.Missing, issued with { Consumed = true }, Settings));
-        Assert.False(VerificationIssuancePolicy.PermitsTransition(stored, issued with { Consumed = true }, Settings));             // consume a different token
+        Assert.False(Permits(stored, Issued(stored, T0.AddSeconds(59)), T0.AddSeconds(59)));                     // cooldown
+        Assert.False(Permits(capped, Issued(capped, T0.AddMinutes(14)), T0.AddMinutes(14)));                     // cap
+        Assert.False(Permits(StoredVerificationToken.Unreadable, Issued(StoredVerificationToken.Missing, T0), T0)); // unreadable
+        Assert.False(Permits(stored, issued with { ExpiresAt = issued.ExpiresAt.AddDays(30) }, at));             // longer lifetime
+        Assert.False(Permits(stored, issued with { Issuances = [issued.IssuedAt] }, at));                         // history reset
+        Assert.False(Permits(Stored(T0, consumed: true), Issued(stored, T0.AddDays(2)), T0.AddDays(2)));         // consumed
+        Assert.False(Permits(StoredVerificationToken.Missing, issued with { Consumed = true }, at));              // nothing to consume
+        Assert.False(Permits(stored, issued with { Consumed = true }, at));                                       // a different token
+    }
+
+    [Fact]
+    public void The_store_check_dates_issuances_and_consumptions_with_its_own_clock()
+    {
+        var stored = Stored(T0);
+        var issued = Issued(stored, T0.AddMinutes(5));
+
+        Assert.False(Permits(stored, issued, T0.AddMinutes(5).AddMilliseconds(-1)));                       // issued in the future
+        Assert.True(Permits(stored, issued, T0.AddMinutes(5).Add(VerificationIssuancePolicy.IssuanceClockTolerance)));
+        Assert.False(Permits(stored, issued, T0.AddMinutes(5).Add(VerificationIssuancePolicy.IssuanceClockTolerance).AddMilliseconds(1))); // stale
+        Assert.False(Permits(stored, Issued(stored, T0.AddHours(1)), T0.AddMinutes(5)));                    // far-future date (DoS)
+        Assert.False(Permits(stored, stored.State!.Consume(), T0.AddHours(24)));                            // expired at the store's clock
+        Assert.True(Permits(stored, stored.State!.Consume(), T0.AddHours(24).AddMilliseconds(-1)));
     }
 }

@@ -21,6 +21,9 @@ internal static partial class IlCalls
 
     public sealed record CallSite(string Owner, MethodBase Callee, Type OwnerType);
 
+    /// <summary>Method tokens that could not be resolved. The guardrails require none (fail closed, not silently skipped).</summary>
+    public static System.Collections.Concurrent.ConcurrentBag<string> Unresolved { get; } = [];
+
     public static List<Assembly> DocRelayAssemblies() =>
         Directory.EnumerateFiles(AppContext.BaseDirectory, "DocRelay.*.dll")
             .Where(static path => !Path.GetFileName(path).Contains("Tests", StringComparison.Ordinal))
@@ -71,16 +74,21 @@ internal static partial class IlCalls
             switch (op.OperandType)
             {
                 case OperandType.InlineMethod:
-                    MethodBase? callee = null;
+                case OperandType.InlineTok: // ldtoken: methods referenced by LINQ expression trees
+                    MemberInfo? member = null;
                     try
                     {
-                        callee = method.Module.ResolveMethod(BitConverter.ToInt32(il, i), typeArgs, methodArgs);
+                        member = method.Module.ResolveMember(BitConverter.ToInt32(il, i), typeArgs, methodArgs);
                     }
-                    catch (ArgumentException)
+                    catch (ArgumentException ex)
                     {
+                        if (op.OperandType == OperandType.InlineMethod)
+                        {
+                            Unresolved.Add($"{method.DeclaringType?.FullName}.{method.Name}: {ex.GetType().Name}");
+                        }
                     }
 
-                    if (callee is not null)
+                    if (member is MethodBase callee)
                     {
                         yield return callee;
                     }

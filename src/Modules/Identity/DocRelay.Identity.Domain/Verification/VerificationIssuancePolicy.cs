@@ -66,18 +66,26 @@ public static class VerificationIssuancePolicy
     }
 
     /// <summary>
-    /// The persistence-boundary re-check under the row locks (defense in depth, ADR-015 Amendments A3.2/A4): whether
-    /// <paramref name="next"/> may replace <paramref name="stored"/>, whoever writes it. It uses the rules above, so there
-    /// is still one source of the policy:
+    /// The longest a new state's issue time may lie before the persistence boundary's own database-clock reading. Both
+    /// readings are taken in the same transaction after the row locks, milliseconds apart; anything older is not an
+    /// issuance of this transaction.
+    /// </summary>
+    public static readonly TimeSpan IssuanceClockTolerance = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// The persistence-boundary re-check under the row locks (defense in depth, ADR-015 Amendments A3.2/A4), evaluated
+    /// by the token store for every caller with <b>its own</b> locked prior state and <b>its own</b> database-clock
+    /// reading <paramref name="now"/>. It uses the rules above, so there is still one source of the policy:
     /// <list type="bullet">
     /// <item>an unreadable state is never replaced;</item>
-    /// <item>a consumption is exactly the stored, still active token, consumed;</item>
-    /// <item>an issuance is a fresh active state that <see cref="Decide"/> allows at its own issue time (cooldown and
-    /// cap; the registration-only "keep a valid token" rule is a use-case choice, not a persistence invariant), with the
-    /// expiry and window history <see cref="Plan"/> prescribes.</item>
+    /// <item>a consumption is exactly the stored token, still valid (active and unexpired) at <paramref name="now"/>;</item>
+    /// <item>an issuance is dated by this transaction's database clock (not after <paramref name="now"/>, not more than
+    /// <see cref="IssuanceClockTolerance"/> before it), is a fresh active state that <see cref="Decide"/> allows at its issue
+    /// time (cooldown and cap; the registration-only "keep a valid token" rule is a use-case choice, not a persistence
+    /// invariant), and has exactly the expiry and window history <see cref="Plan"/> prescribes.</item>
     /// </list>
     /// </summary>
-    public static bool PermitsTransition(StoredVerificationToken stored, VerificationTokenState next, IssuanceSettings settings)
+    public static bool PermitsTransition(StoredVerificationToken stored, VerificationTokenState next, DateTimeOffset now, IssuanceSettings settings)
     {
         ArgumentNullException.ThrowIfNull(stored);
         ArgumentNullException.ThrowIfNull(next);
@@ -89,10 +97,11 @@ public static class VerificationIssuancePolicy
 
         if (next.Consumed)
         {
-            return stored.State is { Consumed: false } current && next == current.Consume();
+            return stored.State is { } current && current.IsValidAt(now) && IsSameToken(next, current);
         }
 
-        if (Decide(accountIsPending: true, stored, next.IssuedAt, ReissueTrigger.Resend, settings) != IssuanceDecision.Issue)
+        if (Milliseconds(next.IssuedAt) > Milliseconds(now) || Milliseconds(now) - Milliseconds(next.IssuedAt) > WholeMilliseconds(IssuanceClockTolerance)
+            || Decide(accountIsPending: true, stored, next.IssuedAt, ReissueTrigger.Resend, settings) != IssuanceDecision.Issue)
         {
             return false;
         }
@@ -100,6 +109,10 @@ public static class VerificationIssuancePolicy
         var plan = Plan(stored, next.IssuedAt, settings);
         return next.ExpiresAt == plan.ExpiresAt && next.Issuances.SequenceEqual(plan.Issuances);
     }
+
+    /// <summary>The same token (credential, times and history), compared by value.</summary>
+    private static bool IsSameToken(VerificationTokenState a, VerificationTokenState b) =>
+        a.Credential == b.Credential && a.IssuedAt == b.IssuedAt && a.ExpiresAt == b.ExpiresAt && a.Issuances.SequenceEqual(b.Issuances);
 
     private static List<DateTimeOffset> InWindow(VerificationTokenState state, DateTimeOffset now, IssuanceSettings settings)
     {

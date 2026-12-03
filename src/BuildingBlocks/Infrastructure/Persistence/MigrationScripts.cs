@@ -9,7 +9,7 @@ namespace DocRelay.BuildingBlocks.Infrastructure.Persistence;
 /// functions). Each script is an embedded resource of the module assembly, named
 /// <c>{Module}/Migrations/{migration id}/{script}</c>, and each migration pins the SHA-256 of every script it runs, so an
 /// applied migration can never silently run different SQL. Loading is deterministic and fails closed: a missing
-/// resource, a hash mismatch or invalid UTF-8 throws. No file system or network access.
+/// resource, a hash mismatch, a byte-order mark or invalid UTF-8 throws. No file system or network access.
 /// </summary>
 public static class MigrationScripts
 {
@@ -29,6 +29,11 @@ public static class MigrationScripts
         if (!string.Equals(actual, sha256, StringComparison.Ordinal))
         {
             throw new InvalidOperationException($"Migration script '{resourceName}' does not match the SHA-256 pinned by its migration.");
+        }
+
+        if (bytes.AsSpan().StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF]))
+        {
+            throw new InvalidOperationException($"Migration script '{resourceName}' starts with a byte-order mark; scripts are plain UTF-8.");
         }
 
         return StrictUtf8.GetString(bytes);
