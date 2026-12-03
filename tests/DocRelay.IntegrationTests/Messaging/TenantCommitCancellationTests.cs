@@ -116,6 +116,19 @@ public sealed class TenantCommitCancellationTests(PostgresFixture fixture) : IAs
         Assert.Equal(0L, await Parents("a-standalone"));
     }
 
+    [Fact]
+    public async Task A_standalone_cancellation_after_save_changes_but_before_commit_rolls_back()
+    {
+        // The only window the pre-commit check covers: SaveChanges completed, the commit has not started.
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        _h.Faults.AfterSave = request.Cancel;
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => StandaloneInsertAsync("a-after-save", request.Token));
+        _h.Faults.AfterSave = null;
+
+        Assert.Equal(0L, await Parents("a-after-save"));
+    }
+
     // ---------- B. Cancellation after the commit started ----------
 
     /// <summary>

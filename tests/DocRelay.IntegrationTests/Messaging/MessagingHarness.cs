@@ -46,6 +46,9 @@ internal sealed class Faults
     /// <summary>P1-E: writes the parent under another workspace id (RLS WITH CHECK rejects it in SaveChanges).</summary>
     public Guid? ForeignWorkspace { get; set; }
 
+    /// <summary>P1-E: runs right after a probe SaveChanges completed (the window just before a standalone commit).</summary>
+    public Action? AfterSave { get; set; }
+
     /// <summary>P1-E §7 characterization: the handler catches a failed raw statement and still reports success.</summary>
     public bool SwallowDatabaseError { get; set; }
 }
@@ -192,6 +195,17 @@ internal sealed class MemberActor(string subject) : ICurrentActor
 /// Two service graphs on the same database: <see cref="Api"/> (a business actor, durable idempotency) and
 /// <see cref="Worker"/> (job runtime, System actor), each composed exactly as the hosts compose them.
 /// </summary>
+/// <summary>P1-E test hook: invokes <see cref="Faults.AfterSave"/> once SaveChanges has completed.</summary>
+internal sealed class SavedChangesHook(Faults faults) : Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor
+{
+    public override ValueTask<int> SavedChangesAsync(
+        Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
+    {
+        faults.AfterSave?.Invoke();
+        return ValueTask.FromResult(result);
+    }
+}
+
 internal sealed class MessagingHarness : IAsyncDisposable
 {
     private readonly IDatabaseEndpoints _db;
@@ -239,6 +253,7 @@ internal sealed class MessagingHarness : IAsyncDisposable
             services.AddDocRelayCqrs();
             services.AddDocRelayMessaging(configuration, durableIdempotency: true);
             services.AddTenantDbContext<ProbeDbContext>(ProbeDbContext.SchemaName);
+            services.ConfigureDbContext<ProbeDbContext>(o => o.AddInterceptors(new SavedChangesHook(faults)));
             services.AddIntegrationEvent<ProbeParentCreated>("probe.parent_created");
             services.AddIntegrationEventHandler<ProbeParentCreated, ParentCreatedConsumer>("probe.parent_created", ParentCreatedConsumer.Name);
             if (worker)
