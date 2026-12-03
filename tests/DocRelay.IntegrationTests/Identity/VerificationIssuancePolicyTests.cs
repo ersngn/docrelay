@@ -1,5 +1,8 @@
 using DocRelay.BuildingBlocks.Application.Results;
 using DocRelay.Identity.Application.Accounts;
+using DocRelay.Identity.Application.Accounts.Register;
+using DocRelay.Identity.Application.Accounts.ResendVerification;
+using DocRelay.Identity.Application.Accounts.VerifyEmail;
 using DocRelay.IntegrationTests.Database;
 
 namespace DocRelay.IntegrationTests.Identity;
@@ -173,7 +176,7 @@ public sealed class VerificationIssuancePolicyTests(PostgresFixture fixture) : I
         for (var i = 0; i < 3; i++)
         {
             _h.Time.Advance(TimeSpan.FromSeconds(60));
-            await Assert.ThrowsAsync<Npgsql.PostgresException>(() => _h.ResendAsync(email));
+            await SyntheticFailure.AssertCausedByAsync(() => _h.ResendAsync(email));
         }
 
         await Admin.ExecAsync(db, "DROP TRIGGER fail_insert ON identity.outbound_messages");

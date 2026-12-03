@@ -1,0 +1,18 @@
+namespace DocRelay.BuildingBlocks.Application.Transactions;
+
+/// <summary>
+/// Runs work in one control-plane transaction (<c>docrelay_control</c>). The executor owns the connection, the
+/// transaction, the transaction-local user scope, the enlistment of the control-plane contexts, flushing their staged
+/// changes before commit, commit or rollback, and cleanup. Work never begins, commits or rolls back by itself.
+/// <list type="bullet">
+/// <item>Commits only for <see cref="TransactionOutcome.Commit{T}"/>; rolls back for a rollback outcome or any exception.</item>
+/// <item>Not reentrant: a nested call fails. Sequential transactions in one scope are supported; within one scope the
+/// user never switches to a different account.</item>
+/// <item>Cancellation applies until the commit starts; a started commit is never abandoned.</item>
+/// </list>
+/// </summary>
+public interface IControlPlaneTransaction
+{
+    Task<T> ExecuteAsync<T>(
+        ControlPlaneTransactionOptions options, Func<CancellationToken, Task<TransactionOutcome<T>>> work, CancellationToken cancellationToken);
+}

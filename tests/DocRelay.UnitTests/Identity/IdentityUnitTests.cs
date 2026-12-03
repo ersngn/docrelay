@@ -6,9 +6,13 @@ using DocRelay.BuildingBlocks.Endpoints.Problems;
 using DocRelay.BuildingBlocks.Endpoints.Security;
 using DocRelay.BuildingBlocks.Infrastructure.Validation;
 using DocRelay.Identity.Application.Accounts;
+using DocRelay.Identity.Application.Accounts.Register;
+using DocRelay.Identity.Application.Accounts.ResendVerification;
+using DocRelay.Identity.Application.Accounts.VerifyEmail;
 using DocRelay.Identity.Endpoints;
-using DocRelay.Identity.Infrastructure.Configuration;
-using DocRelay.Identity.Infrastructure.Tokens;
+using DocRelay.Identity.Infrastructure.Outbound;
+using DocRelay.Identity.Infrastructure.Verification;
+using DocRelay.Identity.Application.Verification;
 using DocRelay.Identity.Infrastructure.Validation;
 using DocRelay.BuildingBlocks.Endpoints;
 using Microsoft.AspNetCore.DataProtection;
@@ -125,6 +129,9 @@ public sealed class IdentityUnitTests
         Assert.Equal(valid, errors.Count == 0);
     }
 
+    private static readonly VerificationTokenService TokenFormat =
+        new(new VerificationTokenKeys(Options.Create(new VerificationTokenKeyOptions())));
+
     [Fact]
     public void Tokens_are_64_base64url_characters_that_name_their_user()
     {
@@ -134,12 +141,12 @@ public sealed class IdentityUnitTests
         RandomNumberGenerator.Fill(raw.AsSpan(16));
         var token = Base64Url.EncodeToString(raw);
 
-        Assert.Equal(EmailVerificationTokens.TokenLength, token.Length);
-        Assert.True(EmailVerificationTokens.TryReadUserId(token, out var read));
+        Assert.Equal(VerificationTokenService.TokenLength, token.Length);
+        Assert.True(TokenFormat.TryReadAccountId(token, out var read));
         Assert.Equal(user, read);
-        Assert.False(EmailVerificationTokens.TryReadUserId(token[..63], out _));
-        Assert.False(EmailVerificationTokens.TryReadUserId(token[..63] + "=", out _));
-        Assert.False(EmailVerificationTokens.TryReadUserId(new string('A', 64), out _)); // empty user id
+        Assert.False(TokenFormat.TryReadAccountId(token[..63], out _));
+        Assert.False(TokenFormat.TryReadAccountId(token[..63] + "=", out _));
+        Assert.False(TokenFormat.TryReadAccountId(new string('A', 64), out _)); // empty user id
     }
 
     [Fact]

@@ -1,5 +1,6 @@
 using DocRelay.BuildingBlocks.Application.Results;
 using DocRelay.BuildingBlocks.Infrastructure.ControlPlane;
+using DocRelay.Identity.Application.Accounts;
 using DocRelay.Identity.Infrastructure.Accounts;
 using DocRelay.Identity.Infrastructure.Persistence;
 using DocRelay.IntegrationTests.Database;
@@ -64,7 +65,7 @@ public sealed class AccountActivationTests(PostgresFixture fixture) : IAsyncLife
         // 1/2: no password, no profile, unconfirmed; the command has no password field at all.
         Assert.Null(await PasswordHashAsync());
         Assert.Null(await Admin.ScalarAsync<string?>(db, "SELECT display_name FROM identity.users"));
-        Assert.Null(typeof(DocRelay.Identity.Application.Accounts.RegisterCommand).GetProperty("Password"));
+        Assert.Null(typeof(DocRelay.Identity.Application.Accounts.Register.RegisterCommand).GetProperty("Password"));
         Assert.Equal(0, _h.Hasher.Hashes);
     }
 
@@ -139,7 +140,7 @@ public sealed class AccountActivationTests(PostgresFixture fixture) : IAsyncLife
             CREATE TRIGGER fail_update BEFORE UPDATE ON identity.users FOR EACH ROW EXECUTE FUNCTION identity.fail_update();
             """);
 
-        await Assert.ThrowsAsync<Npgsql.PostgresException>(() => _h.VerifyAsync(token));
+        await SyntheticFailure.AssertCausedByAsync(() => _h.VerifyAsync(token));
         await Admin.ExecAsync(db, "DROP TRIGGER fail_update ON identity.users");
 
         Assert.Equal(state, await Admin.ScalarAsync<string>(db, "SELECT value FROM identity.user_tokens"));
@@ -204,16 +205,23 @@ public sealed class AccountActivationTests(PostgresFixture fixture) : IAsyncLife
         Assert.True((await _h.ResendAsync(email)).IsSuccess);
         Assert.Equal(1L, await Admin.CountAsync(db, "identity.outbound_messages"));
 
-        await using (var scope = _h.Services.CreateAsyncScope())
+        await _h.InRolledBackTransactionAsync(async services =>
         {
-            var users = scope.ServiceProvider.GetRequiredService<UserManager<DocRelayUser>>();
-            var unitOfWork = scope.ServiceProvider.GetRequiredService<ControlPlaneUnitOfWork>();
-            await unitOfWork.BeginAsync(TestContext.Current.CancellationToken);
-            await unitOfWork.EnlistAsync(scope.ServiceProvider.GetRequiredService<IdentityModuleDbContext>(), TestContext.Current.CancellationToken);
+            // The framework path is closed: AddPasswordAsync ends in the store's UpdateAsync, which never reports success.
+            var users = services.GetRequiredService<UserManager<DocRelayUser>>();
             var user = (await users.FindByEmailAsync(email))!;
             await Assert.ThrowsAsync<NotSupportedException>(() => users.AddPasswordAsync(user, AttackerPassword));
-            await unitOfWork.RollbackAsync();
-        }
+        });
+
+        // The explicit activation path refuses a confirmed account (no row matches; the guard would reject it anyway).
+        var id = await Admin.ScalarAsync<Guid>(db, "SELECT id FROM identity.users");
+        var stamp = await Admin.ScalarAsync<string>(db, "SELECT concurrency_stamp FROM identity.users");
+        await _h.InRolledBackTransactionAsync(async services =>
+        {
+            var accounts = services.GetRequiredService<IAccountStore>();
+            Assert.False(await accounts.ActivateAsync(
+                new AccountActivation(id, new PasswordHash("AQAAAAIAAYagAAAAEsynthetic"), "Attacker", stamp), TestContext.Current.CancellationToken));
+        });
 
         Assert.True(await PasswordIsAsync(OwnerPassword));
         Assert.False(await PasswordIsAsync(AttackerPassword));

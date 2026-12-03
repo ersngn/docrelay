@@ -2,13 +2,18 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using DocRelay.BuildingBlocks.Application.Cqrs;
 using DocRelay.BuildingBlocks.Application.Results;
+using DocRelay.BuildingBlocks.Application.Transactions;
 using DocRelay.BuildingBlocks.Infrastructure.ControlPlane;
 using DocRelay.BuildingBlocks.Infrastructure.Cqrs;
 using DocRelay.Identity.Application.Accounts;
+using DocRelay.Identity.Application.Accounts.Register;
+using DocRelay.Identity.Application.Accounts.ResendVerification;
+using DocRelay.Identity.Application.Accounts.VerifyEmail;
 using DocRelay.Identity.Infrastructure;
 using DocRelay.Identity.Infrastructure.Accounts;
-using DocRelay.Identity.Infrastructure.Configuration;
-using DocRelay.Identity.Infrastructure.Tokens;
+using DocRelay.Identity.Infrastructure.Outbound;
+using DocRelay.Identity.Infrastructure.Verification;
+using DocRelay.Identity.Application.Verification;
 using DocRelay.IntegrationTests.Database;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Configuration;
@@ -193,6 +198,21 @@ internal sealed class IdentityHarness : IAsyncDisposable
 
     public Task<Result<Acknowledgement>> ResendAsync(string email, string? locale = null) => SendAsync(new ResendVerificationCommand(email, locale));
 
+    /// <summary>
+    /// Runs <paramref name="work"/> with the scope's services inside one unscoped control-plane transaction that always
+    /// rolls back (framework-level probes: nothing they attempt may persist).
+    /// </summary>
+    public async Task InRolledBackTransactionAsync(Func<IServiceProvider, Task> work)
+    {
+        await using var scope = _services.CreateAsyncScope();
+        var transaction = scope.ServiceProvider.GetRequiredService<IControlPlaneTransaction>();
+        await transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped, async _ =>
+        {
+            await work(scope.ServiceProvider);
+            return TransactionOutcome.Rollback(true);
+        }, TestContext.Current.CancellationToken);
+    }
+
     public OutboundMessageProtector Protector => _services.GetRequiredService<OutboundMessageProtector>();
 
     /// <summary>The raw tokens of the user's queued messages, oldest first (decrypted with each row's binding, test only).</summary>
@@ -238,6 +258,22 @@ internal sealed class IdentityHarness : IAsyncDisposable
         catch (IOException)
         {
         }
+    }
+}
+
+/// <summary>Fault injection: the request failed because of the injected database error (directly or wrapped by EF Core).</summary>
+internal static class SyntheticFailure
+{
+    public static async Task AssertCausedByAsync(Func<Task> action)
+    {
+        var thrown = await Assert.ThrowsAnyAsync<Exception>(action);
+        var cause = thrown;
+        while (cause is not null and not PostgresException)
+        {
+            cause = cause.InnerException;
+        }
+
+        Assert.True(cause is PostgresException { MessageText: "synthetic failure" }, $"Not the injected failure: {thrown.GetType().Name}");
     }
 }
 

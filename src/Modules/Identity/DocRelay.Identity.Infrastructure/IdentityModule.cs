@@ -3,25 +3,27 @@ using DocRelay.BuildingBlocks.Infrastructure.Cqrs;
 using DocRelay.BuildingBlocks.Infrastructure.Modules;
 using DocRelay.BuildingBlocks.Infrastructure.Validation;
 using DocRelay.Identity.Application.Accounts;
+using DocRelay.Identity.Application.Accounts.Register;
+using DocRelay.Identity.Application.Accounts.ResendVerification;
+using DocRelay.Identity.Application.Accounts.VerifyEmail;
+using DocRelay.Identity.Application.Verification;
+using DocRelay.Identity.Domain.Accounts;
+using DocRelay.Identity.Domain.Verification;
 using DocRelay.Identity.Infrastructure.Accounts;
-using DocRelay.Identity.Infrastructure.Configuration;
-using DocRelay.Identity.Infrastructure.Handlers;
 using DocRelay.Identity.Infrastructure.Outbound;
 using DocRelay.Identity.Infrastructure.Persistence;
-using DocRelay.Identity.Infrastructure.Tokens;
 using DocRelay.Identity.Infrastructure.Validation;
-using Microsoft.AspNetCore.Identity;
+using DocRelay.Identity.Infrastructure.Verification;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 
 namespace DocRelay.Identity.Infrastructure;
 
 /// <summary>
-/// Service registration for the Identity module (I01-T01): the control-plane data source and context, ASP.NET Core
-/// Identity on the narrowly scoped store, the persistent verification-token provider, the encrypted outbound producer
-/// and the Register, VerifyEmail and ResendVerification commands. Nothing connects or reads keys at startup.
+/// Composition of the Identity module (I01-T01): the control-plane context and transaction, the Application handlers
+/// and their ports, the ASP.NET Core Identity adapters (user creation and the password policy only), verification
+/// cryptography and persistence, and the encrypted outbound producer. Nothing connects or reads keys at startup.
 /// </summary>
 public sealed class IdentityModule : IModule
 {
@@ -39,24 +41,28 @@ public sealed class IdentityModule : IModule
         services.AddSingleton<IValidateOptions<EmailVerificationOptions>, EmailVerificationOptionsValidator>();
         services.AddOptions<VerificationTokenKeyOptions>().Bind(configuration.GetSection(VerificationTokenKeyOptions.SectionName));
         services.AddOptions<OutboundProtectionOptions>().Bind(configuration.GetSection(OutboundProtectionOptions.SectionName));
-        services.TryAddSingleton(TimeProvider.System);
+        services.AddSingleton(static sp => sp.GetRequiredService<IOptions<EmailVerificationOptions>>().Value.ToIssuanceSettings());
+
+        // Verification: cryptography (singletons, no state), persistence and the database clock (scoped).
         services.AddSingleton<VerificationTokenKeys>();
         services.AddSingleton<OutboundMessageProtector>();
-        services.AddSingleton<IdentityReadiness>();
-        services.AddSingleton<VerificationTimingDecoy>();
+        services.AddSingleton<IVerificationReadiness, IdentityReadiness>();
+        services.AddSingleton<IEnumerationDecoy, VerificationTimingDecoy>();
+        services.AddSingleton<IVerificationTokenService, VerificationTokenService>();
         services.AddScoped<IVerificationClock, DatabaseVerificationClock>();
-        services.AddScoped<EmailVerificationTokens>();
-        services.AddScoped<VerificationReissue>();
-        services.AddScoped<OutboundMessageWriter>();
-        services.AddScoped<IdentityUserStore>();
+        services.AddScoped<IVerificationTokenStore, VerificationTokenStore>();
+        services.AddScoped<IVerificationEmailQueue, VerificationEmailQueue>();
 
+        // Accounts: ASP.NET Core Identity (user creation and password policy) behind the Application ports.
+        services.AddScoped<IAccountStore, AccountStore>();
+        services.AddScoped<IPasswordCredentials, PasswordCredentials>();
         services.AddIdentityCore<DocRelayUser>(static options =>
             {
                 options.User.RequireUniqueEmail = true;
                 // The user name is the email address, validated by the request validator; no extra character rule.
                 options.User.AllowedUserNameCharacters = "";
                 // The committed contract is the password policy: 12–128 characters, no composition rules.
-                options.Password.RequiredLength = 12;
+                options.Password.RequiredLength = AccountRules.PasswordMinLength;
                 options.Password.RequireDigit = false;
                 options.Password.RequireLowercase = false;
                 options.Password.RequireUppercase = false;
@@ -64,11 +70,12 @@ public sealed class IdentityModule : IModule
                 options.Password.RequiredUniqueChars = 1;
                 options.SignIn.RequireConfirmedEmail = true;
                 options.Lockout.AllowedForNewUsers = true;
-                options.Tokens.EmailConfirmationTokenProvider = EmailVerificationTokenProvider.ProviderName;
             })
-            .AddUserStore<IdentityUserStore>()
-            .AddTokenProvider<EmailVerificationTokenProvider>(EmailVerificationTokenProvider.ProviderName);
+            .AddUserStore<IdentityUserStore>();
 
+        // Application use cases.
+        services.AddScoped<VerificationIssuer>();
+        services.AddScoped<VerificationReissue>();
         services.AddCommandHandler<RegisterCommand, Acknowledgement, RegisterHandler>();
         services.AddCommandHandler<VerifyEmailCommand, Acknowledgement, VerifyEmailHandler>();
         services.AddCommandHandler<ResendVerificationCommand, Acknowledgement, ResendVerificationHandler>();

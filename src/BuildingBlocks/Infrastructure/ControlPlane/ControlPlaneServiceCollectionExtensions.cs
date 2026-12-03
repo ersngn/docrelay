@@ -1,3 +1,4 @@
+using DocRelay.BuildingBlocks.Application.Transactions;
 using DocRelay.BuildingBlocks.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -13,7 +14,7 @@ public static class ControlPlaneServiceCollectionExtensions
 
     /// <summary>
     /// The control data source (read on first use, so hosts start without a database; use without configuration fails
-    /// closed), the per-scope <see cref="ControlPlaneScope"/> and <see cref="ControlPlaneUnitOfWork"/>.
+    /// closed) and the per-scope <see cref="ControlPlaneTransaction"/> executor (<see cref="IControlPlaneTransaction"/>).
     /// </summary>
     public static IServiceCollection AddDocRelayControlPlane(this IServiceCollection services, IConfiguration configuration)
     {
@@ -22,13 +23,13 @@ public static class ControlPlaneServiceCollectionExtensions
         services.TryAddSingleton(_ => ControlPlaneDataSource.Create(
             configuration.GetConnectionString(ControlConnectionStringName)
             ?? throw new InvalidOperationException($"ConnectionStrings:{ControlConnectionStringName} is not configured.")));
-        services.TryAddScoped<ControlPlaneScope>();
-        services.TryAddScoped<ControlPlaneUnitOfWork>();
+        services.TryAddScoped<ControlPlaneTransaction>();
+        services.TryAddScoped<IControlPlaneTransaction>(static sp => sp.GetRequiredService<ControlPlaneTransaction>());
         return services;
     }
 
     /// <summary>
-    /// A module's control-plane context: it never opens its own connection (the unit of work enlists it) and every
+    /// A module's control-plane context: it never opens its own connection (every control-plane transaction enlists it) and every
     /// command must run in the active control-plane transaction.
     /// </summary>
     public static IServiceCollection AddControlPlaneDbContext<TContext>(this IServiceCollection services, string schema)
@@ -37,7 +38,9 @@ public static class ControlPlaneServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
         services.AddDbContext<TContext>((sp, options) => options
             .UseModuleNpgsql(sp.GetRequiredService<ControlPlaneDataSource>().DataSource, schema)
-            .AddInterceptors(new ControlPlaneCommandGuard(() => sp.GetRequiredService<ControlPlaneUnitOfWork>().Transaction)));
+            .AddInterceptors(new ControlPlaneCommandGuard(() => sp.GetRequiredService<ControlPlaneTransaction>().Current)));
+        // Every control-plane context joins every control-plane transaction of its scope.
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<IControlPlaneContext, ControlPlaneContext<TContext>>());
         return services;
     }
 }

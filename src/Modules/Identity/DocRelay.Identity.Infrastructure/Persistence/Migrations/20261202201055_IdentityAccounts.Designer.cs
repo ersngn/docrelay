@@ -42,7 +42,6 @@ namespace DocRelay.Identity.Infrastructure.Persistence.Migrations
                         .HasColumnName("concurrency_stamp");
 
                     b.Property<DateTimeOffset>("CreatedAt")
-                        .ValueGeneratedOnAdd()
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at")
                         .HasDefaultValueSql("now()");
@@ -60,6 +59,7 @@ namespace DocRelay.Identity.Infrastructure.Persistence.Migrations
 
                     b.Property<bool>("EmailConfirmed")
                         .HasColumnType("boolean")
+                        .HasDefaultValue(false)
                         .HasColumnName("email_confirmed");
 
                     b.Property<string>("Locale")
@@ -131,7 +131,138 @@ namespace DocRelay.Identity.Infrastructure.Persistence.Migrations
                         .IsUnique()
                         .HasDatabaseName("ux_users_normalized_user_name");
 
-                    b.ToTable("users", "identity");
+                    b.ToTable("users", "identity", t =>
+                        {
+                            t.HasCheckConstraint("ck_users_activation_state", "(\"email_confirmed\" AND \"password_hash\" IS NOT NULL AND \"password_hash\" <> '' AND \"display_name\" IS NOT NULL AND btrim(\"display_name\") <> '') OR (NOT \"email_confirmed\" AND \"password_hash\" IS NULL AND \"display_name\" IS NULL)");
+                        });
+                });
+
+            modelBuilder.Entity("DocRelay.Identity.Infrastructure.Outbound.OutboundMessage", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasColumnOrder(0);
+
+                    b.Property<int>("AttemptCount")
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("attempt_count")
+                        .HasColumnOrder(8);
+
+                    b.Property<DateTimeOffset>("AvailableAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("available_at")
+                        .HasColumnOrder(10)
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasColumnOrder(16)
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at")
+                        .HasColumnOrder(15);
+
+                    b.Property<int>("KeyVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("key_version")
+                        .HasColumnOrder(6);
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(48)
+                        .HasColumnType("character varying(48)")
+                        .HasColumnName("kind")
+                        .HasColumnOrder(2);
+
+                    b.Property<string>("LastErrorCode")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("last_error_code")
+                        .HasColumnOrder(13);
+
+                    b.Property<Guid?>("LeaseToken")
+                        .HasColumnType("uuid")
+                        .HasColumnName("lease_token")
+                        .HasColumnOrder(12);
+
+                    b.Property<DateTimeOffset?>("LeaseUntil")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("lease_until")
+                        .HasColumnOrder(11);
+
+                    b.Property<string>("Locale")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasColumnName("locale")
+                        .HasColumnOrder(4);
+
+                    b.Property<int>("MaxAttempts")
+                        .HasColumnType("integer")
+                        .HasColumnName("max_attempts")
+                        .HasColumnOrder(9);
+
+                    b.Property<byte[]>("Payload")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("payload")
+                        .HasColumnOrder(5);
+
+                    b.Property<string>("RecipientEmail")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)")
+                        .HasColumnName("recipient_email")
+                        .HasColumnOrder(3);
+
+                    b.Property<DateTimeOffset?>("SentAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("sent_at")
+                        .HasColumnOrder(14);
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(48)
+                        .HasColumnType("character varying(48)")
+                        .HasDefaultValue("queued")
+                        .HasColumnName("status")
+                        .HasColumnOrder(7);
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id")
+                        .HasColumnOrder(1);
+
+                    b.HasKey("Id")
+                        .HasName("pk_outbound_messages");
+
+                    b.HasIndex("AvailableAt", "Id")
+                        .HasDatabaseName("ix_outbound_messages_queued")
+                        .HasFilter("\"status\" = 'queued'");
+
+                    b.HasIndex("LeaseUntil", "Id")
+                        .HasDatabaseName("ix_outbound_messages_sending")
+                        .HasFilter("\"status\" = 'sending'");
+
+                    b.ToTable("outbound_messages", "identity", t =>
+                        {
+                            t.HasCheckConstraint("ck_outbound_messages_attempts", "\"attempt_count\" >= 0 AND \"max_attempts\" > 0 AND \"attempt_count\" <= \"max_attempts\"");
+
+                            t.HasCheckConstraint("ck_outbound_messages_id_uuidv7", "COALESCE(uuid_extract_version(\"id\"), 0) = 7");
+
+                            t.HasCheckConstraint("ck_outbound_messages_kind", "\"kind\" IN ('email_verification', 'password_reset', 'email_change')");
+
+                            t.HasCheckConstraint("ck_outbound_messages_queued_attempt_left", "\"status\" <> 'queued' OR \"attempt_count\" < \"max_attempts\"");
+
+                            t.HasCheckConstraint("ck_outbound_messages_sending_lease", "\"status\" <> 'sending' OR (\"lease_token\" IS NOT NULL AND \"lease_until\" IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_outbound_messages_status", "\"status\" IN ('queued', 'sending', 'sent', 'dead')");
+                        });
                 });
 
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityUserToken<System.Guid>", b =>
@@ -151,6 +282,7 @@ namespace DocRelay.Identity.Infrastructure.Persistence.Migrations
                         .HasColumnName("name");
 
                     b.Property<string>("Value")
+                        .IsConcurrencyToken()
                         .HasColumnType("text")
                         .HasColumnName("value");
 
@@ -158,6 +290,16 @@ namespace DocRelay.Identity.Infrastructure.Persistence.Migrations
                         .HasName("pk_user_tokens");
 
                     b.ToTable("user_tokens", "identity");
+                });
+
+            modelBuilder.Entity("DocRelay.Identity.Infrastructure.Outbound.OutboundMessage", b =>
+                {
+                    b.HasOne("DocRelay.Identity.Infrastructure.Accounts.DocRelayUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_outbound_messages_users");
                 });
 
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityUserToken<System.Guid>", b =>

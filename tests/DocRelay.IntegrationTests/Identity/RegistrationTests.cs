@@ -1,7 +1,11 @@
 using System.Text;
 using DocRelay.BuildingBlocks.Application.Results;
 using DocRelay.Identity.Application.Accounts;
-using DocRelay.Identity.Infrastructure.Tokens;
+using DocRelay.Identity.Application.Accounts.Register;
+using DocRelay.Identity.Application.Accounts.ResendVerification;
+using DocRelay.Identity.Application.Accounts.VerifyEmail;
+using DocRelay.Identity.Application.Verification;
+using DocRelay.Identity.Infrastructure.Verification;
 using DocRelay.IntegrationTests.Database;
 
 namespace DocRelay.IntegrationTests.Identity;
@@ -55,7 +59,7 @@ public sealed class RegistrationTests(PostgresFixture fixture) : IAsyncLifetime
         var (binding, payload, userId) = Assert.Single(await _h.QueuedMessagesAsync(email));
         var decrypted = _h.Protector.Unprotect(binding, payload);
         Assert.Equal(userId, decrypted.UserId);
-        Assert.Equal(EmailVerificationTokens.TokenLength, decrypted.Token.Length);
+        Assert.Equal(VerificationTokenService.TokenLength, decrypted.Token.Length);
         Assert.StartsWith("v2.1.", tokenState, StringComparison.Ordinal);
         Assert.DoesNotContain(decrypted.Token, tokenState, StringComparison.Ordinal);
         Assert.DoesNotContain(decrypted.Token, Encoding.UTF8.GetString(payload), StringComparison.Ordinal);
@@ -141,7 +145,7 @@ public sealed class RegistrationTests(PostgresFixture fixture) : IAsyncLifetime
             CREATE TRIGGER fail_insert BEFORE INSERT ON {failingTable} FOR EACH ROW EXECUTE FUNCTION identity.fail_insert();
             """);
 
-        await Assert.ThrowsAsync<Npgsql.PostgresException>(() => _h.RegisterAsync(NewEmail()));
+        await SyntheticFailure.AssertCausedByAsync(() => _h.RegisterAsync(NewEmail()));
 
         Assert.Equal(0L, await Admin.CountAsync(db, "identity.users"));
         Assert.Equal(0L, await Admin.CountAsync(db, "identity.user_tokens"));

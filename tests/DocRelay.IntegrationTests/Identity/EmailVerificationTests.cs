@@ -2,9 +2,10 @@ using System.Buffers.Text;
 using DocRelay.BuildingBlocks.Application.Results;
 using DocRelay.BuildingBlocks.Infrastructure.ControlPlane;
 using DocRelay.Identity.Infrastructure.Accounts;
-using DocRelay.Identity.Infrastructure.Configuration;
+using DocRelay.Identity.Infrastructure.Outbound;
+using DocRelay.Identity.Infrastructure.Verification;
 using DocRelay.Identity.Infrastructure.Persistence;
-using DocRelay.Identity.Infrastructure.Tokens;
+using DocRelay.Identity.Application.Verification;
 using DocRelay.IntegrationTests.Database;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.DependencyInjection;
@@ -101,25 +102,27 @@ public sealed class EmailVerificationTests(PostgresFixture fixture) : IAsyncLife
         Assert.False(await ConfirmedAsync(email));
     }
 
+    /// <summary>
+    /// ADR-015 Amendment A4 (D6 refinement): verification never goes through the framework token-provider API. Every
+    /// framework token operation fails closed (no provider is registered), and an attempt consumes nothing. Purpose
+    /// binding stays in the digest (pinned by the known-answer test in the unit tests).
+    /// </summary>
     [Fact]
-    public async Task A_token_is_bound_to_its_purpose()
+    public async Task The_framework_token_api_is_closed_and_a_token_is_bound_to_its_purpose()
     {
         var (email, token) = await RegisteredAsync();
-        await using (var scope = _h.Services.CreateAsyncScope())
+        await _h.InRolledBackTransactionAsync(async services =>
         {
-            var users = scope.ServiceProvider.GetRequiredService<UserManager<DocRelayUser>>();
-            var unitOfWork = scope.ServiceProvider.GetRequiredService<ControlPlaneUnitOfWork>();
-            await unitOfWork.BeginAsync(TestContext.Current.CancellationToken);
-            await unitOfWork.EnlistAsync(scope.ServiceProvider.GetRequiredService<IdentityModuleDbContext>(), TestContext.Current.CancellationToken);
+            var users = services.GetRequiredService<UserManager<DocRelayUser>>();
             var user = (await users.FindByEmailAsync(email))!;
-
-            Assert.False(await users.VerifyUserTokenAsync(user, EmailVerificationTokenProvider.ProviderName, UserManager<DocRelayUser>.ResetPasswordTokenPurpose, token));
+            await Assert.ThrowsAsync<NotSupportedException>(() => users.ConfirmEmailAsync(user, token));
             await Assert.ThrowsAsync<NotSupportedException>(() =>
-                users.GenerateUserTokenAsync(user, EmailVerificationTokenProvider.ProviderName, UserManager<DocRelayUser>.ResetPasswordTokenPurpose));
-            await unitOfWork.RollbackAsync();
-        }
+                users.VerifyUserTokenAsync(user, TokenOptions.DefaultProvider, UserManager<DocRelayUser>.ResetPasswordTokenPurpose, token));
+            await Assert.ThrowsAsync<NotSupportedException>(() => users.GenerateEmailConfirmationTokenAsync(user));
+            await Assert.ThrowsAsync<NotSupportedException>(() => users.GeneratePasswordResetTokenAsync(user));
+        });
 
-        Assert.True((await _h.VerifyAsync(token)).IsSuccess); // the wrong-purpose attempt consumed nothing
+        Assert.True((await _h.VerifyAsync(token)).IsSuccess); // the framework attempts consumed nothing
     }
 
     /// <summary>
@@ -131,17 +134,12 @@ public sealed class EmailVerificationTests(PostgresFixture fixture) : IAsyncLife
     {
         var (email, _) = await RegisteredAsync();
         var before = await Admin.ScalarAsync<string>(db, "SELECT email || ':' || access_failed_count || ':' || coalesce(concurrency_stamp, '') FROM identity.users");
-        await using (var scope = _h.Services.CreateAsyncScope())
+        await _h.InRolledBackTransactionAsync(async services =>
         {
-            var users = scope.ServiceProvider.GetRequiredService<UserManager<DocRelayUser>>();
-            var unitOfWork = scope.ServiceProvider.GetRequiredService<ControlPlaneUnitOfWork>();
-            await unitOfWork.BeginAsync(TestContext.Current.CancellationToken);
-            await unitOfWork.EnlistAsync(scope.ServiceProvider.GetRequiredService<IdentityModuleDbContext>(), TestContext.Current.CancellationToken);
-
+            var users = services.GetRequiredService<UserManager<DocRelayUser>>();
             await Assert.ThrowsAsync<NotSupportedException>(async () => await users.AccessFailedAsync((await users.FindByEmailAsync(email))!));
             await Assert.ThrowsAsync<NotSupportedException>(async () => await users.SetEmailAsync((await users.FindByEmailAsync(email))!, "other@example.test"));
-            await unitOfWork.RollbackAsync();
-        }
+        });
 
         Assert.Equal(before, await Admin.ScalarAsync<string>(db, "SELECT email || ':' || access_failed_count || ':' || coalesce(concurrency_stamp, '') FROM identity.users"));
     }
@@ -262,7 +260,7 @@ public sealed class EmailVerificationTests(PostgresFixture fixture) : IAsyncLife
             CREATE TRIGGER fail_insert BEFORE INSERT ON identity.outbound_messages FOR EACH ROW EXECUTE FUNCTION identity.fail_insert();
             """);
 
-        await Assert.ThrowsAsync<Npgsql.PostgresException>(() => _h.ResendAsync(email));
+        await SyntheticFailure.AssertCausedByAsync(() => _h.ResendAsync(email));
         await Admin.ExecAsync(db, "DROP TRIGGER fail_insert ON identity.outbound_messages");
 
         Assert.Equal([first], await _h.QueuedTokensAsync(email));

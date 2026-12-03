@@ -1,3 +1,4 @@
+using DocRelay.BuildingBlocks.Application.Transactions;
 using DocRelay.BuildingBlocks.Infrastructure.ControlPlane;
 using DocRelay.BuildingBlocks.Infrastructure.Persistence;
 using DocRelay.Identity.Infrastructure.Persistence;
@@ -277,39 +278,29 @@ public sealed class IdentityDatabaseSecurityTests(PostgresFixture fixture) : IAs
     [Fact]
     public async Task The_user_setting_is_transaction_local_and_never_reaches_the_next_pooled_use()
     {
-        // One physical connection: the second unit of work necessarily reuses the first one's connection.
+        // One physical connection: the second transaction necessarily reuses the first one's connection.
         var single = new NpgsqlConnectionStringBuilder(db.ControlConnectionString) { MaxPoolSize = 1 }.ConnectionString;
         await using var source = ControlPlaneDataSource.Create(single);
+        await using var context = SettingProbe.CreateContext();
+        await using var transaction = new ControlPlaneTransaction(source, [new SettingProbe(context)]);
 
-        var scope = new ControlPlaneScope();
-        scope.EnterUser(_a);
-        await using (var first = new ControlPlaneUnitOfWork(source, scope))
-        {
-            await first.BeginAsync(Ct);
-            Assert.Equal(_a.ToString(), await UserSettingAsync(first));
-            await first.CommitAsync(Ct);
-        }
+        Assert.Equal(_a.ToString(), await transaction.ExecuteAsync(ControlPlaneTransactionOptions.ForUser(_a),
+            async ct => TransactionOutcome.Commit(await SettingProbe.UserSettingAsync(context, ct)), Ct));
+        // Sequential reuse in the same scope: an unscoped transaction sees no user, on the same pooled connection.
+        Assert.Equal("", await transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped,
+            async ct => TransactionOutcome.Rollback(await SettingProbe.UserSettingAsync(context, ct)), Ct));
+        // No switching to another account within a scope.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => transaction.ExecuteAsync(ControlPlaneTransactionOptions.ForUser(_b),
+            _ => Task.FromResult(TransactionOutcome.Rollback(0)), Ct));
 
-        await using var second = new ControlPlaneUnitOfWork(source, new ControlPlaneScope());
-        await second.BeginAsync(Ct);
-        Assert.Equal("", await UserSettingAsync(second));
-        await second.RollbackAsync();
-        Assert.Throws<InvalidOperationException>(() => scope.EnterUser(_b)); // no switching within a scope
+        await using var fresh = new ControlPlaneTransaction(source, [new SettingProbe(context)]);
+        Assert.Equal("", await fresh.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped,
+            async ct => TransactionOutcome.Rollback(await SettingProbe.UserSettingAsync(context, ct)), Ct));
     }
 
     private static async Task OpenAsync(ControlPlaneDataSource source)
     {
-        await using var unitOfWork = new ControlPlaneUnitOfWork(source, new ControlPlaneScope());
-        await unitOfWork.BeginAsync(Ct);
-    }
-
-    private static async Task<string> UserSettingAsync(ControlPlaneUnitOfWork unitOfWork)
-    {
-        var options = new DbContextOptionsBuilder<IdentityModuleDbContext>()
-            .UseModuleNpgsql("Host=enlisted-only", IdentityModuleDbContext.SchemaName).Options;
-        await using var context = new IdentityModuleDbContext(options);
-        await unitOfWork.EnlistAsync(context, Ct);
-        var values = await context.Database.SqlQuery<string>($"SELECT coalesce(current_setting('app.user_id', true), '') AS \"Value\"").ToListAsync(Ct);
-        return values.Single();
+        await using var transaction = new ControlPlaneTransaction(source, []);
+        await transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped, _ => Task.FromResult(TransactionOutcome.Rollback(0)), Ct);
     }
 }

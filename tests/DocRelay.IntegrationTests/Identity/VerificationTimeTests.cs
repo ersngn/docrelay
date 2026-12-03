@@ -1,5 +1,6 @@
 using DocRelay.BuildingBlocks.Application.Results;
-using DocRelay.Identity.Infrastructure.Tokens;
+using DocRelay.Identity.Application.Verification;
+using DocRelay.Identity.Infrastructure.Verification;
 using DocRelay.IntegrationTests.Database;
 using Npgsql;
 
@@ -152,7 +153,7 @@ public sealed class VerificationTimeTests(PostgresFixture fixture) : IAsyncLifet
         Assert.Equal(latest.Binding.MessageId, (await Admin.ColumnAsync<Guid>(db, "SELECT id FROM identity.outbound_messages ORDER BY created_at DESC, id DESC")).First());
         Assert.NotNull(_h.Protector.Unprotect(latest.Binding, latest.Payload)); // decrypts only with this exact expiry
         Assert.True(messages[0].Binding.ExpiresAt < latest.Binding.ExpiresAt); // a real new issuance, never an extension
-        Assert.Equal(EmailVerificationTokens.TokenLength, _h.Protector.Unprotect(latest.Binding, latest.Payload).Token.Length);
+        Assert.Equal(VerificationTokenService.TokenLength, _h.Protector.Unprotect(latest.Binding, latest.Payload).Token.Length);
     }
 
     [Fact]

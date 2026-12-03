@@ -461,9 +461,10 @@ internal static class CatalogInvariants
     }
 
     /// <summary>
-    /// ADR-015 §3/§9 and its I01-T01 amendment: the exact outbound policy set (PostgreSQL's deparse of the production SQL),
-    /// the exact column grants of every role on every identity table (none for the runtime role, nothing at table level),
-    /// and the reach of the control and mailer roles (no relation or schema outside their allowlists).
+    /// ADR-015 §3/§9 and its I01-T01 amendments, against the reviewed test-owned <see cref="IdentityCatalogExpectation"/>
+    /// (never the migration scripts under test): exact columns, constraints and indexes; the exact outbound policy set; the
+    /// activation guard; the exact column grants of every role on every identity table (none for the runtime role, nothing
+    /// at table level); and the reach of the control and mailer roles (no relation or schema outside their allowlists).
     /// </summary>
     private static async Task<List<string>> IdentityViolationsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction)
     {
@@ -474,29 +475,42 @@ internal static class CatalogInvariants
             return violations;
         }
 
-        await ExecuteAsync(connection, transaction, string.Join('\n',
-            "SAVEPOINT canonical_identity;",
-            "CREATE SCHEMA invariant_identity;",
-            "CREATE TABLE invariant_identity.users (id uuid PRIMARY KEY, email_confirmed boolean NOT NULL, password_hash text, " +
-            "display_name varchar(160), security_stamp text, concurrency_stamp text);",
-            IdentitySql.UsersActivationGuard("invariant_identity"),
-            IdentitySql.CreateOutboundMessages("invariant_identity"),
-            IdentitySql.OutboundMessagePolicies("invariant_identity")));
-        var expected = await QueuePoliciesAsync(connection, transaction, "invariant_identity", IdentitySql.OutboundMessages);
-        var expectedGuard = await ActivationGuardAsync(connection, transaction, "invariant_identity");
-        await ExecuteAsync(connection, transaction, "ROLLBACK TO SAVEPOINT canonical_identity;");
+        // The reviewed, test-owned expectation (never the migration's scripts or a production helper): structure first.
+        violations.AddRange(Diff("column", IdentityCatalogExpectation.Columns, await ReadStringsAsync(connection, transaction, """
+            SELECT c.relname || '|' || a.attnum || '|' || a.attname || '|' || format_type(a.atttypid, a.atttypmod) || '|'
+                   || CASE WHEN a.attnotnull THEN 't' ELSE 'f' END || '|' || coalesce(pg_get_expr(d.adbin, d.adrelid), '')
+            FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+            LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+            WHERE n.nspname = 'identity' AND c.relkind = 'r' AND c.relname <> '__ef_migrations_history' AND a.attnum > 0 AND NOT a.attisdropped
+            """)));
+        violations.AddRange(Diff("constraint", IdentityCatalogExpectation.Constraints, await ReadStringsAsync(connection, transaction, """
+            SELECT c.relname || '|' || k.conname || '|' || pg_get_constraintdef(k.oid)
+            FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'identity' AND c.relname <> '__ef_migrations_history'
+            """)));
+        violations.AddRange(Diff("index", IdentityCatalogExpectation.Indexes, await ReadStringsAsync(connection, transaction, """
+            SELECT tablename || '|' || indexname || '|' || indexdef FROM pg_indexes
+            WHERE schemaname = 'identity' AND tablename <> '__ef_migrations_history'
+            """)));
+
+        var expected = IdentityCatalogExpectation.OutboundPolicies
+            .Select(static p => new QueuePolicy(p.Name, p.Permissive, p.Command, p.Roles, p.Using, p.Check)).ToHashSet();
+        string?[] expectedGuard =
+        [
+            IdentityCatalogExpectation.ActivationCheck,
+            IdentityCatalogExpectation.GuardTrigger,
+            IdentityCatalogExpectation.GuardFunction,
+            IdentityCatalogExpectation.EmailConfirmedDefault,
+            "1",
+            null,
+        ];
 
         // Amendment A2: the activation invariant (CHECK, the single guard trigger, its exact function, the default) and
         // no application role able to execute the function.
-        var actualGuard = await ActivationGuardAsync(connection, transaction, IdentitySql.Schema);
+        var actualGuard = await ActivationGuardAsync(connection, transaction, IdentityCatalogExpectation.Schema);
         string[] guardParts = ["ck_users_activation_state", "users_activation_guard trigger (ENABLE ALWAYS, BEFORE UPDATE OF)", "users_activation_guard function", "email_confirmed default", "triggers on identity.users", "EXECUTE by an application role"];
         for (var i = 0; i < guardParts.Length; i++)
         {
-            if (expectedGuard[i] is null && i < 4)
-            {
-                violations.Add($"identity.users: canonical {guardParts[i]} could not be built");
-            }
-
             if (!string.Equals(actualGuard[i], expectedGuard[i], StringComparison.Ordinal))
             {
                 violations.Add($"identity.users: {guardParts[i]} is missing or altered");
@@ -515,7 +529,7 @@ internal static class CatalogInvariants
                 violations.Add($"role(s) {roles} may set session_replication_role");
             }
         }
-        var actual = await QueuePoliciesAsync(connection, transaction, IdentitySql.Schema, IdentitySql.OutboundMessages);
+        var actual = await QueuePoliciesAsync(connection, transaction, IdentityCatalogExpectation.Schema, IdentityCatalogExpectation.OutboundMessages);
         foreach (var policy in actual.Except(expected))
         {
             violations.Add($"{outbound}: policy {policy.Name} is not one of the reviewed outbound policies (roles {policy.Roles})");
@@ -526,16 +540,16 @@ internal static class CatalogInvariants
             violations.Add($"{outbound}: reviewed policy {policy.Name} is missing or altered");
         }
 
-        string[] tables = [IdentitySql.Users, IdentitySql.UserTokens, IdentitySql.OutboundMessages];
+        string[] tables = [IdentityCatalogExpectation.Users, IdentityCatalogExpectation.UserTokens, IdentityCatalogExpectation.OutboundMessages];
         var none = new Dictionary<string, string[]>(StringComparer.Ordinal);
         foreach (var table in tables)
         {
-            violations.AddRange(await CompareColumnGrantsAsync(connection, transaction, IdentitySql.Schema, table, DatabaseRoles.Control,
-                IdentitySql.ControlColumnGrants.TryGetValue(table, out var control) ? control : none));
-            violations.AddRange(await CompareColumnGrantsAsync(connection, transaction, IdentitySql.Schema, table, DatabaseRoles.Mailer,
-                IdentitySql.MailerColumnGrants.TryGetValue(table, out var mailer) ? mailer : none));
-            violations.AddRange(await CompareColumnGrantsAsync(connection, transaction, IdentitySql.Schema, table, DatabaseRoles.Runtime, none));
-            violations.AddRange(await CompareColumnGrantsAsync(connection, transaction, IdentitySql.Schema, table, DatabaseRoles.Scheduler, none));
+            violations.AddRange(await CompareColumnGrantsAsync(connection, transaction, IdentityCatalogExpectation.Schema, table, DatabaseRoles.Control,
+                IdentityCatalogExpectation.ControlColumnGrants.TryGetValue(table, out var control) ? control : none));
+            violations.AddRange(await CompareColumnGrantsAsync(connection, transaction, IdentityCatalogExpectation.Schema, table, DatabaseRoles.Mailer,
+                IdentityCatalogExpectation.MailerColumnGrants.TryGetValue(table, out var mailer) ? mailer : none));
+            violations.AddRange(await CompareColumnGrantsAsync(connection, transaction, IdentityCatalogExpectation.Schema, table, DatabaseRoles.Runtime, none));
+            violations.AddRange(await CompareColumnGrantsAsync(connection, transaction, IdentityCatalogExpectation.Schema, table, DatabaseRoles.Scheduler, none));
         }
 
         await using (var tableGrants = new NpgsqlCommand("""
@@ -612,6 +626,19 @@ internal static class CatalogInvariants
         await using var reader = await command.ExecuteReaderAsync(Ct);
         await reader.ReadAsync(Ct);
         return Enumerable.Range(0, 6).Select(i => reader.IsDBNull(i) ? null : reader.GetString(i)).ToArray();
+    }
+
+    /// <summary>Exact-set comparison of catalog facts: every unexpected and every missing entry is a violation.</summary>
+    private static IEnumerable<string> Diff(string kind, IReadOnlySet<string> expected, List<string> actual) =>
+        actual.Except(expected).Select(f => $"identity: unexpected or altered {kind} [{f}]")
+            .Concat(expected.Except(actual).Select(f => $"identity: reviewed {kind} missing or altered [{f}]"));
+
+    private static async Task<List<string>> ReadStringsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string sql)
+    {
+#pragma warning disable CA2100 // test-only constant catalog SQL
+        await using var command = new NpgsqlCommand(sql, connection, transaction);
+#pragma warning restore CA2100
+        return await ReadStringsAsync(command);
     }
 
     private static async Task<bool> ExistsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string qualified)

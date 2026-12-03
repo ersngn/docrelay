@@ -2,6 +2,9 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using DocRelay.Identity.Application.Accounts;
+using DocRelay.Identity.Application.Accounts.Register;
+using DocRelay.Identity.Application.Accounts.ResendVerification;
+using DocRelay.Identity.Application.Accounts.VerifyEmail;
 using DocRelay.IntegrationTests.Database;
 
 namespace DocRelay.IntegrationTests.Identity;

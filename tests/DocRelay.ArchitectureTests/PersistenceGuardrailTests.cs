@@ -56,44 +56,50 @@ public sealed partial class PersistenceGuardrailTests
 
     /// <summary>
     /// ADR-015 §2 (I01-T01): <c>app.user_id</c> is set transaction-locally, with a bind parameter, only at the start of a
-    /// control-plane transaction by <c>ControlPlaneUnitOfWork</c>.
+    /// control-plane transaction by the executor (<c>ControlPlaneTransaction</c>).
     /// </summary>
     [Fact]
-    public void Only_the_control_plane_unit_of_work_sets_the_user_setting()
+    public void Only_the_control_plane_transaction_executor_sets_the_user_setting()
     {
         var offenders = Sources()
             .Where(s => UserSettingWrite().IsMatch(s.Text))
             .Select(s => s.Path)
             .ToList();
 
-        Assert.Equal(["src/BuildingBlocks/Infrastructure/ControlPlane/ControlPlaneUnitOfWork.cs"], offenders);
+        Assert.Equal(["src/BuildingBlocks/Infrastructure/ControlPlane/ControlPlaneTransaction.cs"], offenders);
     }
 
     /// <summary>
-    /// ADR-015 §2: the control-plane user is entered only with a server-established id, by the reviewed Identity commands
-    /// (registration's server-generated id, resend's server-side lookup). I02/W01 add their call sites by review.
+    /// ADR-015 §2: a control-plane transaction acts for a user only with a server-established id, and only in the
+    /// reviewed Identity use cases (registration's server-generated id; the reissue's server-side lookup or fresh id).
+    /// I02/W01 add their call sites by review.
     /// </summary>
     [Fact]
-    public void Only_reviewed_identity_commands_enter_the_control_plane_user()
+    public void Only_reviewed_identity_use_cases_scope_a_control_plane_transaction_to_a_user()
     {
         var offenders = Sources()
-            .Where(s => s.Text.Contains(".EnterUser(", StringComparison.Ordinal))
+            .Where(s => s.Text.Contains("ControlPlaneTransactionOptions.ForUser(", StringComparison.Ordinal))
             .Select(s => s.Path)
+            .Order(StringComparer.Ordinal)
             .ToList();
 
-        Assert.Equal(["src/Modules/Identity/DocRelay.Identity.Infrastructure/Handlers/AccountHandlers.cs"], offenders);
+        Assert.Equal(
+        [
+            "src/Modules/Identity/DocRelay.Identity.Application/Accounts/Register/RegisterHandler.cs",
+            "src/Modules/Identity/DocRelay.Identity.Application/Verification/VerificationReissue.cs",
+        ], offenders);
     }
 
-    /// <summary>Only the control-plane unit of work opens raw <c>docrelay_control</c> connections.</summary>
+    /// <summary>Only the control-plane transaction executor opens raw <c>docrelay_control</c> connections.</summary>
     [Fact]
-    public void Only_the_control_plane_unit_of_work_opens_raw_control_connections()
+    public void Only_the_control_plane_transaction_executor_opens_raw_control_connections()
     {
         var offenders = Sources()
             .Where(s => s.Text.Contains("ControlPlaneDataSource", StringComparison.Ordinal) && s.Text.Contains("OpenConnection", StringComparison.Ordinal))
             .Select(s => s.Path)
             .ToList();
 
-        Assert.Equal(["src/BuildingBlocks/Infrastructure/ControlPlane/ControlPlaneUnitOfWork.cs"], offenders);
+        Assert.Equal(["src/BuildingBlocks/Infrastructure/ControlPlane/ControlPlaneTransaction.cs"], offenders);
     }
 
     private IEnumerable<(string Path, string Text)> Sources() =>
