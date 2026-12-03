@@ -15,6 +15,20 @@
       chosen.
     - Corrected claim SQL: the attempt cap is in the candidate SELECT, plus a bounded dead-letter sweep.
     - Mailer tests 39–40.
+  - **Amendment A1 (I01-T01, 2026-12-02):** the owner-authorized implementation decisions D1–D9 for the identity
+    account grants, the T01/T04 split of `identity.outbound_messages`, and the verification-token lifecycle. See the
+    section at the end of this ADR. It adds no new role, privilege class or bypass beyond §2–§3.
+  - **Amendment A2 (I01-T01 security review, 2026-12-03):** email-first account activation; the database-enforced
+    initial-activation transition; the database time authority; outbound payload binding. It supersedes named parts of
+    A1, which stays as the historical record.
+  - **Amendment A3 (I01-T01 final readiness, 2026-12-03):** verification reissue abuse resistance (registration never
+    replaces a valid token; persistent per-account issuance cap), the scoped OpenAPI compatibility exception CR-I01-05,
+    the timing review, and the T04 and consent handoffs. It supersedes named statements of A2.
+  - **Amendment A4 (I01-T01 architecture remediation, 2026-12-03; unmerged):** owner decisions Q1–Q7. Use cases move
+    to Application behind narrow ports. Explicit activation replaces inferred activation (refines D8). A dedicated
+    verification service replaces the token provider (refines D6); the policy re-check moves to the persistence
+    boundary. A control-plane transaction executor is added; persistence becomes EF Core-first; the migration SQL is
+    frozen. There is no schema, grant, contract or behaviour change. It supersedes the named A1/A3.2 statements.
 - **Owner:** product/engineering owner. A security review is required before the first production
   environment (ADR-013 deferred decisions).
 - **Impacted specs:**
@@ -630,3 +644,605 @@ evidence cites each test it owns.
   - `workspace.creation_requests` and `identity.outbound_messages`;
   - the role-specific policies listed in §3;
   - the `docrelay_control` and `docrelay_mailer` roles.
+
+## Amendment A1 — I01-T01 implementation decisions (owner-authorized 2026-12-02)
+> **Partly superseded by Amendment A2 (2026-12-03):**
+> - the `identity.users` INSERT and UPDATE rows of the A1.1 grant matrix;
+> - the registration request with password and display name;
+> - the application-clock token timing (A1.3);
+> - payload contract v1 (A1.4);
+> - the open pre-hijacking item (A1.5), now resolved.
+>
+> Everything else in A1 stands.
+**Status:** owner-authorized decisions D1–D9 for I01-T01 (owner messages of 2026-12-02), implemented in the I01-T01
+draft PR and subject to the owner's review of that PR. They refine §2, §3 and §8 for the identity tables; nothing
+above is rewritten. Evidence: `docs/evidence/I01-T01.md`.
+
+**A1.1 Global Identity account tables (D1).**
+- **No RLS on `identity.users` and `identity.user_tokens`:** they are global accounts, not tenant entities, and
+  carry no policy at all. The catalog test asserts this.
+- **The boundary is exact column grants to `docrelay_control`:**
+  - nothing at table level, no DELETE, no TRUNCATE, nothing for PUBLIC or `docrelay_app`;
+  - `docrelay_app` also loses USAGE on the `identity` schema.
+- **Grant matrix:**
+
+| Table | Privilege | Columns | Serves |
+|---|---|---|---|
+| `identity.users` | SELECT | id, user_name, normalized_user_name, email, normalized_email, email_confirmed, security_stamp, concurrency_stamp, locale | uniqueness validation, resend lookup, verification |
+| `identity.users` | INSERT | id, user_name, normalized_user_name, email, normalized_email, email_confirmed, password_hash, security_stamp, concurrency_stamp, phone_number_confirmed, two_factor_enabled, lockout_enabled, access_failed_count, display_name, locale, time_zone | account creation (`created_at` defaults; `lockout_end` and `phone_number` stay NULL) |
+| `identity.users` | UPDATE | email_confirmed, security_stamp, concurrency_stamp | the confirmation transition only |
+| `identity.user_tokens` | SELECT, INSERT | user_id, login_provider, name, value | the persistent verification-token state |
+| `identity.user_tokens` | UPDATE | value | token replacement and consumption (no DELETE) |
+| `identity.outbound_messages` | INSERT / SELECT | exactly §3 | producer |
+
+- **Never granted:** `password_hash` SELECT, and any update of credentials or personal data. Registration cannot
+  overwrite an existing account.
+- **`app.user_id`:** set transaction-locally, with a bind parameter, only by `ControlPlaneUnitOfWork` at the start of
+  a control-plane transaction (architecture guardrail). This is the §2 "single setter".
+  - The value comes from `ControlPlaneScope.EnterUser` (named so it cannot be confused with the workspace scope's
+    `Enter` guardrail).
+  - It is entered only by the reviewed Identity commands: registration's server-generated UUIDv7, or resend's
+    server-side lookup.
+  - Verification needs no user scope, because it writes no outbound row.
+- **Residual risk:** a compromised `docrelay_control` credential, or SQL injection on it, could:
+  - read every account's email, normalized names, stamps, locale, confirmation state and token **digests** (never
+    password hashes or raw tokens);
+  - create accounts;
+  - replace a verification-token state, which invalidates a pending verification;
+  - **mark an email confirmed directly**;
+  - queue an outbound row for any user and recipient address. Its payload cannot be forged without the Data
+    Protection key ring, so the relay can only dead-letter it.
+
+  It reaches no tenant table (catalog reach rule). Mitigations are parameterized SQL, the single setter, per-role
+  credentials, exact column grants and no DELETE.
+- **I02 review (required before sign-in):**
+  - password verification needs a reviewed `password_hash` read path;
+  - lockout needs `access_failed_count` / `lockout_end` updates;
+  - sessions need `identity.sessions`.
+
+  Each is a separate privilege decision. None of them is granted here.
+
+**A1.2 `identity.outbound_messages` ownership split (D2).**
+- **Brought forward into I01-T01:**
+  - the complete §3/§8 table: all columns, the six CHECKs, the users FK `ON DELETE RESTRICT`, a UUIDv7 id CHECK
+    and both partial claim indexes;
+  - ENABLE + FORCE RLS with exactly the four §3 policies;
+  - the `docrelay_mailer` role in `infra/db/bootstrap-roles.sql`, with the same restrictions as `docrelay_app`;
+  - the exact column grants of both roles;
+  - the catalog rule 3/4 checks, with negative fixtures, including the §9.6 "mailer FOR ALL" fixture.
+- **Types chosen where §8 lists no type** (recorded here, reviewable):
+  - `kind` and `status`: `varchar(48)` (the enum convention);
+  - `recipient_email`: `varchar(256)`;
+  - `locale`: `varchar(10)`;
+  - `key_version`: `integer`;
+  - `last_error_code`: `varchar(64)`;
+  - timestamps `timestamptz`, with `status` defaulting to `'queued'`, `attempt_count` to 0, and `available_at` /
+    `created_at` to `now()`.
+- **Migration:** the Identity module migration `IdentityAccounts` creates `users`, `user_tokens` and
+  `outbound_messages`, its policies and grants, and the schema-USAGE change. The Migrator runs Identity first,
+  before Workspaces. It is additive.
+- **T01 owns the producer:** one parameterized INSERT of the control role's columns, without RETURNING, in the same
+  control-plane transaction as the account/token change. `available_at` and `expires_at` come from the database
+  clock.
+- **I01-T04 still owns:**
+  - the mailer data source and Worker integration;
+  - claim, fenced lease, retry, the dead-letter sweep (as a locking CTE) and DLQ;
+  - `IEmailSender`, the SMTP adapter, `DisabledEmailSender` and `EmailSenderContractTests`;
+  - mailer credentials provisioning;
+  - the complete §10.20–28 and §10.39–40 evidence.
+
+  I01-T01 runs the producer-side parts of §10.27/§10.28 only, and I01-T04 is not complete.
+
+**A1.3 Verification lifecycle (D3, D5, D6).**
+- **Token:**
+  - base64url(user id ‖ 32 random bytes), 64 characters, inside TokenRequest's 16–512 bound;
+  - the user id is not secret; the random part carries the strength.
+- **State:**
+  - one `user_tokens` row `(user_id, 'DocRelay', 'EmailVerification')` per account;
+  - its value is `v1.{keyVersion}.{issuedMs}.{expiresMs}.{a|c}.{HMAC-SHA256}`;
+  - the HMAC covers a domain label, the purpose, user, key version, issue time, expiry and the secret. Only the
+    digest is persisted.
+- **Issue and replacement:** issuing replaces the state, so only the newest token validates.
+- **Consumption:**
+  - the account row is locked, then the token row;
+  - the digest is compared in constant time and the expiry checked against the application clock;
+  - a conditional UPDATE then sets the consumed state, and email confirmation follows in the same transaction;
+  - the account update also checks the concurrency stamp, so exactly one concurrent confirmation succeeds;
+  - the security stamp is rotated on confirmation.
+- **Integration:** an `IUserTwoFactorTokenProvider` registered as Identity's email-confirmation provider. It accepts
+  only the email-confirmation purpose.
+- **Errors:**
+  - every invalid, expired, replayed, wrong-purpose or unknown-account token gets **400 VALIDATION_FAILED**, field
+    `token`, code `INVALID` (the operation's committed contract);
+  - unavailable cryptography gets 503 SERVICE_UNAVAILABLE.
+- **Defaults (configurable, validated):** token lifetime 24 h; resend cooldown 60 s (persistent issue time under the
+  account lock); `max_attempts` 8 (proposed, for I01-T04 review).
+
+**A1.4 Defaults and infrastructure (D4, D7, D8, D9).**
+- **Time zone:** a new account's `time_zone` is `UTC`, never derived from locale, IP or geography. The explicit
+  locale is stored.
+- **Email addresses:** ASCII only, as the contract's `format: email` defines. Identity's NFC + upper-invariant
+  normalization folds some non-ASCII letters (long `ſ`, the Kelvin sign) onto ASCII, which would let one address
+  occupy another's unique `normalized_email`.
+- **Rate limits:** the built-in ASP.NET Core rate limiter, fixed window per client address with zero queue:
+  - Register 5 per 15 min, VerifyEmail 10 per min, ResendVerification 5 per 15 min, GetBusinessCsrf 30 per min;
+  - 429 RATE_LIMITED with Retry-After;
+  - IPv6 grouped by /64;
+  - forwarded headers trusted only from configured proxies, and switched off when none is configured (the framework
+    would otherwise trust every source);
+  - process-local, not a global multi-replica quota (T03).
+- **Store:** ASP.NET Core Identity's `UserManager`, password hasher, validators, normalizer and token-provider
+  abstraction, on a narrow `UserStoreBase` adapter over `IdentityModuleDbContext`. Unsupported operations throw.
+  No `Microsoft.AspNetCore.Identity.EntityFrameworkCore` package and no new package at all.
+- **Keys:**
+  - outbound payloads use Data Protection with application name `DocRelay.Identity.OutboundMessages`, purpose
+    `DocRelay.Identity.OutboundMessage.v1` and payload contract v1 (`key_version` = 1, not a Data Protection key id);
+  - the key ring lives in an explicitly configured persisted directory;
+  - token digests use separate versioned HMAC keys from the secret configuration;
+  - missing or invalid configuration fails closed (503) before any account lookup, with no plaintext or ephemeral
+    fallback.
+  - **Not decided here (deployment gates):** the production key store, encryption at rest, rotation and API/Worker
+    key-ring sharing.
+
+**A1.5 Open security and product items.**
+- **Account pre-hijacking is an explicit production blocker.**
+  - The attack: someone registers another person's email with their own password. The owner later verifies through
+    resend, and the account becomes usable with the attacker's password.
+  - What T01 already does:
+    - registration never overwrites an existing account;
+    - I02 must refuse sessions to unverified accounts (`RequireConfirmedEmail`);
+    - verification rotates the security stamp.
+  - These do not remove the risk. Candidate mitigations for an owner decision before production activation:
+    1. verification completes only with the verifier setting the password (a contract/UX change);
+    2. verification clears the pre-existing password and requires the reset flow (needs a reviewed
+       `password_hash` UPDATE grant);
+    3. unverified accounts expire and can be replaced by a new registration.
+- **Consent and terms:** AUTH-02 (UX spec) requires terms acceptance with its version recorded, and a separate,
+  optional marketing preference. `RegisterRequest` has no such fields, and none was added. The gap is recorded for
+  I01-T02 and the legal review; public registration must not launch without it.
+
+## Amendment A2 — Email-first account activation (owner-authorized 2026-12-03)
+> **Refined by Amendment A3 (2026-12-03):**
+> - A2.1 item 2 (registering an existing pending account reissues within the cooldown) is superseded: registration
+>   never replaces a still-valid token, and reissues only after expiry, within the cooldown and the new issuance cap.
+> - The pending OpenAPI exception in A2.2 is resolved by the scoped exception CR-I01-05.
+>
+> A2's lifecycle, database guard, residual risk, time authority and payload binding otherwise stand. The database
+> guard protects confirmed accounts from credential changes; it is **not** independent proof of mailbox ownership, which
+> remains the application-layer token check.
+**Status:** owner-authorized correction of I01-T01 before merge readiness (I01-T01 security review, CR-I01-01..04).
+It is implemented in PR #23 and subject to the owner's review. Evidence: `docs/evidence/I01-T01.md` §15–§20.
+
+**A2.1 Lifecycle (CR-I01-01, replaces the A1 registration semantics).**
+1. Register takes only the email and the resolved application locale. It creates a **pending** global account:
+   `email_confirmed = false`, `password_hash` NULL, `display_name` NULL. It issues the single-use token and enqueues the
+   bound, encrypted message in one control-plane transaction.
+2. Registering an existing **pending** account never changes it. It reissues within the resend cooldown, so the
+   mailbox owner can always obtain a fresh token even if someone else started the registration.
+3. Registering a **confirmed** account changes nothing. Every case returns the same acknowledgement.
+4. **VerifyEmail = activation.** The mailbox owner sends the token, a display name and a password. In one transaction:
+   - lock the account, then consume the token (database time, after the locks);
+   - `UserManager.AddPasswordAsync`: framework validation and hashing, plus security-stamp rotation;
+   - one UPDATE writes the password, display name, confirmation and new stamps.
+
+   Any failure (an invalid password, an invalid/expired/replaced/replayed token, a database error) rolls back and
+   keeps the token usable. It returns 204 with no session. Login remains I02.
+5. **No credential before activation:** no pending account has a password. Nobody but the token holder can set the
+   initial password, and no pending account gets a session, workspace, membership, trial or entitlement.
+
+**A2.2 Contract (explicitly authorized pre-release breaking change).**
+- **`RegisterRequest`:** `{email, locale}`, both required, `additionalProperties: false`. `locale` is application
+  context: the frontend fills it from the F05 negotiation and the user never selects it in the form.
+- **New `VerifyEmailRequest`:** `{token (16–512), displayName (1–120), password (12–128)}`, all required. The 204 and
+  the operation's 400 `VALIDATION_FAILED` contract are unchanged.
+- **Unchanged:** `TokenRequest` (still used by AcceptInvitation) and ResendVerification.
+- **Compatibility:** oasdiff reports 2 ERR (`new-required-request-property`: `displayName` and `password` on
+  `POST /auth/email/verify`) and 2 warnings (`request-property-removed` on `POST /auth/register`).
+  - The repository has **no** exception mechanism, so none was added and the CI check is not weakened.
+  - An owner-approved, narrowly scoped exception (for example an oasdiff `--err-ignore` file listing exactly those
+    two ERR lines) is pending.
+
+**A2.3 Database (supersedes the A1.1 `identity.users` INSERT/UPDATE rows).**
+- **`display_name` becomes nullable** (the smallest refinement: pending accounts have no profile), and
+  `email_confirmed` defaults to `false`.
+- **`ck_users_activation_state`:** pending means password and name are both NULL; confirmed means both are set.
+- **`users_activation_guard`:** a BEFORE UPDATE row trigger; a plain PL/pgSQL function, **not** SECURITY DEFINER,
+  with `search_path = pg_catalog`, and no EXECUTE for any application role. It allows exactly one change to
+  confirmation, password or display name: pending → confirmed, with a password, a display name and **new** security
+  and concurrency stamps.
+  - A confirmed account cannot change, clear or revert them.
+  - A pending account cannot get a password or name without activating in the same statement.
+  - Multi-column combinations do not bypass it, because the trigger checks the whole new row against the old one.
+- **`docrelay_control` on `identity.users`:**
+  - **INSERT:** id, user_name, normalized_user_name, email, normalized_email, security_stamp, concurrency_stamp,
+    phone_number_confirmed, two_factor_enabled, lockout_enabled, access_failed_count, locale, time_zone. It cannot
+    insert confirmation, password or name, so every inserted account is pending.
+  - **UPDATE:** email_confirmed, password_hash, display_name, security_stamp, concurrency_stamp, limited by the guard.
+  - **SELECT:** unchanged; still **no** `password_hash`.
+- **The control role cannot alter, disable or drop the trigger** (not the owner), nor set `session_replication_role`
+  (tested). The catalog test compares the CHECK, trigger, function and default exactly, with negative fixtures.
+- **Residual risk (documented, accepted only in this form):**
+  - A compromised `docrelay_control` credential can still **activate a still-pending account** directly. The token
+    proof is an application-layer check and the guard cannot see it.
+  - It **cannot** change or clear any confirmed account's password, revert a confirmation, or insert a confirmed or
+    credentialed account.
+  - Future password changes and resets need their own authorization design.
+
+**A2.4 Time authority (CR-I01-02, supersedes the A1.3 clock).**
+- **One clock:** issue time, expiry, consumption and the resend cooldown use the database's `clock_timestamp()`, read
+  after the row locks (not `now()`, which is the transaction start).
+- **One expiry:** the queued message's `expires_at` is exactly the token's persisted expiry, so delivery cannot
+  outlive the token. `available_at` is the database time.
+- **Unchanged:** 24 h lifetime and 60 s cooldown. There is no grace period; only a new issuance yields a new expiry.
+
+**A2.5 Payload binding (CR-I01-03, supersedes payload contract v1).**
+- **Contract v2:** Data Protection purpose `DocRelay.Identity.OutboundMessage.v2` plus sub-purposes message id, kind,
+  recipient email, locale and expiry in ms. The payload is `{token, userId}` and `key_version = 2`.
+- **What fails to decrypt:** a ciphertext copied to another message, or a row whose recipient, kind, locale or expiry
+  differs.
+- **No new grant:** the relay verifies with values it can already read. The account is bound through the message id,
+  because the row's `user_id` is fixed by the producer under RLS and the mailer cannot change it.
+- **T04 must:** read those columns, call `OutboundMessageProtector.Unprotect(binding, payload)` before any delivery
+  attempt, and dead-letter a row that fails.
+
+**A2.6 Consent (CR-I01-04).** The account-completion step is the proposed acceptance point; see
+`docs/development/I01-T02-CONSENT-PROPOSAL.md`. Nothing is implemented, and no legal text, version, retention or
+lawful basis is chosen. The consent contract must be resolved before I01 is complete and before the final AUTH-02/03
+screens.
+
+## Amendment A3 — Verification reissue limits and final contract review (owner-authorized 2026-12-03)
+**Status:** owner-authorized refinements for I01-T01 merge readiness (CR-I01-05..07). They are implemented in PR #23
+and subject to the owner's review. Evidence: `docs/evidence/I01-T01.md` §21–§25.
+
+**A3.1 Register and resend semantics (CR-I01-06, supersedes A2.1 item 2).**
+
+| Request and state | Behaviour |
+|---|---|
+| Register, new email | pending account, token, bound encrypted message, in one transaction (unchanged) |
+| Register, pending account with a valid (active, unexpired) token | generic acknowledgement; no token replacement, no account change, no message |
+| Register, pending account whose token expired | new issuance, within the 60 s cooldown and the issuance cap |
+| Register or resend, confirmed account | generic acknowledgement; nothing changes |
+| Explicit resend, pending account | replaces the single active token and enqueues atomically, within the cooldown and the issuance cap |
+
+- **Unchanged:** 24 h token lifetime, 60 s cooldown, exactly one active token, a resend that replaces it, database time
+  after the account and token row locks.
+
+**A3.2 Persistent per-account issuance cap.**
+- **Policy:** at most `Identity:EmailVerification:IssuanceLimit` issuances (default **3**, bounds 1–10) within a
+  rolling `IssuanceWindow` (default **15 minutes**, bounds 1 minute–24 hours). Registration and explicit resend count
+  together.
+- **Persistence:** the issuance times inside the window live in the same canonical `identity.user_tokens` row as the
+  token state (state format v2). There is no new table, column, grant, dependency or schema change. The history is
+  abuse-control bookkeeping, not covered by the digest; a compromised control credential could reset it, which is no
+  worse than the A2.3 residual.
+- **Enforcement:** the reissue handler checks the policy after the locks, and `EmailVerificationTokens.IssueAsync`
+  re-checks it under the same lock for every issuer. A refusal at the re-check (for example after a database clock
+  step) rolls back and returns the generic acknowledgement. A stored value that cannot be read (for example a pre-v2
+  format) allows no issuance: it fails closed and is never treated as "no history". Registration,
+  resend, concurrent requests and other application instances are therefore all serialized on the account row. Failed
+  transactions roll the history back, so they consume no capacity.
+- **Additive:** the cap adds to the per-IP rate limits and does not replace them. A capped request gets the same
+  generic acknowledgement.
+- **Residual denial of service (documented, not eliminated):**
+  - Anyone who knows a pending address can, anonymously, replace its link once per cooldown and exhaust its cap for up
+    to 15 minutes at a time, delaying (not preventing) activation.
+  - Each replacement is a real email to the address owner, so the abuse is visible to them.
+  - Bounded replacement does not remove every verification-link abuse.
+  - Same-token redelivery is a future design alternative, not authorized here.
+  - Multi-replica abuse resistance and comprehensive limits are I01-T03.
+
+**A3.3 OpenAPI compatibility exception CR-I01-05.**
+- **Manifest:** `docs/api/compatibility-exceptions/CR-I01-05.json` allows exactly:
+  - `POST /auth/email/verify added the new required request property `displayName``
+  - `POST /auth/email/verify added the new required request property `password``
+- **Known warnings, kept visible:** `POST /auth/register` removed the request properties `displayName` and
+  `password`.
+- **Mechanism:** the pinned oasdiff 1.41.0's own `--err-ignore` option.
+  - `scripts/check_openapi_breaking.sh` always prints the unfiltered comparison first.
+  - It applies a manifest only when the SHA-256 of the base spec (main at `c553556`) **and** of the candidate spec
+    (the reviewed PR #23 content) both match.
+  - `scripts/openapi_compat_exceptions.py` proves that each listed line equals exactly one raw ERR change, and that
+    oasdiff's matching rule ignores nothing else.
+  - `--fail-on ERR`, the pinned version and checksum, and warning visibility are unchanged. No rule severity, endpoint
+    or schema is ignored, and nothing uses a wildcard.
+- **Controls:** synthetic negative controls (`scripts/openapi_exception_controls.py`, a new step of the CI contract
+  job) check that each of these fails:
+  - an unrelated breaking change, on another endpoint or on the same one;
+  - an inapplicable exception;
+  - a stale line;
+  - a broad line.
+- **Lifecycle:**
+  - Any further change to `openapi.yaml` in the PR, or to main's spec, makes the exception inapplicable; the check then
+    fails until it is re-approved.
+  - After PR #23 merges the base differs, so it can never apply again.
+  - The manifest is removed in the next API contract change (an explicit follow-up).
+- **Not a general approval platform.**
+
+**A3.4 Enumeration timing (CR-I01-07).**
+- **Kept:** generic acknowledgements and fail-closed readiness checks (503 before any lookup).
+- **No obvious early exit:** the second transaction has the same shape for every account state (unknown and confirmed
+  emails run on a fresh id that matches no row), and the existing decoy covers the CPU work of non-issuing paths.
+- **Paths that issue still do measurably more database work** (writes and a commit): a new-email registration, and a
+  resend that issues.
+  - A bounded local characterization (`VerificationTimingCharacterizationTests`) found about +1.1–1.3 ms on those
+    paths.
+  - All non-issuing states were indistinguishable from each other.
+- **No artificial delay:** no sleep, fixed response floor, random delay or artificial work was added, and no
+  constant-time property is claimed.
+- **Residual:** registration distinguishes a new email from an existing one by timing; resend distinguishes an
+  eligible pending account, but only when it actually sends mail to the owner, and at most 3 times per 15 minutes.
+  Comprehensive timing analysis and multi-replica abuse resistance are deferred to I01-T03.
+
+**A3.5 T04 handoff (payload binding v2 preserved).**
+- **Claim result:** the relay's claim must return every binding field (`id`, `kind`, `recipient_email`, `locale`,
+  `expires_at`) with the payload.
+- **Before delivery:** verify the binding (`OutboundMessageProtector.Unprotect`), and dead-letter on failure.
+- **At submission:** re-check expiry against the current time immediately before SMTP submission.
+- **Time semantics:** the existing mailer RLS policies compare with transaction-start `now()`. A long relay transaction
+  can therefore still see a row that expired during it, and the T04 design must account for that elapsed time.
+- **Left to T04:** the operational relay, the stale-message policy and the proposed `max_attempts = 8`. No new mailer
+  grant is authorized.
+
+**A3.6 Consent handoff (CR-I01-04, clarified).**
+- **Privacy Notice:** must be accessible at the initial email-collection step (AUTH-02), not only at activation.
+- **Terms acceptance:** stays at the proposed account-completion step (AUTH-03).
+- **Not decided here:** legal wording, a consent implementation, a consent schema and any real consent record.
+- **Gates:** the final consent contract is resolved before I01 completion and the final AUTH-02/AUTH-03
+  implementation; production registration stays gated.
+- **Source:** `docs/development/I01-T02-CONSENT-PROPOSAL.md`.
+
+## Amendment A4 — Identity backend architecture remediation (owner-authorized 2026-12-03)
+**Status:** owner decisions Q1–Q7 of the I01-T01 architecture remediation (owner message of 2026-12-03), implemented in
+PR #23. **Unmerged, and subject to the owner's review; not merge-approved.**
+
+**Scope and non-scope:**
+- This amendment refines D6 and D8 (A1), and the A3.2 enforcement wording, as stated below. Nothing else in §1–§11 or
+  A1–A3 is rewritten.
+- **Unchanged:** product behaviour, the public API contract (`openapi.yaml` untouched, so the CR-I01-05 exception still
+  binds the same spec hashes), security policy, database privileges, and the physical schema (pg_dump-identical; see
+  A4.8).
+- **Evidence:** `docs/evidence/I01-T01.md` §26–§33.
+- **Standard:** `docs/development/BACKEND_ENGINEERING_STANDARDS.md`.
+
+**A4.1 Clean Architecture placement (Q1).**
+- **Application:** the Register, VerifyEmail and ResendVerification handlers, the shared issuance step
+  (`VerificationIssuer`) and the reissue flow (`VerificationReissue`) move to `Identity.Application`, behind narrow
+  ports. Each port sits at a framework or database boundary:
+  - `IAccountStore`, `IPasswordCredentials`;
+  - `IVerificationTokenStore`, `IVerificationTokenService`, `IVerificationClock`, `IVerificationEmailQueue`;
+  - `IVerificationReadiness`, `IEnumerationDecoy`;
+  - `IControlPlaneTransaction` (BuildingBlocks.Application).
+- **Domain:** pure rules:
+  - `VerificationIssuancePolicy` (`Decide`, `Plan`, `PermitsTransition`);
+  - `VerificationTokenState`, with `Consume`;
+  - `StoredVerificationToken`, where Missing is distinct from Unreadable;
+  - `AccountRules`, `VerificationRules`.
+- **Infrastructure:** ASP.NET Core Identity, EF Core, Npgsql, cryptography and serialization stay here.
+- **Enforced by tests:** handler placement and framework-free signatures (`BackendStandardsTests`).
+
+**A4.2 Explicit activation (Q2, refines D8).**
+- **What replaced what:** `UserManager.AddPasswordAsync`, routed through the store's generic `UpdateAsync` (which
+  inferred intent from a `ConditionalWeakTable` fingerprint), is replaced by:
+  - `IPasswordCredentials.HashAsync`: the configured framework password validators and the configured framework
+    hasher;
+  - `IAccountStore.ActivateAsync`: one EF `ExecuteUpdateAsync`.
+- **What `ActivateAsync` writes:** `email_confirmed = true`, `password_hash`, `display_name`, a new security stamp and
+  a new concurrency stamp. The WHERE clause is `id`, `NOT email_confirmed`, and the expected concurrency stamp (null-safe).
+- **Unchanged:** `users_activation_guard` and `ck_users_activation_state`.
+- **Equivalence with `AddPasswordAsync` (ASP.NET Core Identity 10), step by step:**
+
+| `AddPasswordAsync` step | Now | Proof |
+|---|---|---|
+| Refuse if the user already has a password | The account is locked and must be pending; the `ActivateAsync` predicate is `NOT email_confirmed`; the CHECK (pending ⇒ no hash) and the guard trigger | `AccountActivationTests` (confirmed-account cases); mutant M04 |
+| `ValidatePasswordAsync`: every configured validator; reject if **any** fails (even with no error); collect the errors | `PasswordCredentials` (same loop and semantics) | `PasswordCredentialsEquivalenceTests` (the framework's own `ValidatePasswordAsync` as oracle, custom and error-less validators); mutant M06 |
+| `PasswordHasher.HashPassword` | The same DI-configured `IPasswordHasher<DocRelayUser>` | Verified with `VerifyHashedPassword` = Success; activation tests use the counting hasher |
+| Security stamp rotation (20 random bytes, base32) | `SecurityStamps.New()`, the same format; the guard rejects an unchanged stamp | Activation stamp tests; mutant M05 |
+| `UpdateUserAsync`: user validators (user name and email), normalization, store update with a new concurrency stamp | User name and email are unchanged by activation, so re-validation is not applicable; new concurrency stamp plus the expected-stamp predicate | `GeneratedSqlTests` (SET list and WHERE); `The_activation_predicate_is_null_safe_on_the_concurrency_stamp` |
+
+- **Unsupported operations fail closed:**
+  - `IdentityUserStore.UpdateAsync` and every claim, login, token and delete operation throw `NotSupportedException`;
+  - `AddPasswordAsync`, `AccessFailedAsync` and `SetEmailAsync` therefore fail closed (tested);
+  - lookups return exactly the 9 granted columns (as at `c708891`), never `password_hash`.
+- **Error mapping:**
+  - unchanged for every configured validator;
+  - password failures are now identified by their **source** (a password validator), not by a `Password*` code prefix;
+  - **one deviation, unreachable today:** a *custom* password validator whose code does not start with `Password` now
+    yields `password` INVALID instead of the token error. No such validator is configured.
+  - A validator failure without any error still yields the token error, as before. The adapter reports a rejection
+    without field errors, and VerifyEmail maps it (the use case's decision).
+  - Activation is reachable only from VerifyEmail (IL architecture test).
+
+**A4.3 Dedicated verification service (Q3, refines D6).**
+- **What replaced the token provider:** `EmailVerificationTokenProvider` (`IUserTwoFactorTokenProvider`) and the
+  `_issued` side channel are removed. Issuance returns token and expiry together (`IssuedVerificationToken`).
+- **Responsibilities are separate:**
+  - cryptography (`VerificationTokenService`: format, CSPRNG, HMAC-SHA256, key versions, constant-time comparison);
+  - the state codec (`VerificationTokenStateCodec`);
+  - policy (Domain);
+  - persistence (`VerificationTokenStore`);
+  - orchestration (`VerificationIssuer`).
+- **The framework token APIs fail closed:** `ConfirmEmailAsync`, `VerifyUserTokenAsync`, `Generate*TokenAsync` throw;
+  no provider is registered.
+- **Formats unchanged:**
+  - token `base64url(account id ‖ 32 random bytes)`;
+  - digest over the same domain label, purpose `EmailConfirmation`, account, key version, times and secret;
+  - persisted `v2` state;
+  - all pinned by known-answer vectors from an independent implementation.
+- **Policy enforcement:**
+  - The policy is evaluated **once** for the decision, under the account and token locks, with **one** database-clock
+    reading.
+  - **The re-check under the locks is preserved**, at the persistence boundary, as `c708891`'s
+    `IssueAsync`/`ConsumeAsync` did it. `VerificationTokenStore.SaveAsync` re-checks every transition, for every
+    caller, with `VerificationIssuancePolicy.PermitsTransition` (the same single policy), using **its own locked prior
+    state** (never the caller's copy) and **its own database-clock reading**. The rules:
+    - an unreadable state is never replaced;
+    - a consumption must be exactly the stored token, still unexpired at the store's clock reading;
+    - an issuance must be dated by this transaction's clock (not in the future, not more than 30 s old), and satisfy
+      cooldown, cap, expiry and history.
+  - **A refusal is a typed denial.** Nothing is written. An issuance answers with the generic acknowledgement, rolled
+    back and with the decoy, as the A3.2 / round-3 N2 behaviour after a clock step required. A consumption answers with
+    the invalid-token error, as `ConsumeAsync` returning false did.
+  - **Lock proof:** the store writes only after **its own locked read of that account's token row in the same
+    transaction** (keyed by EF's per-enlistment transaction id; Npgsql reuses transaction objects on pooled
+    connections). A missing tracked row is therefore never taken as proof of a locked missing row. A state for another
+    account, or a read from an earlier transaction, is a caller error and throws. An IL test pins the store's callers
+    (VerifyEmail and `VerificationIssuer`, both of which lock the account first) and the issuer's callers (Register and
+    `VerificationReissue`).
+  - Evidence: mutants M03 and M17; the store re-check tests in `ControlPlaneTransactionTests`.
+
+**A4.4 Token persistence (Q4).**
+- **Schema unchanged:** `identity.user_tokens.value` keeps the v2 representation. No new table, column, grant or format.
+- **In memory:** an immutable, typed state plus an isolated codec.
+- **Missing vs unreadable:** Missing (no row) is distinct from Unreadable (a row the codec cannot parse), and Unreadable
+  fails closed.
+- **Deferred (P2):** typed columns.
+
+**A4.5 Retained flows (Q5, Q6).**
+- **Two transactions:** Register and Resend keep the unscoped lookup transaction and the user-scoped write
+  transaction. Enumeration behaviour and acknowledgements are unchanged.
+- **Locks:** the account-then-token lock order and the token-row `FOR UPDATE` are kept.
+- **Statement order is unchanged:** user INSERT → token write → outbound INSERT; consumption UPDATE → activation
+  UPDATE. The token store flushes explicitly to keep that order.
+- **Timing:** re-measured against `c708891` (evidence §31); no artificial delay.
+  - The registration gap between a new and an existing email widened from about 1.05 ms to about 2.05 ms.
+  - The resend gap is unchanged.
+  - **Owner decision (2026-12-03):** accepted **temporarily** for I01-T01, **not as production-ready**. It is an
+    explicit I01-T03 security obligation (A4.13).
+
+**A4.6 Control-plane transaction executor.**
+- **What replaced what:** `ControlPlaneUnitOfWork` and `ControlPlaneScope` are replaced by `IControlPlaneTransaction`.
+  `ExecuteAsync(ControlPlaneTransactionOptions, work, ct)` is implemented by
+  `BuildingBlocks.Infrastructure.ControlPlane.ControlPlaneTransaction`.
+- **Options:** `Unscoped`, or `ForUser(server-established id)`.
+- **What the executor does:**
+  1. opens the connection and transaction;
+  2. sets `app.user_id` transaction-locally (still the single setter);
+  3. enlists every registered control-plane context;
+  4. runs the work;
+  5. commits **only** for `TransactionOutcome.Commit`, after flushing staged changes, with `CancellationToken.None`;
+  6. rolls back for a rollback outcome, an exception or a cancellation before the commit;
+  7. always detaches, clears change trackers, and gives each context a fresh unopened connection.
+- **Rules:**
+  - no nesting and no concurrent use (an atomic claim);
+  - the user never switches within a DI scope;
+  - cancellation is checked immediately before the commit;
+  - enlistment refuses changes staged outside a transaction;
+  - cleanup is exception-safe, and never overrides a committed outcome or the original exception;
+  - `ControlPlaneCommandGuard` still rejects commands outside the active transaction;
+  - **an aborted transaction is never reported as committed.** Demonstrated before the fix: work that caught a
+    database error and returned Commit was reported as committed, while PostgreSQL's COMMIT silently rolled the aborted
+    transaction back. Now the command guard records every failed or cancelled command of the active transaction, and
+    the executor refuses the commit (rollback and an exception). There is no extra round trip.
+  - **a failing commit is reported as a failure**, never as success; its outcome may be ambiguous.
+  - **every cleanup step is protected** (context reset, transaction dispose, connection dispose; any non-fatal
+    exception). A cleanup failure never replaces a committed outcome or the original exception, and is logged without
+    detail (event 41001). A context that could not be reset fails closed on its next use.
+- **Decoy timing:** the decoy runs after the transaction has ended (row locks released), as at `c708891`.
+- **A1.1 wording:** references to `ControlPlaneUnitOfWork` / `ControlPlaneScope.EnterUser` now mean this executor and
+  `ControlPlaneTransactionOptions.ForUser`. The guardrail tests are retargeted with the same exact-file assertions.
+- **Tenant side unchanged:** the merged `TenantUnitOfWork` is not changed (P1-D/E).
+
+**A4.7 EF Core-first persistence.**
+- **Mapping:** `identity.outbound_messages` is mapped in the Identity model. Mapping grants no read.
+- **Writes and their columns:** the producer INSERT lists exactly the 12 granted columns, and the pending-user INSERT
+  exactly the 13. Ungranted columns are excluded from EF writes, and nothing is returned (no `RETURNING`).
+- **EF Core instead of raw SQL:**
+  - activation is `ExecuteUpdateAsync`;
+  - token insert, replace and consume use change tracking, with `value` as the concurrency token.
+- **Raw SQL that remains:** the two row locks and `clock_timestamp()` (inventory RS-01..03).
+- **Proof:** generated SQL captured as `docrelay_control`.
+- **One semantic difference:** `outbound_messages.available_at` is now the issuance's database-clock reading. Before,
+  it was `clock_timestamp()` evaluated in the INSERT. Both are taken after the locks, and they differ by less than a
+  millisecond.
+
+**A4.8 Migration reorganization (unmerged migration only).**
+- **What changed:** `20261202201055_IdentityAccounts` was regenerated from the EF model. It keeps the same id and
+  position; the foreign-key index convention is removed, so no unapproved index is created.
+- **Frozen scripts:** RLS, policies, schema access, grants and the activation trigger function are frozen as
+  embedded, SHA-256-pinned scripts (`MigrationScripts.Load`). The mutable `IdentitySql` helper is deleted.
+- **Equivalence:** pg_dump `--schema-only` is byte-identical to PR head `c708891`, for a fresh install and for the
+  upgrade from main `c553556`.
+- **Catalog invariants:** they compare against a test-owned expectation captured from `c708891`, not against the
+  scripts, and each rule has negative mutations.
+- **Merged migrations:** F02/F04 migrations are untouched (P1-A).
+
+**A4.9 Standards and gates (Q7).**
+- **New mandatory standard:** `docs/development/BACKEND_ENGINEERING_STANDARDS.md`, referenced from `CLAUDE.md` and
+  `.claude/rules/backend.md`.
+- **New gates, using existing tooling only (no package):**
+  - IL-based handler placement;
+  - context ownership;
+  - the raw-SQL inventory (`docs/development/RAW_SQL_INVENTORY.md`);
+  - the migration helper ban;
+  - framework-free signatures;
+  - the immutable migration-script manifest.
+- **Merged debt:** recorded as explicit baselines.
+
+**A4.10 Foundation work (Q8).**
+- **Plan only:** `docs/development/P1_FOUNDATION_REMEDIATION_PLAN.md`.
+- **No P1 implementation, branch or PR.**
+
+**A4.11 Remaining gates (not closed by A4).**
+- the owner's review and merge readiness of PR #23;
+- the I01-T02 consent contract;
+- I01-T03 timing and multi-replica rate limiting, including the registration timing obligation (A4.13);
+- I01-T04 relay and `max_attempts`;
+- the production key store, Data Protection key ring and key rotation operations;
+- deployment and proxy configuration;
+- code-owner review of compatibility-exception manifests. `.github/CODEOWNERS` now names the verified owner for
+  `docs/api/compatibility-exceptions/`, but it is **not enforced**: branch protection and rulesets are unavailable on
+  this private Free-plan repository (API 403), and a PR author cannot approve their own PR. Enforcement needs an owner
+  action (a plan upgrade or a public repository, then a rule requiring code-owner review, and a second reviewer
+  identity or a documented admin bypass).
+
+**A4.12 Accepted internal semantic differences (owner's final targeted review, 2026-12-03).** These are reviewed,
+internal behavioural refinements. They are **not** a claim that absolutely no behaviour changed.
+- **A. `outbound_messages.available_at`:**
+  - **What changed:** it is the issuance's database-clock reading, taken after the account and token locks and
+    before the writes, instead of `clock_timestamp()` evaluated in the INSERT. The difference is below a millisecond.
+  - **What did not change:** `expires_at` (the token's expiry, whole milliseconds).
+  - **Why no message becomes eligible early:** the row is invisible to the relay until the commit, and
+    `available_at` < `expires_at`.
+  - **I01-T04 relay:** its assumptions hold, because it selects queued, unexpired rows whose `available_at` has
+    passed.
+  - Test: `VerificationTimeTests.The_outbound_row_is_available_from_the_issuance_time_and_expires_with_the_token`.
+- **B. `VerificationIssuancePolicy.IssuanceClockTolerance` (30 s):**
+  - **Why a tolerance exists at all:** the persistence re-check reads the database clock itself, as `c708891`'s
+    `IssueAsync` did, milliseconds after the decision's reading. The new state's issue time must therefore be checked
+    against a later reading.
+  - **What it checks:** an issuance dated after the store's reading is refused (a clock step back, or a future date
+    that would extend the lifetime or block later issuances). One older than 30 s is refused as not belonging to this
+    transaction.
+  - **Is the lower bound security-critical?** No. Backdating can only shorten a token or make cooldown and cap
+    stricter. The bound is a sanity limit and is far above any real gap between the two readings.
+  - **What a refusal does:** nothing is issued, and the generic acknowledgement is returned (round-3 N2 behaviour).
+    For a new registration this means no account is created, and the owner registers again.
+  - **Unchanged:** cooldown, the rolling cap and expiry precision (re-validated with the same `Decide`/`Plan` at the
+    issue time).
+  - **Not a security-policy change:** it adds no new acceptance. Before the fix nothing was re-checked against a
+    second clock reading; now more is refused.
+  - **Tests:** exact millisecond boundaries (unit); clock steps of −1 s, +25 s and +31 s (integration); an
+    end-to-end step back; the caller's own state is never used (mutants M17 and M23).
+- **C. Password error mapping by source:** behaviour with the configured validators is unchanged.
+  - **What differs:** only a future *custom* validator whose code does not start with `Password` now maps to
+    `password` INVALID instead of the token error.
+  - **Regression coverage:** `PasswordCredentialsEquivalenceTests` (`CompanyBlocklist`, `PasswordRejectedByPolicy`,
+    and a reasonless rejection) and `AccountActivationTests`.
+  - No custom validator is introduced.
+
+**A4.13 I01-T03 security obligation: registration timing (owner decision, 2026-12-03).**
+- **What was accepted:** the measured widening of the registration gap between a new and an existing email (about
+  1.05 ms to about 2.05 ms; local, small samples) is accepted **temporarily** for I01-T01. It is **not
+  production-ready**, and it is **not resolved**.
+- **I01-T03 must deliver:**
+  - representative network-level characterization;
+  - statistical timing analysis;
+  - multiple application instances;
+  - rate-limit interaction;
+  - an account-enumeration threat assessment;
+  - mitigation alternatives and their trade-offs;
+  - explicit closure evidence, or owner risk acceptance.
+- **Not allowed until then:** artificial delays, random jitter, unnecessary hashing, dummy database operations, or
+  reverting EF Core to narrow the gap.
+
+**Completion:** I01, I01-T01 and I01-T04 are **not** complete.

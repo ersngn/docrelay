@@ -43,6 +43,10 @@ public sealed class PostgresFixture : IAsyncLifetime, IDatabaseEndpoints
 
     public string SchedulerConnectionString { get; private set; } = "";
 
+    public string ControlConnectionString { get; private set; } = "";
+
+    public string MailerConnectionString { get; private set; } = "";
+
     public IReadOnlyList<ModuleMigrationResult> FirstMigrationRun { get; private set; } = [];
 
     public async ValueTask InitializeAsync()
@@ -54,11 +58,15 @@ public sealed class PostgresFixture : IAsyncLifetime, IDatabaseEndpoints
         var migratorPassword = RandomSecret();
         var appPassword = RandomSecret();
         var schedulerPassword = RandomSecret();
-        await RunBootstrapAsync(migratorPassword, appPassword, schedulerPassword: schedulerPassword);
+        var controlPassword = RandomSecret();
+        var mailerPassword = RandomSecret();
+        await RunBootstrapAsync(migratorPassword, appPassword, schedulerPassword: schedulerPassword, controlPassword: controlPassword, mailerPassword: mailerPassword);
 
         MigratorConnectionString = WithCredentials(DatabaseRoles.Migrator, migratorPassword);
         RuntimeConnectionString = WithCredentials(DatabaseRoles.Runtime, appPassword);
         SchedulerConnectionString = WithCredentials(DatabaseRoles.Scheduler, schedulerPassword);
+        ControlConnectionString = WithCredentials(DatabaseRoles.Control, controlPassword);
+        MailerConnectionString = WithCredentials(DatabaseRoles.Mailer, mailerPassword);
 
         FirstMigrationRun = await MigrationRunner.MigrateAllAsync(MigratorConnectionString, NullLogger.Instance, CancellationToken.None);
         await ProbeSchema.CreateAsync(MigratorConnectionString);
@@ -129,20 +137,26 @@ public sealed class PostgresFixture : IAsyncLifetime, IDatabaseEndpoints
     public static string RandomSecret() => Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
 
     /// <summary>Runs infra/db/bootstrap-roles.sql as administrator; null passwords leave them unchanged.</summary>
-    public async Task RunBootstrapAsync(string? migratorPassword = null, string? appPassword = null, string? database = null, string? schedulerPassword = null)
+    public async Task RunBootstrapAsync(string? migratorPassword = null, string? appPassword = null, string? database = null, string? schedulerPassword = null,
+        string? controlPassword = null, string? mailerPassword = null)
     {
         migratorPassword ??= "";
         appPassword ??= "";
         schedulerPassword ??= "";
+        controlPassword ??= "";
+        mailerPassword ??= "";
         var script = await File.ReadAllTextAsync(Path.Combine(RepositoryRoot(), "infra", "db", "bootstrap-roles.sql"));
         await using var connection = new NpgsqlConnection(ForDatabase(AdminConnectionString, database));
         await connection.OpenAsync();
         await using (var set = new NpgsqlCommand(
-            "SELECT set_config('docrelay.migrator_password', $1, false), set_config('docrelay.app_password', $2, false), set_config('docrelay.scheduler_password', $3, false)", connection))
+            "SELECT set_config('docrelay.migrator_password', $1, false), set_config('docrelay.app_password', $2, false), set_config('docrelay.scheduler_password', $3, false), " +
+            "set_config('docrelay.control_password', $4, false), set_config('docrelay.mailer_password', $5, false)", connection))
         {
             set.Parameters.Add(new NpgsqlParameter { Value = migratorPassword });
             set.Parameters.Add(new NpgsqlParameter { Value = appPassword });
             set.Parameters.Add(new NpgsqlParameter { Value = schedulerPassword });
+            set.Parameters.Add(new NpgsqlParameter { Value = controlPassword });
+            set.Parameters.Add(new NpgsqlParameter { Value = mailerPassword });
             await set.ExecuteNonQueryAsync();
         }
 

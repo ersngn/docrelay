@@ -40,7 +40,9 @@ public sealed class MigrationTests(PostgresFixture db)
 
         Assert.True(await reader.ReadAsync(Ct), $"schema {schema} missing");
         Assert.Equal(DatabaseRoles.Migrator, reader.GetString(0));
-        Assert.True(reader.GetBoolean(1), "runtime USAGE");
+        // ADR-015 I01-T01 amendment (owner decision D1): the runtime role has no identity access, not even USAGE;
+        // the identity schema is used by docrelay_control and docrelay_mailer only (IdentityDatabaseSecurityTests).
+        Assert.Equal(schema != "identity", reader.GetBoolean(1));
         Assert.False(reader.GetBoolean(2), "runtime CREATE");
         Assert.False(reader.GetBoolean(3), "PUBLIC USAGE");
         Assert.True(reader.GetBoolean(4), "per-module history table");

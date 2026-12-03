@@ -1,0 +1,2 @@
+# Migration SQL scripts are hash-pinned by their migrations: keep their bytes identical on every platform.
+src/**/Migrations/Sql/**/*.sql text eol=lf

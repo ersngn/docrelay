@@ -8,7 +8,9 @@ using DocRelay.BuildingBlocks.Endpoints.Problems;
 using DocRelay.BuildingBlocks.Endpoints.Security;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
+using System.Net;
 using Microsoft.AspNetCore.Diagnostics;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
@@ -24,6 +26,9 @@ namespace DocRelay.BuildingBlocks.Endpoints;
 public static class ApiPipeline
 {
     public const string BasePath = "/api/v1";
+
+    /// <summary>Configuration of trusted reverse proxies (<c>KnownProxies</c>: exact IP addresses).</summary>
+    public const string ForwardedHeadersSection = "Api:ForwardedHeaders";
 
     public static IServiceCollection AddDocRelayApi(this IServiceCollection services, IConfiguration configuration)
     {
@@ -59,12 +64,44 @@ public static class ApiPipeline
         });
 
         services.TryAddSingleton<ICursorProtector, DataProtectionCursorProtector>();
+
+        // Rate limits are attached per endpoint (ApiRateLimiting); rejections are Problem Details with Retry-After.
+        services.AddRateLimiter(static options =>
+        {
+            options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+            options.OnRejected = ApiRateLimiting.RejectAsync;
+        });
+
+        // Forwarded headers only from proxies the deployment lists explicitly (Api:ForwardedHeaders:KnownProxies). The
+        // framework trusts EVERY source when both trusted lists are empty, so without a configured proxy forwarded-header
+        // processing is switched off entirely (a spoofed X-Forwarded-For/-Proto must never move the client address used
+        // for rate limiting or satisfy the CSRF HTTPS check).
+        var knownProxies = configuration.GetSection(ForwardedHeadersSection + ":KnownProxies").Get<string[]>() ?? [];
+        services.Configure<ForwardedHeadersOptions>(options =>
+        {
+            options.ForwardedHeaders = knownProxies.Length == 0
+                ? ForwardedHeaders.None
+                : ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+            options.ForwardLimit = 1;
+            options.KnownIPNetworks.Clear();
+#pragma warning disable ASPDEPR005 // the obsolete list is cleared too, so no loopback default can survive in either list
+            options.KnownNetworks.Clear();
+#pragma warning restore ASPDEPR005
+            options.KnownProxies.Clear();
+            foreach (var proxy in knownProxies)
+            {
+                options.KnownProxies.Add(IPAddress.Parse(proxy));
+            }
+        });
         return services;
     }
 
     public static WebApplication UseDocRelayApi(this WebApplication app)
     {
         ArgumentNullException.ThrowIfNull(app);
+
+        // Client address and scheme from explicitly trusted proxies only (see AddDocRelayApi).
+        app.UseForwardedHeaders();
 
         // Unhandled exceptions: 500 INTERNAL_ERROR without any exception detail (malformed requests: 400).
         app.UseExceptionHandler(static handler => handler.Run(static context =>
@@ -95,6 +132,8 @@ public static class ApiPipeline
         });
 
         app.UseRouting();
+        // Endpoint rate limits run before CSRF and authentication, so floods are cut off early.
+        app.UseRateLimiter();
         app.UseAuthentication();
         app.UseMiddleware<CsrfProtectionMiddleware>();
         app.UseAuthorization();

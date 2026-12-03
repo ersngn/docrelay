@@ -61,15 +61,29 @@ public sealed class ApiHostTests(WebApplicationFactory<ApiEntryPoint> factory) :
         Assert.Contains("\"code\":\"NOT_FOUND\"", await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken), StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// I01-T01 maps the first business routes: exactly the four public Identity operations. Still no authentication
+    /// scheme (sign-in is I02); every route is anonymous, rate limited and CSRF-protected (no exemption).
+    /// </summary>
     [Fact]
-    public async Task Production_host_has_no_authentication_scheme_and_maps_no_business_routes_yet()
+    public async Task Production_host_has_no_authentication_scheme_and_maps_only_the_public_identity_routes()
     {
         var schemes = await factory.Services.GetRequiredService<Microsoft.AspNetCore.Authentication.IAuthenticationSchemeProvider>().GetAllSchemesAsync();
         var endpoints = factory.Services.GetRequiredService<Microsoft.AspNetCore.Routing.EndpointDataSource>().Endpoints
             .OfType<Microsoft.AspNetCore.Routing.RouteEndpoint>()
-            .Where(e => e.RoutePattern.RawText?.StartsWith("/api/v1", StringComparison.Ordinal) == true);
+            .Where(e => e.RoutePattern.RawText?.StartsWith("/api/v1", StringComparison.Ordinal) == true)
+            .ToList();
 
         Assert.Empty(schemes);
-        Assert.Empty(endpoints);
+        Assert.Equal(
+            ["GET /api/v1/auth/csrf", "POST /api/v1/auth/email/resend", "POST /api/v1/auth/email/verify", "POST /api/v1/auth/register"],
+            endpoints.Select(e => $"{e.Metadata.GetMetadata<Microsoft.AspNetCore.Routing.HttpMethodMetadata>()!.HttpMethods.Single()} {e.RoutePattern.RawText}")
+                .Order(StringComparer.Ordinal));
+        Assert.All(endpoints, e =>
+        {
+            Assert.NotNull(e.Metadata.GetMetadata<Microsoft.AspNetCore.Authorization.IAllowAnonymous>());
+            Assert.NotNull(e.Metadata.GetMetadata<Microsoft.AspNetCore.RateLimiting.EnableRateLimitingAttribute>());
+            Assert.Null(e.Metadata.GetMetadata<DocRelay.BuildingBlocks.Endpoints.Security.CsrfExemptMetadata>());
+        });
     }
 }

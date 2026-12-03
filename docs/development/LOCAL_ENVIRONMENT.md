@@ -28,12 +28,17 @@ docker compose -f infra/docker/compose.yaml --env-file infra/docker/local.env ps
   Add `-v` to delete the local data volume.
 
 ### Database roles (once per database)
-`infra/db/bootstrap-roles.sql` creates three LOGIN roles (ADR-013, ADR-016):
+`infra/db/bootstrap-roles.sql` creates five LOGIN roles (ADR-013, ADR-015, ADR-016):
 - `docrelay_migrator` owns schemas and tables and is used only by the Migrator.
 - `docrelay_app` is the API/Worker runtime role. It owns nothing, cannot run DDL and has no
   BYPASSRLS. It gets explicit DML grants per table.
 - `docrelay_scheduler` is the Worker's queue-claim role (F04). Same restrictions as `docrelay_app`; its only
   privileges are column grants on `messaging.dispatch_queue`, so it never sees tenant data.
+- `docrelay_control` is the API control-plane role (I01-T01). Same restrictions; its only privileges are the
+  reviewed column grants on `identity.users`, `identity.user_tokens` and `identity.outbound_messages`
+  (ADR-015 I01-T01 amendment).
+- `docrelay_mailer` is the Worker email-relay role. Same restrictions; only `identity.outbound_messages`
+  delivery columns. It exists from I01-T01, but nothing uses it until I01-T04.
 
 Run the script first without passwords, then set each password interactively with `\password`. It
 prompts without echoing and sends only a SCRAM hash, so the plaintext never appears in `ps`, shell
@@ -43,7 +48,7 @@ docker compose -f infra/docker/compose.yaml --env-file infra/docker/local.env ex
   psql -v ON_ERROR_STOP=1 -U docrelay_admin -d docrelay -f - < infra/db/bootstrap-roles.sql
 docker compose -f infra/docker/compose.yaml --env-file infra/docker/local.env exec postgres \
   psql -U docrelay_admin -d docrelay -c '\password docrelay_migrator' -c '\password docrelay_app' \
-  -c '\password docrelay_scheduler'
+  -c '\password docrelay_scheduler' -c '\password docrelay_control' -c '\password docrelay_mailer'
 ```
 Automation (IaC) can instead pass a pre-hashed SCRAM verifier through the `docrelay.*_password`
 session settings described in the script header.

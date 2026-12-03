@@ -1,0 +1,6 @@
+# Narrow ownership of API compatibility exception manifests (ADR-015 A3.3, owner decision of 2026-12-03).
+# An exception manifest lets a specific breaking OpenAPI change pass the oasdiff gate, so every change to one needs the
+# repository owner's review. Owner identity verified with the GitHub API (repository owner, admin).
+# Enforcement limitation: this file only requests reviews. Requiring code-owner approval needs branch protection or a
+# ruleset, which this private Free-plan repository cannot enable (API 403), and an author cannot approve their own PR.
+/docs/api/compatibility-exceptions/ @ersngn

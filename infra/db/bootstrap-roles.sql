@@ -16,12 +16,20 @@
 --                      memberships; no role defaults; only CONNECT plus explicit per-table DML grants.
 --   docrelay_scheduler LOGIN; Worker queue-claim role (ADR-016). Same restrictions as docrelay_app; its only
 --                      table privileges are column grants on messaging.dispatch_queue (migration-granted).
+--   docrelay_control   LOGIN; API control-plane role (ADR-015 §2, I01-T01 amendment). Same restrictions as
+--                      docrelay_app; only the migration-granted identity column privileges (and, in W01, the
+--                      workspace directory columns).
+--   docrelay_mailer    LOGIN; Worker email-relay role (ADR-015 §2). Same restrictions; only the migration-granted
+--                      identity.outbound_messages delivery columns. The role exists from I01-T01; its relay,
+--                      data source and credentials provisioning belong to I01-T04.
 
 DO $bootstrap$
 DECLARE
   migrator_password text := current_setting('docrelay.migrator_password', true);
   app_password      text := current_setting('docrelay.app_password', true);
   scheduler_password text := current_setting('docrelay.scheduler_password', true);
+  control_password  text := current_setting('docrelay.control_password', true);
+  mailer_password   text := current_setting('docrelay.mailer_password', true);
   membership        record;
   restricted        text;
 BEGIN
@@ -34,11 +42,19 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'docrelay_scheduler') THEN
     CREATE ROLE docrelay_scheduler LOGIN;
   END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'docrelay_control') THEN
+    CREATE ROLE docrelay_control LOGIN;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'docrelay_mailer') THEN
+    CREATE ROLE docrelay_mailer LOGIN;
+  END IF;
 
   -- Re-assert attributes every run so drift is corrected.
   ALTER ROLE docrelay_migrator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT;
   ALTER ROLE docrelay_app      LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
   ALTER ROLE docrelay_scheduler LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
+  ALTER ROLE docrelay_control  LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
+  ALTER ROLE docrelay_mailer   LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
 
   -- Passwords: re-raise without the statement text so a failure cannot echo the secret into logs.
   BEGIN
@@ -51,12 +67,19 @@ BEGIN
     IF coalesce(scheduler_password, '') <> '' THEN
       EXECUTE format('ALTER ROLE docrelay_scheduler PASSWORD %L', scheduler_password);
     END IF;
+    IF coalesce(control_password, '') <> '' THEN
+      EXECUTE format('ALTER ROLE docrelay_control PASSWORD %L', control_password);
+    END IF;
+    IF coalesce(mailer_password, '') <> '' THEN
+      EXECUTE format('ALTER ROLE docrelay_mailer PASSWORD %L', mailer_password);
+    END IF;
   EXCEPTION WHEN OTHERS THEN
     RAISE EXCEPTION 'Setting a DocRelay role password failed (SQLSTATE %); statement text suppressed.', SQLSTATE;
   END;
 
-  -- Restricted (non-owner) roles: docrelay_app and docrelay_scheduler get identical repairs.
-  FOREACH restricted IN ARRAY ARRAY['docrelay_app', 'docrelay_scheduler'] LOOP
+  -- Restricted (non-owner) roles: docrelay_app, docrelay_scheduler, docrelay_control and docrelay_mailer get
+  -- identical repairs.
+  FOREACH restricted IN ARRAY ARRAY['docrelay_app', 'docrelay_scheduler', 'docrelay_control', 'docrelay_mailer'] LOOP
     -- No session defaults (a default app.workspace_id would survive pool resets).
     EXECUTE format('ALTER ROLE %I RESET ALL', restricted);
     EXECUTE format('ALTER ROLE %I IN DATABASE %I RESET ALL', restricted, current_database());
@@ -106,7 +129,7 @@ BEGIN
   -- ---- Final assertions: fail closed on anything this script could not (or must not) fix itself ----
   -- Safe repairs are done above. Everything below is either verification of those repairs or drift
   -- whose repair could destroy or re-home data (ownership, default ACLs) and needs a human decision.
-  FOREACH restricted IN ARRAY ARRAY['docrelay_app', 'docrelay_scheduler'] LOOP
+  FOREACH restricted IN ARRAY ARRAY['docrelay_app', 'docrelay_scheduler', 'docrelay_control', 'docrelay_mailer'] LOOP
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = restricted
                AND (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolinherit)) THEN
       RAISE EXCEPTION '% attributes could not be restored (SUPERUSER/BYPASSRLS/CREATEROLE/CREATEDB/REPLICATION/INHERIT).', restricted;
@@ -133,7 +156,8 @@ BEGIN
     END IF;
   END LOOP;
   IF EXISTS (SELECT 1 FROM pg_catalog.pg_database d WHERE d.datname = current_database()
-             AND d.datdba IN ('docrelay_app'::regrole, 'docrelay_migrator'::regrole, 'docrelay_scheduler'::regrole)) THEN
+             AND d.datdba IN ('docrelay_app'::regrole, 'docrelay_migrator'::regrole, 'docrelay_scheduler'::regrole,
+                              'docrelay_control'::regrole, 'docrelay_mailer'::regrole)) THEN
     RAISE EXCEPTION 'The database must not be owned by a DocRelay application role.';
   END IF;
 END
@@ -142,3 +166,5 @@ $bootstrap$;
 RESET docrelay.migrator_password;
 RESET docrelay.app_password;
 RESET docrelay.scheduler_password;
+RESET docrelay.control_password;
+RESET docrelay.mailer_password;

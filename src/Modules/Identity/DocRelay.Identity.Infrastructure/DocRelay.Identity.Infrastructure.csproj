@@ -1,6 +1,19 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <!-- ASP.NET Core Identity (UserManager, PasswordHasher, UserStoreBase, token providers) and Data Protection come from
+         the shared framework; no NuGet package is added (I01-T01 owner decision D8). -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Migration-specific PostgreSQL DDL, loaded and hash-checked by MigrationScripts. One explicit line per migration
+         (no recursive globbing): the logical name is fixed and OS-independent, Identity/Migrations/{migration id}/{script}. -->
+    <EmbeddedResource Include="Persistence/Migrations/Sql/20261202201055_IdentityAccounts/*.sql"
+                      LogicalName="Identity/Migrations/20261202201055_IdentityAccounts/%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../DocRelay.Identity.Application/DocRelay.Identity.Application.csproj" />
     <ProjectReference Include="../../../BuildingBlocks/Infrastructure/DocRelay.BuildingBlocks.Infrastructure.csproj" />
   </ItemGroup>

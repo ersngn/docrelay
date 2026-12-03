@@ -133,12 +133,12 @@ ASP.NET Core Identity global hesap; email login, tenant rolü yok
 | `lockout_end` | `timestamptz?` | Kilit bitişi |
 | `lockout_enabled` | `boolean` | Kilit özelliği |
 | `access_failed_count` | `integer` | Başarısız deneme |
-| `display_name` | `varchar(160)` | Görünen ad |
+| `display_name` | `varchar(160)?` | Görünen ad; bekleyen (doğrulanmamış) hesapta NULL, etkinleştirmede belirlenir (ADR-015 A2) |
 | `locale` | `varchar(10)` | tr/en |
 | `time_zone` | `varchar(80)` | IANA |
 | `created_at` | `timestamptz` | UTC |
 
-**Rule:** EF Identity migration tek kaynak; framework alan nullability/default ayarları EF modelinde doğrulanır.
+**Rule:** EF Identity migration tek kaynak; framework alan nullability/default ayarları EF modelinde doğrulanır. ADR-015 A2 (e-posta-önce etkinleştirme): `ck_users_activation_state` — bekleyen hesapta `password_hash` ve `display_name` NULL, onaylı hesapta ikisi de dolu; `users_activation_guard` (BEFORE UPDATE) yalnız tek ilk etkinleştirmeye (bekleyen → onaylı, parola + ad + yeni damgalar) izin verir; `email_confirmed` varsayılanı false.
 
 #### `identity.user_claims` — I
 

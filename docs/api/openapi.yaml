@@ -117,8 +117,8 @@ paths:
     post:
       operationId: register
       summary: Register
-      description: Generic acknowledgement; verification email queued; no password log. No public registration
-        status endpoint.
+      description: Email-first (ADR-015 A2); generic acknowledgement; verification email queued; no password or
+        profile is accepted here. No public registration status endpoint.
       tags:
       - Identity
       security: []
@@ -704,7 +704,9 @@ paths:
     post:
       operationId: verifyEmail
       summary: Verify Email
-      description: One-purpose expiring token; do not consume on GET.
+      description: One-purpose expiring token; do not consume on GET. Email-first activation (ADR-015 A2) - the mailbox
+        owner sets the initial display name and password; the token, profile, password and confirmation commit together;
+        no sign-in.
       tags:
       - Identity
       security: []
@@ -820,7 +822,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/TokenRequest'
+              $ref: '#/components/schemas/VerifyEmailRequest'
   /auth/email/resend:
     post:
       operationId: resendVerification
@@ -32554,19 +32556,9 @@ components:
           minLength: 3
           maxLength: 254
           format: email
-        password:
-          type: string
-          minLength: 12
-          maxLength: 128
-        displayName:
-          type: string
-          minLength: 1
-          maxLength: 120
         locale: *id001
       required:
       - email
-      - password
-      - displayName
       - locale
       additionalProperties: false
     LoginRequest:
@@ -32599,6 +32591,23 @@ components:
           maxLength: 512
       required:
       - token
+      additionalProperties: false
+    VerifyEmailRequest:
+      type: object
+      properties:
+        token: *id012
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 120
+        password:
+          type: string
+          minLength: 12
+          maxLength: 128
+      required:
+      - token
+      - displayName
+      - password
       additionalProperties: false
     PasswordReset:
       type: object

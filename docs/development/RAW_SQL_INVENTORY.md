@@ -1,0 +1,71 @@
+# Raw SQL inventory
+
+Status: **mandatory**, enforced by `tests/DocRelay.ArchitectureTests/BackendStandardsTests.cs`
+(`Runtime_raw_sql_matches_the_reviewed_inventory_exactly`). Introduced by the I01-T01 remediation (owner decision Q7,
+2026-12-03). The rules are in [BACKEND_ENGINEERING_STANDARDS.md](BACKEND_ENGINEERING_STANDARDS.md) §8.
+
+## What is listed and how it is checked
+
+- **Scope:** every **runtime** call site of a raw-SQL API in `src/`:
+  - EF Core `ExecuteSql*`, `SqlQuery*` and `FromSql*`;
+  - ADO.NET `new NpgsqlCommand`/`NpgsqlBatch`/`NpgsqlBatchCommand`;
+  - `CreateCommand`/`CreateBatch`;
+  - `DbCommand.CommandText`.
+- **Not in scope:** migrations. They are governed by the frozen-script rule (standard §9) and by
+  `Migrations_call_no_mutable_sql_helpers`.
+- **How the check works:**
+  - The test reads compiled IL (`IlCalls`), not source text.
+  - Each call site is attributed to its source member, including async state machines and lambdas.
+  - The test compares the multiset `(member, API) → sites` with the table below. An unlisted site fails the build, and so
+    does a stale row.
+  - No directory or file is exempt.
+- **What the IL check cannot see:** what the SQL text *does*.
+  - For the Identity module, `GeneratedSqlTests` closes that gap: it pins every statement the flows actually send while
+    running as the real role (the "Generated SQL evidence" in `docs/evidence/I01-T01.md`).
+  - For the merged rows, the statement text is reviewed by a person (P1).
+- **Status values:**
+  - **New**: added by I01-T01 (PR #23, unmerged).
+  - **Baseline**: merged F01/F02/F04 code, recorded as it is. It is not changed here; see the P1 work package
+    ([P1_FOUNDATION_REMEDIATION_PLAN.md](P1_FOUNDATION_REMEDIATION_PLAN.md)).
+  - **Exit** in the Operation column names the planned replacement, if any.
+
+## Inventory
+
+| ID | Status | Owner | Member | API | Sites | Operation | Rationale | Privileges | Security constraints | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|
+| RS-01 | New | Identity | `DocRelay.Identity.Infrastructure.Accounts.AccountStore.ReadForUpdateAsync` | `SqlQuery` | 1 | `SELECT id, email, email_confirmed, locale, concurrency_stamp FROM identity.users WHERE id = @p FOR UPDATE` (account row lock) | EF Core has no row-lock operator; `FromSql` on the `DocRelayUser` entity would select every mapped column, including `password_hash`, which is not granted | `docrelay_control`: SELECT on the 5 projected columns; UPDATE on at least one column of `identity.users` (required by `FOR UPDATE`; granted) | Parameterized; never projects `password_hash`; always taken before the token row (lock order, Q6); runs only inside the control-plane transaction (`ControlPlaneCommandGuard`) | `GeneratedSqlTests` (statement allowlist); `EmailVerificationTests.Concurrent_consumption_lets_exactly_one_confirmation_succeed`; `VerificationIssuancePolicyTests` (48 concurrent requests) |
+| RS-02 | New | Identity | `DocRelay.Identity.Infrastructure.Verification.VerificationTokenStore.ReadForUpdateAsync` | `FromSql` | 1 | `SELECT user_id, login_provider, name, value FROM identity.user_tokens WHERE … FOR UPDATE` (token row lock, materialized as a tracked entity) | No LINQ row-lock operator. Materializing the entity makes the following write ordinary EF change tracking (`UPDATE … SET value WHERE … AND value = @original`) | `docrelay_control`: SELECT on the 4 columns; UPDATE (`value`) | Parameterized; after the account lock; keeps Q6's token-row lock; the write that follows is conditional on the state read | `GeneratedSqlTests`; `VerificationIssuancePolicyTests`; `EmailVerificationTests` |
+| RS-03 | New | Identity | `DocRelay.Identity.Infrastructure.Verification.DatabaseVerificationClock.UtcNowAsync` | `SqlQuery` | 1 | `SELECT clock_timestamp()` | The database is the time authority for persisted verification state (CR-I01-02). EF has no translation for `clock_timestamp()`, and `now()` would be stale after waiting for a lock | None (built-in function) | Read after the row locks; truncated to milliseconds | `VerificationTimeTests`; `GeneratedSqlTests` |
+| RS-04 | New | BuildingBlocks / control plane | `DocRelay.BuildingBlocks.Infrastructure.ControlPlane.ControlPlaneTransaction.BeginAsync` | `new Npgsql.NpgsqlCommand` | 1 | `SELECT set_config('app.user_id', $1, true)` | Transaction-local session variable that the RLS policies read; no EF equivalent | EXECUTE on `set_config` (PUBLIC) | The only writer of `app.user_id` (`PersistenceGuardrailTests`); bind parameter; transaction-local (`true`); only server-established ids (`ControlPlaneTransactionOptions.ForUser`) | `IdentityDatabaseSecurityTests.The_user_setting_is_transaction_local_and_never_reaches_the_next_pooled_use`; `ControlPlaneTransactionTests` |
+| RS-05 | New | BuildingBlocks / control plane | `DocRelay.BuildingBlocks.Infrastructure.ControlPlane.ControlPlaneDataSource.Check` | `new Npgsql.NpgsqlCommand` | 1 | Role verification when a physical connection is opened (catalog query) | Fail-closed check of the role's identity and attributes; catalog SQL. Exit: P1-C (shared role-check helper) | SELECT on `pg_catalog` (PUBLIC) | Refuses superuser, BYPASSRLS, memberships, ownership and preset scope settings | `IdentityDatabaseSecurityTests` (role and preset tests) |
+| RS-06 | Baseline (F02) | BuildingBlocks / persistence | `DocRelay.BuildingBlocks.Infrastructure.Persistence.RuntimeDataSource.CreateCheck` | `new Npgsql.NpgsqlCommand` | 1 | Runtime role verification when a connection is opened | As RS-05. Exit: P1-C | SELECT on `pg_catalog` (PUBLIC) | Fail closed (ADR-013) | `DatabaseRoleTests`; `RoleDriftTests` |
+| RS-07 | Baseline (F02) | BuildingBlocks / persistence | `DocRelay.BuildingBlocks.Infrastructure.Persistence.TenantScopeInterceptor.CreateScopeCommand` | `DbConnection.CreateCommand` | 1 | Builds the `set_config('app.workspace_id', $1, true)` command | Transaction-local tenant scope; no EF equivalent | EXECUTE on `set_config` (PUBLIC) | The only writer of `app.workspace_id` (guardrail test); bind parameter | `TenantIsolationTests`; `ConnectionPoolReuseTests` |
+| RS-08 | Baseline (F02) | BuildingBlocks / persistence | `DocRelay.BuildingBlocks.Infrastructure.Persistence.TenantScopeInterceptor.CreateScopeCommand` | `CommandText` | 1 | Sets the constant text of RS-07 | Same command as RS-07 | As RS-07 | Constant SQL | As RS-07 |
+| RS-09 | Baseline (F04) | BuildingBlocks / jobs | `DocRelay.BuildingBlocks.Infrastructure.Jobs.SchedulerDataSource.Check` | `new Npgsql.NpgsqlCommand` | 1 | Scheduler role verification when a connection is opened | As RS-05. Exit: P1-C | SELECT on `pg_catalog` (PUBLIC) | Fail closed (ADR-016) | `DatabaseRoleTests` |
+| RS-10 | Baseline (F04) | BuildingBlocks / messaging | `DocRelay.BuildingBlocks.Infrastructure.Messaging.Outbox.EnqueuePointerAsync` | `ExecuteSql` | 1 | `INSERT INTO messaging.dispatch_queue (5 columns)` | The table is owned by the scheduler, not mapped, and has an insert-only runtime policy. Exit: P2 (insert-only mapped entity) | `docrelay_app`: INSERT on the 5 columns; the `dispatch_enqueue` policy | Parameterized; nothing is read back | Messaging integration tests (F04 evidence) |
+| RS-11 | Baseline (F04) | BuildingBlocks / messaging | `DocRelay.BuildingBlocks.Infrastructure.Messaging.PostgresIdempotencyStore.ReserveAsync` | `ExecuteSql` | 2 | `SET LOCAL lock_timeout = n` / `= DEFAULT` | A transaction setting; no EF equivalent | None | Constant-format integer; transaction-local | F04 idempotency tests |
+| RS-12 | Baseline (F04) | BuildingBlocks / messaging | `DocRelay.BuildingBlocks.Infrastructure.Messaging.PostgresIdempotencyStore.ReserveAsync` | `SqlQuery` | 1 | `INSERT … ON CONFLICT … DO UPDATE … WHERE … RETURNING id` (atomic reserve or replay) | Atomic upsert with a conditional takeover; EF has no equivalent | `docrelay_app`: SELECT and INSERT; UPDATE on the listed columns of `idempotency_requests` | Parameterized; tenant RLS | F04 idempotency tests |
+| RS-13 | Baseline (F04) | BuildingBlocks / messaging | `DocRelay.BuildingBlocks.Infrastructure.Messaging.PostgresIdempotencyStore.CompleteAsync` | `ExecuteSql` | 1 | `UPDATE idempotency_requests SET resource_id, status_code WHERE id` | Convenience. **Exit: P1-F** (`ExecuteUpdateAsync`, audit M12) | As RS-12 | Parameterized; tenant RLS | F04 idempotency tests |
+| RS-14 | Baseline (F04) | BuildingBlocks / jobs | `DocRelay.BuildingBlocks.Infrastructure.Jobs.JobRows.LockAsync` | `SqlQuery` | 1 | `SELECT … FROM messaging.jobs WHERE id FOR UPDATE` | Row lock (no LINQ operator) | `docrelay_app`: SELECT; UPDATE on columns of `jobs` | Parameterized; tenant RLS | F04 job tests |
+| RS-15 | Baseline (F04) | BuildingBlocks / jobs | `DocRelay.BuildingBlocks.Infrastructure.Jobs.JobRows.SetAsync` | `ExecuteSql` | 1 | `UPDATE jobs SET status, attempt_fence = GREATEST(…), last_error_code, version + 1` | Convenience. **Exit: P1-F** (`ExecuteUpdateAsync`; the `Math.Max` → `GREATEST` translation must be verified first) | `docrelay_app`: UPDATE (`status`, `attempt_fence`, `last_error_code`, `version`) | Parameterized; under the RS-14 lock | F04 job tests |
+| RS-16 | Baseline (F04) | BuildingBlocks / jobs | `DocRelay.BuildingBlocks.Infrastructure.Jobs.EventDeliveryJob.ApplyAsync` | `ExecuteSql` | 1 | `INSERT INTO inbox_messages … ON CONFLICT DO NOTHING` (idempotent consumer) | A unique violation would abort the PostgreSQL transaction; EF has no `DO NOTHING` | `docrelay_app`: SELECT and INSERT on `inbox_messages` | Parameterized; tenant RLS | F04 inbox tests |
+| RS-17 | Baseline (F04) | BuildingBlocks / jobs | `DocRelay.BuildingBlocks.Infrastructure.Jobs.DispatchQueueClient.ClaimAsync` | `new Npgsql.NpgsqlCommand` | 1 | `FOR UPDATE SKIP LOCKED` batch claim with a lease | Separate scheduler role and connection; `SKIP LOCKED` has no LINQ equivalent | `docrelay_scheduler`: SELECT and UPDATE on the listed `dispatch_queue` columns | Constant SQL; bind parameters; leases fenced | F04 dispatch-queue tests |
+| RS-18 | Baseline (F04) | BuildingBlocks / jobs | `DocRelay.BuildingBlocks.Infrastructure.Jobs.DispatchQueueClient.AffectsOneAsync` | `new Npgsql.NpgsqlCommand` | 1 | Lease-fenced single-row updates (complete, release, extend) | As RS-17 | As RS-17 | Affected-row check (exactly 1) | F04 dispatch-queue tests |
+| RS-19 | Baseline (F04) | BuildingBlocks / jobs | `DocRelay.BuildingBlocks.Infrastructure.Jobs.DispatchQueueClient.IsHeldAsync` | `new Npgsql.NpgsqlCommand` | 1 | Lease ownership check (`SELECT EXISTS …`) | As RS-17 | `docrelay_scheduler`: SELECT | Bind parameters | F04 dispatch-queue tests |
+| RS-20 | Baseline (F01/F02) | Migrator host | `DocRelay.Migrator.MigrationRunner.VerifyMigratorRoleAsync` | `new Npgsql.NpgsqlCommand` | 1 | Safety check of the migrator role (catalog) | Refuses superuser, BYPASSRLS and runtime credentials before any DDL | SELECT on `pg_catalog` (PUBLIC) | Fail closed | `MigrationTests` |
+
+## Removed by the I01-T01 remediation (for review)
+
+These statements at PR head `c708891` are now EF Core, or no longer exist. Proof is in `GeneratedSqlTests`, which runs
+as `docrelay_control`.
+
+| Before (c708891) | After |
+|---|---|
+| `IdentityUserStore.CreateAsync`: raw INSERT into `identity.users` (13 columns) | EF `Add` + `SaveChanges`. The configuration excludes ungranted columns from INSERT and returns nothing; the same 13 columns |
+| `IdentityUserStore.UpdateAsync`: activation UPDATE (`IS NOT DISTINCT FROM`) | `AccountStore.ActivateAsync`: EF `ExecuteUpdateAsync`, 5 columns. The null-safe predicate is generated per parameter value (`The_activation_predicate_is_null_safe_on_the_concurrency_stamp`) |
+| `IdentityUserStore.UpdateAsync`: stamp-only UPDATE | Removed. There is no stamp-only write path; `UpdateAsync` throws `NotSupportedException` |
+| `EmailVerificationTokens.ReadForUpdateAsync` / `ConsumeAsync`: two raw `SELECT value … FOR UPDATE` | One isolated lock query (RS-02) |
+| `EmailVerificationTokens.IssueAsync`: `INSERT … ON CONFLICT DO UPDATE` | EF change tracking: INSERT of the 4 columns, or `UPDATE … SET value WHERE … AND value = @original`, under the account lock |
+| `EmailVerificationTokens.ConsumeAsync`: compare-and-swap UPDATE | The same EF change-tracking UPDATE (single use: concurrency token on `value`) |
+| `OutboundMessageWriter`: raw INSERT (12 columns, `clock_timestamp()` inline) | Mapped `OutboundMessage`, EF INSERT of the same 12 columns. `available_at` is the issuance's database-clock reading (the statement time before, under 1 ms apart, both after the locks) |
+| `VerificationClock`: `SELECT clock_timestamp()` | Kept, as RS-03 |

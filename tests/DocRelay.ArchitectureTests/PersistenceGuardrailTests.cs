@@ -54,6 +54,54 @@ public sealed partial class PersistenceGuardrailTests
         Assert.True(offenders.Count == 0, "WorkspaceScope.Enter(…) outside AuthorizationBehavior: " + string.Join(", ", offenders));
     }
 
+    /// <summary>
+    /// ADR-015 §2 (I01-T01): <c>app.user_id</c> is set transaction-locally, with a bind parameter, only at the start of a
+    /// control-plane transaction by the executor (<c>ControlPlaneTransaction</c>).
+    /// </summary>
+    [Fact]
+    public void Only_the_control_plane_transaction_executor_sets_the_user_setting()
+    {
+        var offenders = Sources()
+            .Where(s => UserSettingWrite().IsMatch(s.Text))
+            .Select(s => s.Path)
+            .ToList();
+
+        Assert.Equal(["src/BuildingBlocks/Infrastructure/ControlPlane/ControlPlaneTransaction.cs"], offenders);
+    }
+
+    /// <summary>
+    /// ADR-015 §2: a control-plane transaction acts for a user only with a server-established id, and only in the
+    /// reviewed Identity use cases (registration's server-generated id; the reissue's server-side lookup or fresh id).
+    /// I02/W01 add their call sites by review.
+    /// </summary>
+    [Fact]
+    public void Only_reviewed_identity_use_cases_scope_a_control_plane_transaction_to_a_user()
+    {
+        var offenders = Sources()
+            .Where(s => s.Text.Contains("ControlPlaneTransactionOptions.ForUser(", StringComparison.Ordinal))
+            .Select(s => s.Path)
+            .Order(StringComparer.Ordinal)
+            .ToList();
+
+        Assert.Equal(
+        [
+            "src/Modules/Identity/DocRelay.Identity.Application/Accounts/Register/RegisterHandler.cs",
+            "src/Modules/Identity/DocRelay.Identity.Application/Verification/VerificationReissue.cs",
+        ], offenders);
+    }
+
+    /// <summary>Only the control-plane transaction executor opens raw <c>docrelay_control</c> connections.</summary>
+    [Fact]
+    public void Only_the_control_plane_transaction_executor_opens_raw_control_connections()
+    {
+        var offenders = Sources()
+            .Where(s => s.Text.Contains("ControlPlaneDataSource", StringComparison.Ordinal) && s.Text.Contains("OpenConnection", StringComparison.Ordinal))
+            .Select(s => s.Path)
+            .ToList();
+
+        Assert.Equal(["src/BuildingBlocks/Infrastructure/ControlPlane/ControlPlaneTransaction.cs"], offenders);
+    }
+
     private IEnumerable<(string Path, string Text)> Sources() =>
         SourceFiles().Select(f => (Path.GetRelativePath(_root, f).Replace('\\', '/'), File.ReadAllText(f)));
 
@@ -114,6 +162,9 @@ public sealed partial class PersistenceGuardrailTests
     // Matches ".Enter(" (any receiver) — WorkspaceScope is the only type with an Enter method in src/.
     [GeneratedRegex(@"\.Enter\s*\(")]
     private static partial Regex ScopeEnter();
+
+    [GeneratedRegex(@"set_config\s*\(\s*'app\.user_id'", RegexOptions.IgnoreCase)]
+    private static partial Regex UserSettingWrite();
 
     // Matches set_config('app.workspace_id' and the TenantSql.WorkspaceSetting constant used in a set_config call.
     [GeneratedRegex(@"set_config\s*\(\s*'(?:app\.workspace_id|""\s*\+\s*TenantSql\.WorkspaceSetting)", RegexOptions.IgnoreCase)]

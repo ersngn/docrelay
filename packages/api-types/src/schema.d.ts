@@ -35,7 +35,7 @@ export interface paths {
         put?: never;
         /**
          * Register
-         * @description Generic acknowledgement; verification email queued; no password log. No public registration status endpoint.
+         * @description Email-first (ADR-015 A2); generic acknowledgement; verification email queued; no password or profile is accepted here. No public registration status endpoint.
          */
         post: operations["register"];
         delete?: never;
@@ -99,7 +99,7 @@ export interface paths {
         put?: never;
         /**
          * Verify Email
-         * @description One-purpose expiring token; do not consume on GET.
+         * @description One-purpose expiring token; do not consume on GET. Email-first activation (ADR-015 A2) - the mailbox owner sets the initial display name and password; the token, profile, password and confirmation commit together; no sign-in.
          */
         post: operations["verifyEmail"];
         delete?: never;
@@ -3182,8 +3182,6 @@ export interface components {
         RegisterRequest: {
             /** Format: email */
             email: string;
-            password: string;
-            displayName: string;
             /** @enum {string} */
             locale: "tr" | "en";
         };
@@ -3201,6 +3199,11 @@ export interface components {
         };
         TokenRequest: {
             token: string;
+        };
+        VerifyEmailRequest: {
+            token: string;
+            displayName: string;
+            password: string;
         };
         PasswordReset: {
             token: string;
@@ -4904,7 +4907,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["TokenRequest"];
+                "application/json": components["schemas"]["VerifyEmailRequest"];
             };
         };
         responses: {
