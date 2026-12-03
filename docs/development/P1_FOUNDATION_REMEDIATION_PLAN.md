@@ -1,10 +1,11 @@
-# P1 — Foundation remediation work package (proposal, not authorized for implementation)
+# P1 — Foundation remediation work package (proposal; each item needs its own owner authorization)
 
-- **Status:** **planning only.** Owner decision Q8 of the I01-T01 remediation (2026-12-03) approved the preparation of
-  this plan.
-- **Implementation needs a separate owner instruction:**
-  - no branch or PR exists for it;
-  - nothing here is implemented in PR #23;
+- **Status:** **planning only**, except P1-E, which the owner authorized separately (2026-12-03) and which is in a draft PR.
+  Owner decision Q8 of the I01-T01 remediation (2026-12-03) approved the preparation of this plan. Each further item
+  needs its own owner instruction.
+- **Implementation needs a separate owner instruction per item:**
+  - only P1-E has a branch and a draft PR (`task/P1-E-commit-cancellation-semantics`);
+  - nothing here was implemented in PR #23;
   - merged migration behaviour is never rewritten silently.
 - **Source:** the backend audit of PR #23 (findings H7 and M9–M12, §M), plus what the I01-T01 remediation learned.
 - **Scope:** merged F01/F02/F04/W00 infrastructure only.
@@ -34,7 +35,7 @@
 | P1-A | Freeze merged migration SQL (audit H7) | The 12 `InitialSchema` migrations, `MessagingSchema`, `WorkspaceRegistry`: capture the rendered SQL into `Sql/{id}/*.sql`, pin the hashes, extend `MigrationScriptTests`; `TenantMigrationBuilderExtensions` stays only for **new** migrations, or is retired | P1-B (independent expectations first, so equivalence is checked by an oracle that does not move) | High: touches every module's history. Mitigated by byte-equivalence proof on fresh and upgrade paths, and catalog invariants | L (split per module group: Messaging; Workspaces; the 11 empty module schemas) |
 | P1-B | Independent catalog expectations for merged schemas | Replace the canonical scratch copies built from `TenantSql`/`MessagingSql` (`CatalogInvariants.DispatchQueueViolationsAsync`, the tenant policy facts, `ProbeSchema`) with test-owned reviewed expectations, as `IdentityCatalogExpectation` does; add structure, expression and negative mutation controls | — | Medium: test-only, but a wrong snapshot could hide drift. Mitigated by capturing from the merged main and reviewing it line by line against ADR-013/016 | M |
 | P1-C | One role-verification helper (audit M9) | `RuntimeDataSource`, `SchedulerDataSource` (`DispatchQueue.cs`) and `ControlPlaneDataSource` share one `RoleVerifyingDataSource` builder with per-role SQL; the inventory rows RS-05/06/09 collapse | — | Medium: connection-open security path. Mitigated by the existing role-drift, preset and superuser tests on all three roles | S |
-| P1-D | One tenant transaction mechanism (audit M10) | Fold `ExecuteInTenantTransactionAsync` and `TransactionBehavior` onto one internal executor with explicit commit and rollback outcomes, like `IControlPlaneTransaction`; keep the interceptor scope and the pool-reuse guarantees | P1-E | High: every tenant write path. Mitigated by the F02 RLS, pool-reuse and pipeline tests, plus new executor tests mirroring `ControlPlaneTransactionTests` | M |
+| P1-D | One tenant transaction mechanism (audit M10) | Fold `ExecuteInTenantTransactionAsync` and `TransactionBehavior` onto one internal executor with explicit commit and rollback outcomes, like `IControlPlaneTransaction`; keep the interceptor scope and the pool-reuse guarantees. **Also (found during P1-E):** refuse to commit after a failed or cancelled command, as the control plane does (P1-E §7, `KnownRisk-P1D` tests, needs a savepoint decision); exception-safe cleanup; reset a context whose enlistment failed | P1-E | High: every tenant write path. Mitigated by the F02 RLS, pool-reuse and pipeline tests, plus new executor tests mirroring `ControlPlaneTransactionTests` | M |
 | P1-E | Commit cancellation semantics | Commit with `CancellationToken.None` in `TenantUnitOfWorkImpl.CommitAsync` and `TenantTransactionExtensions` (a started commit is never abandoned); cancellation still applies before the commit | — | Low to medium: behaviour under cancellation only. Mitigated by cancellation tests before and after the commit | S |
 | P1-F | EF Core replacement of justified candidates (audit M12) | RS-13 `PostgresIdempotencyStore.CompleteAsync` → `ExecuteUpdateAsync`; RS-15 `JobRows.SetAsync` → `ExecuteUpdateAsync`, **after** proving the `Math.Max` → `GREATEST` translation and `version + 1` in generated SQL as `docrelay_app` | P1-H (generated-SQL test helper) | Medium: the job fencing invariant. Mitigated by generated-SQL tests and the existing job and lease tests | S |
 | P1-G | Analyzer and `.editorconfig` hardening | Evaluate `AnalysisMode=Recommended` and CA1502/CA1506 thresholds (`CodeMetricsConfig.txt`) on a branch; record the warning count; fix in focused batches, or scope to new code with documented suppressions; no package | — | Low risk, high churn. Mitigated by doing it per project | M |
@@ -51,18 +52,18 @@
 
 P1-C and P1-G depend on nothing. A topological order with one small, independently reviewable PR per step:
 
-| Step | Item | Requires |
-|---|---|---|
-| 1 | P1-E: commit cancellation semantics | — |
-| 2 | P1-C: one role-verification helper | — |
-| 3 | P1-B: independent catalog expectations for merged schemas | — |
-| 4 | P1-A.1: freeze the Messaging migration SQL | P1-B |
-| 5 | P1-A.2: freeze the Workspaces migrations' SQL | P1-B |
-| 6 | P1-A.3: freeze the remaining module migrations' SQL | P1-B |
-| 7 | P1-D: one tenant transaction executor | P1-E |
-| 8 | P1-H: shared transaction and test infrastructure | P1-D |
-| 9 | P1-F: EF Core replacements (RS-13, RS-15) | P1-H (generated-SQL helper) |
-| 10 | P1-G: analyzer and `.editorconfig` hardening | — (may run in parallel after step 1) |
+| Step | Item | Requires | Status |
+|---|---|---|---|
+| 1 | P1-E: commit cancellation semantics | — | **Implemented in a draft PR, not merged** (owner-authorized 2026-12-03; evidence `docs/evidence/P1-E.md`) |
+| 2 | P1-C: one role-verification helper | — | Not started |
+| 3 | P1-B: independent catalog expectations for merged schemas | — | Not started |
+| 4 | P1-A.1: freeze the Messaging migration SQL | P1-B | Not started |
+| 5 | P1-A.2: freeze the Workspaces migrations' SQL | P1-B | Not started |
+| 6 | P1-A.3: freeze the remaining module migrations' SQL | P1-B | Not started |
+| 7 | P1-D: one tenant transaction executor | P1-E | Not started |
+| 8 | P1-H: shared transaction and test infrastructure | P1-D | Not started |
+| 9 | P1-F: EF Core replacements (RS-13, RS-15) | P1-H (generated-SQL helper) | Not started |
+| 10 | P1-G: analyzer and `.editorconfig` hardening | — (may run in parallel after step 1) | Not started |
 
 - **Cross-cutting requirements (every applicable PR):**
   - **P1-I:** a regression-impact review across the affected modules.
