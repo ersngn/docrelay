@@ -42,15 +42,35 @@
 | P1-I | Regression impact review | For each item, list the affected modules and run that module's suites plus full-tier CI; F04 job and lease behaviour and F02 RLS/pool behaviour are the critical regressions | all | — | — |
 | P1-J | Required tests (applies to every item) | Architecture: baseline shrinkage asserted. PostgreSQL: schema equivalence (fresh and upgrade), catalog invariants with mutations, the role tests (P1-C), transaction and cancellation tests (P1-D/E), generated SQL as the real role (P1-F) | — | — | — |
 
-## Suggested sequencing (independently reviewable PRs)
+## Sequencing (dependency-checked)
+**The dependencies from the table above:**
+- P1-B before P1-A (the independent expectations are the oracle for freezing);
+- P1-E before P1-D;
+- P1-D before P1-H;
+- P1-H before P1-F.
 
-1. **PR 1:** P1-E (small, isolated).
-2. **PR 2:** P1-C.
-3. **PR 3:** P1-B.
-4. **PR 4..6:** P1-A in three groups.
-5. **PR 7:** P1-H, then P1-F.
-6. **PR 8:** P1-D.
-7. **PR 9:** P1-G (may run in parallel after PR 1).
+P1-C and P1-G depend on nothing. A topological order with one small, independently reviewable PR per step:
+
+| Step | Item | Requires |
+|---|---|---|
+| 1 | P1-E: commit cancellation semantics | — |
+| 2 | P1-C: one role-verification helper | — |
+| 3 | P1-B: independent catalog expectations for merged schemas | — |
+| 4 | P1-A.1: freeze the Messaging migration SQL | P1-B |
+| 5 | P1-A.2: freeze the Workspaces migrations' SQL | P1-B |
+| 6 | P1-A.3: freeze the remaining module migrations' SQL | P1-B |
+| 7 | P1-D: one tenant transaction executor | P1-E |
+| 8 | P1-H: shared transaction and test infrastructure | P1-D |
+| 9 | P1-F: EF Core replacements (RS-13, RS-15) | P1-H (generated-SQL helper) |
+| 10 | P1-G: analyzer and `.editorconfig` hardening | — (may run in parallel after step 1) |
+
+- **Cross-cutting requirements (every applicable PR):**
+  - **P1-I:** a regression-impact review across the affected modules.
+  - **P1-J:** the required architecture and PostgreSQL tests (schema equivalence on fresh and upgrade paths,
+    catalog invariants with mutations, role tests, transaction and cancellation tests, generated SQL as the real role).
+- **Merged migrations:** historical merged migrations keep their exact behaviour (byte-equivalent schema). A behaviour
+  change needs a new migration and a separate approval.
+- **Correction (2026-12-03):** the previous version scheduled P1-H before P1-D, which contradicted the dependency table.
 
 ## Acceptance criteria (whole package)
 

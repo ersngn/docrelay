@@ -1082,7 +1082,12 @@ PR #23. **Unmerged, and subject to the owner's review; not merge-approved.**
   - **A refusal is a typed denial.** Nothing is written. An issuance answers with the generic acknowledgement, rolled
     back and with the decoy, as the A3.2 / round-3 N2 behaviour after a clock step required. A consumption answers with
     the invalid-token error, as `ConsumeAsync` returning false did.
-  - A state passed for another account than the row the store locked is a caller error, and it throws.
+  - **Lock proof:** the store writes only after **its own locked read of that account's token row in the same
+    transaction** (keyed by EF's per-enlistment transaction id; Npgsql reuses transaction objects on pooled
+    connections). A missing tracked row is therefore never taken as proof of a locked missing row. A state for another
+    account, or a read from an earlier transaction, is a caller error and throws. An IL test pins the store's callers
+    (VerifyEmail and `VerificationIssuer`, both of which lock the account first) and the issuer's callers (Register and
+    `VerificationReissue`).
   - Evidence: mutants M03 and M17; the store re-check tests in `ControlPlaneTransactionTests`.
 
 **A4.4 Token persistence (Q4).**
@@ -1101,7 +1106,8 @@ PR #23. **Unmerged, and subject to the owner's review; not merge-approved.**
 - **Timing:** re-measured against `c708891` (evidence §31); no artificial delay.
   - The registration gap between a new and an existing email widened from about 1.05 ms to about 2.05 ms.
   - The resend gap is unchanged.
-  - **Owner decision.**
+  - **Owner decision (2026-12-03):** accepted **temporarily** for I01-T01, **not as production-ready**. It is an
+    explicit I01-T03 security obligation (A4.13).
 
 **A4.6 Control-plane transaction executor.**
 - **What replaced what:** `ControlPlaneUnitOfWork` and `ControlPlaneScope` are replaced by `IControlPlaneTransaction`.
@@ -1123,8 +1129,14 @@ PR #23. **Unmerged, and subject to the owner's review; not merge-approved.**
   - enlistment refuses changes staged outside a transaction;
   - cleanup is exception-safe, and never overrides a committed outcome or the original exception;
   - `ControlPlaneCommandGuard` still rejects commands outside the active transaction;
-  - work that catches a provider exception never returns Commit (an aborted PostgreSQL transaction would silently roll
-    back).
+  - **an aborted transaction is never reported as committed.** Demonstrated before the fix: work that caught a
+    database error and returned Commit was reported as committed, while PostgreSQL's COMMIT silently rolled the aborted
+    transaction back. Now the command guard records every failed or cancelled command of the active transaction, and
+    the executor refuses the commit (rollback and an exception). There is no extra round trip.
+  - **a failing commit is reported as a failure**, never as success; its outcome may be ambiguous.
+  - **every cleanup step is protected** (context reset, transaction dispose, connection dispose; any non-fatal
+    exception). A cleanup failure never replaces a committed outcome or the original exception, and is logged without
+    detail (event 41001). A context that could not be reset fails closed on its next use.
 - **Decoy timing:** the decoy runs after the transaction has ended (row locks released), as at `c708891`.
 - **A1.1 wording:** references to `ControlPlaneUnitOfWork` / `ControlPlaneScope.EnterUser` now mean this executor and
   `ControlPlaneTransactionOptions.ForUser`. The guardrail tests are retargeted with the same exact-file assertions.
@@ -1173,10 +1185,64 @@ PR #23. **Unmerged, and subject to the owner's review; not merge-approved.**
 **A4.11 Remaining gates (not closed by A4).**
 - the owner's review and merge readiness of PR #23;
 - the I01-T02 consent contract;
-- I01-T03 timing and multi-replica rate limiting;
+- I01-T03 timing and multi-replica rate limiting, including the registration timing obligation (A4.13);
 - I01-T04 relay and `max_attempts`;
 - the production key store, Data Protection key ring and key rotation operations;
 - deployment and proxy configuration;
-- the CODEOWNERS rule for compatibility-exception manifests.
+- code-owner review of compatibility-exception manifests. `.github/CODEOWNERS` now names the verified owner for
+  `docs/api/compatibility-exceptions/`, but it is **not enforced**: branch protection and rulesets are unavailable on
+  this private Free-plan repository (API 403), and a PR author cannot approve their own PR. Enforcement needs an owner
+  action (a plan upgrade or a public repository, then a rule requiring code-owner review, and a second reviewer
+  identity or a documented admin bypass).
+
+**A4.12 Accepted internal semantic differences (owner's final targeted review, 2026-12-03).** These are reviewed,
+internal behavioural refinements. They are **not** a claim that absolutely no behaviour changed.
+- **A. `outbound_messages.available_at`:**
+  - **What changed:** it is the issuance's database-clock reading, taken after the account and token locks and
+    before the writes, instead of `clock_timestamp()` evaluated in the INSERT. The difference is below a millisecond.
+  - **What did not change:** `expires_at` (the token's expiry, whole milliseconds).
+  - **Why no message becomes eligible early:** the row is invisible to the relay until the commit, and
+    `available_at` < `expires_at`.
+  - **I01-T04 relay:** its assumptions hold, because it selects queued, unexpired rows whose `available_at` has
+    passed.
+  - Test: `VerificationTimeTests.The_outbound_row_is_available_from_the_issuance_time_and_expires_with_the_token`.
+- **B. `VerificationIssuancePolicy.IssuanceClockTolerance` (30 s):**
+  - **Why a tolerance exists at all:** the persistence re-check reads the database clock itself, as `c708891`'s
+    `IssueAsync` did, milliseconds after the decision's reading. The new state's issue time must therefore be checked
+    against a later reading.
+  - **What it checks:** an issuance dated after the store's reading is refused (a clock step back, or a future date
+    that would extend the lifetime or block later issuances). One older than 30 s is refused as not belonging to this
+    transaction.
+  - **Is the lower bound security-critical?** No. Backdating can only shorten a token or make cooldown and cap
+    stricter. The bound is a sanity limit and is far above any real gap between the two readings.
+  - **What a refusal does:** nothing is issued, and the generic acknowledgement is returned (round-3 N2 behaviour).
+    For a new registration this means no account is created, and the owner registers again.
+  - **Unchanged:** cooldown, the rolling cap and expiry precision (re-validated with the same `Decide`/`Plan` at the
+    issue time).
+  - **Not a security-policy change:** it adds no new acceptance. Before the fix nothing was re-checked against a
+    second clock reading; now more is refused.
+  - **Tests:** exact millisecond boundaries (unit); clock steps of −1 s, +25 s and +31 s (integration); an
+    end-to-end step back; the caller's own state is never used (mutants M17 and M23).
+- **C. Password error mapping by source:** behaviour with the configured validators is unchanged.
+  - **What differs:** only a future *custom* validator whose code does not start with `Password` now maps to
+    `password` INVALID instead of the token error.
+  - **Regression coverage:** `PasswordCredentialsEquivalenceTests` (`CompanyBlocklist`, `PasswordRejectedByPolicy`,
+    and a reasonless rejection) and `AccountActivationTests`.
+  - No custom validator is introduced.
+
+**A4.13 I01-T03 security obligation: registration timing (owner decision, 2026-12-03).**
+- **What was accepted:** the measured widening of the registration gap between a new and an existing email (about
+  1.05 ms to about 2.05 ms; local, small samples) is accepted **temporarily** for I01-T01. It is **not
+  production-ready**, and it is **not resolved**.
+- **I01-T03 must deliver:**
+  - representative network-level characterization;
+  - statistical timing analysis;
+  - multiple application instances;
+  - rate-limit interaction;
+  - an account-enumeration threat assessment;
+  - mitigation alternatives and their trade-offs;
+  - explicit closure evidence, or owner risk acceptance.
+- **Not allowed until then:** artificial delays, random jitter, unnecessary hashing, dummy database operations, or
+  reverting EF Core to narrow the gap.
 
 **Completion:** I01, I01-T01 and I01-T04 are **not** complete.

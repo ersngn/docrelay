@@ -201,8 +201,12 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
   - commit, rollback, and cleanup (detach, `ChangeTracker.Clear()`, a fresh connection object);
   - **no nesting or concurrent use** (an atomic claim), and fail-closed use outside a transaction (command guard);
   - exception-safe cleanup that never overrides a committed outcome.
-- **A database error aborts the PostgreSQL transaction** (no savepoints in executor-owned transactions). Code that
-  catches a provider exception returns a rollback outcome; it never commits.
+- **A database error aborts the PostgreSQL transaction** (no savepoints in executor-owned transactions), and PostgreSQL
+  answers a later COMMIT with a silent rollback. The control-plane executor therefore refuses to commit after any failed
+  or cancelled command (enforced). Code that catches a provider exception still returns a rollback outcome, so that the
+  answer is explicit.
+- **Cleanup never changes an outcome:** a committed result or the original exception always stands, and an
+  unrecoverable context fails closed.
 - **Commit uses `CancellationToken.None`:** a started commit is never abandoned. Cancellation applies until then.
   (The tenant side's request-token commit is P1-E debt.)
 - **Deliberate multi-transaction flows** (Identity: an unscoped lookup, then a user-scoped write) are explicit separate
