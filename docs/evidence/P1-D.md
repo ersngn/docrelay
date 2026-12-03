@@ -273,7 +273,7 @@ next transaction. It ends first in cleanup, so later reports are ignored. Proven
 - no failure leaks into the next transaction in the same scope;
 - the idempotent-command protection is kept.
 
-**`TenantTransactionExecutorTests` (19):**
+**`TenantTransactionExecutorTests` (20 after the targeted review; 19 before):**
 - commit and rollback outcomes; joined work never commits on its own;
 - an exception rolls back;
 - repeated enlistment shares one backend, transaction and scope;
@@ -295,7 +295,10 @@ next transaction. It ends first in cleanup, so later reports are ignored. Proven
 - joined work cannot commit or roll back the executor's transaction through EF;
 - after a request, the context is garbage-collected although the pooled connection, and its transaction object, live on.
 
-**`TenantTransactionFaultTests` (12):**
+**`TenantTransactionConcurrencyTests` (11, new in the targeted review):** see §16.1.
+
+**`TenantTransactionFaultTests` (12 before the targeted review; 9 after, rewritten to real faults without a production
+seam, §16.2):**
 - **Cleanup after a commit:** a detach failure keeps the commit and every remaining step still runs (checked step by
   step); only the affected context becomes unusable, and the other context and the executor work again.
 - **Each other cleanup step, failing alone after a commit:** transaction dispose, connection dispose, savepoint
@@ -383,6 +386,30 @@ With one physical connection, a later transaction proves that the transaction an
 
 **Not mutated:** the thread-safety of the enlistment records (a lock), which cannot be tested deterministically.
 
+**Final run on the code after the targeted review (`11806c6`): 32 of 33 killed.**
+- Each mutant ran on a fresh build, against 105 tests in 10 classes; the new `TenantTransactionConcurrencyTests` were
+  added to the set.
+- The 20 mutants above were re-targeted to the rewritten code where it moved, and are all killed again. Two of them
+  first failed to build: a constant `if (false)` makes code unreachable and warnings are errors; a non-constant false
+  fixed that.
+- The 13 new mutants:
+
+| Mutant | Killed by |
+|---|---|
+| R01 overlapping joins allowed | the lease, overlap and incomplete-enlistment tests (5) |
+| R02 a rejected overlap does not disqualify | the overlap theory (both cases), the incomplete-enlistment and running-child tests (5) |
+| R03 nested overlap allowed (no child lease) | `Overlapping_children_inside_a_joined_operation_are_rejected_too`, `An_operation_returning_while_its_child_still_runs…` (3) |
+| R04 stale flow allowed | `A_delayed_child_of_an_ended_transaction_can_neither_join_a_later_one_nor_start_its_own` (2) |
+| R05 a pending enlistment treated as joined | `A_reentrant_join_never_treats_a_pending_enlistment_as_joined` |
+| R06 logger failure unguarded | `A_failing_logger_during_cleanup_never_changes_a_confirmed_commit` |
+| R07 a nested owner attempt does not disqualify | `A_swallowed_nested_owner_attempt_disqualifies_the_transaction` (**survived first**; this test was added for it) |
+| R08 a finished operation lends its lease | `A_child_that_outlives_its_joined_operation_cannot_overlap_the_next_one` |
+| R09 no quiesce before the outcome | `A_commit_while_a_child_join_is_still_running_is_refused_and_nothing_commits` |
+| R10 an unfinished child does not disqualify | `An_operation_returning_while_its_child_still_runs_disqualifies_the_transaction` |
+| R11 a nested call in a standalone transaction does not disqualify | `A_swallowed_nested_call_inside_a_standalone_transaction_disqualifies_it` |
+| R12 EF-native transaction from a stale flow | `A_commit_while_a_child_join_is_still_running_is_refused_and_nothing_commits` (its "running-b" write) |
+| R13 a late enlistment record accepted after cleanup | **survived: equivalent under the other guards.** A join can reach the record only from a flow whose transaction has ended, which `RejectStaleFlow` rejects first; `Quiesce` and the finished-operation leases stop new operations during the end. Kept as defence in depth |
+
 ## 11. Security regression assessment
 
 **Unchanged:**
@@ -429,7 +456,8 @@ SQL access exists.
 |---|---|
 | `dotnet restore DocRelay.slnx --locked-mode` | OK, no lockfile or package change |
 | `dotnet build DocRelay.slnx -c Release --no-incremental` | 0 warnings, 0 errors |
-| Full backend, CI filter (`dotnet test --solution DocRelay.slnx -c Release --no-build --filter-not-trait "Category=RemoteAws"`) | **1631/1631 passed**, 0 failed, 0 skipped (main `8d7678a`: 1587; +44). Includes the F02 isolation, RLS, fail-closed and pool-reuse suites; F03/F04 pipeline, unit-of-work, idempotency, outbox, inbox, dispatch-queue, job, lease, fencing and poison suites; P1-E; I01-T01 (control plane); the offline storage suites |
+| **Final tree after the targeted review (`11806c6`)** | **1643/1643 passed**, 0 failed, 0 skipped (main `8d7678a`: 1587; +56); architecture 88/88; hygiene (1588 files), 183 script tests, backlog, dependency plan, problem resources: OK; classification backend only |
+| Full backend, CI filter, before the targeted review (`d505b18`; `dotnet test --solution DocRelay.slnx -c Release --no-build --filter-not-trait "Category=RemoteAws"`) | **1631/1631 passed**, 0 failed, 0 skipped (main `8d7678a`: 1587; +44). Includes the F02 isolation, RLS, fail-closed and pool-reuse suites; F03/F04 pipeline, unit-of-work, idempotency, outbox, inbox, dispatch-queue, job, lease, fencing and poison suites; P1-E; I01-T01 (control plane); the offline storage suites |
 | P1-D classes | `TenantAbortedTransactionTests` 12/12; `TenantTransactionExecutorTests` 19/19; `TenantTransactionFaultTests` 12/12; `ConnectionPoolReuseTests` 6/6; architecture 87/87 |
 | Python script tests; `backlog.py validate`; `check_dependency_plan.py`; problem resources; hygiene; `git diff --check` | 183 OK; OK; OK; OK; OK (1586 files); OK |
 | Change classification of the branch diff (`ci_scope.py --classify`) | backend only (frontend and contract false) |
@@ -489,5 +517,183 @@ reported as committed. Confirmed correct:
   either.
 - **Parallel database operations** on one tenant transaction are not supported (§16.1). What is enforced and what remains a
   programming contract is listed in §16.1.
+- **Control-plane mid-stream false commit:** latent, reproduced and characterized (§16.6). The verified-commit correction is
+  a follow-up proposal that needs separate owner approval.
 - **Out of scope** (P1 plan): P1-H (shared test infrastructure), P1-C, P1-B, P1-A, P1-F, P1-G and the P2 service-locator
   redesign.
+
+## 16. Owner's targeted architecture and correctness review (reviewed head `d505b18`)
+
+The architecture was accepted in principle. Corrections at `4d950f7`, `6013180`, `65fb549` and `11806c6`. Main is
+unchanged (`8d7678a`).
+
+### 16.1 Concurrency and ownership (§2 of the review)
+
+**Confirmed:**
+- AsyncLocal flow ownership does not make execution exclusive. Child tasks started inside the owner's work inherit its
+  flow, and before this round two such children joined concurrently.
+- Enlistment was recorded before adoption completed, so a racing caller could see the context as enlisted.
+- A child task started inside a joined operation and outliving it kept the operation's child lease (found by me before
+  the second review; also its scenario B).
+- The owner could return `Commit` while a child join it did not await was still running. That committed the child's
+  first statements: a partial commit (second review, scenario A).
+
+**Correction** (`TenantUnitOfWorkImpl.cs` `JoinAsync`, `Quiesce`, `RejectStaleFlow`; `TenantTransaction.cs`
+`JoinedOperation`, `TryRecord`):
+
+| Case | Result |
+|---|---|
+| A. Two child tasks join the same context | the second is rejected ("never overlap"); the transaction is disqualified, so a swallowed rejection still commits nothing |
+| B. Two child tasks join different contexts on one connection | same as A |
+| Overlapping children inside a joined operation | rejected by the operation's child lease |
+| C. A join while an enlistment is incomplete | rejected by the lease. A reentrant join of the same context from inside its own adoption is rejected by the pending-enlistment state ("still being enlisted") |
+| D. A delayed child of an ended transaction | can neither join a later transaction (which is not disqualified) nor start its own (executor or EF-native: the scope interceptor also checks it) |
+| E. A swallowed rejection, nested owner attempt or nested call inside a standalone transaction | disqualifies the transaction |
+| A child that outlives its joined operation | the finished operation lends no lease; an operation returning while its child still runs disqualifies the transaction |
+| Commit while a child operation is still running | `Quiesce` takes the top-level lease before the outcome and holds it through the end. If it is still held, the transaction is disqualified: never a partial commit |
+| Sequential joins, and nested joins (a consumer inside `CompleteJob`) | unchanged and tested |
+
+- **Enlistment records** are atomic (a racing second record is refused) and are refused after cleanup took them.
+- **Enforced:** everything in the table above.
+- **Programming contract (not enforced):**
+  - parallel database operations on one tenant transaction are not supported;
+  - direct commands of an operation's own work that overlap its child operations are not leased. They fail closed only
+    through the provider (Npgsql refuses concurrent use of a connection, and that failed command disqualifies the
+    transaction); EF's same-context concurrency detector fires before a command exists.
+
+**Tests** (`TenantTransactionConcurrencyTests`, deterministic task-completion-source gates; `Task.Run` children inherit
+the owner's flow):
+- legitimate sequential and nested joins;
+- cases A and B (theory), including a swallowed rejection;
+- nested overlap;
+- the outliving child;
+- a commit while a child is still running;
+- an operation returning with a running child;
+- a swallowed nested owner attempt;
+- the lease rejection during incomplete enlistment;
+- the reentrant pending enlistment;
+- delayed children (no active generation, and a later generation).
+
+### 16.2 Test seams removed (§3)
+
+**Removed:** the internal `BeginAsync`/`CommitAsync`/`RollbackAsync`, `EnlistAsync`, `DisposeAsync` and the `FaultPoint`
+hook. The executor's only lifecycle is `ExecuteAsync`, plus the extension's standalone path running the same lifecycle.
+
+**Guard:** `The_tenant_executor_has_one_lifecycle_and_no_test_seam` pins its non-private members exactly, accessors
+included: `ExecuteAsync`, `ExecuteStandaloneAsync`, `JoinAsync`, `RejectStaleFlow`, `get_Current`, `get_IsActive`,
+`get_IsAvailable`. It also bans any `*Fault*` member and any disposal interface.
+
+**The tests now use:**
+- `ExecuteAsync` in separate DI scopes;
+- a test-side `Request` helper that keeps two concurrent units of work open in the idempotency contract tests;
+- real faults (a faulty test context, a failing adoption interceptor, `pg_terminate_backend`, a throwing logger).
+
+The blocking-on-the-unique-key proof now waits on `pg_locks` for a lock wait instead of a fixed delay.
+
+**Retained seam:** none.
+
+**Consequence:** a genuine provider failure inside the transaction, connection or batch disposal is no longer
+fault-injected. Those calls use the same protected cleanup as the tested steps.
+
+### 16.3 Change tracker (§4)
+
+**Decision:** cleared after every completed executor transaction: commit, rollback outcome, exception, and refused or
+failed commit.
+
+**Why:** tracked state can be stale after immediate SQL (raw UPDATEs, `ExecuteUpdate`/`ExecuteDelete`), triggers or
+database-generated values, and after a rollback it describes nothing.
+
+**Caller audit (production):**
+
+| Caller | Finding |
+|---|---|
+| `TransactionBehavior` | returns the `Result`; the command's DI scope ends with it |
+| `StartJob`, `CompleteJob`, `FinalizeDeadJob` | return outcome records. `OutboxPublishJob` loads and saves its message inside `CompleteJob`'s join |
+| `Outbox.EnqueueAsync` | returns an id |
+| `PostgresIdempotencyStore` | `AsNoTracking` and SQL; returns reservation records |
+| `SaveChanges(acceptAllChangesOnSuccess: false)` | none |
+| Tenant `ExecuteUpdate`/`ExecuteDelete` | none (RS-13/RS-15 are raw) |
+
+**No approved contract depends on post-transaction tracking.** Returned objects keep their values, detached.
+
+**Test:** `Change_trackers_are_cleared_after_every_completed_transaction_and_returned_objects_are_kept`. It includes a
+row changed behind the context, which a later transaction reads from the database, not from the stale tracker.
+
+### 16.4 Verified commit and cleanup (§5)
+
+**Success boundary:** the commit is confirmed the moment the batch returns (`transaction.Committed` is set before
+anything else). Disposing the batch is protected cleanup (step `commit batch dispose`), and a logger failure inside
+cleanup is swallowed. So no cleanup step, the batch disposal included, can turn a confirmed commit into an error.
+
+| Case | Behaviour |
+|---|---|
+| Probe failure (25P02) | refusal and rollback |
+| Deferred-constraint COMMIT failure | the server ended the transaction (`EndedByServer`); no rollback; the provider error is reported |
+| Connection lost during the batch | the provider error is reported; a rollback is attempted (protected); success is never claimed, and neither is a rollback |
+| Retries | none |
+
+**Tests:**
+- `A_failing_logger_during_cleanup_never_changes_a_confirmed_commit`;
+- the P1-E COMMIT-boundary tests (failing, ambiguous, cancelled);
+- the cleanup fault tests.
+
+**Not deterministically simulated:** a failure of `NpgsqlBatch.DisposeAsync`, transaction or connection disposal.
+
+### 16.5 Native EF transaction boundaries (§6)
+
+**What stays, for F02 tests only (approved semantics, unchanged):** implicit `SaveChanges` transactions,
+`Database.BeginTransaction` and adopted external transactions.
+
+**Production:**
+- **No other transaction owner:** `Only_the_transaction_executors_control_transaction_lifecycles` (IL) pins
+  `ControlPlaneTransaction`, `TenantScopeInterceptor` (F02 native rollback) and `TenantUnitOfWork`.
+- **Reviewed `SaveChanges` callers:** the new `Only_reviewed_production_code_calls_SaveChanges` (IL) pins the reviewed
+  callers. Each runs inside an executor: `Outbox`, `OutboxPublishJob` (inside `CompleteJob`'s join), the executor's own
+  flush, the `TenantDbContext` overrides, and the control-plane Identity stores inside `IControlPlaneTransaction` work.
+  A new caller must be reviewed.
+- **Native transactions cannot slip in:**
+  - while an executor transaction is active, an EF-native transaction is refused;
+  - a stale child flow cannot open one either (§16.1).
+- **Pool reuse** of the production path is proven independently by the executor's own tests (a pool of one, after every
+  failure kind; the reused provider object; the collected context).
+- **Unusable or partially reset contexts** stay fail-closed (fault tests).
+- **F02 security assertions** are unchanged, apart from the one adapted held-open-connection test (§9.1).
+
+### 16.6 Control-plane residual risk (§7, read-only)
+
+**Reproduced:** `ControlPlaneMidStreamCharacterizationTests` (trait `KnownRisk-ControlPlaneMidStream`) on real
+PostgreSQL with `docrelay_control`:
+1. an UPDATE affects 1 row (asserted);
+2. a reader then fails mid-stream, and the work swallows that;
+3. the work returns `Commit`.
+
+The executor reports success, and the row is unchanged. A positive control without the failing reader commits.
+
+**Cause:** the control plane relies on command-failure tracking and a plain `CommitAsync`. EF interception does not see
+mid-stream reader failures.
+
+**Reachability:** **latent**, not currently reachable in production. The only control-plane catch, `IdentityUserStore`'s
+unique violation on `SaveChanges`, is a failed command the guard sees, and no control-plane code swallows a query
+failure.
+
+**Smallest correction (follow-up proposal, needs separate owner approval):**
+- use the same verified commit in `ControlPlaneTransaction`: a pipelined `SELECT 1; COMMIT`, which is one round trip and
+  a raw-SQL inventory entry;
+- invert the characterization test.
+
+Not implemented here.
+
+### 16.7 Second focused independent review (read-only agent, `d505b18..6013180`)
+
+| Finding | Resolution |
+|---|---|
+| Major: a finished operation's child lease could still be taken (the review's scenario B) | Already fixed in `65fb549` (finished operations lend no lease; test `A_child_that_outlives_its_joined_operation_cannot_overlap_the_next_one`) |
+| Major: a commit while a child join was still running committed part of it (scenario A) | `Quiesce` before the outcome; an operation finishing with a running child disqualifies the transaction. Tests for both |
+| Major (same root cause): a late `Record` after cleanup; racing records of one context | Atomic `TryRecord`, refused after `TakeEnlisted` |
+| Minor: a swallowed nested call in a standalone transaction committed | Disqualifies the transaction (test) |
+| Minor: the control-plane reproduction lacked a positive control | Row count asserted; a positive-control test was added |
+| Nit: blocking proved only by timing | `pg_locks` lock-wait condition |
+| Nit: the seam guard was narrower than claimed | Exact non-private member allowlist, accessors included |
+| Nit: a test name overstated what it proves | Renamed (`…_rejected_by_the_operation_lease`); it asserts the message |
+| Nit: dangling §16 references | This section |
+| Also found while fixing scenario A | A stale child's `SaveChanges` could open an EF-native transaction after the end. The scope interceptor now rejects it (asserted by the running-child test) |
