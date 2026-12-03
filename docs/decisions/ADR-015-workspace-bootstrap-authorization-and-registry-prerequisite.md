@@ -1047,8 +1047,10 @@ PR #23. **Unmerged, and subject to the owner's review; not merge-approved.**
   - unchanged for every configured validator;
   - password failures are now identified by their **source** (a password validator), not by a `Password*` code prefix;
   - **one deviation, unreachable today:** a *custom* password validator whose code does not start with `Password` now
-    yields `password` INVALID instead of the token error. No such validator is configured. A validator failure without
-    any error still yields the token error, as before.
+    yields `password` INVALID instead of the token error. No such validator is configured.
+  - A validator failure without any error still yields the token error, as before. The adapter reports a rejection
+    without field errors, and VerifyEmail maps it (the use case's decision).
+  - Activation is reachable only from VerifyEmail (IL architecture test).
 
 **A4.3 Dedicated verification service (Q3, refines D6).**
 - **What replaced the token provider:** `EmailVerificationTokenProvider` (`IUserTwoFactorTokenProvider`) and the
@@ -1069,14 +1071,19 @@ PR #23. **Unmerged, and subject to the owner's review; not merge-approved.**
 - **Policy enforcement:**
   - The policy is evaluated **once** for the decision, under the account and token locks, with **one** database-clock
     reading.
-  - **The re-check under the locks is preserved**, at the persistence boundary: `VerificationTokenStore.SaveAsync`
-    re-checks every transition, for every caller, with `VerificationIssuancePolicy.PermitsTransition` (the same single
-    policy). The rules: an unreadable state is never replaced; a consumption must be exactly the stored active token;
-    an issuance must satisfy cooldown, cap, expiry and history.
-  - This replaces the A3.2 re-check in `EmailVerificationTokens.IssueAsync`, which read the clock a second time.
-  - Because there is no second clock read, the A3.2 case "refused at the re-check after a clock step → generic
-    acknowledgement" can no longer occur. A refusal by `PermitsTransition` is now an invariant violation (rollback,
-    500), and the handlers cannot reach it (mutant M03; `The_token_store_refuses_a_policy_violating_write_from_any_caller`).
+  - **The re-check under the locks is preserved**, at the persistence boundary, as `c708891`'s
+    `IssueAsync`/`ConsumeAsync` did it. `VerificationTokenStore.SaveAsync` re-checks every transition, for every
+    caller, with `VerificationIssuancePolicy.PermitsTransition` (the same single policy), using **its own locked prior
+    state** (never the caller's copy) and **its own database-clock reading**. The rules:
+    - an unreadable state is never replaced;
+    - a consumption must be exactly the stored token, still unexpired at the store's clock reading;
+    - an issuance must be dated by this transaction's clock (not in the future, not more than 30 s old), and satisfy
+      cooldown, cap, expiry and history.
+  - **A refusal is a typed denial.** Nothing is written. An issuance answers with the generic acknowledgement, rolled
+    back and with the decoy, as the A3.2 / round-3 N2 behaviour after a clock step required. A consumption answers with
+    the invalid-token error, as `ConsumeAsync` returning false did.
+  - A state passed for another account than the row the store locked is a caller error, and it throws.
+  - Evidence: mutants M03 and M17; the store re-check tests in `ControlPlaneTransactionTests`.
 
 **A4.4 Token persistence (Q4).**
 - **Schema unchanged:** `identity.user_tokens.value` keeps the v2 representation. No new table, column, grant or format.
@@ -1091,7 +1098,10 @@ PR #23. **Unmerged, and subject to the owner's review; not merge-approved.**
 - **Locks:** the account-then-token lock order and the token-row `FOR UPDATE` are kept.
 - **Statement order is unchanged:** user INSERT → token write → outbound INSERT; consumption UPDATE → activation
   UPDATE. The token store flushes explicitly to keep that order.
-- **Timing:** re-measured (evidence §31); no artificial delay.
+- **Timing:** re-measured against `c708891` (evidence §31); no artificial delay.
+  - The registration gap between a new and an existing email widened from about 1.05 ms to about 2.05 ms.
+  - The resend gap is unchanged.
+  - **Owner decision.**
 
 **A4.6 Control-plane transaction executor.**
 - **What replaced what:** `ControlPlaneUnitOfWork` and `ControlPlaneScope` are replaced by `IControlPlaneTransaction`.
@@ -1106,8 +1116,16 @@ PR #23. **Unmerged, and subject to the owner's review; not merge-approved.**
   5. commits **only** for `TransactionOutcome.Commit`, after flushing staged changes, with `CancellationToken.None`;
   6. rolls back for a rollback outcome, an exception or a cancellation before the commit;
   7. always detaches, clears change trackers, and gives each context a fresh unopened connection.
-- **Rules:** no nesting; the user never switches within a DI scope; `ControlPlaneCommandGuard` still rejects commands
-  outside the active transaction.
+- **Rules:**
+  - no nesting and no concurrent use (an atomic claim);
+  - the user never switches within a DI scope;
+  - cancellation is checked immediately before the commit;
+  - enlistment refuses changes staged outside a transaction;
+  - cleanup is exception-safe, and never overrides a committed outcome or the original exception;
+  - `ControlPlaneCommandGuard` still rejects commands outside the active transaction;
+  - work that catches a provider exception never returns Commit (an aborted PostgreSQL transaction would silently roll
+    back).
+- **Decoy timing:** the decoy runs after the transaction has ended (row locks released), as at `c708891`.
 - **A1.1 wording:** references to `ControlPlaneUnitOfWork` / `ControlPlaneScope.EnterUser` now mean this executor and
   `ControlPlaneTransactionOptions.ForUser`. The guardrail tests are retargeted with the same exact-file assertions.
 - **Tenant side unchanged:** the merged `TenantUnitOfWork` is not changed (P1-D/E).

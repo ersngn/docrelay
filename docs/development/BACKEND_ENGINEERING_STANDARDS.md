@@ -130,7 +130,8 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
   - `SaveChangesAsync` (change tracking) or `ExecuteUpdateAsync` (set-based, immediate, no tracking);
   - optimistic concurrency through concurrency tokens; null-safe predicates must be proven.
 - **Least privilege beats ORM convenience.**
-  - A column the role may not insert or update is excluded from EF writes (`NotWrittenByTracking`).
+  - A column the role may not insert or update is excluded from EF writes (`NotWrittenByTracking`). A tracked change to
+    such a column fails closed; it is never silently dropped.
   - Nothing is generated or read back (no `RETURNING`) unless the role may SELECT it.
   - **Grants are never widened to make EF work.**
 - **Every EF write on a restricted table has a generated-SQL test** that runs as the real role
@@ -179,10 +180,18 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
 
 ## 10. Transactions and Unit of Work (MUST)
 
-- **The handler owns the transaction boundary.**
-  - It calls the data plane's executor (tenant `TransactionBehavior`, or `IControlPlaneTransaction.ExecuteAsync`).
-  - Handlers and repositories never call Begin, Commit or Rollback.
-- **Commit and rollback are explicit.**
+- **The use case owns the transaction boundary.**
+  - The handler, or an Application service it calls and that documents the boundary (Identity's `VerificationReissue`
+    for its two deliberate transactions), calls the data plane's executor.
+  - Handlers, services and repositories never call Begin, Commit or Rollback.
+- **Commit rule per data plane:**
+  - **Control plane** (`IControlPlaneTransaction`): an explicit `TransactionOutcome`, so a successful `Result` may
+    still roll back (enumeration-safe denials).
+  - **Tenant plane** (`TransactionBehavior`, merged F02): commits when the command's `Result.IsSuccess`; a failed
+    `Result` rolls back.
+  - A tenant handler that needs "success but roll back" cannot express it today. It must not invent a workaround: it
+    raises the P1-D executor unification first.
+- **Commit and rollback are explicit (control plane).**
   - The work returns `TransactionOutcome.Commit(value)` or `TransactionOutcome.Rollback(value)`.
   - Denied, read-only and failed-business outcomes roll back.
   - Exceptions roll back and are rethrown.
@@ -190,7 +199,10 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
   - the connection, the transaction-local scope settings and context enlistment;
   - flushing staged changes before commit;
   - commit, rollback, and cleanup (detach, `ChangeTracker.Clear()`, a fresh connection object);
-  - **no nesting**, and fail-closed use outside a transaction (command guard).
+  - **no nesting or concurrent use** (an atomic claim), and fail-closed use outside a transaction (command guard);
+  - exception-safe cleanup that never overrides a committed outcome.
+- **A database error aborts the PostgreSQL transaction** (no savepoints in executor-owned transactions). Code that
+  catches a provider exception returns a rollback outcome; it never commits.
 - **Commit uses `CancellationToken.None`:** a started commit is never abandoned. Cancellation applies until then.
   (The tenant side's request-token commit is P1-E debt.)
 - **Deliberate multi-transaction flows** (Identity: an unscoped lookup, then a user-scoped write) are explicit separate
@@ -216,6 +228,11 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
   - no `.Result` or `.Wait()`.
 - **Nullable reference types and warnings-as-errors are on.** No `!` without a proof comment, or an invariant the line
   above establishes.
+  - **One standing exception:** a command or query member that its request validator requires (`NotEmpty`) may be
+    dereferenced with `!` in the handler. The pipeline validates before every handler.
+  - Prefer patterns (`is { } x`) or `[NotNullWhen]` over `!` everywhere else.
+- **Framework APIs without a `CancellationToken`** (for example `UserManager.CreateAsync`): check the token before
+  calling them, and record the limitation.
 
 ## 13. Sensitive data, logging and observability (MUST)
 
@@ -298,6 +315,7 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
   - helper-rendered SQL in merged migrations, and catalog tests that partly derive their expectation from production
     helpers (dispatch queue, tenant probes);
   - three copies of the role check;
-  - two tenant transaction mechanisms, and commits that use the request token;
+  - two tenant transaction mechanisms, commits that use the request token, and a tenant commit rule (`Result.IsSuccess`)
+    that differs from the control plane's explicit outcome;
   - two EF-expressible raw UPDATEs (RS-13, RS-15);
   - the analyzer baseline.
