@@ -16,8 +16,11 @@ namespace DocRelay.BuildingBlocks.Infrastructure.ControlPlane;
 /// <item><b>Commit:</b> only for a commit outcome: staged EF changes are flushed, cancellation is checked one last time,
 /// then the commit runs with <see cref="CancellationToken.None"/> (a started commit is never abandoned). A commit is
 /// refused (rollback, exception) when any command of the transaction failed or was cancelled, even if the work caught
-/// the error: PostgreSQL has aborted the transaction and its COMMIT would silently roll back. A commit that itself
-/// fails is reported as a failure, never as success (its outcome may be ambiguous).</item>
+/// the error: PostgreSQL has aborted the transaction and its COMMIT would silently roll back. The guard sees only EF
+/// commands, so the commit is also <b>verified</b> (P1-D.1): a probe is pipelined before COMMIT in the same round trip;
+/// on an aborted transaction it fails (25P02), PostgreSQL skips the COMMIT and the commit is refused the same way. A
+/// commit that itself fails, or loses its connection, is reported as that failure, never as success (its outcome may
+/// be ambiguous).</item>
 /// <item><b>Rollback:</b> for a rollback outcome, any exception and any cancellation before the commit.</item>
 /// <item><b>End, whatever the outcome:</b> each context is detached, its change tracker cleared and given a fresh
 /// unopened connection; the transaction and connection are disposed (pooled connections reset with DISCARD ALL). Every
@@ -33,6 +36,11 @@ public sealed partial class ControlPlaneTransaction(
     : IControlPlaneTransaction, IAsyncDisposable
 {
     private const string SetUserSql = "SELECT set_config('app.user_id', $1, true)";
+    private const string CommitProbeSql = "SELECT 1";
+    private const string CommitSql = "COMMIT";
+
+    private const string AbortedMessage =
+        "A command of this control-plane transaction failed, so PostgreSQL aborted it; it cannot commit (fail closed).";
 
     private int _active;
     private bool _commandFailed;
@@ -108,13 +116,12 @@ public sealed partial class ControlPlaneTransaction(
 
                 if (_commandFailed)
                 {
-                    throw new InvalidOperationException(
-                        "A command of this control-plane transaction failed, so PostgreSQL aborted it; it cannot commit (fail closed).");
+                    throw new InvalidOperationException(AbortedMessage);
                 }
 
                 // Cancellation applies until the commit starts, also for work that only wrote immediately.
                 cancellationToken.ThrowIfCancellationRequested();
-                await _transaction!.CommitAsync(CancellationToken.None).ConfigureAwait(false); // never abandon a started commit
+                await VerifiedCommitAsync().ConfigureAwait(false); // never abandon a started commit
             }
             else
             {
@@ -131,6 +138,41 @@ public sealed partial class ControlPlaneTransaction(
         finally
         {
             await EndAsync(enlisted).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// COMMIT in one round trip with a probe pipelined before it (P1-D.1; one round trip, as ADR-015 A4.6 states). On a
+    /// transaction PostgreSQL aborted, even through a failure the command guard never saw (a reader failing while its
+    /// rows are consumed, a raw command), the probe fails with 25P02 and PostgreSQL skips the COMMIT: refused like a
+    /// failed command. Only the probe can raise that state: a COMMIT on an aborted transaction silently rolls back
+    /// instead, and after the probe failed PostgreSQL skips it. Npgsql does not always attribute the error to a batch
+    /// command (observed: null), so the refusal excludes only an error attributed to the COMMIT. Every other failure (the
+    /// COMMIT failing at the server, a lost connection) propagates unchanged. The commit is never cancelled; disposing the batch is protected cleanup, so it
+    /// can neither replace a failure nor turn a confirmed commit into one.
+    /// </summary>
+    private async Task VerifiedCommitAsync()
+    {
+        var commit = new NpgsqlBatchCommand(CommitSql);
+        var batch = new NpgsqlBatch(_connection, _transaction) { BatchCommands = { new NpgsqlBatchCommand(CommitProbeSql), commit } };
+        try
+        {
+            await batch.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (PostgresException error) when (error.SqlState == PostgresErrorCodes.InFailedSqlTransaction && !ReferenceEquals(error.BatchCommand, commit))
+        {
+            throw new InvalidOperationException(AbortedMessage, error);
+        }
+        finally
+        {
+            try
+            {
+                await batch.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex) when (IsCleanupFailure(ex))
+            {
+                LogCleanup("commit batch dispose", ex);
+            }
         }
     }
 
@@ -182,7 +224,7 @@ public sealed partial class ControlPlaneTransaction(
         {
             // Already completed (committed or rolled back), or the connection broke: the server discards an open
             // transaction either way. Logged, never rethrown over the original outcome.
-            LogCleanupFailure(logger, "rollback", ex.GetType().Name);
+            LogCleanup("rollback", ex);
         }
     }
 
@@ -204,7 +246,7 @@ public sealed partial class ControlPlaneTransaction(
             }
             catch (Exception ex) when (IsCleanupFailure(ex))
             {
-                LogCleanupFailure(logger, "context reset", ex.GetType().Name);
+                LogCleanup("context reset", ex);
             }
         }
 
@@ -226,7 +268,7 @@ public sealed partial class ControlPlaneTransaction(
         }
         catch (Exception ex) when (IsCleanupFailure(ex))
         {
-            LogCleanupFailure(logger, "transaction dispose", ex.GetType().Name);
+            LogCleanup("transaction dispose", ex);
         }
 
         try
@@ -239,7 +281,20 @@ public sealed partial class ControlPlaneTransaction(
         catch (Exception ex) when (IsCleanupFailure(ex))
         {
             // The physical connection is then broken and never returned to the pool as usable.
-            LogCleanupFailure(logger, "connection dispose", ex.GetType().Name);
+            LogCleanup("connection dispose", ex);
+        }
+    }
+
+    /// <summary>Logs a cleanup failure (step and exception type only). A failing logger never changes the outcome either.</summary>
+    private void LogCleanup(string step, Exception ex)
+    {
+        try
+        {
+            LogCleanupFailure(logger, step, ex.GetType().Name);
+        }
+        catch (Exception logFailure) when (IsCleanupFailure(logFailure))
+        {
+            // There is nowhere left to report it; the outcome stands.
         }
     }
 

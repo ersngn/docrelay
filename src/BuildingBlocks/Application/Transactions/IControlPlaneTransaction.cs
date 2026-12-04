@@ -10,7 +10,8 @@ namespace DocRelay.BuildingBlocks.Application.Transactions;
 /// user never switches to a different account.</item>
 /// <item>Cancellation applies until the commit starts; a started commit is never abandoned.</item>
 /// <item>A database error aborts the PostgreSQL transaction (no savepoints), and a later COMMIT would silently roll back.
-/// Work that catches a provider exception therefore never returns a commit outcome.</item>
+/// Work that catches a provider exception therefore never returns a commit outcome. If it does, the commit is refused
+/// (an exception, nothing committed): the executor verifies the commit, including after failures it never saw.</item>
 /// </list>
 /// </summary>
 public interface IControlPlaneTransaction
