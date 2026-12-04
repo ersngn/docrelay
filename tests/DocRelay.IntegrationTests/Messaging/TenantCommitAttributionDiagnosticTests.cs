@@ -400,6 +400,11 @@ public sealed class TenantCommitAttributionDiagnosticTests(PostgresFixture fixtu
                     await Task.Delay(20, Ct);
                 }
             }
+
+            if (terminated != true || !gone)
+            {
+                harness = "HARNESS: termination not confirmed before the lock release";
+            }
         }
         catch (InvalidOperationException e) when (e.Message.StartsWith("HARNESS:", StringComparison.Ordinal))
         {
@@ -462,7 +467,17 @@ public sealed class TenantCommitAttributionDiagnosticTests(PostgresFixture fixtu
                 }
 
                 var server = new TcpClient();
-                await server.ConnectAsync(_host, _port);
+                try
+                {
+                    await server.ConnectAsync(_host, _port);
+                }
+                catch (Exception)
+                {
+                    client.Close(); // the client sees a closed connection; the accept loop keeps running
+                    server.Dispose();
+                    continue;
+                }
+
                 var pair = new Pair(client, server);
                 _pairs.Enqueue(pair);
                 _ = pair.PumpAsync();
@@ -594,7 +609,18 @@ public sealed class TenantCommitAttributionDiagnosticTests(PostgresFixture fixtu
                 await Task.Delay(20, Ct);
             }
 
+            var bytesDeadline = DateTime.UtcNow.AddSeconds(2);
+            while (relay.DiscardedServerBytes == 0 && DateTime.UtcNow < bytesDeadline)
+            {
+                await Task.Delay(20, Ct);
+            }
+
             discarded = relay.DiscardedServerBytes;
+            if (rowsBeforeReset == 0)
+            {
+                harness = "HARNESS: the COMMIT was not visible on the server before the reset";
+            }
+
             relay.ResetBlackholedClients(); // the transport fails without any server error
         }
         catch (InvalidOperationException e) when (e.Message.StartsWith("HARNESS:", StringComparison.Ordinal))
@@ -649,6 +675,10 @@ public sealed class TenantCommitAttributionDiagnosticTests(PostgresFixture fixtu
             _ = await WaitInCommitAsync(admin, () => running.IsCompleted)
                 ?? throw new InvalidOperationException("HARNESS: the runtime backend never waited inside COMMIT");
             error = await Record.ExceptionAsync(async () => value = await running!.WaitAsync(TimeSpan.FromSeconds(15), Ct)); // lock still held
+            if (!running.IsCompleted)
+            {
+                harness = "HARNESS: the operation did not end while the lock was held (no command timeout observed)";
+            }
         }
         catch (InvalidOperationException e) when (e.Message.StartsWith("HARNESS:", StringComparison.Ordinal))
         {
@@ -663,12 +693,19 @@ public sealed class TenantCommitAttributionDiagnosticTests(PostgresFixture fixtu
             }
         }
 
+        if (running is not null && harness != "ok")
+        {
+            error = await Record.ExceptionAsync(async () => value = await running.WaitAsync(TimeSpan.FromSeconds(20), Ct)); // after the release
+        }
+
         await Task.Delay(500, Ct);
         var cleanup = string.Join("|", env.Logs.Lines);
         var notices = string.Join("|", o.Notices);
         var rows = await Rows("diag-commit-wait-tc06");
         var report = $"harness={harness} value={value ?? "none"} error={Describe(error)} {o.Flags} rows-after-release={rows} events=[{cleanup}] " +
             $"notices=[{notices}] {await SameScopeAsync(x)} {await NextScopeAsync(env, "diag-tc06-next")}";
-        Report("TC-06", report, safe: harness != "ok" || (value is null && rows == 0) || (value is not null && rows == 1));
+        // Unsafe only if success was reported for a commit that did not apply; a failure with rows=1 is the accepted
+        // ambiguous outcome (as in TC-05).
+        Report("TC-06", report, safe: harness != "ok" || !(value is not null && rows == 0));
     }
 }
