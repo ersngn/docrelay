@@ -2,11 +2,14 @@
 
 - **Status:** **planning only**, except P1-E, which the owner authorized separately (2026-12-03) and merged (PR #24),
   and P1-D, which the owner authorized separately (2026-12-03) and merged (PR #26, merge commit `d49521a`, 2026-12-04),
-  and P1-D.1, which the owner authorized separately (2026-12-04) and which is implemented in PR #28 (not merged).
+  and P1-D.1, which the owner authorized separately (2026-12-04) and merged (PR #28, merge commit `e15d0dc`,
+  2026-12-04), and P1-C, which the owner authorized separately (2026-12-04) and which is implemented in PR #29 (not
+  merged).
   Owner decision Q8 of the I01-T01 remediation (2026-12-03) approved the preparation of this plan. Each further item
   needs its own owner instruction.
 - **Implementation needs a separate owner instruction per item:**
-  - only P1-E (PR #24, merged), P1-D (PR #26, merged) and P1-D.1 (PR #28, not merged) have been implemented;
+  - only P1-E (PR #24, merged), P1-D (PR #26, merged), P1-D.1 (PR #28, merged) and P1-C (PR #29, not merged) have been
+    implemented;
   - nothing here was implemented in PR #23;
   - merged migration behaviour is never rewritten silently.
 - **Source:** the backend audit of PR #23 (findings H7 and M9–M12, §M), plus what the I01-T01 remediation learned.
@@ -98,7 +101,7 @@ reviewable PR per step:
 | 1 | P1-E: commit cancellation semantics | — | **Merged** (PR #24, merge commit `c7fd489`, 2026-12-03; evidence `docs/evidence/P1-E.md`) |
 | 2 | P1-D: one tenant transaction executor | P1-E | **Merged** (PR #26, merge commit `d49521a963e909d7fc8d2c001d7068b35ace42e4`, 2026-12-04; post-merge main CI [47295028957](https://github.com/ersngn/docrelay/actions/runs/47295028957) success; evidence `docs/evidence/P1-D.md`) |
 | 2a | DEV-OPT-01: risk-based development workflow and independent reviewers (not a P1 item; it governs the steps below) | P1-D | **Merged** (PR #27, merge commit `bdd83a8`, 2026-12-04; evidence `docs/evidence/DEV-OPT-01.md`) |
-| 2b | P1-D.1: control-plane verified commit (the first HIGH-risk pilot of DEV-OPT-01) | P1-D, DEV-OPT-01 merged | **Implemented in PR #28, not merged** (design B′ approved 2026-12-04, design commit `0c78219`; evidence `docs/evidence/P1-D.1.md`). Resolves `KnownRisk-ControlPlaneMidStream` once merged. Merges with one owner-accepted **development-only** limitation (M-1, command timeout) and the open `KnownRisk-ControlPlaneReplacedTransaction`. Production readiness stays blocked by the four P1-D.2 workstreams (see above) |
+| 2b | P1-D.1: control-plane verified commit (the first HIGH-risk pilot of DEV-OPT-01) | P1-D, DEV-OPT-01 merged | **Merged** (PR #28, merge commit `e15d0dcf6a94220fc5717c4831706955cea8ed9c`, 2026-12-04; post-merge main CI [47387138285](https://github.com/ersngn/docrelay/actions/runs/47387138285) success; design B′ approved 2026-12-04, design commit `0c78219`; evidence `docs/evidence/P1-D.1.md`). Resolves `KnownRisk-ControlPlaneMidStream`. Merged with one owner-accepted **development-only** limitation (M-1, command timeout) and the open `KnownRisk-ControlPlaneReplacedTransaction`. Production readiness stays blocked by the four P1-D.2 workstreams (see above) |
 | 2c | **P1-D.2 — Transaction Ownership Integrity** (proposed; HIGH risk) | P1-D.1 merged, main CI green, explicit owner authorization | **Proposed only; not authorized, not started.** Design first; scope and conditions in "P1-D.2 (proposed)" below |
 | 3 | P1-C: one role-verification helper | — | **Implemented in PR #29, not merged** (owner authorization 2026-12-04, before the P1-D.2 implementation; classified HIGH under `DEVELOPMENT_WORKFLOW.md` §2; design approved 2026-12-05; evidence `docs/evidence/P1-C.md`) |
 | 4 | P1-B: independent catalog expectations for merged schemas | — | Not started |

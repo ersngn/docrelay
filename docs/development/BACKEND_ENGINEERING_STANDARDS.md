@@ -348,7 +348,7 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
 - **Known merged debt (P1, not changed by I01-T01):**
   - helper-rendered SQL in merged migrations, and catalog tests that partly derive their expectation from production
     helpers (dispatch queue, tenant probes);
-  - ~~three copies of the role check~~: resolved by P1-C (one `RoleVerifyingDataSource`; inventory row RS-25). The
+  - ~~three copies of the role check~~: resolved by P1-C (PR #29; one `RoleVerifyingDataSource`; inventory row RS-25). The
     architecture test `Only_the_role_verifying_builder_creates_data_sources_and_only_the_three_factories_use_it` pins
     it;
   - ~~two tenant transaction mechanisms, commits that use the request token, and a tenant commit rule

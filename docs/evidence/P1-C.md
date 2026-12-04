@@ -1,10 +1,10 @@
 # P1-C — One role-verification helper
 
 - **Type:** owner-authorized work package (2026-12-04; not a backlog story; no `progress.json` entry).
-- **Status:** **design approved by the owner (2026-12-05); implementation in progress** (§6).
+- **Status:** **implemented in PR #29** (§6), on the owner-approved design. Not merged.
 - **Risk level: HIGH** (§1).
 - **Branch:** `task/P1-C-role-verifying-data-source`, created from main
-  `e15d0dcf6a94220fc5717c4831706955cea8ed9c` before any file was written. Pushed; no PR.
+  `e15d0dcf6a94220fc5717c4831706955cea8ed9c` before any file was written. PR #29.
 
 ## 1. Ready check
 
@@ -225,3 +225,99 @@ main `e15d0dc` (workflow §3).
   branch is never merged.
 - **PC-3: the existing `app.user_id` behaviour is preserved.** The observation is recorded (§4); no new task is
   created.
+
+## 6. Implementation evidence
+
+Approved design `d3a2953` (main `e15d0dc`). The design note is unchanged since then except for the status lines, the
+owner decisions in §5 and this section. The baseline is unchanged: main is still `e15d0dc`.
+
+### 6.1 What changed
+
+| File | Change |
+|---|---|
+| `src/BuildingBlocks/Infrastructure/Persistence/RoleVerifyingDataSource.cs` | new: the shared builder, with the five forced flags, both initializers and the one check command |
+| `RuntimeDataSource.cs`, `ControlPlaneDataSource.cs`, `DispatchQueue.cs` (`SchedulerDataSource`) | `Create` validates its argument and calls the builder with a private, immutable description. The duplicated members are gone. `RoleCheckSql`, `DataSource`, `EffectiveSettings`, disposal and the public shape are untouched |
+| `docs/development/RAW_SQL_INVENTORY.md` | RS-25 replaces RS-05, RS-06 and RS-09; a "Removed by P1-C" note; legend entries for "New (P1-C)" and "New (P1-D.1)" |
+| `docs/development/BACKEND_ENGINEERING_STANDARDS.md` | the debt item "three copies of the role check" is marked resolved |
+| `docs/development/P1_FOUNDATION_REMEDIATION_PLAN.md` | the P1-C status row, and a note that the level is HIGH |
+| tests | the matrix of §2.7: 2 unit tests, 12 integration cases, 1 architecture test |
+
+**Not changed:** the check statements and refusal messages (byte-identical), DI registrations, the Migrator, any
+schema, grant, RLS, dependency, public API or CI workflow. No timeout, pool or startup-option setting was added.
+
+### 6.2 Test-first order
+
+1. **`c0c5dd4`: the characterization tests only** (T-1 to T-5), on the unchanged factories. PR CI run
+   [47434939998](https://github.com/ersngn/docrelay/actions/runs/47434939998): the backend job passed, **1692 tests,
+   0 failed, 0 skipped** (the 1678 of main plus the 14 new cases). So the tests describe the behaviour of main.
+   - That run's `CI gate` was **red for another reason**: the script unit test for CI classification failed, because
+     two test comments named a repository path, which that test treats as a file the code reads. The comments were
+     reworded in `7ff14a8`; the classifier was not changed.
+2. **`dd76f05`: the refactor**, with T-6 and the inventory change. **`7ff14a8`:** the comment fix.
+
+### 6.3 Results
+
+| Check | Result |
+|---|---|
+| PR CI on the head `7ff14a8`, run [47436159397](https://github.com/ersngn/docrelay/actions/runs/47436159397) | **success.** Backend only: **1693 passed, 0 failed, 0 skipped**; hygiene and scripts: success; `CI gate`: success. 4.92 job minutes |
+| Unit tests, local, on the refactor | 237 passed, 0 failed |
+| Architecture tests, local, on the refactor | 89 passed, 0 failed (the first local run failed 2: the inventory parser read the first version of the "Removed by P1-C" table as inventory rows; the table's columns were reordered) |
+| Script unit tests, hygiene, backlog, dependency plan, problem resources, local | pass |
+| Integration tests, local | **not run:** local Docker is unavailable. They ran in CI |
+
+### 6.4 Negative controls
+
+**Local, on freshly built binaries (unit and architecture tests): 13 of 13 killed.**
+
+| Mutant | Test that failed |
+|---|---|
+| the builder no longer forces `Enlist`; `NoResetOnClose`; `Multiplexing`; `IncludeErrorDetail`; `LogParameters` (five mutants) | T-1 |
+| one character added to the runtime, the control-plane, the scheduler check statement (three mutants) | T-2 |
+| another class creates a data source builder | T-6 |
+| another class calls the provider's static data-source factory (added on the code review's request) | T-6 |
+| a fourth member calls the shared builder | T-6 |
+| a removed inventory row is left in | the inventory test |
+| the asynchronous path creates its own command (two sites) | the inventory test |
+
+**Remote, integration tests (owner decision PC-2): 6 of 6 killed.** Branch `mutation/p1-c-role-verification` at
+`b667d87` (the PR head plus one commit), manual backend run
+[47436509215](https://github.com/ersngn/docrelay/actions/runs/47436509215). **The run failed by design and is not a
+passing run:** 1693 tests passed, and the 7 mutation tests failed on purpose to surface their reports. One run; no
+repeat. 4.47 job minutes. The branch is never merged.
+
+- **Method:** on that branch only, the builder has a switch that selects one deliberate defect when a data source is
+  built. Each mutation test selects a defect, runs the **same check code** as the real test, and reports whether the
+  check failed.
+- **Positive control:** with no defect, all twelve checks passed.
+
+| Mutant | Expected to fail | Result |
+|---|---|---|
+| the runtime source is wired to another role's name | T-3 runtime | failed; T-3 control still passed |
+| one character of the control-plane refusal changes | T-3 control | failed on the message comparison; T-3 scheduler still passed |
+| the scheduler is given the runtime statement | T-3b scheduler | failed ("opened with a preset app.user_id"); T-3 scheduler passed, which is why T-3b exists |
+| the runtime is given the control-plane statement | T-3b runtime | failed; T-3 runtime passed |
+| the synchronous initializer does nothing | T-4, all three sources | failed for all three; T-3 runtime passed |
+| a verification result is remembered | T-5, all three sources | failed for all three; T-3 runtime passed |
+
+Raw report lines (run 47436509215; column padding inside one assertion message collapsed, nothing else edited):
+
+```
+MUTATION-REPORT mutant=message expectation=T-3-control-FAILED [T-3 control: FAILED(EqualException: Assert.Equal() Failure: Strings differ ↓ (pos 188) Expected: ···" / app.user_id; refusing to open connections (fail"··· Actual: ···" / app.user_id; refusing  to open connections (fai"··· ] [T-3 scheduler (unaffected): PASSED]
+MUTATION-REPORT mutant=none expectation=all-PASSED [T-3 runtime: PASSED] [T-3b runtime: PASSED] [T-4 runtime: PASSED] [T-5 runtime: PASSED] [T-3 control: PASSED] [T-3b control: PASSED] [T-4 control: PASSED] [T-5 control: PASSED] [T-3 scheduler: PASSED] [T-3b scheduler: PASSED] [T-4 scheduler: PASSED] [T-5 scheduler: PASSED]
+MUTATION-REPORT mutant=remember expectation=T-5-FAILED-for-all-three [T-5 runtime: FAILED(TrueException: the runtime data source opened with a role default set after the first open)] [T-5 control: FAILED(TrueException: the control data source opened with a role default set after the first open)] [T-5 scheduler: FAILED(TrueException: the scheduler data source opened with a role default set after the first open)] [T-3 runtime (a fresh data source per credential does not see it): PASSED]
+MUTATION-REPORT mutant=role-wiring expectation=T-3-runtime-FAILED [T-3 runtime: FAILED(InvalidOperationException: Runtime database credentials must belong to the non-owner role 'docrelay_app' without SUPERUSER, BYPASSRLS, role memberships or a preset workspace setting; refusing to open tenant connections (fail closed).)] [T-3 control (unaffected): PASSED]
+MUTATION-REPORT mutant=runtime-gets-control-sql expectation=T-3b-runtime-FAILED [T-3b runtime: FAILED(InvalidOperationException: Runtime database credentials must belong to the non-owner role 'docrelay_app' without SUPERUSER, BYPASSRLS, role memberships or a preset workspace setting; refusing to open tenant connections (fail closed).)] [T-3 runtime (credentials alone do not see it): PASSED]
+MUTATION-REPORT mutant=scheduler-gets-runtime-sql expectation=T-3b-scheduler-FAILED [T-3b scheduler: FAILED(TrueException: the scheduler data source opened with a preset app.user_id)] [T-3 scheduler (credentials alone do not see it): PASSED]
+MUTATION-REPORT mutant=sync-unverified expectation=T-4-FAILED-for-all-three [T-4 runtime: FAILED(TrueException: the runtime data source opened with superuser credentials on a synchronous open)] [T-4 control: FAILED(TrueException: the control data source opened with superuser credentials on a synchronous open)] [T-4 scheduler: FAILED(TrueException: the scheduler data source opened with superuser credentials on a synchronous open)] [T-3 runtime (asynchronous opens do not see it): PASSED]
+```
+
+### 6.5 Acceptance criteria
+
+| # | Criterion | Evidence |
+|---|---|---|
+| 1 | One shared mechanism | `RoleVerifyingDataSource`; T-6 |
+| 2 | Per-role SQL, connection settings and refusal semantics preserved | T-2 (texts), T-1 (flags), T-3 (exact type and message); the existing role suites green in CI |
+| 3 | Least-privilege, role-drift, preset and superuser protections preserved | T-3, T-3b, T-4, T-5; `DatabaseRoleTests`, `RoleDriftTests`, `IdentityDatabaseSecurityTests`, `DispatchQueueSecurityTests` green in CI |
+| 4 | RS-05, RS-06, RS-09 consolidated | RS-25; the inventory tests |
+| 5 | Public interfaces and runtime behaviour unchanged | the three types' shape is untouched; 1678 pre-existing tests green; T-1 to T-5 pass before and after the refactor |
+| 6 | Role-specific regression tests and applicable checks pass | PR CI run 47436159397 |
