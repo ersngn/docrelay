@@ -1,7 +1,7 @@
 # P1-C — One role-verification helper
 
 - **Type:** owner-authorized work package (2026-12-04; not a backlog story; no `progress.json` entry).
-- **Status:** **design phase, stopped at the owner design-approval gate (§5).** Nothing in `src/` or `tests/` changed.
+- **Status:** **design approved by the owner (2026-12-05); implementation in progress** (§6).
 - **Risk level: HIGH** (§1).
 - **Branch:** `task/P1-C-role-verifying-data-source`, created from main
   `e15d0dcf6a94220fc5717c4831706955cea8ed9c` before any file was written. Pushed; no PR.
@@ -218,4 +218,10 @@ control.
 | PC-2 | Negative controls of the integration tests while local Docker is unavailable. **Option 1:** one manual backend run on a throwaway, never-merged branch that carries the mutations. **Option 2:** accept the unit and architecture controls plus review. Option 2 is an **owner-accepted exception to workflow §5** ("each new invariant has a negative control, run on a freshly built binary"): the controls of C-1 (synchronous path, no caching), C-2, the wiring part of C-3, and C-5 would be specified but never run | option 1 |
 | PC-3 | The runtime check's `app.user_id` asymmetry (§4) | keep it in P1-C; decide separately |
 
-**Not done:** no implementation, no test, no PR, no CI run, no merge. P1-D.2 implementation and P1-B are not started.
+**Owner decisions (2026-12-05).** Approved design: `d3a2953c8e1ac4a58757daa18b43b52294c7c3ec`, reviewed against
+main `e15d0dc` (workflow §3).
+- **PC-1: approved.** Implement the design and the test matrix without expanding the scope. The risk level stays HIGH.
+- **PC-2: one isolated remote backend CI run is authorized** for the integration negative controls. The mutation
+  branch is never merged.
+- **PC-3: the existing `app.user_id` behaviour is preserved.** The observation is recorded (§4); no new task is
+  created.
