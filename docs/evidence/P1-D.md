@@ -456,6 +456,7 @@ SQL access exists.
 |---|---|
 | `dotnet restore DocRelay.slnx --locked-mode` | OK, no lockfile or package change |
 | `dotnet build DocRelay.slnx -c Release --no-incremental` | 0 warnings, 0 errors |
+| **Final tree after the final resource lifecycle review (`3a4f7f5` + docs)** | **1665/1665 passed**, 0 failed, 0 skipped with the CI filter (main `8d7678a`: 1587; +78). Locked restore and a `--no-incremental` Release build: 0 warnings, 0 errors. Hygiene (1590 files), 183 script tests, backlog, dependency plan, problem resources and `git diff --check`: OK. Classification: backend only |
 | **Final tree after the final concurrency boundary review (`43a61d5` + docs)** | **1660/1660 passed**, 0 failed, 0 skipped with the CI filter (`--filter-not-trait "Category=RemoteAws"`; main `8d7678a`: 1587; +73). Without the filter, 1660 passed and 1 skipped (the operator-gated remote storage spike). Locked restore and a `--no-incremental` Release build: 0 warnings, 0 errors. Hygiene (1590 files), 183 script tests, backlog, dependency plan, problem resources and `git diff --check`: OK. Classification: backend only |
 | **Final tree after the targeted review (`11806c6`)** | **1643/1643 passed**, 0 failed, 0 skipped (main `8d7678a`: 1587; +56); architecture 88/88; hygiene (1588 files), 183 script tests, backlog, dependency plan, problem resources: OK; classification backend only |
 | Full backend, CI filter, before the targeted review (`d505b18`; `dotnet test --solution DocRelay.slnx -c Release --no-build --filter-not-trait "Category=RemoteAws"`) | **1631/1631 passed**, 0 failed, 0 skipped (main `8d7678a`: 1587; +44). Includes the F02 isolation, RLS, fail-closed and pool-reuse suites; F03/F04 pipeline, unit-of-work, idempotency, outbox, inbox, dispatch-queue, job, lease, fencing and poison suites; P1-E; I01-T01 (control plane); the offline storage suites |
@@ -522,9 +523,10 @@ reported as committed. Confirmed correct:
   as a demonstrated latent infrastructure defect (not a production data-loss incident). The correction is the separate
   follow-up **P1-D.1 — Control-plane Verified Commit** (after P1-D merges, before P1-C; §17.5). The risk stays open in
   this PR; the characterization test and its positive control are kept unchanged.
-- **Unawaited children (§17.4):** a generation that ends with a command still in flight leaves its connection (and the
-  server transaction, which never commits) open until that command ends; a reader the child never disposes holds them
-  until the child is collected. The executor itself waits for nothing.
+- **Unawaited children (§18):** a transaction that ends with a command or reader of an unawaited child still running keeps
+  its connection and its (never committing) server transaction until that command or reader ends. A reader the child
+  never disposes holds both until the process ends: neither the request scope, the data source nor garbage collection
+  releases it (measured). Bounding that case needs an owner decision (§18.9). The executor itself waits for nothing.
 - **Out of scope** (P1 plan): P1-H (shared test infrastructure), P1-C, P1-B, P1-A, P1-F, P1-G and the P2 service-locator
   redesign.
 
@@ -761,7 +763,9 @@ from stream" and the child's own read was corrupted. With the child idle between
 No partial commit was observed (Npgsql refuses the commit batch while a command is in flight), but the executor could
 hang and could return a busy connection to the pool.
 
-**Correction (no waits for application code):**
+**Correction (no waits for application code).** *Superseded in part by §18: the pool is no longer cleared, the
+connection is no longer closed by a detached task after an idle wait, abandoned contexts are decided by any running
+work (not only commands), and the outcome no longer claims a rollback that is pending.*
 - The generation's `ScopeMarker` admits EF commands only until the outcome is decided and counts them in flight (ended
   by the executed, failed and cancelled hooks, and for readers by `DataReaderDisposing`). The enlistment's scope command
   (`set_config`, which runs outside EF interception) is admitted the same way.
@@ -794,7 +798,8 @@ connections (measured: the next transaction reused the same backend pid). The da
 4. A child lease is admitted only while its operation is running; an admitted child is always reported by `Finish`.
 5. An enlistment is recorded atomically and never after cleanup took the records (`TryRecord`).
 6. The executor never waits for application code and never touches a connection or context another flow is still
-   using. A connection used concurrently is never pooled again.
+   using. *(§18: a busy connection is released by the thread that ends its last command, and pooled again only after
+   the provider rolled it back.)*
 7. Cleanup never changes a confirmed outcome (§16.4).
 
 **R13 re-assessment:** the earlier claim that a late enlistment record was unreachable did **not** hold. A join admitted
@@ -841,3 +846,167 @@ the busy path (§17.3).
 **Busy path and the change tracker:** a context abandoned on the busy path is not reset (its change tracker is not
 cleared) because another flow is still using it, and EF contexts are not thread-safe. It is unusable for the rest of its
 DI scope instead. Every other outcome still clears the tracker (§16.3).
+
+## 18. Final resource lifecycle review (reviewed head `7c58dd7`)
+
+Only the busy-resource lifecycle introduced in §17.3 was in scope; every accepted mechanism is unchanged. Each finding
+was measured on `7c58dd7` before any change (temporary experiment classes, not committed, and the new tests run on that
+head). Corrections are in `3a4f7f5`. Main is unchanged (`8d7678a`).
+
+### 18.1 Findings
+
+| Review item | Verdict | Evidence on `7c58dd7` |
+|---|---|---|
+| §2 the fire-and-forget close (`Task.Run(CloseWhenIdleAsync)`) | **Confirmed** | Reader held 12 s past the outcome (pool of one): the server session stayed in a transaction at 0, 4, 8 and 12 s (`active`, then `idle in transaction`) and every other scope's attempt failed with a pool timeout. The 10 s idle wait starts only after the last command ended, so it never bounded the transaction's lifetime. |
+| §2 request scope disposed | **Confirmed** (no effect) | After `scope.DisposeAsync()` the session was still `active` in its transaction; it ended only when the child released the reader. |
+| §2 data source disposed | **Confirmed** (no effect) | `RuntimeDataSource.DisposeAsync()` left the busy session `idle in transaction`. |
+| §2 never released; garbage collection | **Confirmed** | An undisposed rented connection (raw data source, pool of one) was not reclaimed after three full GC cycles: the session stayed, and the next rental timed out. GC never releases a database resource here. |
+| §2 cleanup failure and provider busy after the deadline | **Confirmed by inspection** | A failed deferred close was only logged (the connection could stay rented). After the 10 s deadline the old code disposed the connection even if the provider was still busy (concurrent use). |
+| §4 A: child suspended between commands, then C: owner reuse | **Confirmed** | The commit was refused, but the contexts were reset and stayed usable. The entity the child tracked after the outcome was **committed by the owner's next transaction in the same scope**, `stale-a=1`. |
+| §4 B: child suspended inside SaveChanges, outside the command hooks | **Confirmed** | No command was in flight and no lease was held, so the owner's **commit succeeded** while the child's SaveChanges was still in progress (outcome `null`). |
+| §5 pool-wide `NpgsqlDataSource.Clear()` | **Confirmed** | Clearing closes the idle connections of every workspace using the runtime data source; measured by negative control G3 (§18.8). |
+| §6 untruthful outcome | **Confirmed** | The outcome said "rolled back, not committed" 131 ms after the decision, while the server transaction stayed open for the next 12 s. |
+
+### 18.2 Provider behaviour (Npgsql 10.0.4, XML documentation and measurements)
+
+- **`NpgsqlCommand.Cancel()`:** documented only as "attempts to cancel … no exception will be thrown in case of
+  failure"; thread safety is not documented. It is **not used**, because a cancel request that arrives late can affect a
+  later statement on the same backend.
+- **`NpgsqlDataSource.Clear()`:** pool-wide by documentation (idle connections closed now, busy ones when returned).
+  `NpgsqlConnection.ClearPool(connection)` is keyed by connection string and does nothing for data-source connections
+  (§17.3).
+- **No public API** retires one rented connection or reclaims a connection that another thread holds.
+- **Concurrent use** of a connection is unsupported (rollback throws `NpgsqlOperationInProgressException`, transaction
+  disposal blocks; §17.3).
+- **Closing a connection** "releases" it to the pool. Measured on the releasing thread inside its EF hook, sequentially:
+  - an open reader is closed;
+  - the server transaction ends (`xact_start` null, session idle);
+  - the physical connection is pooled again and serves the next scope.
+- **Npgsql reuses the `NpgsqlTransaction` object** per physical connection, so it must never be disposed after the
+  connection was released.
+- **A broken connection is discarded on its own:** after `pg_terminate_backend`, the next scope (pool of one) got a new
+  backend without any pool clearing.
+
+### 18.3 Selected resource ownership model
+
+No detached task, no hosted service, no background subsystem, no new dependency, no waiting by the executor.
+
+1. **Owner:** the executor owns the connection until the outcome is decided.
+2. **Closing:** at that point the command admission closes. Commands and, new here, SaveChanges calls of enlisted
+   contexts are counted while in progress (§17.3).
+3. **Idle connection:** if no command is in flight, the executor rolls back and disposes the connection itself, as
+   before. This also covers a running operation or SaveChanges that is between commands.
+4. **Busy connection:** if a command or reader is still in flight, ownership passes to it. The executor does not touch
+   the connection. The thread whose admitted command or reader ends last closes the connection inside that EF hook
+   (`ReleaseAfterLastCommand`): sequential use, never concurrent. No other command can be admitted any more. Npgsql
+   rolls the transaction back before pooling the connection again, or discards a broken one. A failure there is caught
+   and logged (event 41002, step and exception type only).
+5. **Contexts:** if any work was still running (lease, SaveChanges or command), every enlisted context is marked
+   unusable instead of reset (§18.5).
+6. **Visibility:** an abandonment is logged as a warning (event 41003, with no SQL, identifier or exception detail).
+
+### 18.4 Cleanup time bounds and their limits
+
+| Phase | Bound |
+|---|---|
+| The executor's outcome and cleanup | Never waits for application code. An idle connection is rolled back and disposed at once. |
+| A command still executing | The release follows the command's end, bounded by its command timeout (Npgsql default 30 s, unchanged). |
+| A reader the child holds open | **Unbounded by the executor.** Released when the child disposes it (test: held 1.5 s; the pool of one served nobody until then). |
+| A reader or command never released | **Never released:** the connection and the server transaction (which never commits) stay until the process ends. The request scope, the data source and GC do not release it (§18.1). **Owner decision §18.9.** |
+
+### 18.5 Context safety guarantees
+
+- **Abandoned contexts are never reset concurrently and never reused.** When work was still running at the outcome,
+  every context enlisted in the transaction is marked unusable without touching it. It then refuses connections,
+  transactions, commands and joins, so the owner's next transaction in the same scope is rejected (C), and nothing an
+  unawaited child tracked can reach a later transaction (A).
+- **A command counter alone is never taken as proof of idleness.** A running joined operation (lease) or a SaveChanges
+  in progress also abandons the contexts (A, B).
+- **Not detectable:** an unawaited child that uses a context directly (outside a join and outside SaveChanges) and is
+  suspended between its own commands. It is indistinguishable from the owner's own sequential work. Its completed
+  commands are part of the transaction by definition. After the outcome it can neither run a command, join, nor start a
+  transaction (§17.4), so nothing crosses generations through the database.
+- **Collateral:** a context abandoned this way is unusable for the rest of its request scope. Other contexts enlisted in
+  the same transaction are abandoned too, because the executor cannot know which one the child uses.
+
+### 18.6 Connection-pool impact
+
+- **Pool-wide clearing is removed.** A busy connection is released by its last user and pooled again only after Npgsql
+  rolled back its transaction. That connection was never used concurrently, because the executor no longer touches it,
+  so no retirement is needed. A connection broken meanwhile is discarded individually.
+- **Measured** by `Abandoning_a_busy_transaction_does_not_disturb_other_workspace_scopes_or_their_pooled_connections`
+  (pool of three, workspaces A, B and C):
+  - while A's abandoned transaction still holds its connection, B and C run concurrently on the same pooled physical
+    connections as before (the one A did not take is reused, nothing is closed);
+  - every warm session still exists, without a transaction, after A's child released;
+  - A commits again afterwards.
+
+  With `Clear()` restored (G3) the test fails.
+- **Availability risk that remains:** an abandoned transaction occupies one pool slot for its lifetime (§18.4).
+
+### 18.7 Truthful outcome behaviour
+
+The public API and the exception type (`InvalidOperationException`) are unchanged. Every refusal message keeps
+"aborted". Messages contain no SQL, identifiers or exception detail.
+
+| Situation | Reported |
+|---|---|
+| Commit confirmed | The value is returned (cleanup never changes it; §16.4) |
+| Commit refused, rollback confirmed | "…aborted and its commit refused …; it was rolled back, not committed (fail closed)." |
+| Commit refused, a command or reader still uses the connection | "…; it was not committed. Its rollback is pending: … released (and the transaction rolled back by the provider) when that operation's command or reader ends (fail closed)." |
+| Commit refused, rollback failed | "…; it was not committed. Its rollback could not be confirmed; its connection was disposed, so the transaction can never commit (fail closed)." |
+| Commit outcome ambiguous (the connection was lost during COMMIT, or COMMIT itself failed) | The provider exception, unchanged (§16.4); never success, never a claimed rollback |
+| Work threw | The original exception, unchanged |
+
+There are no retries.
+
+### 18.8 Tests and negative controls
+
+**New and replaced tests** (`TenantTransactionFaultTests`: real PostgreSQL, the real runtime role, a pool of one unless
+stated otherwise, every wait bounded):
+
+| Test | Proves |
+|---|---|
+| `A_command_still_running_refuses_the_commit_and_its_rollback_is_pending_until_the_child_releases_the_connection` | an outstanding command: pending outcome while the server transaction is open; release after the command; nothing commits; owner reuse rejected; pool of one recovers |
+| `A_reader_held_open_keeps_the_transaction_until_the_child_disposes_it_then_the_pool_recovers` | a reader held beyond the normal window: the transaction lives as long as the reader; another scope waits; it proceeds on release |
+| `A_child_suspended_between_commands_leaves_its_contexts_unusable_and_no_stale_tracking_reaches_a_later_transaction` | §4 A and C: a running operation without a command in flight; confirmed rollback; contexts unusable; the stale entity never commits |
+| `A_child_suspended_inside_SaveChanges_outside_the_command_hooks_disqualifies_the_transaction` | §4 B: a SaveChanges in progress, held by a test interceptor before any command, disqualifies the transaction |
+| `Abandoning_a_busy_transaction_does_not_disturb_other_workspace_scopes_or_their_pooled_connections` | three workspace scopes on a pool of three: no pool clearing; independent scopes keep their physical connections and commit |
+| `A_provider_failure_during_the_deferred_release_discards_only_that_connection` | a cleanup failure: the backend is terminated while the child holds its reader; the broken connection is discarded alone; nothing commits; the pool recovers |
+| `ScopeMarkerAdmissionTests.A_SaveChanges_in_progress_is_reported_at_closing_but_does_not_make_the_provider_busy` | SaveChanges admission at unit level |
+
+The fault suite (16 tests) passed three consecutive runs.
+
+**Negative controls.** Each was run on a freshly built binary (the same driver as §17.6), against the persistence unit
+tests (12) and the four executor classes (65). Earlier batches were not repeated.
+
+| Mutant | What it breaks | Result | Killed by |
+|---|---|---|---|
+| G1 | a SaveChanges in progress is not counted | **killed** | §4 B test; the unit test |
+| G2 | abandoned contexts are reset (usable) instead of unusable | **killed** | §4 A/C, §4 B, command and reader tests |
+| G3 | pool-wide `Clear()` restored | **killed** | the multi-workspace test |
+| G4 | a pending rollback is reported as confirmed | **killed** | command, reader, terminated-release and multi-workspace tests |
+| G5 | the release after the last command never runs | **killed** | command, reader and multi-workspace tests |
+| G6 | the executor closes a busy connection itself (concurrently) | **killed** | command, reader, terminated-release and multi-workspace tests |
+| G7 | rollback attempted while a command is in flight | **killed** | the same four tests |
+| G8 | a running operation does not abandon the contexts | **killed** | §4 A/C, §4 B, command and reader tests |
+
+**8 of 8 killed.**
+
+### 18.9 Remaining owner decisions
+
+1. **A reader or command an unawaited child never releases** keeps one pooled connection and an uncommitted server
+   transaction (with its locks) until the process ends. The provider offers no supported way to reclaim a connection
+   another thread holds. Options:
+   - **(a)** Accept it as a programming-error leak, made visible by event 41003 (current state).
+   - **(b)** Bound it on the server: a transaction-local `idle_in_transaction_session_timeout` (and possibly
+     `statement_timeout`) applied with the workspace scope. PostgreSQL then ends such a session. This is a policy for
+     every tenant transaction and needs a value chosen by the owner. A reader the server is still sending to is
+     `active`, not idle, during that time.
+   - **(c)** Terminate it from another connection (`pg_terminate_backend`, allowed for the same role). This needs a
+     timer, a free pool slot and a new raw-SQL entry, which comes close to the excluded background mechanism.
+
+   None of the options returns the client-side pool slot before the child disposes its reader or connection: that is
+   a provider limitation.
+2. **Collateral unusability:** all contexts of an abandoned transaction are unusable for the rest of their scope
+   (§18.5). A finer rule would need to know which context the child uses.
