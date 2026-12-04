@@ -73,6 +73,9 @@ implementation needs a separate HIGH-risk design approval.
 `e15d0dcf6a94220fc5717c4831706955cea8ed9c`), and the post-merge main CI run
 [47387138285](https://github.com/ersngn/docrelay/actions/runs/47387138285) succeeded. The owner then authorized step 2,
 the P1-D.2 design phase only (`docs/evidence/P1-D.2.md`). No P1-D.2 implementation is authorized.
+The owner's consolidated design decisions (OD-1 to OD-11) are recorded there (§4.4), the five design-critical
+experiments ran on the preserved branch `diagnostic/p1-d2-design-hypotheses` (run 47415408153, failed by design),
+and the design waits at the final owner approval gate (§7.8).
 
 **Open production-readiness requirements from P1-D and P1-D.1, and I01-T03** (owner decisions; P1-D evidence §19,
 P1-D.1 evidence §12; not implemented, not closed by any step above unless an owner instruction says so):
@@ -89,6 +92,10 @@ P1-D.1 evidence §12; not implemented, not closed by any step above unless an ow
     accepted by the owner **for development only** (2026-12-04). That is not production risk acceptance;
   - **D.** ambiguous-commit handling and retry safety, including tenant idempotency coverage and the control-plane
     identity operations.
+- **from the P1-D.2 design** (owner decision OD-11, 2026-12-04; `docs/evidence/P1-D.2.md` §7.6): the ownership
+  check covers commit paths only. A premature COMMIT behind an executor that is followed by a rollback or an abort,
+  and a partial rollback through a savepoint, are not detected at runtime. Accepted **for development only**; the
+  production disposition is open.
 - **the historical errata** listed under "P1-D.2 (proposed)" below are corrected, whether or not P1-D.2 is authorized
   and however its workstreams are closed. (This tracking line was added on the final security review's finding, so
   the errata keep a trigger of their own. It is subject to the owner's confirmation.)
@@ -105,7 +112,7 @@ reviewable PR per step:
 | 2 | P1-D: one tenant transaction executor | P1-E | **Merged** (PR #26, merge commit `d49521a963e909d7fc8d2c001d7068b35ace42e4`, 2026-12-04; post-merge main CI [47295028957](https://github.com/ersngn/docrelay/actions/runs/47295028957) success; evidence `docs/evidence/P1-D.md`) |
 | 2a | DEV-OPT-01: risk-based development workflow and independent reviewers (not a P1 item; it governs the steps below) | P1-D | **Merged** (PR #27, merge commit `bdd83a8`, 2026-12-04; evidence `docs/evidence/DEV-OPT-01.md`) |
 | 2b | P1-D.1: control-plane verified commit (the first HIGH-risk pilot of DEV-OPT-01) | P1-D, DEV-OPT-01 merged | **Merged** (PR #28, merge commit `e15d0dcf6a94220fc5717c4831706955cea8ed9c`, 2026-12-04; post-merge main CI [47387138285](https://github.com/ersngn/docrelay/actions/runs/47387138285) success; design B′ approved 2026-12-04, design commit `0c78219`; evidence `docs/evidence/P1-D.1.md`). Resolves `KnownRisk-ControlPlaneMidStream`. Merged with one owner-accepted **development-only** limitation (M-1, command timeout) and the open `KnownRisk-ControlPlaneReplacedTransaction`. Production readiness stays blocked by the four P1-D.2 workstreams (see above) |
-| 2c | **P1-D.2 — Transaction Ownership Integrity** (proposed; HIGH risk) | P1-D.1 merged, main CI green, explicit owner authorization | **Design phase authorized (2026-12-04) and in progress; implementation not authorized.** The design note is `docs/evidence/P1-D.2.md`; it stops at the owner design-approval gate. Scope and conditions in "P1-D.2 (proposed)" below |
+| 2c | **P1-D.2 — Transaction Ownership Integrity** (proposed; HIGH risk) | P1-D.1 merged, main CI green, explicit owner authorization | **Design phase authorized (2026-12-04); owner decisions and diagnostics recorded; final design approval pending; implementation not authorized.** The design note is `docs/evidence/P1-D.2.md` (gate: §7.8). Scope and conditions in "P1-D.2 (proposed)" below |
 | 3 | P1-C: one role-verification helper | — | Not started. Its readiness is reconsidered after the P1-D.2 design (owner decision 2026-12-04) |
 | 4 | P1-B: independent catalog expectations for merged schemas | — | Not started |
 | 5 | P1-A.1: freeze the Messaging migration SQL | P1-B | Not started |
@@ -146,9 +153,10 @@ design workstreams, not approved implementation tasks.
 - the evidence pointers in the control-plane comments, the `ControlPlaneVerifiedCommitTests` summary and the
   inventory rows RS-21 and RS-23, which cite P1-D.1 evidence §11 and should also cite §12.
 
-**Diagnostic input:** branch `diagnostic/p1-d-tenant-commit-attribution` at `407e2514` (P1-D.1 evidence §11). Its
-tests fail on purpose, so it is never merged or cherry-picked. Any reusable regression test is redesigned as a normal
-passing test under the approved work package. The branch is not deleted without separate owner authorization.
+**Diagnostic input:** branch `diagnostic/p1-d-tenant-commit-attribution` at `407e2514` (P1-D.1 evidence §11), and
+branch `diagnostic/p1-d2-design-hypotheses` at `fe9a5b0` (P1-D.2 evidence §6). Their
+tests fail on purpose, so they are never merged or cherry-picked. Any reusable regression test is redesigned as a normal
+passing test under the approved work package. Neither branch is deleted without separate owner authorization.
 
 - **Cross-cutting requirements (every applicable PR):**
   - **P1-I:** a regression-impact review across the affected modules.
