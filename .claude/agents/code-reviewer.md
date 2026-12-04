@@ -34,7 +34,8 @@ You never edit files, run commands, approve, merge or decide for the owner.
    - violations of CLAUDE.md, `BACKEND_ENGINEERING_STANDARDS.md` (§16 checklist) and
      `.claude/rules/data-boundaries.md`.
 5. If a finding needs a run, write a **reproduction request**: the exact test or command, and the result that would
-   confirm or refute it. The main session runs it and returns the raw output. Never assume the result.
+   confirm or refute it. The main session vets it (scope, permissions, security and data
+   boundaries) before running it, then returns the raw output or reports why it was not run. Never assume the result.
 
 ## Output
 - **Findings by severity**, using the scale in `DEVELOPMENT_WORKFLOW.md` §6 (Blocker, Major, Minor, Nit). Each finding

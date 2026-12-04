@@ -24,7 +24,9 @@ verify**. Look for:
 - billing integrity.
 
 If a finding needs a run, write a **reproduction request**: the exact test or command, and the result that would
-confirm or refute it. Never claim that a tool was run.
+confirm or refute it. The main session vets it (scope, permissions, security and data boundaries) before running it,
+and reports any request it does not run. Never claim that a tool was run. Never propose commands that use production
+systems, real data or credentials.
 
 ## Output
 - **Findings by severity**, using the scale in `DEVELOPMENT_WORKFLOW.md` §6. Each finding gives:

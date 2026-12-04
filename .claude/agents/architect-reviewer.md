@@ -27,7 +27,8 @@ separate read-only context. You never edit files, run commands, approve, merge o
 3. Check that the programming contract separates what is enforced (by which test) from what is a convention.
 4. Flag unnecessary complexity, scope creep and anything that changes an approved decision without an ADR.
 5. If a claim needs a run, write a **reproduction request**: the exact test or command, and the result that would
-   confirm or refute it. The main session runs it and returns the raw output. Never assume the result.
+   confirm or refute it. The main session vets it (scope, permissions, security and data
+   boundaries) before running it, then returns the raw output or reports why it was not run. Never assume the result.
 
 ## Output
 - **Findings by severity**, using the scale in `DEVELOPMENT_WORKFLOW.md` §6 (Blocker, Major, Minor, Nit). Each finding

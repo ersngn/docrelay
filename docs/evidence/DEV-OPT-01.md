@@ -260,3 +260,20 @@ is anecdotal, and P1-D.1 is narrower than P1-D.
 contract `false`.
 
 **Automatic CI result:** recorded in the PR (draft). No manual full CI was triggered.
+
+## 11. Final readiness clarifications (owner, reviewed head `c9faab7`)
+
+Workflow clarifications only, kept aligned across `DEVELOPMENT_WORKFLOW.md`, the `implement-task` and `review-task`
+skills, and the three reviewer agents. No new agent, dependency, product code or classifier change.
+
+1. **Resuming an approved HIGH design** (workflow §3). The approval is recorded with its date, the approved design
+   commit and the reviewed main baseline. Implementation resumes without a new gate if the design note, scope,
+   invariants and relevant baseline are unchanged (checked with `git diff` and `git log … -- <paths>`). Otherwise
+   there is a delta review and renewed owner approval (`implement-task` step 3).
+2. **Branch first** (workflow §1). The isolated feature branch is created or verified (current branch, clean tree,
+   base) before any design, evidence or code file is written. Task artifacts are never written on main
+   (`implement-task` step 2, before the Ready check).
+3. **Vetting reproduction requests** (workflow §6). Before running a reviewer's request, the main session checks it
+   against scope and authorization, permissions, and the security and data-boundary rules. It never runs one blindly,
+   and it reports an unsafe or unauthorized request instead (`review-task` step 5; the agents' reproduction
+   paragraphs).

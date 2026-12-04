@@ -13,17 +13,21 @@ Target: $ARGUMENTS. Read CLAUDE.md and `docs/development/DEVELOPMENT_WORKFLOW.md
    - **Owner-authorized work package:** proceed only if an explicit owner instruction names it. Its scope and
      acceptance criteria are that instruction. Do not use `backlog.py` to select it, and never record it in
      `progress.json`.
-2. **Ready check** (workflow §5): classify the risk level by actual impact (§2), confirm the acceptance criteria, scope
+2. **Branch first** (workflow §1): create a fresh feature branch from the latest main, or verify the authorized
+   existing branch (current branch, clean working tree, base). Never write task artifacts on main.
+3. **Ready check** (workflow §5): classify the risk level by actual impact (§2), confirm the acceptance criteria, scope
    and non-goals, and record them in `docs/evidence/<id>.md`.
    - **HIGH:** write the design note (§4), run `architect-reviewer` with its fixed template, add its test matrix and
      findings to the note, then **stop and request owner design approval**. Do not implement before that approval.
-3. Create a fresh feature branch from the latest main (or use the cloud-assigned branch). Read the targeted sources.
-   Implement as the only writer. HIGH: work test-first from the approved test matrix. If a change to the approved
-   design, an invariant or the scope becomes necessary, stop and ask the owner (§7).
-4. Run the relevant tests and checks. Record the commands and actual results in the evidence file.
-5. **Review by level** (§3): LOW needs no reviewer agent. MEDIUM and HIGH: run the `/review-task` procedure. Fix the
+   - **HIGH, resuming after approval:** check the resume conditions of §3: the design note is unchanged since the
+     approved commit, and so are the scope, the invariants and the relevant baseline. If they hold, continue without
+     a new gate; otherwise stop for a delta review and renewed approval.
+4. Read the targeted sources. Implement as the only writer. HIGH: work test-first from the approved test matrix. If a
+   change to the approved design, an invariant or the scope becomes necessary, stop and ask the owner (§7).
+5. Run the relevant tests and checks. Record the commands and actual results in the evidence file.
+6. **Review by level** (§3): LOW needs no reviewer agent. MEDIUM and HIGH: run the `/review-task` procedure. Fix the
    findings per §6. Stop on the escalation conditions of §7.
-6. **Acceptance verification and final diff review** (`git diff <base>...<head>`) for every level.
-7. Record a candidate completion only for a backlog story whose criteria all pass. Follow the CLAUDE.md push and PR
+7. **Acceptance verification and final diff review** (`git diff <base>...<head>`) for every level.
+8. Record a candidate completion only for a backlog story whose criteria all pass. Follow the CLAUDE.md push and PR
    rules: never merge or continue to another task. Return a concise handoff with the task ID, risk level, changed
    files, tests (passed, failed, not run), review findings and their resolution, risks, SHA, branch and PR.
