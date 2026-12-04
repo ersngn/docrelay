@@ -322,9 +322,11 @@ in-session mechanism can stop it: such code can also set the tenant scope.
    - **R-b:** also pipeline the marker probe before `ROLLBACK`, for a transaction the executor does not know to be
      aborted. It is still one round trip there, and it covers rollback outcomes and exceptions. It cannot cover an
      aborted transaction (F-49), where the probe fails first and the rollback then needs a second round trip. It adds
-     a raw batch per executor, changes every rollback, and changes the timing of the most common Identity path (the
-     non-issuing registration and resend paths roll back), which is an I01-T03 input.
-   - **Why R-a:** the marker's purpose, no false success, holds either way; R-b changes the timing-sensitive paths to
+     a raw batch per executor and changes every rollback of a transaction that carries the marker. On Identity that
+     is the non-issuing `ForUser` path of registration and resend; the rollback-only `Unscoped` lookups stay as they
+     are. For I01-T03 the effect is to make those rollback paths look more like the committing ones, in the same
+     round trip. It is an I01-T03 input either way.
+   - **Why R-a:** the marker's purpose, no false success, holds either way; R-b changes every marked rollback to
      narrow a case that needs a premature `COMMIT` first; and neither option covers the aborted case.
 6. **`Unscoped` control-plane transactions: owner decision OD-4.** The options:
    - **U1:** a marker statement at begin for every `Unscoped` transaction: +1 round trip each, including the
@@ -390,6 +392,9 @@ Notes:
 - **Order of evaluation** for a failed commit step: 7 (the batch could not be constructed), 5, then for a started
   execution 3, 7 (the probe's signal), 4, 6, and 9 for anything left. A rule that proves less never overrides one
   that proves more.
+- **A rollback that fails** for any reason other than rule 7's third signal is not a class of its own: with the
+  session lost it is class 5, with the session intact class 9. "Not committed" holds in both, because the commit
+  was never requested or was refused.
 - **Rule 4's timeout case** depends on provider behaviour: a provider timeout with the session intact means the
   server answered the provider's cancel with 57014 (F-7). The other timeout case, where the response never arrives
   and the provider breaks the connection (F-6), is class 6. DX-02 executes both. **Fallback if either is contradicted,
@@ -397,8 +402,19 @@ Notes:
 - **Rule 7's first signal** is a SQLSTATE produced by the executor's own probe. A deferred trigger could in theory
   raise the same SQLSTATE at COMMIT. Both mean "not committed"; only the label could then be the louder one. No
   production deferred trigger exists (F-20).
-- **Rule 7's third signal** rests on the provider refusing a rollback before any I/O when its transaction is no
-  longer active (`NpgsqlTransaction.cs:385-390`) [P]. TA-21 pins it.
+- **Rule 7's third signal is provider-dependent**, like rule 4's timeout case. The provider refuses a rollback before
+  any I/O when its transaction is no longer active (`NpgsqlTransaction.cs:385-390`) [P].
+  - **The exact signal:** the rollback throws `InvalidOperationException` itself, not a provider exception, while
+    the connection's `FullState` is open. The type matters: an open connection can also carry the provider's
+    "operation in progress" refusal (F-46) or a timeout the server answered, and neither is an ownership signal.
+  - The implementation may instead take the signal from a check that does no I/O at all: assigning the transaction
+    to a command, which the provider refuses for a completed transaction (F-2). TA-21 pins whichever is used.
+  - **Fallback:** any other rollback failure on an open connection is class 9, never class 2.
+  - **It applies on every path that calls rollback** (a rollback outcome, an exception, a refusal) and takes
+    precedence over classes 2 and 3. Example: after the work closed and reopened the connection (M32), EF commands
+    fail, the transaction is refused, and that refusal's rollback is then refused client-side: class 7.
+  - This is the one place where the design interprets a provider exception type. §2.5.3 avoids the same
+    interpretation after a failed commit, because there the call itself can be avoided; on a rollback path it cannot.
 - **A contract refusal** (nesting, a second user in one scope, a commit outcome from a rollback-only transaction) is
   a programming error raised by the executor itself. The transaction is rolled back: class 2, with that exception.
 - `IncludeFailedBatchedCommand` is **not** needed and stays off: no behaviour depends on attribution, and exceptions
@@ -412,8 +428,9 @@ Notes:
 - **Proposed:** after a failed commit batch the executor does **not** call the provider's rollback API. It disposes
   the transaction and the connection through the existing protected steps. The provider rolls back a transaction that
   is still open and ignores one that already ended (F-10).
-- **Kept:** the refusal path (class 3) still rolls back explicitly, because there the transaction is known to be
-  open and aborted, and the refusal message reports the rollback state.
+- **Kept:** the refusal path (class 3) still rolls back explicitly, because there the transaction is expected to be
+  open and aborted, and the refusal message reports the rollback state. If the provider refuses that rollback, rule 7
+  applies.
 - **Removed:** the tenant `EndedByServer` flag and its attribution filter (F-22).
 - **Alternatives considered:** suppressing the event when the rollback throws `InvalidOperationException` on an open
   connection (it interprets a provider exception type); a state-independent raw `ROLLBACK` command (new inventory
@@ -426,9 +443,11 @@ Notes:
 #### 2.5.4 Logging
 
 - **One outcome event per transaction that ended in class 3, 4, 5, 6, 7 or 9.** Classes 1 and 2 log nothing: a
-  rollback outcome is normal, and an exception from the work propagates to the host as today. A rollback that could
-  not be confirmed logs one event. Proposed event IDs 41004 (control plane) and 41005 (tenant), next to the existing
-  41001 to 41003.
+  rollback outcome is normal, and an exception from the work propagates to the host as today. Proposed event IDs
+  41004 (control plane) and 41005 (tenant), next to the existing 41001 to 41003.
+- **A failed rollback is reported once, by the outcome event** (class 5, 7 or 9, with the rollback state), because
+  the rollback is part of deciding the outcome. The cleanup events 41001 and 41002 no longer fire for the rollback
+  step; they stay for the steps after the outcome (context reset, disposal).
 - **Fields, all non-sensitive:** class; phase; exception type name; SQLSTATE (five characters); severity; session
   state after the failure (open or lost); rollback state where one exists.
 - **Never logged:** message text of a server error, SQL text, parameters, the marker value, workspace or user
@@ -442,7 +461,6 @@ Notes:
   | Unknown provider state | Error | as ambiguous; report the provider state |
   | Aborted-transaction refusal | Warning | work swallowed a database error |
   | Connection loss before commit | Warning | not committed |
-  | Rollback not confirmed | Warning | not committed; the server ends the transaction with the session |
   | Server-rejected commit | Information | not committed |
   | Cleanup failure | Error (41001, 41002 unchanged) | now only for genuine failures |
 
@@ -515,7 +533,8 @@ whatever is set (§2.6.4 item 5).
      source) [S].
    - **The factory appends its settings after any options the connection string carries.** The existing role check
      and its refusal tests (a preset role, a preset `app.workspace_id` or `app.user_id`) stay as they are. That the
-     later value wins is [H] (F-28): DX-06 and TC-13.
+     later value wins is [H] (F-28): DX-06 and TC-13. If it does not, the factory instead refuses a connection string
+     whose options set a pinned parameter (fail closed).
    - Forcing the options also closes the `PGOPTIONS` environment path (F-44).
    - A session-level `SET` of a pinned timeout inside the work would switch it off for that transaction. The constant
      screen covers it at development time, and the pool reset restores the default for the next user (TC-14).
@@ -561,6 +580,11 @@ whatever is set (§2.6.4 item 5).
      cancels a started commit; the client still cancels or abandons one at Cc. *Cost:* fewer definite answers than
      OD-5a for the same bound.
    - **In no alternative is "never abandoned" achievable**, because transport loss abandons a commit by nature.
+   - **OD-5b and OD-5c have no verified mechanism yet** [H]. Keeping S off the commit would need a
+     transaction-local `statement_timeout` statement inside the commit pipeline: one more statement and inventory
+     row, in the same round trip. Whether X can be switched off for a transaction already running is not verified
+     for PostgreSQL 17. If either is chosen, DX-06 gains that case before the choice is final. OD-5a depends on
+     neither.
 6. **The P1-D requirements:**
    - *server-side transaction timeout policy:* items 2 and 4;
    - *abandoned-connection recovery:* with S and X, a command of an abandoned generation that is blocked ends within
@@ -814,9 +838,9 @@ the negative control or mutation that must make the test fail. "Exists" names a 
 | TA-17 | I-5 | both | `RESET ALL` in the work | ownership violation | none from this commit | 7 | recovers | as TA-02 | new |
 | TA-18 | I-1 | tenant | the first scope statement fails | refusal | no row | 3 | recovers | exists for the scope statement | exists; marker variant added |
 | TA-19 (AR) | I-18, I-1 | tenant; a pool of one; an earlier transaction on the same backend established a marker | the work returns a commit outcome without any context adopting | the value | nothing | 1; no event | recovers | the probe always requires the marker | new |
-| TA-20 (AR) | I-5b, I-7, I-18 | both | raw `COMMIT`, `BEGIN`, then (a) a swallowed failure, (b) a rollback outcome, (c) an exception | under R-a: the refusal, the value or the exception, never worded as "all work rolled back". Under R-b: ownership violation for (b) and (c) | **first row present** | R-a: 3, 2, 2 (the recorded limitation). R-b: 3, 7, 7 | recovers | the old wording; or a claim that the earlier part was rolled back | new; it characterizes a limitation under R-a |
+| TA-20 (AR) | I-5b, I-7, I-18 | both | raw `COMMIT`, `BEGIN`, then (a) a swallowed failure, (b) a rollback outcome, (c) an exception | under R-a: the refusal, the value or the exception, never worded as "all work rolled back". Under R-b: ownership violation for (b) and (c) | **first row present** | R-a: 3, 2, 2 (the recorded limitation). R-b: 3, 7, 7 | recovers | the old wording; or a claim that the earlier part was rolled back | new; under R-a it characterizes a limitation and carries a `KnownRisk-…` trait |
 | TA-21 (AR) | I-5 | both | raw `COMMIT` alone, then a rollback outcome | ownership violation | row present | 7, not 8 | recovers | classify as a cleanup failure | new |
-| TA-22 (AR) | I-1, I-4 | both; test code | raw `SAVEPOINT` and `ROLLBACK TO`; EF savepoint calls | **today's behaviour, characterized:** the value, without the rolled-back part | the rolled-back row absent | 1 (the recorded limitation, F-47) | recovers | n/a: a characterization | new |
+| TA-22 (AR) | I-1, I-4 | both; test code | raw `SAVEPOINT` and `ROLLBACK TO`; EF savepoint calls | **today's behaviour, characterized:** the value, without the rolled-back part | the rolled-back row absent | 1 (the recorded limitation, F-47) | recovers | n/a: a characterization | new; carries a `KnownRisk-…` trait like the existing known-risk test, and is converted if OD-11 changes |
 | TA-22a (AR) | I-4 | none (architecture) | a planted savepoint API call in a production type | n/a | n/a | the lifecycle-owner test fails for the planted call only | n/a | the planted call | new |
 | TA-23 (AR) | I-5 | both; test code | the work closes the shared connection; closes and reopens it; then writes | ownership violation or connection loss, never the value | none from the transaction; a raw write after a reopen is characterized | 7 or 5, never 1 | next scope recovers | classify as class 1 | new |
 | TA-24 (AR) | I-2 | tenant; an EF-native transaction outside the executor | none | unchanged | row present | no marker is sent | recovers | send the marker for native transactions | new |
@@ -936,7 +960,7 @@ measured (no local database); TA-01 and TA-09 assert the round-trip counts.
 |---|---|
 | The marker as a new session setting | transaction-local, random, not secret, not read by any policy, never logged (`LogParameters` is forced off). No grant. It cannot widen access: it only makes a commit fail |
 | Marker forgery | out of the threat model (§2.4.2). It gives no access the forger lacks |
-| Startup options owned by the factory | they must not weaken the existing role check; the check is unchanged and TC-02 covers the real roles |
+| Startup options owned by the factory | they must not weaken the existing role check; the check is unchanged, TC-13 keeps the role and scope refusals, and TC-02 covers the real roles |
 | A server log line for a violated probe | contains the statement text with a placeholder. The marker value could appear only if the server logs parameters; it is not sensitive |
 | The extra round trip on committing `Unscoped` transactions | not an equalizer; it changes the timing of `VerifyEmail` only (U3). I01-T03 stays open and receives this as an input |
 | F-40, the fault-dependent 500 on issuing paths | pre-existing; not changed; an input to I01-T03 |
@@ -1005,9 +1029,28 @@ savepoint use; under the recommended design nothing refuses or detects it at run
 limitation and TA-22a enforces the development-time control. A runtime refusal would be a design addition for the
 owner to request (OD-11).
 
-### 3.3 Round 2: confirmation of the revision
+### 3.3 Round 2: confirmation of `4288400` (the same reviewer, continued)
 
-*Pending at this commit.*
+**Verdict: ready for owner approval.** The reviewer checked the mapping of §3.1 place by place against the note and
+the sources. All four Majors are resolved, and the revision added no Blocker or Major. It verified F-42 to F-46 and
+M32 against the provider source, found no label stronger than its support, and found no limitation understated. It
+judged both recommendations under OD-11 defensible as recommendations: R-a, and development-time-only prevention for
+savepoints. The owner decides; the reviewer approves nothing.
+
+| # | Severity | Finding | Resolution |
+|---|---|---|---|
+| N-1 | Minor (touches I-18) | The refused-rollback rule interprets a provider exception type, and its precedence was not stated | §2.5.2 notes: the exact signal, the provider-dependent label, the fallback (class 9, never 2), the precedence over classes 2 and 3, and the difference from §2.5.3 |
+| N-2 | Minor | "Rollback not confirmed" had a log level but no class | §2.5.2 note (class 5 or 9); §2.5.4: a failed rollback is reported once, by the outcome event |
+| N-3 | Minor (touches the commit invariant) | OD-5b and OD-5c assumed an unspecified, unverified mechanism | §2.6.4 item 5, last bullet: labelled [H], with the DX-06 case if either is chosen |
+| N-4 | Minor | TA-22 should carry a known-risk trait | TA-22 and TA-20 |
+| Nits | Nit | a citation in §2.17; "known to be" in §2.5.3; a fail-closed alternative for the startup options | applied |
+
+It also corrected one argument: R-b would change only the rollbacks of transactions that carry the marker, in the
+same round trip, and would make those paths look more like the committing ones. §2.4.3 item 5 now says so.
+
+**N-1 and N-3 touch stated invariants and are therefore listed for the owner (workflow §6):** the design interprets
+one provider exception type on rollback paths, with a fallback; and two of the three OD-5 alternatives have no
+verified mechanism. These fixes were applied after round 2 and were not reviewed again.
 
 ## 4. Owner design-approval gate
 
@@ -1049,4 +1092,21 @@ any commit-boundary check (F-49, F-50); `PGOPTIONS` reaching every data source (
 
 ## 5. Design-phase pilot metrics (DEV-OPT-01 §10)
 
-*Completed with the review results in the final design commit.*
+| Metric | Value |
+|---|---|
+| Owner interactions in this phase | 1 (the design-phase authorization) |
+| Owner rounds that found a Blocker or Major | 0 so far; the design has not been reviewed by the owner yet |
+| Blockers found before implementation | 0 |
+| Majors found before implementation | 4 (`architect-reviewer`, round 1), all resolved in the note or surfaced as owner decisions (OD-5, OD-11) |
+| Review rounds | 2: "revise", then "ready for owner approval" with 4 Minors, fixed and listed |
+| Reproduction requests | 5: 3 answered from sources and documentation, 1 not run (it needed an edit under `src/`), 1 folded into DX-05 (it needs a database) |
+| Experiments executed | 0. Local Docker was unavailable; the remote plan of §2.14 awaits authorization |
+| CI runs and job minutes | 0 (nothing was pushed) |
+| Commits | 3 on the task branch: the draft `879ce03`, the revision `4288400`, and the final design commit named in the handoff |
+| Rework after the first complete draft | 2 commits, both documentation |
+| Duration | authorization to the gate within one day (2026-12-04); not timed more finely |
+| Agents used | 3 read-only discovery agents, 2 documentation fetches, 1 `architect-reviewer` (two rounds) |
+
+Results from a single task are anecdotal. One observation for the workflow: the four Majors were all cases where the
+first draft's claim was wider than its mechanism, which is the kind of gap an independent reader finds and the author
+does not.
