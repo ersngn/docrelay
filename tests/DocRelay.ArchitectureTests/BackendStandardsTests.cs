@@ -203,9 +203,10 @@ public sealed partial class BackendStandardsTests
             .Distinct().Order(StringComparer.Ordinal).ToList();
         Assert.Equal([RoleVerifyingBuilderType + ".Build"], builders);
 
+        // Every call site, not only every owner: a second call inside one factory would be another use.
         var users = sites.Where(static c => c.Callee.DeclaringType?.FullName == RoleVerifyingBuilderType && c.Callee.Name == "Build")
             .Select(static c => c.Owner)
-            .Distinct().Order(StringComparer.Ordinal).ToList();
+            .Order(StringComparer.Ordinal).ToList();
         Assert.Equal(
         [
             "DocRelay.BuildingBlocks.Infrastructure.ControlPlane.ControlPlaneDataSource.Create",
