@@ -204,7 +204,10 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
   - commit, rollback, and cleanup (detach, `ChangeTracker.Clear()` and a fresh connection object, after every outcome on
     both planes);
   - **no nesting or concurrent use** (an atomic claim), and fail-closed use outside a transaction (command guard); on the
-    tenant plane, joined operations never overlap (parallel database operations on one transaction are rejected);
+    tenant plane, joined operations never overlap (parallel database operations on one transaction are rejected), only
+    the owner's flow may run commands, and a command or operation still running when the outcome is decided (an
+    unawaited child task) disqualifies the transaction: its connection is never pooled again and its contexts become
+    unusable (P1-D evidence §17);
   - exception-safe cleanup that never overrides a committed outcome.
 - **A database error aborts the PostgreSQL transaction** (no savepoints in executor-owned transactions), and PostgreSQL
   answers a later COMMIT with a silent rollback. Both executors therefore refuse to commit after any failed or cancelled

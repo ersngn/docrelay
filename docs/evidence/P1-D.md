@@ -456,6 +456,7 @@ SQL access exists.
 |---|---|
 | `dotnet restore DocRelay.slnx --locked-mode` | OK, no lockfile or package change |
 | `dotnet build DocRelay.slnx -c Release --no-incremental` | 0 warnings, 0 errors |
+| **Final tree after the final concurrency boundary review (`43a61d5` + docs)** | **1660/1660 passed**, 0 failed, 0 skipped with the CI filter (`--filter-not-trait "Category=RemoteAws"`; main `8d7678a`: 1587; +73). Without the filter, 1660 passed and 1 skipped (the operator-gated remote storage spike). Locked restore and a `--no-incremental` Release build: 0 warnings, 0 errors. Hygiene (1590 files), 183 script tests, backlog, dependency plan, problem resources and `git diff --check`: OK. Classification: backend only |
 | **Final tree after the targeted review (`11806c6`)** | **1643/1643 passed**, 0 failed, 0 skipped (main `8d7678a`: 1587; +56); architecture 88/88; hygiene (1588 files), 183 script tests, backlog, dependency plan, problem resources: OK; classification backend only |
 | Full backend, CI filter, before the targeted review (`d505b18`; `dotnet test --solution DocRelay.slnx -c Release --no-build --filter-not-trait "Category=RemoteAws"`) | **1631/1631 passed**, 0 failed, 0 skipped (main `8d7678a`: 1587; +44). Includes the F02 isolation, RLS, fail-closed and pool-reuse suites; F03/F04 pipeline, unit-of-work, idempotency, outbox, inbox, dispatch-queue, job, lease, fencing and poison suites; P1-E; I01-T01 (control plane); the offline storage suites |
 | P1-D classes | `TenantAbortedTransactionTests` 12/12; `TenantTransactionExecutorTests` 19/19; `TenantTransactionFaultTests` 12/12; `ConnectionPoolReuseTests` 6/6; architecture 87/87 |
@@ -515,10 +516,15 @@ reported as committed. Confirmed correct:
   `INSERT … RETURNING` whose result cannot be mapped) are not database failures. The server transaction is valid and
   committable, and work that swallows such an exception owns that decision. EF's savepoints never covered this case
   either.
-- **Parallel database operations** on one tenant transaction are not supported (§16.1). What is enforced and what remains a
+- **Parallel database operations** on one tenant transaction are not supported (§16.1, §17.6). What is enforced and what remains a
   programming contract is listed in §16.1.
-- **Control-plane mid-stream false commit:** latent, reproduced and characterized (§16.6). The verified-commit correction is
-  a follow-up proposal that needs separate owner approval.
+- **Control-plane mid-stream false commit:** latent, reproduced and characterized (§16.6). The owner accepted the finding
+  as a demonstrated latent infrastructure defect (not a production data-loss incident). The correction is the separate
+  follow-up **P1-D.1 — Control-plane Verified Commit** (after P1-D merges, before P1-C; §17.5). The risk stays open in
+  this PR; the characterization test and its positive control are kept unchanged.
+- **Unawaited children (§17.4):** a generation that ends with a command still in flight leaves its connection (and the
+  server transaction, which never commits) open until that command ends; a reader the child never disposes holds them
+  until the child is collected. The executor itself waits for nothing.
 - **Out of scope** (P1 plan): P1-H (shared test infrastructure), P1-C, P1-B, P1-A, P1-F, P1-G and the P2 service-locator
   redesign.
 
@@ -697,3 +703,141 @@ Not implemented here.
 | Nit: a test name overstated what it proves | Renamed (`…_rejected_by_the_operation_lease`); it asserts the message |
 | Nit: dangling §16 references | This section |
 | Also found while fixing scenario A | A stale child's `SaveChanges` could open an EF-native transaction after the end. The scope interceptor now rejects it (asserted by the running-child test) |
+
+## 17. Final concurrency boundary review (reviewed head `3cd6423`)
+
+Accepted mechanisms were kept (executor, outcomes, verified commit, no seams, tracker clearing, protected cleanup,
+pending/completed enlistments, operation leases, savepoint decision, CQRS `Result` semantics). Each boundary was
+reproduced on the reviewed head **before** any change; the corrections are in `43a61d5`. Main is unchanged (`8d7678a`).
+
+### 17.1 Atomic child lease (§2 of the review) — confirmed
+
+**Defect:** `JoinedOperation.TryEnterChild` read `_finished` and then took `_childBusy`; `Finish` wrote `_finished` and
+then read `_childBusy`. Interleaving: the child sees "not finished", the parent finishes (sees no child, so the
+transaction is **not** disqualified) and releases its own lease, then the child takes the child lease. The late child
+then runs inside a transaction whose outcome no longer accounts for it, overlapping whatever comes next.
+
+**Reproduction:** `JoinedOperationLeaseTests.No_interleaving_admits_a_child_that_Finish_did_not_report` races
+`TryEnterChild` against `Finish` on two real threads (barrier start) 200,000 times and counts "admitted but not
+reported". On `3cd6423`: **521 violations**. After the fix: 0 (and 0 in every later run).
+
+**Correction:** one `int` state (`Idle`, `ChildBusy`, `Finished`, `FinishedWhileBusy`) with compare-exchange
+transitions. A child is admitted only from `Idle`; `Finish` moves `Idle → Finished` or `ChildBusy → FinishedWhileBusy`
+(reported, which disqualifies the transaction); a finished operation never lends its lease again.
+
+### 17.2 Stale-flow direct EF access (§3) — confirmed
+
+**Defect:** a delayed child of transaction A that used a shared context **directly** (no join) after transaction B of
+the same scope enlisted that context sent B's live transaction, so B's live scope marker authorized it. Query,
+non-query and `SaveChanges`, sync and async, all executed inside B. Its refused or failed commands would also have
+been reported to B (`Current`), disqualifying B for a failure that was not B's.
+
+**Reproduction:** `TenantTransactionConcurrencyTests.A_delayed_child_cannot_use_a_shared_context_directly_inside_a_later_transaction`
+(theory: query, non-query, SaveChanges × sync, async). On `3cd6423`: **6/6 executed** (no exception).
+
+**Correction:**
+- the command guard requires, for an executor marker, the owner's flow (`RejectStaleFlow` plus `OwnedByCaller`) before
+  the provider executes anything;
+- `SavingChanges` applies the same check to a context enlisted in the live generation, before EF builds a command;
+- failure reports count only for the owner's flow (`OwnedByCaller`), so a refused stale command never disqualifies B.
+
+The test asserts the "has ended" refusal, that B committed its own row, and that nothing of the stale child exists.
+Legitimate owner commands, sequential and nested joins and the F02 native-transaction tests are unchanged (full suite).
+
+### 17.3 Outstanding operations at finalization (§4) — confirmed
+
+**Experiment (raw Npgsql 10.0.4, pool of one):** while another task's command was in flight, `RollbackAsync` threw
+`NpgsqlOperationInProgressException` at once, `NpgsqlTransaction.DisposeAsync` **blocked for more than 4 s**, and a
+connection disposed meanwhile went back to the pool still busy: the next rental failed with "Exception while reading
+from stream" and the child's own read was corrupted. With the child idle between commands, the same cleanup was clean.
+
+**Executor reproduction on `3cd6423`** (`TenantTransactionFaultTests`, real runtime role, pool of one):
+- `A_command_still_running_when_the_work_returns_…`: the owner returns `Commit` while an unawaited child's
+  `INSERT … FROM pg_sleep(2)` is running (confirmed through `pg_stat_activity`). `ExecuteAsync` **blocked for 30 s**
+  (the test's bound) in cleanup.
+- `A_reader_still_open_when_the_work_returns_…`: the child holds a reader open. Nothing was disqualified; the commit
+  batch failed with a raw `NpgsqlOperationInProgressException` (no commit, but not the fail-closed outcome).
+
+No partial commit was observed (Npgsql refuses the commit batch while a command is in flight), but the executor could
+hang and could return a busy connection to the pool.
+
+**Correction (no waits for application code):**
+- The generation's `ScopeMarker` admits EF commands only until the outcome is decided and counts them in flight (ended
+  by the executed, failed and cancelled hooks, and for readers by `DataReaderDisposing`). The enlistment's scope command
+  (`set_config`, which runs outside EF interception) is admitted the same way.
+- `Quiesce` closes the admission atomically with reading that count, then takes the top-level lease. A command in
+  flight, or an operation still holding a lease, disqualifies the transaction. After that, no command and no nested
+  join of the generation can start (refused with the "outcome is being decided" message).
+- While a command is in flight, rollback is skipped. At the end, a busy generation is **abandoned safely**: its
+  contexts are marked unusable (they are in use on another flow, so they are not reset), the runtime pool is cleared
+  (`NpgsqlDataSource.Clear()`: a connection busy now is closed when it is returned, never pooled again), and the
+  transaction and connection are disposed on the thread pool once the last command ended and the provider reports idle
+  (bounded, 10 s). Closing the physical connection ends the server transaction.
+- `ExecuteAsync` returns at once with the aborted outcome.
+
+**After the fix** (both tests, 3 consecutive runs each): the outcome is the aborted `InvalidOperationException`, decided
+while the child is still running; the child completes undisturbed; nothing of the owner or the child is committed; the
+shared context is unusable; and the next transaction (new scope, pool of one) runs on a **different backend pid** and
+commits. `ScopeMarkerAdmissionTests` proves the admission atomicity (200,000 two-thread races: 0 admitted commands
+missed by `CloseAdmission`) and the single deferred close.
+
+**Note:** `NpgsqlConnection.ClearPool(connection)` is keyed by connection string and is a no-op for data-source
+connections (measured: the next transaction reused the same backend pid). The data source's `Clear()` is used.
+
+### 17.4 Final concurrency and cleanup invariants
+
+1. A transaction commits only if, when its outcome is decided, no joined operation holds a lease, no EF command (or
+   enlistment scope command) of the generation is in flight, and nothing reported a failure.
+2. Once the outcome is being decided, the generation admits no command and no join; once it ended, its flows can
+   neither join nor start a transaction (executor or EF-native) nor run a command.
+3. A live generation's marker authorizes only its owner's flow; only the owner's failures disqualify it.
+4. A child lease is admitted only while its operation is running; an admitted child is always reported by `Finish`.
+5. An enlistment is recorded atomically and never after cleanup took the records (`TryRecord`).
+6. The executor never waits for application code and never touches a connection or context another flow is still
+   using. A connection used concurrently is never pooled again.
+7. Cleanup never changes a confirmed outcome (§16.4).
+
+**R13 re-assessment:** the earlier claim that a late enlistment record was unreachable did **not** hold. A join admitted
+before the outcome can reach `TryRecord` after `TakeEnlisted`. The new test
+`A_join_that_records_its_enlistment_after_the_cleanup_is_refused_and_leaves_its_context_untouched` holds such a join
+(a test context whose database facade waits on a gate, between admission and record) and asserts the refusal and an
+untouched context (savepoints on, no transaction, closed connection). R13 is therefore a real guard with a killing test
+(§17.6), not an equivalent mutant.
+
+### 17.5 Control-plane follow-up decision (§5)
+
+The owner accepted `KnownRisk-ControlPlaneMidStream` as a demonstrated latent infrastructure defect, not an established
+production data-loss incident. Follow-up: **P1-D.1 — Control-plane Verified Commit**, a separate scoped PR after P1-D
+merges and before P1-C. `ControlPlaneTransaction` is unchanged in this PR, the characterization test and its positive
+control are kept, and the risk is **not** marked resolved.
+
+### 17.6 Regression and negative controls
+
+Each mutant was applied to the committed tree (`43a61d5`), the solution rebuilt (0 errors, fresh unit and integration
+binaries verified by timestamp), then the persistence unit tests (11) and the four executor integration classes (61)
+were run; `src` was restored and rebuilt afterwards. Historical mutants (§10) were not repeated.
+
+| Mutant | What it breaks | Result | Killed by |
+|---|---|---|---|
+| F01 | the pre-fix child lease (separate finished check, then acquisition) | **killed** | `No_interleaving_admits_a_child_that_Finish_did_not_report` |
+| F02 | a live marker authorizes any flow (no owner check on commands) | **killed** | stale direct access: query and non-query, sync and async |
+| F03 | no owner check on `SaveChanges` of an enlisted context | **killed** | stale direct access: SaveChanges, sync and async |
+| F04 | failure reports count for `Current` instead of the owner's flow | **killed** | stale direct access (B wrongly disqualified) |
+| F05 | a command in flight at the outcome does not disqualify | **killed** | the command-in-flight and reader-open tests |
+| F06 | a busy generation is cleaned up like an idle one | **killed** | command in flight (executor blocked 30 s), reader open |
+| F07 | the busy connection may be pooled again | **killed** | both busy tests (same backend pid reused) |
+| F08 | the in-flight count is read before the admission closes | **killed** (first attempt did not build: `Monitor` on a `Lock`; rewritten with `Lock.Exit/Enter`) | `No_interleaving_admits_a_command_that_closing_did_not_see` |
+| F09 | a reader's end is never counted | **killed** (22 tests) | aborted-transaction, concurrency and fault tests |
+| F10 | the admission never closes | **killed** | `ScopeMarkerAdmissionTests` (2) |
+| R13 | a late enlistment record is accepted after cleanup | **killed** | `A_join_that_records_its_enlistment_after_the_cleanup_is_refused_and_leaves_its_context_untouched` |
+
+**11 of 11 killed.** R13, which survived the previous run, is no longer claimed equivalent (§17.4).
+
+**Not covered by a deterministic test:** a nested join or enlistment scope command that passes its admission check in
+the microseconds between the outcome being decided and the generation ending. Without a seam the executor cannot be
+paused there. The admission atomicity is proven at unit level, and such a command is counted as in flight, so it takes
+the busy path (§17.3).
+
+**Busy path and the change tracker:** a context abandoned on the busy path is not reset (its change tracker is not
+cleared) because another flow is still using it, and EF contexts are not thread-safe. It is unusable for the rest of its
+DI scope instead. Every other outcome still clears the tracker (§16.3).
