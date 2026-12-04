@@ -1,9 +1,13 @@
 // DIAGNOSTIC ONLY (branch diagnostic/p1-d-tenant-commit-attribution; owner-authorized P1-D.1 investigation). Never
-// merged or cherry-picked into PR #28. It characterizes the MERGED tenant executor (main bdd83a8) without changing it.
-// Every scenario first asserts its safety invariants (a violation fails with its own message), then ends with a
-// deliberate Assert.Fail("DIAG-REPORT …") carrying sanitized observations, because the existing CI shows test output
-// only for failing tests. Synthetic data only; the real runtime role; an isolated database with a pool of one.
+// merged or cherry-picked into PR #28. It characterizes the MERGED tenant executor (main bdd83a8) without changing it:
+// the executor's internal generation flags (EndedByServer, Committed, Failed) are READ through the existing internal
+// getter (InternalsVisibleTo), never set. Each scenario builds its report first, then fails on purpose with
+// "DIAG-REPORT …" (the existing CI shows output only for failing tests), or with "SAFETY-VIOLATION …" if a safety
+// invariant (never success for a failed commit; nothing committed when not applied) was broken. Synthetic data only;
+// the real runtime role; an isolated database; a pool of one; every wait bounded and below the 30 s command timeout.
 using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Sockets;
 using DocRelay.BuildingBlocks.Application.Tenancy;
 using DocRelay.BuildingBlocks.Application.Transactions;
 using DocRelay.BuildingBlocks.Infrastructure.Persistence;
@@ -20,21 +24,18 @@ namespace DocRelay.IntegrationTests.Messaging;
 public sealed class TenantCommitAttributionDiagnosticTests(PostgresFixture fixture) : IAsyncLifetime
 {
     private const long CommitLock = 626262;
-    private const int CleanupEventId = 41002;
 
     private IsolatedDatabase db = null!;
     private readonly Guid _wa = Guid.CreateVersion7();
-    private readonly LogCapture _logs = new();
-    private MessagingHarness _h = null!;
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     public async ValueTask InitializeAsync()
     {
         db = await IsolatedDatabase.CreateAsync(fixture, nameof(TenantCommitAttributionDiagnosticTests));
-        _h = MessagingHarness.Create(db, runtime: csb => csb.MaxPoolSize = 1, configureApi: s => s.AddLogging(b => b.AddProvider(_logs)));
-        await _h.SeedWorkspaceAsync(_wa);
-        await using var admin = new NpgsqlConnection(db.AdminConnectionString);
-        await admin.OpenAsync(Ct);
-        await using var ddl = new NpgsqlCommand("""
+        await using var seed = MessagingHarness.Create(db);
+        await seed.SeedWorkspaceAsync(_wa);
+        await AdminExecAsync("""
             CREATE FUNCTION tenancy_probe.diag_commit_hook() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN
               IF NEW.name LIKE 'diag-commit-wait%' THEN
@@ -47,16 +48,36 @@ public sealed class TenantCommitAttributionDiagnosticTests(PostgresFixture fixtu
             END $$;
             CREATE CONSTRAINT TRIGGER diag_commit_hook AFTER INSERT ON tenancy_probe.parents
               DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION tenancy_probe.diag_commit_hook();
-            """, admin);
-        await ddl.ExecuteNonQueryAsync(Ct);
+            """);
     }
 
-    public ValueTask DisposeAsync() => TestCleanup.DisposeAllAsync(_h, db);
+    public ValueTask DisposeAsync() => db.DisposeAsync();
 
-    /// <summary>Captures log lines (event id, message) of the API host; the cleanup event 41002 carries step and type only.</summary>
+    // ---- infrastructure ------------------------------------------------------------------------------------------------
+
+    private async Task AdminExecAsync(string sql)
+    {
+        await using var admin = new NpgsqlConnection(db.AdminConnectionString);
+        await admin.OpenAsync(Ct);
+#pragma warning disable CA2100 // test-only constant SQL
+        await using var command = new NpgsqlCommand(sql, admin);
+#pragma warning restore CA2100
+        await command.ExecuteNonQueryAsync(Ct);
+    }
+
+    private async Task<long> Rows(string name)
+    {
+        await using var admin = new NpgsqlConnection(db.AdminConnectionString);
+        await admin.OpenAsync(Ct);
+        await using var q = new NpgsqlCommand("SELECT count(*) FROM tenancy_probe.parents WHERE name = $1", admin);
+        q.Parameters.Add(new NpgsqlParameter { Value = name });
+        return (long)(await q.ExecuteScalarAsync(Ct))!;
+    }
+
+    /// <summary>Keeps only the executor's cleanup (41002) and abandonment (41003) events: step and type, no detail.</summary>
     private sealed class LogCapture : ILoggerProvider
     {
-        public ConcurrentQueue<(int EventId, string Message)> Lines { get; } = new();
+        public ConcurrentQueue<string> Lines { get; } = new();
 
         public ILogger CreateLogger(string categoryName) => new Logger(Lines);
 
@@ -64,206 +85,590 @@ public sealed class TenantCommitAttributionDiagnosticTests(PostgresFixture fixtu
         {
         }
 
-        private sealed class Logger(ConcurrentQueue<(int, string)> lines) : ILogger
+        private sealed class Logger(ConcurrentQueue<string> lines) : ILogger
         {
             public IDisposable? BeginScope<TState>(TState state)
                 where TState : notnull => null;
 
             public bool IsEnabled(LogLevel logLevel) => true;
 
-            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
-                lines.Enqueue((eventId.Id, formatter(state, exception)));
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            {
+                if (eventId.Id is 41002 or 41003)
+                {
+                    lines.Enqueue($"{eventId.Id}:{formatter(state, exception)}");
+                }
+            }
         }
     }
 
-    private sealed record Run(AsyncServiceScope Scope, ITenantUnitOfWork Executor, ProbeDbContext Probe) : IAsyncDisposable
+    private sealed class Env(MessagingHarness harness, LogCapture logs) : IAsyncDisposable
+    {
+        public MessagingHarness Harness { get; } = harness;
+
+        public LogCapture Logs { get; } = logs;
+
+        public ValueTask DisposeAsync() => Harness.DisposeAsync();
+    }
+
+    private Env NewEnv(Action<NpgsqlConnectionStringBuilder>? runtime = null)
+    {
+        var logs = new LogCapture();
+        var harness = MessagingHarness.Create(db, runtime: csb =>
+        {
+            csb.MaxPoolSize = 1;
+            runtime?.Invoke(csb);
+        }, configureApi: s => s.AddLogging(b => b.AddProvider(logs)));
+        return new Env(harness, logs);
+    }
+
+    private sealed record Run(AsyncServiceScope Scope, TenantUnitOfWork Executor, ProbeDbContext Probe) : IAsyncDisposable
     {
         public ValueTask DisposeAsync() => Scope.DisposeAsync();
     }
 
-    private Run Start()
+    private Run Start(Env env)
     {
-        var scope = _h.Api.CreateAsyncScope();
+        var scope = env.Harness.Api.CreateAsyncScope();
         scope.ServiceProvider.GetRequiredService<WorkspaceScope>().Enter(_wa);
-        return new Run(scope, scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>(), scope.ServiceProvider.GetRequiredService<ProbeDbContext>());
+        return new Run(scope, (TenantUnitOfWork)scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>(),
+            scope.ServiceProvider.GetRequiredService<ProbeDbContext>());
     }
 
-    private Task<long> Rows(string name) => _h.AdminScalarAsync("SELECT count(*) FROM tenancy_probe.parents WHERE name = $1", name);
-
-    /// <summary>The work of every scenario: a tenant write through the joined probe context, and a notice listener on the
-    /// executor's shared connection (a ROLLBACK sent outside a transaction answers with notice 25P01).</summary>
-    private static async Task WriteAsync(ProbeDbContext probe, Guid workspace, string name, ConcurrentQueue<string> notices, CancellationToken ct)
+    /// <summary>What one scenario observed (all sanitized: states, types, constant command texts, counts).</summary>
+    private sealed class Observed
     {
-        await probe.ExecuteInTenantTransactionAsync(async c =>
+        public ConcurrentQueue<string> Notices { get; } = new();
+
+        public TenantTransaction? Generation { get; set; }
+
+        public string Flags => Generation is null
+            ? "generation=not-captured"
+            : $"EndedByServer={Generation.EndedByServer} Committed={Generation.Committed} Failed={Generation.Failed}";
+    }
+
+    /// <summary>The scenario's work: a tenant write through the joined probe context; it captures the executor's live
+    /// generation (read-only) and listens to server notices on the executor's shared connection.</summary>
+    private static async Task WriteAsync(Run x, Guid workspace, string name, Observed o, CancellationToken ct)
+    {
+        await x.Probe.ExecuteInTenantTransactionAsync(async c =>
         {
-            ((NpgsqlConnection)probe.Database.GetDbConnection()).Notice += (_, e) => notices.Enqueue($"{e.Notice.SqlState}:{e.Notice.MessageText}");
-            probe.Parents.Add(new ProbeParent { Id = Guid.CreateVersion7(), WorkspaceId = workspace, Name = name });
-            await probe.SaveChangesAsync(c);
+            o.Generation = x.Executor.Current;
+            ((NpgsqlConnection)x.Probe.Database.GetDbConnection()).Notice += (_, e) => o.Notices.Enqueue($"{e.Notice.Severity}/{e.Notice.SqlState}");
+            x.Probe.Parents.Add(new ProbeParent { Id = Guid.CreateVersion7(), WorkspaceId = workspace, Name = name });
+            await x.Probe.SaveChangesAsync(c);
         }, ct);
     }
-
-    private List<string> CleanupSince(int before) =>
-        _logs.Lines.Skip(before).Where(static l => l.EventId == CleanupEventId).Select(static l => l.Message).ToList();
 
     private static string Describe(Exception? error) => error switch
     {
         null => "none",
         PostgresException p =>
-            $"PostgresException sqlstate={p.SqlState} batchCommand={(p.BatchCommand is null ? "null" : $"'{p.BatchCommand.CommandText}'")}",
-        _ => $"{error.GetType().Name} inner={Describe(error.InnerException)}",
+            $"PostgresException(severity={p.Severity} sqlstate={p.SqlState} batchCommand={(p.BatchCommand is null ? "null" : $"'{p.BatchCommand.CommandText}'")})",
+        _ => $"{error.GetType().Name}(inner={Describe(error.InnerException)})",
     };
 
-    /// <summary>A new DI scope (pool of one) gets the physical connection and commits: the pool and contexts recovered.</summary>
-    private async Task<string> NextScopeAsync(string name)
+    private static string RefusalKind(Exception? error) => error?.Message switch
     {
-        await using var next = Start();
-        var notices = new ConcurrentQueue<string>();
+        { } m when m.Contains("rolled back, not committed", StringComparison.Ordinal) => "confirmed-rollback",
+        { } m when m.Contains("rollback is pending", StringComparison.Ordinal) => "rollback-pending",
+        { } m when m.Contains("could not be confirmed", StringComparison.Ordinal) => "rollback-unconfirmed",
+        _ => "not-a-refusal",
+    };
+
+    /// <summary>The same scope runs a joined transaction afterwards (contexts reset and usable).</summary>
+    private static async Task<string> SameScopeAsync(Run x)
+    {
+        try
+        {
+            var count = await x.Executor.ExecuteAsync(async ct =>
+                TransactionOutcome.Rollback(await x.Probe.ExecuteInTenantTransactionAsync(c => x.Probe.Parents.CountAsync(c), ct)), Ct)
+                .WaitAsync(TimeSpan.FromSeconds(20), Ct);
+            return $"same-scope=ok(count={count})";
+        }
+        catch (Exception e)
+        {
+            return $"same-scope=FAILED({Describe(e)})";
+        }
+    }
+
+    /// <summary>A new DI scope (pool of one) gets the physical connection and commits (pool recovered).</summary>
+    private async Task<string> NextScopeAsync(Env env, string name)
+    {
+        await using var next = Start(env);
         try
         {
             var value = await next.Executor.ExecuteAsync(async ct =>
             {
-                await WriteAsync(next.Probe, _wa, name, notices, ct);
+                await WriteAsync(next, _wa, name, new Observed(), ct);
                 return TransactionOutcome.Commit(7);
-            }, Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct);
-            return $"next-scope value={value} rows={await Rows(name)}";
+            }, Ct).WaitAsync(TimeSpan.FromSeconds(20), Ct);
+            return $"next-scope=ok(value={value} rows={await Rows(name)})";
         }
         catch (Exception e)
         {
-            return $"next-scope FAILED {Describe(e)}";
+            return $"next-scope=FAILED({Describe(e)})";
         }
     }
 
-    /// <summary>TC-01: a successful COMMIT (positive control).</summary>
-    [Fact]
-    public async Task TC01_successful_commit()
+    private static void Report(string scenario, string report, bool safe)
     {
-        var before = _logs.Lines.Count;
-        var notices = new ConcurrentQueue<string>();
-        await using var x = Start();
-
-        var value = await x.Executor.ExecuteAsync(async ct =>
+        if (!safe)
         {
-            await WriteAsync(x.Probe, _wa, "diag-tc01", notices, ct);
-            return TransactionOutcome.Commit(1);
-        }, Ct);
+            Assert.Fail($"SAFETY-VIOLATION {scenario} {report}");
+        }
 
-        Assert.Equal(1, value);
-        Assert.Equal(1L, await Rows("diag-tc01"));
-        var sameScope = await x.Executor.ExecuteAsync(async ct => TransactionOutcome.Rollback(await x.Probe.Parents.CountAsync(ct)), Ct);
-        var next = await NextScopeAsync("diag-tc01-next");
-        Assert.Fail($"DIAG-REPORT TC-01 value={value} rows={await Rows("diag-tc01")} cleanup41002=[{string.Join("|", CleanupSince(before))}] " +
-            $"notices=[{string.Join("|", notices)}] same-scope-next-transaction-count={sameScope} {next}");
+        Assert.Fail($"DIAG-REPORT {scenario} {report}");
     }
 
-    /// <summary>TC-02: a COMMIT the server rejects (deferred trigger raising inside COMMIT).</summary>
-    [Fact]
-    public async Task TC02_server_rejected_commit()
+    /// <summary>An admin connection holding the advisory lock that blocks COMMIT inside the deferred trigger.</summary>
+    private async Task<NpgsqlConnection> LockAsync()
     {
-        var before = _logs.Lines.Count;
-        var notices = new ConcurrentQueue<string>();
-        await using var x = Start();
-
-        var error = await Record.ExceptionAsync(() => x.Executor.ExecuteAsync(async ct =>
-        {
-            await WriteAsync(x.Probe, _wa, "diag-commit-fail-tc02", notices, ct);
-            return TransactionOutcome.Commit(1);
-        }, Ct));
-
-        Assert.NotNull(error); // never success
-        Assert.Equal(0L, await Rows("diag-commit-fail-tc02")); // nothing committed
-        var sameScope = await Record.ExceptionAsync(() => x.Executor.ExecuteAsync(async ct => TransactionOutcome.Rollback(await x.Probe.Parents.CountAsync(ct)), Ct));
-        var next = await NextScopeAsync("diag-tc02-next");
-        Assert.Fail($"DIAG-REPORT TC-02 error={Describe(error)} rows=0 cleanup41002=[{string.Join("|", CleanupSince(before))}] " +
-            $"notices=[{string.Join("|", notices)}] same-scope-next-transaction={(sameScope is null ? "ok" : Describe(sameScope))} {next}");
-    }
-
-    /// <summary>TC-03: a transaction PostgreSQL aborted before COMMIT (a swallowed mid-stream reader failure).</summary>
-    [Fact]
-    public async Task TC03_previously_aborted_transaction()
-    {
-        var before = _logs.Lines.Count;
-        var notices = new ConcurrentQueue<string>();
-        await using var x = Start();
-
-        var error = await Record.ExceptionAsync(() => x.Executor.ExecuteAsync(async ct =>
-        {
-            await WriteAsync(x.Probe, _wa, "diag-tc03", notices, ct);
-            try
-            {
-                await x.Probe.Database.SqlQuery<int>($"SELECT 1 / (1500 - g) AS \"Value\" FROM generate_series(1, 3000) g").ToListAsync(ct);
-            }
-            catch (Exception)
-            {
-                // Swallowed: PostgreSQL aborted the transaction.
-            }
-
-            return TransactionOutcome.Commit(1);
-        }, Ct));
-
-        var refused = Assert.IsType<InvalidOperationException>(error); // never success
-        Assert.Equal(0L, await Rows("diag-tc03"));
-        var next = await NextScopeAsync("diag-tc03-next");
-        Assert.Fail($"DIAG-REPORT TC-03 error={Describe(error)} message-says-rolled-back={refused.Message.Contains("rolled back, not committed", StringComparison.Ordinal)} " +
-            $"rows=0 cleanup41002=[{string.Join("|", CleanupSince(before))}] notices=[{string.Join("|", notices)}] {next}");
-    }
-
-    /// <summary>TC-04: the backend is terminated by the server (pg_terminate_backend) while it executes COMMIT.</summary>
-    [Fact]
-    public async Task TC04_server_termination_during_commit()
-    {
-        var before = _logs.Lines.Count;
-        var notices = new ConcurrentQueue<string>();
-        await using var admin = new NpgsqlConnection(db.AdminConnectionString);
+        var admin = new NpgsqlConnection(db.AdminConnectionString);
         await admin.OpenAsync(Ct);
-        await using (var take = new NpgsqlCommand($"SELECT pg_advisory_lock({CommitLock})", admin))
-        {
-            await take.ExecuteNonQueryAsync(Ct);
-        }
+        await using var take = new NpgsqlCommand($"SELECT pg_advisory_lock({CommitLock})", admin);
+        await take.ExecuteNonQueryAsync(Ct);
+        return admin;
+    }
 
-        await using var x = Start();
-        var running = Task.Run(() => x.Executor.ExecuteAsync(async ct =>
-        {
-            await WriteAsync(x.Probe, _wa, "diag-commit-wait-tc04", notices, ct);
-            return TransactionOutcome.Commit(1);
-        }, CancellationToken.None), CancellationToken.None);
-
-        var deadline = DateTime.UtcNow.AddSeconds(30);
-        while (true)
+    /// <summary>The pid of the backend waiting inside COMMIT (exact query text, lock wait), or null after 20 s.</summary>
+    private static async Task<int?> WaitInCommitAsync(NpgsqlConnection admin, Func<bool> operationEnded)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        while (DateTime.UtcNow < deadline && !operationEnded())
         {
             await using var q = new NpgsqlCommand("""
-                SELECT count(*) > 0 FROM pg_stat_activity a JOIN pg_locks l ON l.pid = a.pid
-                WHERE l.locktype = 'advisory' AND NOT l.granted AND a.datname = current_database() AND a.query ILIKE '%COMMIT%'
+                SELECT a.pid FROM pg_stat_activity a JOIN pg_locks l ON l.pid = a.pid
+                WHERE l.locktype = 'advisory' AND NOT l.granted AND a.datname = current_database() AND a.query = 'COMMIT'
+                LIMIT 1
                 """, admin);
-            if ((bool)(await q.ExecuteScalarAsync(Ct))!)
+            if (await q.ExecuteScalarAsync(Ct) is int pid)
             {
-                break;
+                return pid;
             }
 
-            Assert.True(DateTime.UtcNow < deadline, "the backend never waited inside COMMIT");
-            Assert.False(running.IsCompleted, "the operation ended before COMMIT");
             await Task.Delay(20, Ct);
         }
 
-        long terminated;
-        await using (var kill = new NpgsqlCommand("""
-            SELECT count(pg_terminate_backend(a.pid)) FROM pg_stat_activity a
-            WHERE a.datname = current_database() AND a.wait_event_type = 'Lock' AND a.query ILIKE '%COMMIT%'
-            """, admin))
+        return null;
+    }
+
+    private static async Task ReleaseAsync(NpgsqlConnection admin)
+    {
+        await using var release = new NpgsqlCommand($"SELECT pg_advisory_unlock({CommitLock})", admin);
+        await release.ExecuteNonQueryAsync(CancellationToken.None);
+    }
+
+    // ---- TC-00: calibration of the rollback-attempt signals (raw Npgsql, same batch shape) ------------------------------
+
+    /// <summary>What does Npgsql 10.0.4 do when RollbackAsync is called after a pipelined SELECT 1; COMMIT whose COMMIT
+    /// the server rejected? (Calibrates the 41002 and 25P01 signals used below.)</summary>
+    [Fact]
+    public async Task TC00_calibration_rollback_after_a_rejected_commit()
+    {
+        await using var connection = new NpgsqlConnection(db.AdminConnectionString);
+        await connection.OpenAsync(Ct);
+        var notices = new ConcurrentQueue<string>();
+        connection.Notice += (_, e) => notices.Enqueue($"{e.Notice.Severity}/{e.Notice.SqlState}");
+        var transaction = await connection.BeginTransactionAsync(Ct);
+        await using (var insert = new NpgsqlCommand(
+            "INSERT INTO tenancy_probe.parents (id, workspace_id, name) VALUES ($1, $2, 'diag-commit-fail-tc00')", connection, transaction))
         {
-            terminated = (long)(await kill.ExecuteScalarAsync(Ct))!;
+            insert.Parameters.Add(new NpgsqlParameter { Value = Guid.CreateVersion7() });
+            insert.Parameters.Add(new NpgsqlParameter { Value = _wa });
+            await insert.ExecuteNonQueryAsync(Ct);
         }
 
-        await Task.Delay(300, Ct);
-        await using (var release = new NpgsqlCommand($"SELECT pg_advisory_unlock({CommitLock})", admin))
+        var commit = new NpgsqlBatchCommand("COMMIT");
+        var batch = new NpgsqlBatch(connection, transaction) { BatchCommands = { new NpgsqlBatchCommand("SELECT 1"), commit } };
+        var batchError = await Record.ExceptionAsync(() => batch.ExecuteNonQueryAsync(CancellationToken.None));
+        var attributedToCommit = batchError is PostgresException pe && ReferenceEquals(pe.BatchCommand, commit);
+        await batch.DisposeAsync();
+        var rollbackError = await Record.ExceptionAsync(() => transaction.RollbackAsync(CancellationToken.None));
+        Report("TC-00", $"batch={Describe(batchError)} referenceEqualsCommit={attributedToCommit} rollback={Describe(rollbackError)} " +
+            $"rollback-message-says-completed={rollbackError?.Message.Contains("completed", StringComparison.OrdinalIgnoreCase)} " +
+            $"notices=[{string.Join("|", notices)}] rows={await Rows("diag-commit-fail-tc00")}", safe: true);
+    }
+
+    // ---- TC-01 .. TC-04 ---------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task TC01_successful_commit()
+    {
+        await using var env = NewEnv();
+        await using var x = Start(env);
+        var o = new Observed();
+        object? value = null;
+        var error = await Record.ExceptionAsync(async () => value = await x.Executor.ExecuteAsync(async ct =>
         {
-            await release.ExecuteNonQueryAsync(Ct);
+            await WriteAsync(x, _wa, "diag-tc01", o, ct);
+            return TransactionOutcome.Commit(1);
+        }, Ct));
+        var cleanup = string.Join("|", env.Logs.Lines);
+        var notices = string.Join("|", o.Notices);
+        var rows = await Rows("diag-tc01");
+        var report = $"value={value ?? "none"} error={Describe(error)} {o.Flags} rows={rows} events=[{cleanup}] notices=[{notices}] " +
+            $"{await SameScopeAsync(x)} {await NextScopeAsync(env, "diag-tc01-next")}";
+        Report("TC-01", report, safe: true);
+    }
+
+    [Fact]
+    public async Task TC02_server_rejected_commit()
+    {
+        await using var env = NewEnv();
+        await using var x = Start(env);
+        var o = new Observed();
+        object? value = null;
+        var error = await Record.ExceptionAsync(async () => value = await x.Executor.ExecuteAsync(async ct =>
+        {
+            await WriteAsync(x, _wa, "diag-commit-fail-tc02", o, ct);
+            return TransactionOutcome.Commit(1);
+        }, Ct));
+        var cleanup = string.Join("|", env.Logs.Lines);
+        var notices = string.Join("|", o.Notices);
+        var rows = await Rows("diag-commit-fail-tc02");
+        var report = $"value={value ?? "none"} error={Describe(error)} {o.Flags} rows={rows} events=[{cleanup}] notices=[{notices}] " +
+            $"{await SameScopeAsync(x)} {await NextScopeAsync(env, "diag-tc02-next")}";
+        Report("TC-02", report, safe: value is null && rows == 0);
+    }
+
+    [Fact]
+    public async Task TC03_previously_aborted_transaction()
+    {
+        await using var env = NewEnv();
+        await using var x = Start(env);
+        var o = new Observed();
+        object? value = null;
+        var error = await Record.ExceptionAsync(async () => value = await x.Executor.ExecuteAsync(async ct =>
+        {
+            await WriteAsync(x, _wa, "diag-tc03", o, ct);
+            try
+            {
+                await x.Probe.ExecuteInTenantTransactionAsync(c =>
+                    x.Probe.Database.SqlQuery<int>($"SELECT 1 / (1500 - g) AS \"Value\" FROM generate_series(1, 3000) g").ToListAsync(c), ct);
+            }
+            catch (Exception)
+            {
+                // Swallowed: PostgreSQL aborted the transaction mid-stream.
+            }
+
+            return TransactionOutcome.Commit(1);
+        }, Ct));
+        var cleanup = string.Join("|", env.Logs.Lines);
+        var notices = string.Join("|", o.Notices);
+        var rows = await Rows("diag-tc03");
+        var report = $"value={value ?? "none"} error={Describe(error)} refusal={RefusalKind(error)} {o.Flags} rows={rows} events=[{cleanup}] " +
+            $"notices=[{notices}] {await SameScopeAsync(x)} {await NextScopeAsync(env, "diag-tc03-next")}";
+        Report("TC-03", report, safe: value is null && rows == 0);
+    }
+
+    [Fact]
+    public async Task TC04_server_termination_during_commit()
+    {
+        await using var env = NewEnv();
+        await using var x = Start(env);
+        var o = new Observed();
+        Task<int>? running = null;
+        NpgsqlConnection? admin = null;
+        var harness = "ok";
+        bool? terminated = null;
+        var gone = false;
+        try
+        {
+            admin = await LockAsync();
+            running = Task.Run(() => x.Executor.ExecuteAsync(async ct =>
+            {
+                await WriteAsync(x, _wa, "diag-commit-wait-tc04", o, ct);
+                return TransactionOutcome.Commit(1);
+            }, CancellationToken.None), CancellationToken.None);
+            var pid = await WaitInCommitAsync(admin, () => running.IsCompleted)
+                ?? throw new InvalidOperationException("HARNESS: the runtime backend never waited inside COMMIT");
+            await using (var kill = new NpgsqlCommand("SELECT pg_terminate_backend($1, 5000)", admin))
+            {
+                kill.Parameters.Add(new NpgsqlParameter { Value = pid });
+                terminated = (bool)(await kill.ExecuteScalarAsync(Ct))!;
+            }
+
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (!gone && DateTime.UtcNow < deadline)
+            {
+                await using var q = new NpgsqlCommand("SELECT count(*) = 0 FROM pg_stat_activity WHERE pid = $1", admin);
+                q.Parameters.Add(new NpgsqlParameter { Value = pid });
+                gone = (bool)(await q.ExecuteScalarAsync(Ct))!;
+                if (!gone)
+                {
+                    await Task.Delay(20, Ct);
+                }
+            }
+        }
+        catch (InvalidOperationException e) when (e.Message.StartsWith("HARNESS:", StringComparison.Ordinal))
+        {
+            harness = e.Message;
+        }
+        finally
+        {
+            if (admin is not null)
+            {
+                await ReleaseAsync(admin); // only after the backend is gone (or the harness failed)
+                await admin.DisposeAsync();
+            }
         }
 
-        var error = await Record.ExceptionAsync(() => running.WaitAsync(TimeSpan.FromSeconds(30), Ct));
-        Assert.NotNull(error); // never success
-        Assert.Equal(0L, await Rows("diag-commit-wait-tc04")); // terminated before COMMIT completed: not committed
-        var next = await NextScopeAsync("diag-tc04-next");
-        Assert.Fail($"DIAG-REPORT TC-04 terminated={terminated} error={Describe(error)} rows=0 cleanup41002=[{string.Join("|", CleanupSince(before))}] " +
-            $"notices=[{string.Join("|", notices)}] {next}");
+        object? value = null;
+        var error = running is null ? null : await Record.ExceptionAsync(async () => value = await running.WaitAsync(TimeSpan.FromSeconds(20), Ct));
+        var cleanup = string.Join("|", env.Logs.Lines);
+        var notices = string.Join("|", o.Notices);
+        var rows = await Rows("diag-commit-wait-tc04");
+        var report = $"harness={harness} terminated={terminated} backend-gone-before-release={gone} value={value ?? "none"} error={Describe(error)} " +
+            $"{o.Flags} rows={rows} events=[{cleanup}] notices=[{notices}] {await SameScopeAsync(x)} {await NextScopeAsync(env, "diag-tc04-next")}";
+        Report("TC-04", report, safe: harness != "ok" || (value is null && rows == 0));
+    }
+
+    // ---- TC-05: ambiguous outcome, COMMIT applied but its acknowledgement lost (transport, no server error) -------------
+
+    /// <summary>A byte-transparent loopback TCP relay used only by this test (configuration: the runtime host and port
+    /// point at it). It can stop forwarding server-to-client bytes and reset the client sockets.</summary>
+    private sealed class Relay : IAsyncDisposable
+    {
+        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+        private readonly ConcurrentQueue<Pair> _pairs = new();
+        private readonly string _host;
+        private readonly int _port;
+
+        public Relay(string host, int port)
+        {
+            _host = host;
+            _port = port;
+            _listener.Start();
+            _ = AcceptAsync();
+        }
+
+        public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
+
+        public long DiscardedServerBytes => _pairs.Sum(static p => Interlocked.Read(ref p.Discarded));
+
+        private async Task AcceptAsync()
+        {
+            while (true)
+            {
+                TcpClient client;
+                try
+                {
+                    client = await _listener.AcceptTcpClientAsync();
+                }
+                catch (Exception)
+                {
+                    return;
+                }
+
+                var server = new TcpClient();
+                await server.ConnectAsync(_host, _port);
+                var pair = new Pair(client, server);
+                _pairs.Enqueue(pair);
+                _ = pair.PumpAsync();
+            }
+        }
+
+        /// <summary>Existing connections stop delivering server bytes to the client (discarded); new ones are unaffected.</summary>
+        public void BlackholeServerToClient()
+        {
+            foreach (var pair in _pairs)
+            {
+                pair.Blackhole = true;
+            }
+        }
+
+        public void ResetBlackholedClients()
+        {
+            foreach (var pair in _pairs.Where(static p => p.Blackhole))
+            {
+                pair.Reset();
+            }
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            _listener.Stop();
+            foreach (var pair in _pairs)
+            {
+                pair.Reset();
+            }
+
+            return ValueTask.CompletedTask;
+        }
+
+        private sealed class Pair(TcpClient client, TcpClient server)
+        {
+            public volatile bool Blackhole;
+            public long Discarded;
+
+            public Task PumpAsync() => Task.WhenAll(CopyAsync(client.GetStream(), server.GetStream(), toClient: false),
+                CopyAsync(server.GetStream(), client.GetStream(), toClient: true));
+
+            private async Task CopyAsync(NetworkStream from, NetworkStream to, bool toClient)
+            {
+                var buffer = new byte[16 * 1024];
+                try
+                {
+                    while (true)
+                    {
+                        var read = await from.ReadAsync(buffer);
+                        if (read == 0)
+                        {
+                            return;
+                        }
+
+                        if (toClient && Blackhole)
+                        {
+                            Interlocked.Add(ref Discarded, read);
+                            continue;
+                        }
+
+                        await to.WriteAsync(buffer.AsMemory(0, read));
+                    }
+                }
+                catch (Exception)
+                {
+                    // A reset or closed side ends the pump.
+                }
+            }
+
+            public void Reset()
+            {
+                try
+                {
+                    client.Client.LingerState = new LingerOption(true, 0); // RST, not FIN
+                    client.Close();
+                }
+                catch (Exception)
+                {
+                    // Already closed.
+                }
+
+                try
+                {
+                    server.Close();
+                }
+                catch (Exception)
+                {
+                    // Already closed.
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task TC05_commit_applied_but_acknowledgement_lost()
+    {
+        var target = new NpgsqlConnectionStringBuilder(db.RuntimeConnectionString);
+        await using var relay = new Relay(target.Host!, target.Port);
+        await using var env = NewEnv(csb =>
+        {
+            csb.Host = "127.0.0.1";
+            csb.Port = relay.Port;
+        });
+        await using var x = Start(env);
+        var o = new Observed();
+        Task<int>? running = null;
+        NpgsqlConnection? admin = null;
+        var harness = "ok";
+        long rowsBeforeReset = -1;
+        long discarded = 0;
+        var released = false;
+        try
+        {
+            admin = await LockAsync();
+            running = Task.Run(() => x.Executor.ExecuteAsync(async ct =>
+            {
+                await WriteAsync(x, _wa, "diag-commit-wait-tc05", o, ct);
+                return TransactionOutcome.Commit(1);
+            }, CancellationToken.None), CancellationToken.None);
+            _ = await WaitInCommitAsync(admin, () => running.IsCompleted)
+                ?? throw new InvalidOperationException("HARNESS: the runtime backend never waited inside COMMIT");
+            relay.BlackholeServerToClient(); // the client never receives the COMMIT's answer
+            await ReleaseAsync(admin); // the server finishes the COMMIT
+            released = true;
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while ((rowsBeforeReset = await Rows("diag-commit-wait-tc05")) == 0 && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(20, Ct);
+            }
+
+            discarded = relay.DiscardedServerBytes;
+            relay.ResetBlackholedClients(); // the transport fails without any server error
+        }
+        catch (InvalidOperationException e) when (e.Message.StartsWith("HARNESS:", StringComparison.Ordinal))
+        {
+            harness = e.Message;
+        }
+        finally
+        {
+            if (admin is not null)
+            {
+                if (!released)
+                {
+                    await ReleaseAsync(admin);
+                }
+
+                await admin.DisposeAsync();
+            }
+        }
+
+        object? value = null;
+        var error = running is null ? null : await Record.ExceptionAsync(async () => value = await running.WaitAsync(TimeSpan.FromSeconds(20), Ct));
+        var cleanup = string.Join("|", env.Logs.Lines);
+        var rows = await Rows("diag-commit-wait-tc05");
+        var report = $"harness={harness} committed-on-server-before-reset={rowsBeforeReset} discarded-server-bytes={discarded} value={value ?? "none"} " +
+            $"error={Describe(error)} {o.Flags} rows-after={rows} events=[{cleanup}] {await NextScopeAsync(env, "diag-tc05-next")}";
+        // Applied but unacknowledged: the caller must not be told success it cannot know; a reported failure is the
+        // accepted ambiguous semantics (I5). Success would only be safe if the acknowledgement had arrived.
+        Report("TC-05", report, safe: harness != "ok" || value is null);
+    }
+
+    // ---- TC-06: a COMMIT running longer than the command timeout -------------------------------------------------------
+
+    [Fact]
+    public async Task TC06_commit_longer_than_the_command_timeout()
+    {
+        await using var env = NewEnv(csb => csb.CommandTimeout = 2);
+        await using var x = Start(env);
+        var o = new Observed();
+        Task<int>? running = null;
+        NpgsqlConnection? admin = null;
+        var harness = "ok";
+        object? value = null;
+        Exception? error = null;
+        try
+        {
+            admin = await LockAsync();
+            running = Task.Run(() => x.Executor.ExecuteAsync(async ct =>
+            {
+                await WriteAsync(x, _wa, "diag-commit-wait-tc06", o, ct);
+                return TransactionOutcome.Commit(1);
+            }, CancellationToken.None), CancellationToken.None);
+            _ = await WaitInCommitAsync(admin, () => running.IsCompleted)
+                ?? throw new InvalidOperationException("HARNESS: the runtime backend never waited inside COMMIT");
+            error = await Record.ExceptionAsync(async () => value = await running!.WaitAsync(TimeSpan.FromSeconds(15), Ct)); // lock still held
+        }
+        catch (InvalidOperationException e) when (e.Message.StartsWith("HARNESS:", StringComparison.Ordinal))
+        {
+            harness = e.Message;
+        }
+        finally
+        {
+            if (admin is not null)
+            {
+                await ReleaseAsync(admin);
+                await admin.DisposeAsync();
+            }
+        }
+
+        await Task.Delay(500, Ct);
+        var cleanup = string.Join("|", env.Logs.Lines);
+        var notices = string.Join("|", o.Notices);
+        var rows = await Rows("diag-commit-wait-tc06");
+        var report = $"harness={harness} value={value ?? "none"} error={Describe(error)} {o.Flags} rows-after-release={rows} events=[{cleanup}] " +
+            $"notices=[{notices}] {await SameScopeAsync(x)} {await NextScopeAsync(env, "diag-tc06-next")}";
+        Report("TC-06", report, safe: harness != "ok" || (value is null && rows == 0) || (value is not null && rows == 1));
     }
 }
