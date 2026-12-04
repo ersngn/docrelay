@@ -8,7 +8,8 @@ namespace DocRelay.BuildingBlocks.Infrastructure.ControlPlane;
 /// (fail closed) unless the login role is exactly <c>docrelay_control</c> without a role switch, has none of
 /// SUPERUSER, BYPASSRLS, CREATEROLE or CREATEDB, has no role membership in either direction, owns nothing, and has
 /// <b>neither</b> <c>app.workspace_id</c> nor <c>app.user_id</c> preset (a default would survive pool resets). Error
-/// details and parameter logging are forced off so identity data never reaches exceptions or logs.
+/// details and parameter logging are forced off so identity data never reaches exceptions or logs. The settings and
+/// the check itself are applied by the shared <see cref="RoleVerifyingDataSource"/> (P1-C).
 /// </summary>
 public sealed class ControlPlaneDataSource : IAsyncDisposable, IDisposable
 {
@@ -24,6 +25,12 @@ public sealed class ControlPlaneDataSource : IAsyncDisposable, IDisposable
         FROM pg_catalog.pg_roles r WHERE r.rolname = session_user
         """;
 
+    private static readonly RoleVerifyingDataSource.Verification Verification = new(
+        DatabaseRoles.Control,
+        RoleCheckSql,
+        $"Control-plane database credentials must belong to the non-owner role '{DatabaseRoles.Control}' without SUPERUSER, " +
+        "BYPASSRLS, role memberships or a preset app.workspace_id / app.user_id; refusing to open connections (fail closed).");
+
     private ControlPlaneDataSource(NpgsqlDataSource dataSource) => DataSource = dataSource;
 
     internal NpgsqlDataSource DataSource { get; }
@@ -31,47 +38,10 @@ public sealed class ControlPlaneDataSource : IAsyncDisposable, IDisposable
     public static ControlPlaneDataSource Create(string connectionString)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
-        var builder = new NpgsqlDataSourceBuilder(connectionString);
-        var settings = builder.ConnectionStringBuilder;
-        settings.Enlist = false;
-        settings.NoResetOnClose = false; // DISCARD ALL on reuse: no session state crosses requests
-        settings.Multiplexing = false;
-        settings.IncludeErrorDetail = false;
-        settings.LogParameters = false;
-        builder.UsePhysicalConnectionInitializer(Verify, VerifyAsync);
-        return new ControlPlaneDataSource(builder.Build());
+        return new ControlPlaneDataSource(RoleVerifyingDataSource.Build(connectionString, Verification));
     }
 
     public ValueTask DisposeAsync() => DataSource.DisposeAsync();
 
     public void Dispose() => DataSource.Dispose();
-
-    private static void Verify(NpgsqlConnection connection)
-    {
-        using var command = Check(connection);
-        ThrowUnlessVerified(command.ExecuteScalar());
-    }
-
-    private static async Task VerifyAsync(NpgsqlConnection connection)
-    {
-        await using var command = Check(connection);
-        ThrowUnlessVerified(await command.ExecuteScalarAsync().ConfigureAwait(false));
-    }
-
-    private static NpgsqlCommand Check(NpgsqlConnection connection)
-    {
-        var command = new NpgsqlCommand(RoleCheckSql, connection);
-        command.Parameters.Add(new NpgsqlParameter { Value = DatabaseRoles.Control });
-        return command;
-    }
-
-    private static void ThrowUnlessVerified(object? verified)
-    {
-        if (verified is not true)
-        {
-            throw new InvalidOperationException(
-                $"Control-plane database credentials must belong to the non-owner role '{DatabaseRoles.Control}' without SUPERUSER, " +
-                "BYPASSRLS, role memberships or a preset app.workspace_id / app.user_id; refusing to open connections (fail closed).");
-        }
-    }
 }
