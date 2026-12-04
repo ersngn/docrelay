@@ -1137,6 +1137,30 @@ PR #23. **Unmerged, and subject to the owner's review; not merge-approved.**
   - **every cleanup step is protected** (context reset, transaction dispose, connection dispose; any non-fatal
     exception). A cleanup failure never replaces a committed outcome or the original exception, and is logged without
     detail (event 41001). A context that could not be reset fails closed on its next use.
+  - **Clarification (P1-D.1, 2026-12-04, approved design B′; `docs/evidence/P1-D.1.md`).** "Never reported as
+    committed" rests on two complementary controls:
+    - **the command guard** records every failed or cancelled *EF* command of the active transaction, and the executor
+      refuses the commit before any round trip;
+    - **the verified commit** covers failures the guard cannot see: a reader failing while its rows are consumed, or a
+      raw command. The executor sends the COMMIT as one pipelined batch, a `SELECT 1` probe followed by `COMMIT`, with
+      `CancellationToken.None`. On an aborted transaction the probe fails (25P02), PostgreSQL skips the COMMIT, and the
+      commit is refused like a failed command.
+
+    **What stays as stated above:**
+    - one round trip at commit ("no extra round trip");
+    - the cancellation semantics (checked before the commit starts; a started commit is never abandoned);
+    - fail-closed refusal;
+    - a COMMIT that fails at the server, or whose connection is lost, is reported as that provider failure (possibly
+      ambiguous), never as success.
+
+    **The `SELECT 1` probe** is a correctness check of the transaction's state. It is not a "dummy database operation"
+    in the sense of A4.13: it neither pads nor equalizes timing. It runs only on committing paths, adds a small
+    server-side cost that was measured as a P1-D.1 input to I01-T03, and I01-T03 stays open.
+
+    **The verified commit does not detect a transaction ended and replaced behind the executor** (work that sends a raw
+    ROLLBACK and then BEGIN on the shared connection). That pre-existing risk is characterized as
+    `KnownRisk-ControlPlaneReplacedTransaction`. It is outside production reach only through development-time controls
+    (the IL-checked raw-SQL inventory and lifecycle-owner tests), and is proposed for P1-D.2.
 - **Decoy timing:** the decoy runs after the transaction has ended (row locks released), as at `c708891`.
 - **A1.1 wording:** references to `ControlPlaneUnitOfWork` / `ControlPlaneScope.EnterUser` now mean this executor and
   `ControlPlaneTransactionOptions.ForUser`. The guardrail tests are retargeted with the same exact-file assertions.

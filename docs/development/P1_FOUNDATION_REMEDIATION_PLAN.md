@@ -64,6 +64,9 @@ any step above unless an owner instruction says so):
 - a server-side transaction timeout policy;
 - recovery of connections held by abandoned readers or commands (accepted development-stage limitation, §18.4);
 - a connection-pool exhaustion assessment.
+- **transaction ownership integrity** (from P1-D.1): P1-D.2 resolved, or an explicit evidence-based owner decision on
+  the production risk of a transaction replaced or ended behind an executor (`KnownRisk-ControlPlaneReplacedTransaction`),
+  covering both executors.
 
 **Owner sequencing decision (2026-12-03, with the P1-D authorization):** P1-D moves directly after P1-E. The order is
 P1-E (merged) → P1-D → P1-C → P1-B → P1-A.1 → P1-A.2 → P1-A.3 → P1-H → P1-F → P1-G. Every dependency above still holds
@@ -76,6 +79,7 @@ reviewable PR per step:
 | 2 | P1-D: one tenant transaction executor | P1-E | **Merged** (PR #26, merge commit `d49521a963e909d7fc8d2c001d7068b35ace42e4`, 2026-12-04; post-merge main CI [47295028957](https://github.com/ersngn/docrelay/actions/runs/47295028957) success; evidence `docs/evidence/P1-D.md`) |
 | 2a | DEV-OPT-01: risk-based development workflow and independent reviewers (not a P1 item; it governs the steps below) | P1-D | Owner-authorized 2026-12-04; draft PR; evidence `docs/evidence/DEV-OPT-01.md` |
 | 2b | P1-D.1: control-plane verified commit (the first HIGH-risk pilot of DEV-OPT-01) | P1-D, DEV-OPT-01 merged | **Implemented in a draft PR, not merged** (design approved 2026-12-04, design commit `0c78219`; evidence `docs/evidence/P1-D.1.md`). Resolves `KnownRisk-ControlPlaneMidStream` once merged. Recorded and still open: the pre-existing, non-production-reachable `KnownRisk-ControlPlaneReplacedTransaction` (evidence §7.1; a correction needs a separate owner decision) |
+| 2c | **P1-D.2 — Transaction Ownership Integrity** (proposed; HIGH risk; not started; needs its own owner authorization, priority and design approval) | P1-D, P1-D.1 | **Proposed only** (owner decision 2026-12-04, P1-D.1 evidence §9). Investigates and, if approved, enforces **runtime** transaction ownership in **both** executors (control plane and tenant): a transaction ended or replaced behind the executor (raw ROLLBACK then BEGIN: `KnownRisk-ControlPlaneReplacedTransaction`), and the tenant executor's COMMIT-failure attribution (`EndedByServer`) on the pinned Npgsql version. Today only development-time controls (the IL-checked raw-SQL inventory and lifecycle-owner tests) keep these out of production code. Must be resolved, or covered by an explicit evidence-based production risk decision, **before production readiness** |
 | 3 | P1-C: one role-verification helper | — | Not started |
 | 4 | P1-B: independent catalog expectations for merged schemas | — | Not started |
 | 5 | P1-A.1: freeze the Messaging migration SQL | P1-B | Not started |

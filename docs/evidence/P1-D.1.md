@@ -458,11 +458,130 @@ the fixed inputs: task, criteria, SHAs, a diff file outside the repository, sour
 | **Full backend suite on the final tree, locally** | **Not run: environment blocker.** The host disk filled up (about 640 MiB free, 100%) and Docker Desktop could not start, so the PostgreSQL test containers were unavailable. The attempted run reported mass failures and an inflated count, which are environment errors, not results. Freeing space would touch the owner's other worktrees and caches, so it was not done |
 | Automatic PR CI (full backend suite on the final commit) | Recorded in the PR |
 
+## 9. Owner closeout decisions (2026-12-04)
+
+The approved B′ design is unchanged. The production implementation scope was not broadened.
+
+### 9.1 `KnownRisk-ControlPlaneReplacedTransaction`: acknowledged, not resolved
+
+- **Mechanism:**
+  1. Work running inside `ExecuteAsync` sends a raw `ROLLBACK` on the executor's shared connection. PostgreSQL ends the
+     transaction and discards the work's writes.
+  2. The work then sends a raw `BEGIN`. PostgreSQL opens a new, empty transaction on the same connection.
+  3. The work returns Commit. Npgsql tracks the connection's transaction state from the server's ReadyForQuery status,
+     which reports "in transaction", so the executor's `NpgsqlTransaction` object is not treated as completed.
+  4. The verified commit's probe succeeds on the new transaction, and the COMMIT commits that empty transaction.
+  5. The caller receives the value (success), while none of its writes exist.
+- **Reproduction:**
+  - `Known_risk_a_transaction_replaced_behind_the_executor_is_reported_as_committed` (trait
+    `KnownRisk-ControlPlaneReplacedTransaction`, kept as is) asserts the current behaviour: the value returned, the
+    write absent.
+  - The same scenario run on the baseline executor (`bdd83a8`, plain `CommitAsync`) gave the identical result, so the
+    risk predates P1-D.1 (§7.1).
+- **Production reachability today:** none is known. The only ways to send a raw `ROLLBACK` or `BEGIN` from production
+  code are pinned **at development time**:
+  - the IL-checked raw-SQL inventory (`CreateCommand`, `CommandText`, `ExecuteSql*`, `SqlQuery`, `new NpgsqlCommand`,
+    batches; every site needs a reviewed inventory row);
+  - the lifecycle-owner test (`Only_the_transaction_executors_control_transaction_lifecycles`).
+
+  These are **not runtime guarantees**:
+  - they apply to code compiled into the checked assemblies and reviewed through the inventory;
+  - a reviewed inventory row could still contain such SQL;
+  - neither executor verifies at runtime that the transaction it commits is the one it began.
+- **Potential impact, if reached:** a **false success outcome with lost writes**. A caller (for example the
+  registration flow) would act on a committed result that does not exist. Under the workflow's severity scale that is
+  Blocker class if reachable. It is recorded as a latent risk because it is not reachable today.
+- **Follow-up:** the proposed **P1-D.2 — Transaction Ownership Integrity** (HIGH; P1 plan row 2c). It covers the
+  control-plane and the tenant executor, and requires resolution, or an explicit evidence-based production risk
+  decision, before production readiness. It is not implemented, selected or scheduled here, and no backlog or
+  completion record was changed.
+
+### 9.2 ADR-015 A4.6 clarification
+
+ADR-015 A4.6 now states the complementary responsibilities of:
+- **the command guard:** failed or cancelled EF commands, refused before any round trip;
+- **the verified commit:** a pipelined `SELECT 1` probe and COMMIT, which covers failures the guard cannot see.
+
+It keeps "no extra round trip", the cancellation semantics, the fail-closed refusal and the handling of failed or
+ambiguous COMMITs. It says the probe is a correctness check, not an A4.13 "dummy database operation", and that I01-T03
+stays open. It says explicitly that B′ does **not** detect a replaced transaction. No invariant, contract or design
+changed.
+
+### 9.3 Batch-disposal verification limitation (accepted)
+
+- **Kept:** the batch disposal stays protected (`VerifiedCommitAsync`, `finally`, `LogCleanup`).
+- **Evidence:** code review only. `code-reviewer` and `security-reviewer` both read it as correct. No executed test
+  covers it.
+- **Not claimed:** that an "unprotected batch disposal" mutant was killed. It was not run, because there is no
+  deterministic fault point without a production seam, and no seam was added.
+- **Executed coverage that does exist:** the throwing-logger test. It shows that a failing cleanup logger never changes
+  a confirmed commit or a refusal.
+
+### 9.4 Tenant executor COMMIT attribution (bounded investigation)
+
+**Static analysis** (`TenantUnitOfWorkImpl.CommitAsync` and `VerifiedCommitAsync` at main `bdd83a8`):
+- `EndedByServer` is set only when `PostgresException.BatchCommand` is the COMMIT batch command.
+- In this work package, Npgsql 10.0.4 attributed a probe error **inconsistently**:
+  - an unscoped control-plane transaction: `BatchCommand == null`;
+  - a user-scoped one: attributed, since T1s passed with a reference match;
+  - so the tenant branch's reachability cannot be inferred.
+
+**What follows by code reading, independent of attribution:**
+- A COMMIT rejected by the server makes the batch throw, so `Committed` stays false and the original provider
+  exception is rethrown unchanged. The failure can **never be reported as success**, and nothing claims a rollback.
+- If the attribution is null, `EndedByServer` stays false and the executor attempts a rollback on a transaction the
+  server already ended. Npgsql then refuses, the protected step logs event 41002 ("rollback"), and the status is
+  discarded on this path.
+- A lost connection (ambiguous) is not a `PostgresException`: it takes the same path, and is reported as the provider
+  failure.
+
+**Existing executed tests:** `TenantCommitCancellationTests.D_a_failing_commit_propagates_and_nothing_is_committed`
+and `D_a_connection_lost_during_commit_is_reported_as_a_failure_never_as_success`. They prove "an exception, nothing
+committed, the pool recovered". They use `ThrowsAnyAsync<Exception>` and do **not** pin the attribution, the rollback
+classification or the logging. P1-D evidence §16.4's statement "EndedByServer; no rollback" is therefore unverified.
+
+**Deterministic reproduction:** necessary, and possible with the existing infrastructure (`TenantCommitCancellationTests`
+already installs the deferred `commit-fail` and `commit-wait` trigger). A temporary characterization would record, on
+the real runtime role:
+- the `PostgresException.SqlState` and `BatchCommand` for a server-rejected COMMIT;
+- whether a 41002 "rollback" line is logged;
+- the database state;
+- the same for connection loss inside COMMIT.
+
+**Not executed:** the local environment is blocked (§9.5). The investigation test is unrelated to PR #28's
+control-plane scope, so it was not added to this PR.
+
+**Classification: D (unresolved)** because the environment prevents a reliable conclusion.
+- **Bounded by code reading:** no path reports success, and the database state is correct on every path (A or B, not
+  C, on all evidence available).
+- **Unknown:** whether the `EndedByServer` classification is reachable. If it is not, the effect is a spurious 41002
+  cleanup log and a futile rollback attempt: an observability limitation, not a correctness violation.
+
+### 9.5 Local environment (read-only diagnostics)
+
+- **Disk:** about 650 MiB free (100%). Docker Desktop cannot start, so the local PostgreSQL test containers are
+  unavailable.
+- **Nothing owner-owned was deleted:** no worktree, Docker data, cache or project file.
+- **Cleanup candidates, for the owner:**
+
+| Location | Size |
+|---|---|
+| Docker Desktop VM disk (`Docker.raw`) | about 40 GB |
+| `~/Library/Application Support/Claude` | about 14 GB |
+| `~/Library/Caches` | about 7.1 GB |
+| `~/.npm` | about 3.8 GB |
+| `~/Library/pnpm` | about 2.3 GB |
+| `~/.cache` | about 1.6 GB |
+| Older DocRelay worktrees (`f03`, `f04`, `f05-t01`, `f05tool`, `marketing`, `w00`, `d01-reliability`) | about 5–6 GB combined |
+| `~/.nuget/packages` | about 2.3 GB (needed for builds) |
+
+  For Docker, pruning unused images and volumes from Docker Desktop is an option once it starts.
+
 ## 6. Pilot metrics (DEV-OPT-01 §9)
 
 | Metric | Value so far |
 |---|---|
-| Owner interactions | 2 (design-phase authorization; conditional B′ approval) |
+| Owner interactions | 3 (design-phase authorization; conditional B′ approval; closeout decisions) |
 | Owner rounds with a Blocker or Major | 0 |
 | Blockers and Majors found before implementation (architect review) | 0 Blockers, 4 Majors (3 confirmed by verification, 1 accepted; 1 also confirmed by reproduction R1); 3 Minors, 1 Nit |
 | Blockers and Majors found after implementation | 0 (code and security reviews, §7); 1 pre-existing latent risk confirmed by reproduction A (not a regression, not production-reachable) |

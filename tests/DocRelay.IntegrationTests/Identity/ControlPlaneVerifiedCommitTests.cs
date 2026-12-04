@@ -407,7 +407,10 @@ public sealed class ControlPlaneVerifiedCommitTests(PostgresFixture fixture) : I
             Assert.Equal(1L, (long)(await kill.ExecuteScalarAsync(Ct))!);
         });
 
-        AssertProviderFailure(await Record.ExceptionAsync(() => running.WaitAsync(TimeSpan.FromSeconds(30), Ct)));
+        var lost = await Record.ExceptionAsync(() => running.WaitAsync(TimeSpan.FromSeconds(30), Ct));
+        AssertProviderFailure(lost);
+        // The server terminated the backend inside COMMIT (admin shutdown), as measured in design reproduction R1.
+        Assert.Equal(PostgresErrorCodes.AdminShutdown, Assert.IsType<PostgresException>(lost).SqlState);
         Assert.Equal(before, await StampAsync());
         Assert.Equal(3, await x.Transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped, _ => Task.FromResult(TransactionOutcome.Rollback(3)), Ct));
     }

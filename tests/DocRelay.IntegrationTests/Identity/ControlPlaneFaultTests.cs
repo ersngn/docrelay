@@ -193,9 +193,8 @@ public sealed class ControlPlaneFaultTests(PostgresFixture fixture) : IAsyncLife
             await Admin.ExecAsync(db, "SELECT pg_terminate_backend($1)", pid);
             return TransactionOutcome.Commit(1);
         }, Ct));
-        Assert.NotNull(error);
-        Assert.False(error is InvalidOperationException && error.Message.Contains("cannot commit", StringComparison.Ordinal));
-        Assert.False(error.InnerException is PostgresException { SqlState: PostgresErrorCodes.InFailedSqlTransaction });
+        var provider = Assert.IsAssignableFrom<NpgsqlException>(error); // the provider's failure (backend terminated), never success
+        Assert.False(provider.InnerException is PostgresException { SqlState: PostgresErrorCodes.InFailedSqlTransaction });
 
         Assert.Equal(before, await StampAsync());
         // Cleanup of the broken connection did not throw over the failure, and the executor is usable again.
