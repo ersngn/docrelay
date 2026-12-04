@@ -240,7 +240,7 @@ owner decisions in §5 and this section. The baseline is unchanged: main is stil
 | `docs/development/RAW_SQL_INVENTORY.md` | RS-25 replaces RS-05, RS-06 and RS-09; a "Removed by P1-C" note; legend entries for "New (P1-C)" and "New (P1-D.1)" |
 | `docs/development/BACKEND_ENGINEERING_STANDARDS.md` | the debt item "three copies of the role check" is marked resolved |
 | `docs/development/P1_FOUNDATION_REMEDIATION_PLAN.md` | the P1-C status row, and a note that the level is HIGH |
-| tests | the matrix of §2.7: 2 unit tests, 12 integration cases, 1 architecture test |
+| tests | the matrix of §2.7: 2 unit tests, 12 integration cases, 1 architecture test; after the reviews, T-7 and its negative control (§6.6) |
 
 **Not changed:** the check statements and refusal messages (byte-identical), DI registrations, the Migrator, any
 schema, grant, RLS, dependency, public API or CI workflow. No timeout, pool or startup-option setting was added.
@@ -267,7 +267,7 @@ schema, grant, RLS, dependency, public API or CI workflow. No timeout, pool or s
 
 ### 6.4 Negative controls
 
-**Local, on freshly built binaries (unit and architecture tests): 13 of 13 killed.**
+**Local, on freshly built binaries (unit and architecture tests): 14 of 14 killed.**
 
 | Mutant | Test that failed |
 |---|---|
@@ -276,6 +276,7 @@ schema, grant, RLS, dependency, public API or CI workflow. No timeout, pool or s
 | another class creates a data source builder | T-6 |
 | another class calls the provider's static data-source factory (added on the code review's request) | T-6 |
 | a fourth member calls the shared builder | T-6 |
+| one factory calls the shared builder twice (after the security review's F-3) | T-6 |
 | a removed inventory row is left in | the inventory test |
 | the asynchronous path creates its own command (two sites) | the inventory test |
 
@@ -321,3 +322,72 @@ MUTATION-REPORT mutant=sync-unverified expectation=T-4-FAILED-for-all-three [T-4
 | 4 | RS-05, RS-06, RS-09 consolidated | RS-25; the inventory tests |
 | 5 | Public interfaces and runtime behaviour unchanged | the three types' shape is untouched; 1678 pre-existing tests green; T-1 to T-5 pass before and after the refactor |
 | 6 | Role-specific regression tests and applicable checks pass | PR CI run 47436159397 |
+
+### 6.6 Added after the reviews
+
+- **T-7 (security review F-1): the fail-closed clauses of C-1 and C-5.**
+  `A_check_that_answers_null_or_nothing_or_fails_never_opens_a_connection` runs three statements owned by the test
+  through the shared builder, with the runtime role's real credentials, on the asynchronous and the synchronous path:
+  a NULL answer and no row are refused with exactly the given refusal; a failing statement surfaces as its own
+  `PostgresException`, not wrapped and not swallowed.
+- **Its negative control is in the suite**, because it needs PostgreSQL and the one authorized mutation run was
+  already used: `The_fail_closed_checks_detect_a_builder_that_fails_open` runs the same checks against two deliberately
+  wrong builders owned by the test (one accepts everything but a false answer, one swallows a failing check) and
+  requires the checks to fail. **Limit:** this proves the checks are sensitive to those defects; it does not mutate
+  the production builder itself.
+- **T-6 tightened (security review F-3):** it now pins every call site of the builder, not only every owner.
+
+## 7. Independent post-implementation reviews (base `e15d0dc`, head `7ff14a8`)
+
+Both reviewers received the fixed inputs only (IDs, SHAs, the diff file, source paths, the approved design). Neither
+approves or merges.
+
+### 7.1 `code-reviewer` (Opus)
+
+**No code defect, no scope creep, no open Blocker.** It compared the removed lines with the new code: the three
+refusal messages are byte-identical, no `RoleCheckSql` line is in the diff, only private members were removed, and the
+DI registrations are untouched.
+
+| # | Severity | Finding | Resolution |
+|---|---|---|---|
+| Major-1 | Major | The evidence file at the reviewed head recorded no test run and no negative-control run, so criterion 6 and the HIGH Definition of Done were unproven | §6 (written while the review ran). Its reproduction requests are answered below |
+| Minor-1 | Minor | Documents contradicted the merge state or each other: the standards said "resolved" without the PR; the plan's header still said P1-D.1 was not merged while the new inventory legend said merged | the standards cite PR #29; the plan's header and row 2b now state that PR #28 is merged and that P1-C is implemented in PR #29 |
+| Nit-1 | Nit | the evidence said "no PR" | corrected |
+
+Reproduction requests (vetted: read-only, or local without a database):
+
+| # | Request | Result |
+|---|---|---|
+| 1 | Is the design note unchanged since approval? | `git diff d3a2953 7ff14a8 -- docs/evidence/P1-C.md`: 8 insertions, 2 deletions, all in the status line and the owner-decision record of §5. No design section changed |
+| 2 | Were the tests written first? | `c0c5dd4` changes three test files and this file; `git diff e15d0dc c0c5dd4 -- src/` is empty |
+| 3 | Local checks and four mutations | §6.3 and §6.4. The repository's test runner takes `--filter-class` and `--filter-method`, not the `FullyQualifiedName~` form the request used, so the equivalent runs are recorded. Its third mutation (the provider's static factory) was not among mine and was added: killed |
+| 4 | CI on the PR head | run 47436159397 (§6.3). The CI log lists failing tests only, so a per-class pass list cannot be shown; the totals rose from 1678 to 1692 to 1693 as the tests were added, with 0 failed and 0 skipped |
+| 5 | The mutation run | §6.4. Its six mutants are not identical to the six the request names (one remote run was authorized, and it had already been dispatched), but they cover the same tests: T-3 by a role and by a message mutant, T-3b in both directions, T-4, T-5 |
+
+### 7.2 `security-reviewer`
+
+**No behavioural defect, no Blocker.** It confirmed by reading that behaviour is preserved, that the builder holds no
+shared state, that no other production assembly can reach the builder, that T-6 is not vacuous, that no existing test
+was loosened, and that the diff holds no secret or personal data.
+
+| # | Severity | Finding | Resolution |
+|---|---|---|---|
+| F-1 | Major | The fail-closed clauses of C-1 and C-5 had no test: accepting a NULL or missing answer, or swallowing a failing check, would have passed every test | T-7 and its in-suite negative control (§6.6) |
+| F-2 | Minor | T-6 does not see connections opened from a raw connection string | the owner-approved exclusion of C-8 and §2.5; **listed for the owner**, not changed |
+| F-3 | Minor | T-6 pinned owners, not call sites | fixed (§6.6); local mutant killed |
+| F-4 | Minor | The mutation branch carries a deliberate defect switch, and main is not protected, so "never merged" is a convention | **listed for the owner:** delete the remote branch `mutation/p1-c-role-verification` now that its run is recorded, or keep it. It is not deleted here |
+| Nit | Nit | X-7 in §2.4 is imprecise: `DispatchQueue.cs` already contains `OpenConnectionAsync`; the guardrails hold because that file names neither guarded type | recorded here; the approved design text is left as approved |
+
+**Observations outside P1-C (behaviour that exists on main and is preserved; recorded, no task created):**
+- none of the three check statements refuses a role with `REPLICATION`. The bootstrap asserts `NOREPLICATION`, and
+  ADR-013's list omits it, so the code matches the ADR;
+- a preset `app.user_id` on the runtime role reaches no policy today, because that role has no access to the
+  `identity` schema (the PC-3 observation);
+- what a `session_authorization` startup option does is not characterized by a test.
+
+**Process note:** the branch head moved during this review, because the implementation evidence was committed while
+it ran. The reviewer noticed and reviewed the diff file it was given. The unreviewed delta is listed in §7.3.
+
+### 7.3 Confirmation round
+
+*Recorded below once it has run on the final head.*
