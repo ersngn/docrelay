@@ -24,8 +24,8 @@ Status: **mandatory**, enforced by `tests/DocRelay.ArchitectureTests/BackendStan
     running as the real role (the "Generated SQL evidence" in `docs/evidence/I01-T01.md`).
   - For the merged rows, the statement text is reviewed by a person (P1).
 - **Status values:**
-  - **New**: added by I01-T01 (PR #23, unmerged).
-  - **New (P1-D)**: added by the P1-D tenant executor (draft PR, not merged).
+  - **New**: added by I01-T01 (PR #23, merged).
+  - **New (P1-D)**: added by the P1-D tenant executor (PR #26, merged).
   - **Baseline**: merged F01/F02/F04 code, recorded as it is. It is not changed here; see the P1 work package
     ([P1_FOUNDATION_REMEDIATION_PLAN.md](P1_FOUNDATION_REMEDIATION_PLAN.md)).
   - **Exit** in the Operation column names the planned replacement, if any.

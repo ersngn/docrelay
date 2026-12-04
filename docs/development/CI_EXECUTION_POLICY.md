@@ -235,8 +235,8 @@ was not weakened to demonstrate one.
 Until each of the following cases is observed on a real GitHub Actions run after the merge, it counts as tested only
 through fixtures (`scripts/tests`) and manual narrowed runs:
 - a documentation-only PR: only classify, hygiene and `CI gate`;
-- a backend-only PR, expected to be P1-D: no frontend, E2E, Storybook or visual jobs;
-- a backend-only PR becoming ready for review: still no visual matrix;
+- a backend-only PR: no frontend, E2E, Storybook or visual jobs (observed with P1-D, `CI-OPT-01.md` §14.1);
+- a backend-only PR becoming ready for review: still no visual matrix (observed with P1-D, `CI-OPT-01.md` §14.2);
 - a frontend-only PR, when one occurs: no backend.
 
 Record each observation, with its run URL, in `docs/evidence/CI-OPT-01.md` §14.

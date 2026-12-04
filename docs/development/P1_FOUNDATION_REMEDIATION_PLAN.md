@@ -1,11 +1,11 @@
 # P1 — Foundation remediation work package (proposal; each item needs its own owner authorization)
 
 - **Status:** **planning only**, except P1-E, which the owner authorized separately (2026-12-03) and merged (PR #24),
-  and P1-D, which the owner authorized separately (2026-12-03) and which is implemented in a draft PR (not merged).
+  and P1-D, which the owner authorized separately (2026-12-03) and merged (PR #26, merge commit `d49521a`, 2026-12-04).
   Owner decision Q8 of the I01-T01 remediation (2026-12-03) approved the preparation of this plan. Each further item
   needs its own owner instruction.
 - **Implementation needs a separate owner instruction per item:**
-  - only P1-E (PR #24, merged) and P1-D (draft PR, not merged) have been implemented;
+  - only P1-E (PR #24, merged) and P1-D (PR #26, merged) have been implemented;
   - nothing here was implemented in PR #23;
   - merged migration behaviour is never rewritten silently.
 - **Source:** the backend audit of PR #23 (findings H7 and M9–M12, §M), plus what the I01-T01 remediation learned.
@@ -55,6 +55,16 @@
 
 P1-C and P1-G depend on nothing.
 
+**Owner decisions (2026-12-04):** P1-D.1 follows P1-D and comes before P1-C (P1-D evidence §17.5), after DEV-OPT-01
+merges, as its first HIGH-risk pilot. P1-D.1 still needs its own authorization. The order is therefore P1-E → P1-D →
+(DEV-OPT-01) → P1-D.1 → P1-C → P1-B → P1-A.1 → P1-A.2 → P1-A.3 → P1-H → P1-F → P1-G.
+
+**Open production-readiness requirements from P1-D** (owner decisions, P1-D evidence §19; not implemented, not closed by
+any step above unless an owner instruction says so):
+- a server-side transaction timeout policy;
+- recovery of connections held by abandoned readers or commands (accepted development-stage limitation, §18.4);
+- a connection-pool exhaustion assessment.
+
 **Owner sequencing decision (2026-12-03, with the P1-D authorization):** P1-D moves directly after P1-E. The order is
 P1-E (merged) → P1-D → P1-C → P1-B → P1-A.1 → P1-A.2 → P1-A.3 → P1-H → P1-F → P1-G. Every dependency above still holds
 in this order (P1-E before P1-D; P1-D before P1-H; P1-B before P1-A; P1-H before P1-F). One small, independently
@@ -63,7 +73,9 @@ reviewable PR per step:
 | Step | Item | Requires | Status |
 |---|---|---|---|
 | 1 | P1-E: commit cancellation semantics | — | **Merged** (PR #24, merge commit `c7fd489`, 2026-12-03; evidence `docs/evidence/P1-E.md`) |
-| 2 | P1-D: one tenant transaction executor | P1-E | **Implemented in a draft PR, not merged** (owner-authorized 2026-12-03; evidence `docs/evidence/P1-D.md`) |
+| 2 | P1-D: one tenant transaction executor | P1-E | **Merged** (PR #26, merge commit `d49521a963e909d7fc8d2c001d7068b35ace42e4`, 2026-12-04; post-merge main CI [47295028957](https://github.com/ersngn/docrelay/actions/runs/47295028957) success; evidence `docs/evidence/P1-D.md`) |
+| 2a | DEV-OPT-01: risk-based development workflow and independent reviewers (not a P1 item; it governs the steps below) | P1-D | Owner-authorized 2026-12-04; draft PR; evidence `docs/evidence/DEV-OPT-01.md` |
+| 2b | P1-D.1: control-plane verified commit (the first HIGH-risk pilot of DEV-OPT-01) | P1-D, DEV-OPT-01 merged | **Proposed; needs its own owner authorization.** Resolves `KnownRisk-ControlPlaneMidStream` (P1-D evidence §16.6, §17.5), which stays open until then |
 | 3 | P1-C: one role-verification helper | — | Not started |
 | 4 | P1-B: independent catalog expectations for merged schemas | — | Not started |
 | 5 | P1-A.1: freeze the Messaging migration SQL | P1-B | Not started |
