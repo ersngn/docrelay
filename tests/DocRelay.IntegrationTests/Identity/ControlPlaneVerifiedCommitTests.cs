@@ -247,8 +247,9 @@ public sealed class ControlPlaneVerifiedCommitTests(PostgresFixture fixture) : I
     }
 
     /// <summary>T18: the transaction was ended behind the executor (a raw ROLLBACK on the shared connection). The commit
-    /// step fails, not as the refusal, and nothing is committed. Production code cannot do this: the IL lifecycle test
-    /// and the raw-SQL inventory pin every transaction owner and raw statement.</summary>
+    /// step fails, not as the refusal, and nothing is committed. No known production path does this; it is excluded only
+    /// by development-time controls (the IL-checked raw-SQL inventory pins raw-SQL call sites, the lifecycle-owner test
+    /// pins transaction API calls), not at runtime.</summary>
     [Fact]
     public async Task A_transaction_ended_behind_the_executor_is_never_reported_as_committed()
     {
@@ -272,11 +273,10 @@ public sealed class ControlPlaneVerifiedCommitTests(PostgresFixture fixture) : I
     /// T18b, a <b>characterization of a pre-existing latent risk</b> (not a desired behaviour; security review Nit-2,
     /// P1-D.1 evidence §7): work that ends the executor's transaction behind it and begins a new one on the shared
     /// connection (raw ROLLBACK, then raw BEGIN) makes the executor commit that new, empty transaction and report success,
-    /// while the work's writes were rolled back. Identical on the baseline executor before P1-D.1 (measured). Not reachable
-    /// from production code: every raw statement (<c>CreateCommand</c>, <c>CommandText</c>, <c>ExecuteSql</c>,
-    /// <c>SqlQuery</c>, batches) is pinned by the IL-checked raw-SQL inventory, and every transaction lifecycle call by the
-    /// lifecycle-owner test. A correction (detecting a replaced transaction) is a design change for a separate owner
-    /// decision.
+    /// while the work's writes were rolled back. Identical on the baseline executor before P1-D.1 (measured). No known
+    /// production path does this; it is excluded only by development-time controls (the IL-checked raw-SQL inventory pins
+    /// raw-SQL call sites, not their SQL text; the lifecycle-owner test pins transaction API calls), not at runtime. A
+    /// correction (runtime transaction ownership) is the proposed P1-D.2, for a separate owner decision.
     /// </summary>
     [Fact]
     [Trait("Category", "KnownRisk-ControlPlaneReplacedTransaction")]
@@ -285,7 +285,7 @@ public sealed class ControlPlaneVerifiedCommitTests(PostgresFixture fixture) : I
         await using var x = Start();
         var before = await StampAsync();
 
-        var error = await Record.ExceptionAsync(() => x.Transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped, async ct =>
+        var reported = await x.Transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped, async ct =>
         {
             await WriteStampAsync(x.Context, "lost-replaced", ct);
             var connection = x.Context.Database.GetDbConnection();
@@ -297,9 +297,9 @@ public sealed class ControlPlaneVerifiedCommitTests(PostgresFixture fixture) : I
             }
 
             return TransactionOutcome.Commit(1);
-        }, Ct));
+        }, Ct);
 
-        Assert.Null(error); // reported as committed …
+        Assert.Equal(1, reported); // reported as committed (the value returned) …
         Assert.Equal(before, await StampAsync()); // … but the work's write was rolled back behind the executor
     }
 
@@ -409,8 +409,13 @@ public sealed class ControlPlaneVerifiedCommitTests(PostgresFixture fixture) : I
 
         var lost = await Record.ExceptionAsync(() => running.WaitAsync(TimeSpan.FromSeconds(30), Ct));
         AssertProviderFailure(lost);
-        // The server terminated the backend inside COMMIT (admin shutdown), as measured in design reproduction R1.
-        Assert.Equal(PostgresErrorCodes.AdminShutdown, Assert.IsType<PostgresException>(lost).SqlState);
+        // The provider's failure: when the server's termination message arrives before the socket closes (as measured in
+        // design reproduction R1 and the PR CI), it is the admin shutdown (57P01); otherwise a transport NpgsqlException.
+        var provider = Assert.IsAssignableFrom<NpgsqlException>(lost);
+        if (provider is PostgresException server)
+        {
+            Assert.Equal(PostgresErrorCodes.AdminShutdown, server.SqlState);
+        }
         Assert.Equal(before, await StampAsync());
         Assert.Equal(3, await x.Transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped, _ => Task.FromResult(TransactionOutcome.Rollback(3)), Ct));
     }

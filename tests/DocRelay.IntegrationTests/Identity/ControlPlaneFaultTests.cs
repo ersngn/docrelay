@@ -194,7 +194,7 @@ public sealed class ControlPlaneFaultTests(PostgresFixture fixture) : IAsyncLife
             return TransactionOutcome.Commit(1);
         }, Ct));
         var provider = Assert.IsAssignableFrom<NpgsqlException>(error); // the provider's failure (backend terminated), never success
-        Assert.False(provider.InnerException is PostgresException { SqlState: PostgresErrorCodes.InFailedSqlTransaction });
+        Assert.NotEqual(PostgresErrorCodes.InFailedSqlTransaction, (provider as PostgresException)?.SqlState); // never a raw 25P02
 
         Assert.Equal(before, await StampAsync());
         // Cleanup of the broken connection did not throw over the failure, and the executor is usable again.
