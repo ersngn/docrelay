@@ -99,7 +99,7 @@ no database]. Only the runtime one has a test for it today.
 | C-5 | The refusal is exactly an `InvalidOperationException` with the same role-specific message. A check result that is false, NULL or missing is refused alike; an error of the check query propagates unwrapped |
 | C-6 | Public interfaces, internal members used by tests, and DI registrations are unchanged. Each `Create` still validates its argument itself, so the exception and its parameter name stay the same. The Migrator is untouched |
 | C-7 | The raw-SQL inventory matches the code exactly, with one reviewed row for the role check. The role name stays a positional bind parameter, never interpolated |
-| C-8 | A role-verified data source is built only through the shared builder, and only the three factories call it |
+| C-8 | A **data source** is built only through the shared builder, and only the three factories call it. A connection opened from a raw connection string without a data source is outside this invariant (§2.5) |
 
 ### 2.4 Failure modes
 
@@ -117,7 +117,7 @@ no database]. Only the runtime one has a test for it today.
 | X-10 | **Memoization:** a verification result is cached per data source, so role drift after start goes unnoticed | T-5 |
 | X-11 | **Ownership and lifetime:** a data source or a command is leaked or disposed twice | the wrapper owns and disposes the data source as today; the command is disposed on both paths; the provider discards a refused connection. Enforced by review and the existing disposal behaviour |
 | X-12 | **Outcome truthfulness:** a refactor turns a refusal into another exception (for example a cast of a NULL result) | T-3, T-3b: exact exception type and message |
-| X-13 | A future data source is built without the builder, or a fourth caller reuses the builder with unreviewed SQL | T-6 |
+| X-13 | A future data source is built without the builder, or a fourth caller reuses the builder with unreviewed SQL | T-6. Not covered: a connection opened from a raw connection string without a data source (§2.5) |
 
 ### 2.5 Programming contract
 
@@ -126,6 +126,7 @@ no database]. Only the runtime one has a test for it today.
 | A data source is built only by the shared builder; only the three factories call the builder | T-6 (architecture test, new) | |
 | The check SQL comes only from the three `RoleCheckSql` constants; the role name is a bind parameter | T-2 for the texts; the inventory row's constraint | review, for the "only" |
 | The builder is stateless and safe for concurrent initializer calls | | review (X-9) |
+| Connections opened from a raw connection string (`new NpgsqlConnection`, EF `UseNpgsql(string)`) are confined to the Migrator and design time. T-6 does not see them | | review. Today: `MigrationRunner` and `ModuleDbContextOptions.UseModuleNpgsql(string, …)`, both outside P1-C |
 | No timeout or pool setting is added here | | review; P1-D.2 PR 1 owns them |
 
 ### 2.6 Inventory consolidation
@@ -193,7 +194,11 @@ no scope creep toward P1-D.2. The owner decides; the reviewer approves nothing.
 | R-3 | Does a synchronous open call the synchronous initializer? | Yes (`NpgsqlConnector.cs:556-567`) [P] |
 | R-4 | Can T-5 share the role-drift collection? | Yes: `RoleDriftCollection` disables parallelization and runs after the parallel suites [S] |
 
-**Round 2 (confirmation):** *recorded below once it has run.*
+**Round 2, on `9e51da7`: ready for owner approval.** M-1 and M-2 are resolved, and there is no new Blocker or Major.
+Two Minors touched a stated invariant and were folded in afterwards, without a further review: C-8 and X-13 now say
+that a connection opened from a raw connection string is outside what T-6 enforces (§2.5), and PC-2 now says that
+its second option is an exception to workflow §5 and names the invariants it would leave without an executed
+control.
 
 ## 4. Reported to the owner, not changed
 
@@ -210,7 +215,7 @@ no scope creep toward P1-D.2. The owner decides; the reviewer approves nothing.
 | # | Decision | Recommendation |
 |---|---|---|
 | PC-1 | Approve the design of §2 (one internal builder; unchanged public types; byte-identical SQL and messages; RS-25 replaces RS-05, RS-06 and RS-09; the test matrix of §2.7) | approve |
-| PC-2 | Negative controls of the integration tests while local Docker is unavailable: one manual backend run on a throwaway, never-merged branch that carries the mutations; or accept the unit and architecture controls plus review for the integration ones | the one remote run |
+| PC-2 | Negative controls of the integration tests while local Docker is unavailable. **Option 1:** one manual backend run on a throwaway, never-merged branch that carries the mutations. **Option 2:** accept the unit and architecture controls plus review. Option 2 is an **owner-accepted exception to workflow §5** ("each new invariant has a negative control, run on a freshly built binary"): the controls of C-1 (synchronous path, no caching), C-2, the wiring part of C-3, and C-5 would be specified but never run | option 1 |
 | PC-3 | The runtime check's `app.user_id` asymmetry (§4) | keep it in P1-C; decide separately |
 
 **Not done:** no implementation, no test, no PR, no CI run, no merge. P1-D.2 implementation and P1-B are not started.
