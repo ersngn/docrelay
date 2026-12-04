@@ -16,7 +16,7 @@ public sealed class RoleVerifiedDataSourceTests
     private const string UnsafeFlags =
         "Host=design-time.invalid;Database=unit;Enlist=true;No Reset On Close=true;Multiplexing=true;Include Error Detail=true;Log Parameters=true";
 
-    // SHA-256 of the statement with normalized line endings, recorded from main e15d0dc (docs/evidence/P1-C.md §2.1).
+    // SHA-256 of the statement with normalized line endings, recorded from main e15d0dc (P1-C evidence §2.1).
     private const string RuntimeCheck = "16a4135073c647212ab9e8527d8fea3a06fc9470ca3c040a0e7128c55f412325";
     private const string ControlAndSchedulerCheck = "1c673c464d7ac8446900ba865ef0c9340217db37bbef5ee40e2c173addb79c8e";
 
@@ -39,7 +39,7 @@ public sealed class RoleVerifiedDataSourceTests
         Assert.Equal(ControlAndSchedulerCheck, Fingerprint(ControlPlaneDataSource.RoleCheckSql));
         Assert.Equal(ControlAndSchedulerCheck, Fingerprint(SchedulerDataSource.RoleCheckSql));
 
-        // The runtime statement checks the workspace setting only (docs/evidence/P1-C.md §4); the other two check both.
+        // The runtime statement checks the workspace setting only (P1-C evidence §4); the other two check both.
         Assert.Contains("app.workspace_id", RuntimeDataSource.RoleCheckSql, StringComparison.Ordinal);
         Assert.DoesNotContain("app.user_id", RuntimeDataSource.RoleCheckSql, StringComparison.Ordinal);
         Assert.Contains("app.user_id", ControlPlaneDataSource.RoleCheckSql, StringComparison.Ordinal);

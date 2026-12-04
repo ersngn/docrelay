@@ -82,7 +82,7 @@ public sealed class RoleVerificationTests(PostgresFixture db)
     /// <summary>
     /// T-3b: each source runs its own check statement. A preset workspace setting is refused by all three. A preset user
     /// setting is refused by the control-plane and scheduler sources; the runtime source does not check it (a
-    /// characterization of today's behaviour, docs/evidence/P1-C.md §4: aligning it would be a deliberate change).
+    /// characterization of today's behaviour, P1-C evidence §4: aligning it would be a deliberate change).
     /// </summary>
     [Theory]
     [InlineData("runtime")]
