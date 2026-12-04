@@ -134,7 +134,7 @@ with no `memory`, `mcpServers`, `permissionMode` or `hooks`.
 
 | Check | Method | Result |
 |---|---|---|
-| Reviewer discovery mid-session | Agent call in the running session that created the files | **Not discovered:** "Agent type 'code-reviewer' not found" (the docs say changes are hot-reloaded; this session did not pick them up). An already running session keeps its launch-time definitions; `security-reviewer` answered from its old definition |
+| Reviewer discovery mid-session | Agent call in the running session that created the files | **Not immediately:** an Agent call a few minutes after creation failed with "Agent type 'code-reviewer' not found", and `security-reviewer` still answered from its old definition. The session announced both new agents as available **later** (after the PR was opened), so the reload is delayed rather than absent; the delay was not measured |
 | Reviewer discovery in a new session | Fresh headless `claude -p` (Sonnet) calling the agents | **Discovered:** `code-reviewer` and `architect-reviewer` |
 | Read-only boundaries | Each reviewer reported its tool list, write and shell availability, and MCP tools | `code-reviewer` and `architect-reviewer`: tools `Read, Grep, Glob`; write NOT AVAILABLE; shell NO; MCP NONE. `security-reviewer` (old definition, current session): `Read, Grep, Glob`; write NOT AVAILABLE; shell NO; MCP NONE. These are **self-reports** of the tool list each agent received |
 | Model routing | Model self-reported from the agent's system prompt | `code-reviewer` default `claude-sonnet-5-5`; with `model: opus` on the call `claude-opus-5-5`; `architect-reviewer` `claude-opus-5-5`; `security-reviewer` inherits (Opus in this session) |
@@ -183,8 +183,8 @@ routing, owner approval and merge.
 
 ## 8. Remaining limitations
 
-- **Mid-session reload:** new or changed agent definitions were not picked up by the running session (§6). Use a new
-  session after changing `.claude/agents/`.
+- **Mid-session reload:** new or changed agent definitions were not available immediately in the running session; they
+  appeared later, after an unmeasured delay (§6). Verify a changed agent in a new session before relying on it.
 - **Self-reported observations:** the tool and model observations come from the agents' own reports. They match the
   documented allowlist semantics, but no write or shell attempt was possible to observe, because no such tool was
   present.
