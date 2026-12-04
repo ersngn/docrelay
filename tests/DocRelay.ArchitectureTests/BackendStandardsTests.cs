@@ -134,6 +134,110 @@ public sealed partial class BackendStandardsTests
         Assert.Empty(IlCalls.Unresolved);
     }
 
+    // ---- Transaction lifecycles (P1-D) --------------------------------------------------------------------------------
+
+    private static bool IsTransactionLifecycle(MethodBase callee) => callee.DeclaringType?.FullName switch
+    {
+        "System.Data.Common.DbTransaction" or "Npgsql.NpgsqlTransaction" or "System.Data.IDbTransaction"
+            or "Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction" or "Microsoft.EntityFrameworkCore.Storage.RelationalTransaction" =>
+            callee.Name is "Commit" or "CommitAsync" or "Rollback" or "RollbackAsync",
+        "System.Data.Common.DbConnection" or "Npgsql.NpgsqlConnection" or "System.Data.IDbConnection" =>
+            callee.Name is "BeginTransaction" or "BeginTransactionAsync" or "BeginDbTransaction" or "BeginDbTransactionAsync" or "EnlistTransaction",
+        "Microsoft.EntityFrameworkCore.Infrastructure.DatabaseFacade" =>
+            callee.Name is "BeginTransaction" or "BeginTransactionAsync" or "CommitTransaction" or "CommitTransactionAsync"
+                or "RollbackTransaction" or "RollbackTransactionAsync",
+        "Microsoft.EntityFrameworkCore.RelationalDatabaseFacadeExtensions" =>
+            callee.Name is "BeginTransaction" or "BeginTransactionAsync" or "UseTransaction" or "UseTransactionAsync",
+        _ => false,
+    };
+
+    /// <summary>
+    /// P1-D: one tenant transaction lifecycle. In production code only the two data-plane executors begin, adopt, commit
+    /// or roll back transactions — <c>TenantUnitOfWork</c> (tenant) and <c>ControlPlaneTransaction</c> (control plane) —
+    /// plus <c>TenantScopeInterceptor</c>, which rolls back an EF-native transaction whose scope could not be applied
+    /// (F02). Baseline shrinkage: <c>TenantTransactionExtensions</c> ran its own EF transaction before P1-D and no longer
+    /// does; it delegates to the tenant executor.
+    /// </summary>
+    [Fact]
+    public void Only_the_transaction_executors_control_transaction_lifecycles()
+    {
+        var owners = Assemblies.SelectMany(IlCalls.CallSites)
+            .Where(static c => IsTransactionLifecycle(c.Callee))
+            .Select(static c => c.OwnerType.FullName!)
+            .Distinct().Order(StringComparer.Ordinal).ToList();
+
+        Assert.Equal(
+        [
+            "DocRelay.BuildingBlocks.Infrastructure.ControlPlane.ControlPlaneTransaction",
+            "DocRelay.BuildingBlocks.Infrastructure.Persistence.TenantScopeInterceptor",
+            "DocRelay.BuildingBlocks.Infrastructure.Persistence.TenantUnitOfWork",
+        ], owners);
+        Assert.DoesNotContain("DocRelay.BuildingBlocks.Infrastructure.Persistence.TenantTransactionExtensions", owners); // P1-D baseline shrank
+    }
+
+    /// <summary>
+    /// P1-D targeted review §6: EF can open a native transaction implicitly (a <c>SaveChanges</c> outside any transaction;
+    /// F02 keeps that path for its tests). In production every <c>SaveChanges</c> runs inside an executor: the tenant
+    /// callers inside <c>ExecuteInTenantTransactionAsync</c> work (<c>Outbox.EnqueueAsync</c>; <c>OutboxPublishJob</c>, run
+    /// only inside <c>CompleteJob</c>'s joined call; the executor's own flush), the Identity callers inside
+    /// <c>IControlPlaneTransaction</c> work, and the context overrides. A new caller must be reviewed for that before it is
+    /// added here.
+    /// </summary>
+    [Fact]
+    public void Only_reviewed_production_code_calls_SaveChanges()
+    {
+        var owners = Assemblies.SelectMany(IlCalls.CallSites)
+            .Where(static c => c.Callee.Name is "SaveChanges" or "SaveChangesAsync"
+                && typeof(DbContext).IsAssignableFrom(c.Callee.DeclaringType))
+            .Select(static c => c.OwnerType.FullName!)
+            .Distinct().Order(StringComparer.Ordinal).ToList();
+
+        Assert.Equal(
+        [
+            "DocRelay.BuildingBlocks.Infrastructure.ControlPlane.ControlPlaneTransaction",
+            "DocRelay.BuildingBlocks.Infrastructure.Jobs.OutboxPublishJob",
+            "DocRelay.BuildingBlocks.Infrastructure.Messaging.Outbox",
+            "DocRelay.BuildingBlocks.Infrastructure.Persistence.TenantDbContext",
+            "DocRelay.BuildingBlocks.Infrastructure.Persistence.TenantUnitOfWork",
+            "DocRelay.Identity.Infrastructure.Accounts.IdentityUserStore",
+            "DocRelay.Identity.Infrastructure.Verification.VerificationTokenStore",
+        ], owners);
+    }
+
+    /// <summary>P1-D: the Application port of the tenant executor exposes explicit outcomes only (no Begin, Commit or
+    /// Rollback that a caller could sequence by hand), and only Application types.</summary>
+    [Fact]
+    public void The_tenant_executor_port_exposes_explicit_outcomes_only()
+    {
+        var port = typeof(DocRelay.BuildingBlocks.Application.Transactions.ITenantUnitOfWork);
+        var members = port.GetMembers().Select(static m => m.Name).Order(StringComparer.Ordinal).ToList();
+
+        Assert.Equal(["ExecuteAsync", "IsActive", "IsAvailable", "get_IsActive", "get_IsAvailable"], members);
+        var execute = port.GetMethod("ExecuteAsync")!;
+        Assert.All(execute.GetParameters().Select(static p => p.ParameterType.ToString()).Append(execute.ReturnType.ToString()),
+            static t => Assert.DoesNotMatch("EntityFrameworkCore|Npgsql|System.Data", t));
+    }
+
+    /// <summary>P1-D targeted review §3: the tenant executor has exactly one lifecycle (<c>ExecuteAsync</c>; the standalone
+    /// extension runs the same one), and no test seam: no Begin, Commit, Rollback or Enlist entry point and no fault hook,
+    /// of any visibility.</summary>
+    [Fact]
+    public void The_tenant_executor_has_one_lifecycle_and_no_test_seam()
+    {
+        var executor = typeof(DocRelay.BuildingBlocks.Infrastructure.Persistence.ITenantRow).Assembly
+            .GetType("DocRelay.BuildingBlocks.Infrastructure.Persistence.TenantUnitOfWork", throwOnError: true)!;
+        const BindingFlags All = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+        Assert.DoesNotContain(executor.GetMembers(All), static m => m.Name.Contains("Fault", StringComparison.Ordinal)); // no hook at all
+        Assert.DoesNotContain(executor.GetInterfaces(), static i => i == typeof(IAsyncDisposable) || i == typeof(IDisposable));
+        // Exactly these non-private members (property accessors included): the lifecycle, the joined and standalone paths
+        // of the extension, the stale-flow check of the interceptor, and the read-only state the interceptor needs. A new
+        // internal member (a hook, a manual step, a setter) fails here and must be reviewed.
+        var members = executor.GetMethods(All).Where(static m => !m.IsPrivate).Select(static m => m.Name)
+            .Order(StringComparer.Ordinal).ToList();
+        Assert.Equal(["ExecuteAsync", "ExecuteStandaloneAsync", "JoinAsync", "RejectStaleFlow", "get_Current", "get_IsActive", "get_IsAvailable",
+            "get_OwnedByCaller"], members);
+    }
+
     /// <summary>
     /// ADR-015 §2: a control-plane transaction acts for a user only in the reviewed Identity use cases, with a
     /// server-established id (IL-based: aliases, method groups or <c>using static</c> cannot hide a call).

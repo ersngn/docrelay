@@ -1,9 +1,11 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading.Channels;
 using DocRelay.BuildingBlocks.Application.Idempotency;
 using DocRelay.BuildingBlocks.Application.Tenancy;
 using DocRelay.BuildingBlocks.Application.Transactions;
 using DocRelay.BuildingBlocks.Infrastructure.Messaging;
+using DocRelay.BuildingBlocks.Infrastructure.Persistence;
 using DocRelay.IntegrationTests.Database;
 using Microsoft.Extensions.DependencyInjection;
 using static DocRelay.IntegrationTests.Database.TenantTestHelpers;
@@ -40,34 +42,92 @@ public sealed class PostgresIdempotencyStoreContractTests(PostgresFixture fixtur
 
     private static string Actor(string subject) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(subject)));
 
+    /// <summary>
+    /// One request's unit of work, held open across test steps through the production executor
+    /// (<see cref="ITenantUnitOfWork.ExecuteAsync{T}"/>): its work processes the queued store operations inside the
+    /// owner's own flow, one at a time, until the test commits or rolls back. Two requests run concurrently, each in its
+    /// own DI scope, exactly like two API requests.
+    /// </summary>
     private sealed class Request : IAsyncDisposable
     {
         private readonly AsyncServiceScope _scope;
+        private readonly Channel<Func<Task<TransactionOutcome<int>?>>> _mailbox = Channel.CreateUnbounded<Func<Task<TransactionOutcome<int>?>>>();
+        private readonly Task<int> _transaction;
 
         public Request(ServiceProvider services, Guid workspace)
         {
             _scope = services.CreateAsyncScope();
             _scope.ServiceProvider.GetRequiredService<WorkspaceScope>().Enter(workspace);
-            UnitOfWork = _scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>();
-            Store = _scope.ServiceProvider.GetRequiredService<PostgresIdempotencyStore>();
+            var store = _scope.ServiceProvider.GetRequiredService<PostgresIdempotencyStore>();
+            Store = store;
+            _transaction = _scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>().ExecuteAsync(async ct =>
+            {
+                await foreach (var message in _mailbox.Reader.ReadAllAsync(ct))
+                {
+                    if (await message() is { } outcome)
+                    {
+                        return outcome;
+                    }
+                }
+
+                return TransactionOutcome.Rollback(0);
+            }, Ct);
         }
 
-        public ITenantUnitOfWork UnitOfWork { get; }
+        private PostgresIdempotencyStore Store { get; }
 
-        public PostgresIdempotencyStore Store { get; }
+        /// <summary>Runs <paramref name="operation"/> inside this request's transaction (in its owner flow).</summary>
+        public Task<T> RunAsync<T>(Func<PostgresIdempotencyStore, Task<T>> operation)
+        {
+            var done = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _mailbox.Writer.TryWrite(async () =>
+            {
+                try
+                {
+                    done.SetResult(await operation(Store));
+                }
+                catch (Exception error)
+                {
+                    done.SetException(error);
+                }
+
+                return null;
+            });
+            return done.Task;
+        }
+
+        public Task CommitAsync() => EndAsync(TransactionOutcome.Commit(0));
+
+        public Task RollbackAsync() => EndAsync(TransactionOutcome.Rollback(0));
+
+        private async Task EndAsync(TransactionOutcome<int> outcome)
+        {
+            _mailbox.Writer.TryWrite(() => Task.FromResult<TransactionOutcome<int>?>(outcome));
+            await _transaction;
+        }
 
         public async ValueTask DisposeAsync()
         {
-            await UnitOfWork.RollbackAsync(CancellationToken.None);
+            _mailbox.Writer.TryComplete(); // still open: the work ends and the executor rolls back
+            await Record.ExceptionAsync(() => _transaction);
             await _scope.DisposeAsync();
         }
     }
 
-    private async Task<Request> BeginAsync(Guid workspace)
+    private Request BeginAsync(Guid workspace) => new(_h.Api, workspace);
+
+    /// <summary>Waits (condition, not a fixed delay) until a backend of this database waits for a lock.</summary>
+    private async Task WaitForLockWaitAsync()
     {
-        var request = new Request(_h.Api, workspace);
-        await request.UnitOfWork.BeginAsync(Ct);
-        return request;
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        while (await _h.AdminScalarAsync("""
+            SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+            WHERE NOT l.granted AND a.datname = current_database()
+            """) == 0)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "no backend ever waited for the owner's lock");
+            await Task.Delay(20, Ct);
+        }
     }
 
     private static IdempotencyScope Scope(Guid workspace, string actor = "a1", string operation = "op", string key = "contract-key-000001") =>
@@ -77,11 +137,15 @@ public sealed class PostgresIdempotencyStoreContractTests(PostgresFixture fixtur
 
     private async Task CommitReceiptAsync(IdempotencyScope scope, string payload, Guid resource)
     {
-        await using var owner = await BeginAsync(scope.WorkspaceId);
-        var reservation = await owner.Store.ReserveAsync(scope, Fingerprint(payload), Expiry, Ct);
+        await using var owner = BeginAsync(scope.WorkspaceId);
+        var reservation = await owner.RunAsync(s => s.ReserveAsync(scope, Fingerprint(payload), Expiry, Ct));
         Assert.Equal(IdempotencyReservationStatus.Reserved, reservation.Status);
-        await owner.Store.CompleteAsync(scope, reservation.ReservationId, new IdempotencyReceipt(resource, 201), Ct);
-        await owner.UnitOfWork.CommitAsync(Ct);
+        await owner.RunAsync(async s =>
+        {
+            await s.CompleteAsync(scope, reservation.ReservationId, new IdempotencyReceipt(resource, 201), Ct);
+            return 0;
+        });
+        await owner.CommitAsync();
     }
 
     [Fact]
@@ -90,9 +154,9 @@ public sealed class PostgresIdempotencyStoreContractTests(PostgresFixture fixtur
         var resource = Guid.CreateVersion7();
         await CommitReceiptAsync(Scope(_wa), "a", resource);
 
-        await using var again = await BeginAsync(_wa);
-        var replay = await again.Store.ReserveAsync(Scope(_wa), Fingerprint("a"), Expiry, Ct);
-        var conflict = await again.Store.ReserveAsync(Scope(_wa), Fingerprint("b"), Expiry, Ct);
+        await using var again = BeginAsync(_wa);
+        var replay = await again.RunAsync(s => s.ReserveAsync(Scope(_wa), Fingerprint("a"), Expiry, Ct));
+        var conflict = await again.RunAsync(s => s.ReserveAsync(Scope(_wa), Fingerprint("b"), Expiry, Ct));
 
         Assert.Equal(IdempotencyReservationStatus.Replay, replay.Status);
         Assert.Equal(new IdempotencyReceipt(resource, 201), replay.Receipt);
@@ -115,8 +179,8 @@ public sealed class PostgresIdempotencyStoreContractTests(PostgresFixture fixtur
             _ => Scope(_wa, key: "contract-key-000002"),
         };
 
-        await using var request = await BeginAsync(other.WorkspaceId);
-        var reservation = await request.Store.ReserveAsync(other, Fingerprint("b"), Expiry, Ct);
+        await using var request = BeginAsync(other.WorkspaceId);
+        var reservation = await request.RunAsync(s => s.ReserveAsync(other, Fingerprint("b"), Expiry, Ct));
 
         Assert.Equal(IdempotencyReservationStatus.Reserved, reservation.Status);
         Assert.Null(reservation.Receipt);
@@ -126,16 +190,20 @@ public sealed class PostgresIdempotencyStoreContractTests(PostgresFixture fixtur
     public async Task Waiter_blocks_on_the_uncommitted_owner_then_replays_after_commit()
     {
         var resource = Guid.CreateVersion7();
-        await using var owner = await BeginAsync(_wa);
-        var reserved = await owner.Store.ReserveAsync(Scope(_wa), Fingerprint("a"), Expiry, Ct);
-        await using var waiter = await BeginAsync(_wa);
+        await using var owner = BeginAsync(_wa);
+        var reserved = await owner.RunAsync(s => s.ReserveAsync(Scope(_wa), Fingerprint("a"), Expiry, Ct));
+        await using var waiter = BeginAsync(_wa);
 
-        var pending = waiter.Store.ReserveAsync(Scope(_wa), Fingerprint("a"), Expiry, Ct);
-        await Task.Delay(300, Ct);
-        Assert.False(pending.IsCompleted); // blocked on the unique key, not answered from an application lock
+        var pending = waiter.RunAsync(s => s.ReserveAsync(Scope(_wa), Fingerprint("a"), Expiry, Ct));
+        await WaitForLockWaitAsync(); // the waiter's backend waits on a PostgreSQL lock (the unique key) …
+        Assert.False(pending.IsCompleted); // … not answered from an application lock
 
-        await owner.Store.CompleteAsync(Scope(_wa), reserved.ReservationId, new IdempotencyReceipt(resource, 201), Ct);
-        await owner.UnitOfWork.CommitAsync(Ct);
+        await owner.RunAsync(async s =>
+        {
+            await s.CompleteAsync(Scope(_wa), reserved.ReservationId, new IdempotencyReceipt(resource, 201), Ct);
+            return 0;
+        });
+        await owner.CommitAsync();
         var outcome = await pending;
 
         Assert.Equal(IdempotencyReservationStatus.Replay, outcome.Status);
@@ -145,13 +213,14 @@ public sealed class PostgresIdempotencyStoreContractTests(PostgresFixture fixtur
     [Fact]
     public async Task Waiter_reserves_after_the_owner_rolls_back()
     {
-        await using var owner = await BeginAsync(_wa);
-        await owner.Store.ReserveAsync(Scope(_wa), Fingerprint("a"), Expiry, Ct);
-        await using var waiter = await BeginAsync(_wa);
+        await using var owner = BeginAsync(_wa);
+        await owner.RunAsync(s => s.ReserveAsync(Scope(_wa), Fingerprint("a"), Expiry, Ct));
+        await using var waiter = BeginAsync(_wa);
 
-        var pending = waiter.Store.ReserveAsync(Scope(_wa), Fingerprint("b"), Expiry, Ct);
-        await Task.Delay(300, Ct);
-        await owner.UnitOfWork.RollbackAsync(Ct);
+        var pending = waiter.RunAsync(s => s.ReserveAsync(Scope(_wa), Fingerprint("b"), Expiry, Ct));
+        await WaitForLockWaitAsync();
+        Assert.False(pending.IsCompleted);
+        await owner.RollbackAsync();
 
         Assert.Equal(IdempotencyReservationStatus.Reserved, (await pending).Status);
     }
@@ -162,12 +231,10 @@ public sealed class PostgresIdempotencyStoreContractTests(PostgresFixture fixtur
         await using var h = MessagingHarness.Create(db);
         h.Api.GetRequiredService<DurableIdempotencyOptions>().LockTimeout = TimeSpan.FromMilliseconds(300);
         await using var owner = new Request(h.Api, _wa);
-        await owner.UnitOfWork.BeginAsync(Ct);
-        await owner.Store.ReserveAsync(Scope(_wa, key: "contract-key-timeout"), Fingerprint("a"), Expiry, Ct);
+        await owner.RunAsync(s => s.ReserveAsync(Scope(_wa, key: "contract-key-timeout"), Fingerprint("a"), Expiry, Ct));
 
         await using var waiter = new Request(h.Api, _wa);
-        await waiter.UnitOfWork.BeginAsync(Ct);
-        var outcome = await waiter.Store.ReserveAsync(Scope(_wa, key: "contract-key-timeout"), Fingerprint("a"), Expiry, Ct);
+        var outcome = await waiter.RunAsync(s => s.ReserveAsync(Scope(_wa, key: "contract-key-timeout"), Fingerprint("a"), Expiry, Ct));
 
         Assert.Equal(IdempotencyReservationStatus.InProgress, outcome.Status);
     }

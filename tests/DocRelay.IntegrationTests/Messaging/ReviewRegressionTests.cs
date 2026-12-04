@@ -127,11 +127,13 @@ public sealed class ReviewRegressionTests(PostgresFixture fixture) : IAsyncLifet
         await using var scope = _h.Api.CreateAsyncScope();
         scope.ServiceProvider.GetRequiredService<WorkspaceScope>().Enter(_wa);
         var uow = scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>();
-        await uow.BeginAsync(Ct);
         var probe = scope.ServiceProvider.GetRequiredService<ProbeDbContext>();
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => probe.Database.BeginTransactionAsync(Ct));
-        await uow.RollbackAsync(Ct);
+        await uow.ExecuteAsync(async ct =>
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => probe.Database.BeginTransactionAsync(ct));
+            return TransactionOutcome.Rollback(0);
+        }, Ct);
     }
 
     [Fact]

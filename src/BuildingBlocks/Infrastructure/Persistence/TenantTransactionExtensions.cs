@@ -1,16 +1,19 @@
-using Microsoft.EntityFrameworkCore;
-
 namespace DocRelay.BuildingBlocks.Infrastructure.Persistence;
 
 public static class TenantTransactionExtensions
 {
     /// <summary>
-    /// Runs <paramref name="work"/> in one workspace-scoped transaction on one connection: begin
-    /// (interceptor sets <c>app.workspace_id</c> transaction-locally), work, SaveChanges, commit.
-    /// Any exception rolls back. <paramref name="cancellationToken"/> applies to the work, SaveChanges and up to the
-    /// start of the commit; the commit itself is never abandoned because of it (P1-E). Independent nesting is rejected. When the DI scope has an active
-    /// <see cref="TenantUnitOfWork"/>, the context <b>joins</b> it instead (no commit here). Callers must already
-    /// have verified membership or grant and entered the <c>WorkspaceScope</c>.
+    /// Runs <paramref name="work"/> in the workspace-scoped tenant transaction of the scope's executor
+    /// (<see cref="TenantUnitOfWork"/>, P1-D), then flushes the context's staged changes.
+    /// <list type="bullet">
+    /// <item>Inside an active unit of work (the pipeline's <c>TransactionBehavior</c>): the context <b>joins</b> it, from
+    /// the owner's flow only; the unit of work alone decides the outcome (nothing commits here).</item>
+    /// <item>Otherwise: a standalone transaction on the same executor, which commits whenever the work returns (whatever
+    /// value it returns) and rolls back on any exception. Nested tenant transactions are rejected.</item>
+    /// </list>
+    /// <paramref name="cancellationToken"/> applies to the work, the flush and up to the start of the commit; a started
+    /// commit is never abandoned (P1-E). A transaction in which a command failed or was cancelled is never reported as
+    /// committed. Callers must already have verified membership or grant and entered the <c>WorkspaceScope</c>.
     /// </summary>
     public static async Task<TResult> ExecuteInTenantTransactionAsync<TResult>(
         this TenantDbContext db, Func<CancellationToken, Task<TResult>> work, CancellationToken cancellationToken)
@@ -18,13 +21,11 @@ public static class TenantTransactionExtensions
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(work);
 
-        // Inside the scope's tenant unit of work (ADR-014 F04 amendment A2): join it; the unit of work commits.
-        if (TenantUnitOfWorkAccess.ActiveFor(db) is { } unitOfWork)
+        var executor = TenantUnitOfWorkAccess.For(db)
+            ?? throw new InvalidOperationException("Tenant persistence is not configured for this context (fail closed).");
+        if (executor.IsActive)
         {
-            await unitOfWork.EnlistAsync(db, cancellationToken).ConfigureAwait(false);
-            var joined = await work(cancellationToken).ConfigureAwait(false);
-            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-            return joined;
+            return await executor.JoinAsync(db, work, cancellationToken).ConfigureAwait(false);
         }
 
         if (db.Database.CurrentTransaction is not null)
@@ -32,17 +33,7 @@ public static class TenantTransactionExtensions
             throw new InvalidOperationException("Tenant transactions must not be nested.");
         }
 
-        var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        await using (transaction.ConfigureAwait(false))
-        {
-            var result = await work(cancellationToken).ConfigureAwait(false);
-            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-            // P1-E: cancellation applies until the commit starts (disposal then rolls back); a started commit is never
-            // abandoned. A failing commit still throws and is never reported as success.
-            cancellationToken.ThrowIfCancellationRequested();
-            await transaction.CommitAsync(CancellationToken.None).ConfigureAwait(false);
-            return result;
-        }
+        return await executor.ExecuteStandaloneAsync(db, work, cancellationToken).ConfigureAwait(false);
     }
 
     public static Task ExecuteInTenantTransactionAsync(

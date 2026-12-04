@@ -1,10 +1,11 @@
 # P1 — Foundation remediation work package (proposal; each item needs its own owner authorization)
 
-- **Status:** **planning only**, except P1-E, which the owner authorized separately (2026-12-03) and merged (PR #24).
+- **Status:** **planning only**, except P1-E, which the owner authorized separately (2026-12-03) and merged (PR #24),
+  and P1-D, which the owner authorized separately (2026-12-03) and which is implemented in a draft PR (not merged).
   Owner decision Q8 of the I01-T01 remediation (2026-12-03) approved the preparation of this plan. Each further item
   needs its own owner instruction.
 - **Implementation needs a separate owner instruction per item:**
-  - only P1-E has been implemented (PR #24, merged);
+  - only P1-E (PR #24, merged) and P1-D (draft PR, not merged) have been implemented;
   - nothing here was implemented in PR #23;
   - merged migration behaviour is never rewritten silently.
 - **Source:** the backend audit of PR #23 (findings H7 and M9–M12, §M), plus what the I01-T01 remediation learned.
@@ -52,20 +53,25 @@
 - P1-D before P1-H;
 - P1-H before P1-F.
 
-P1-C and P1-G depend on nothing. A topological order with one small, independently reviewable PR per step:
+P1-C and P1-G depend on nothing.
+
+**Owner sequencing decision (2026-12-03, with the P1-D authorization):** P1-D moves directly after P1-E. The order is
+P1-E (merged) → P1-D → P1-C → P1-B → P1-A.1 → P1-A.2 → P1-A.3 → P1-H → P1-F → P1-G. Every dependency above still holds
+in this order (P1-E before P1-D; P1-D before P1-H; P1-B before P1-A; P1-H before P1-F). One small, independently
+reviewable PR per step:
 
 | Step | Item | Requires | Status |
 |---|---|---|---|
 | 1 | P1-E: commit cancellation semantics | — | **Merged** (PR #24, merge commit `c7fd489`, 2026-12-03; evidence `docs/evidence/P1-E.md`) |
-| 2 | P1-C: one role-verification helper | — | Not started |
-| 3 | P1-B: independent catalog expectations for merged schemas | — | Not started |
-| 4 | P1-A.1: freeze the Messaging migration SQL | P1-B | Not started |
-| 5 | P1-A.2: freeze the Workspaces migrations' SQL | P1-B | Not started |
-| 6 | P1-A.3: freeze the remaining module migrations' SQL | P1-B | Not started |
-| 7 | P1-D: one tenant transaction executor | P1-E | Not started |
+| 2 | P1-D: one tenant transaction executor | P1-E | **Implemented in a draft PR, not merged** (owner-authorized 2026-12-03; evidence `docs/evidence/P1-D.md`) |
+| 3 | P1-C: one role-verification helper | — | Not started |
+| 4 | P1-B: independent catalog expectations for merged schemas | — | Not started |
+| 5 | P1-A.1: freeze the Messaging migration SQL | P1-B | Not started |
+| 6 | P1-A.2: freeze the Workspaces migrations' SQL | P1-B | Not started |
+| 7 | P1-A.3: freeze the remaining module migrations' SQL | P1-B | Not started |
 | 8 | P1-H: shared transaction and test infrastructure | P1-D | Not started |
 | 9 | P1-F: EF Core replacements (RS-13, RS-15) | P1-H (generated-SQL helper) | Not started |
-| 10 | P1-G: analyzer and `.editorconfig` hardening | — (may run in parallel after step 1) | Not started |
+| 10 | P1-G: analyzer and `.editorconfig` hardening | — | Not started |
 
 - **Cross-cutting requirements (every applicable PR):**
   - **P1-I:** a regression-impact review across the affected modules.
