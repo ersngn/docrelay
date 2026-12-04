@@ -65,9 +65,13 @@ any step above unless an owner instruction says so):
 - recovery of connections held by abandoned readers or commands (accepted development-stage limitation, §18.4);
 - a connection-pool exhaustion assessment.
 - **transaction ownership integrity** (from P1-D.1): P1-D.2 resolved, or explicit evidence-based owner decisions, for
-  both executors, on (1) a transaction ended or replaced behind an executor (`KnownRisk-ControlPlaneReplacedTransaction`)
-  (2) the tenant executor's COMMIT-failure attribution and its misleading cleanup log on the pinned Npgsql version, and
-  (3) the command-timeout bound on the commit step.
+  **all four items of row 2c**, on both executors:
+  1. a transaction ended or replaced behind an executor (`KnownRisk-ControlPlaneReplacedTransaction`);
+  2. the COMMIT-failure attribution, and the misleading error-level cleanup log (41002 tenant, 41001 control plane)
+     whose signature collides with the replaced-transaction signal;
+  3. the command-timeout bound on the commit step, under which a reported failure may have been applied (ambiguous),
+     with the timeout settings not pinned;
+  4. ambiguous-commit retries, with no control-plane idempotency coverage.
 
 **Owner sequencing decision (2026-12-03, with the P1-D authorization):** P1-D moves directly after P1-E. The order is
 P1-E (merged) → P1-D → P1-C → P1-B → P1-A.1 → P1-A.2 → P1-A.3 → P1-H → P1-F → P1-G. Every dependency above still holds

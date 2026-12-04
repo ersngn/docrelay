@@ -684,7 +684,7 @@ diagnosis with cleanup candidates went to the owner, outside this file.
   - `EndedByServer`, `Committed` and `Failed` were **read** from the executor's live generation (internal getter, never
     set).
   - "Rollback attempted" is **observed** through two signals: event 41002 "rollback" (an attempt refused client-side or
-    on a broken connection), or a server notice 25P01 (an attempt sent to the server). TC-00 calibrated them.
+    on a broken connection), or a server notice 25P01 (an attempt sent to the server). TC-00 calibrated the negative case only (no positive control that a sent ROLLBACK produces a captured notice).
   - Everything else in the table is a recorded observation, unless marked "inference".
 
 ### 11.2 Observations (summarized; the raw report lines are in §11.7)
@@ -703,8 +703,9 @@ diagnosis with cleanup candidates went to the owner, outside this file.
 
 ### 11.3 Findings
 
-1. **Attribution.** Every server error observed in TC-00, TC-02, TC-03 (probe, 25P02), TC-04 and TC-06 had
-   `PostgresException.BatchCommand == null`. The tenant executor's
+1. **Attribution.** Every `PostgresException` observed (TC-00, TC-02, TC-03 probe 25P02, TC-04) had
+   `BatchCommand == null`. TC-05 and TC-06 surfaced no `PostgresException` (transport and timeout failures); their
+   `EndedByServer=False` was observed directly. The tenant executor's
    `ReferenceEquals(error.BatchCommand, batch.BatchCommands[1])` (`TenantUnitOfWorkImpl.VerifiedCommitAsync`) never
    matched, and **`EndedByServer` was not set in any tested case** (observed `False` in TC-02, TC-04, TC-05 and TC-06).
    This holds for Npgsql 10.0.4 and PostgreSQL 17.8 only (§11.6).
@@ -755,6 +756,10 @@ diagnosis with cleanup candidates went to the owner, outside this file.
      reports a timeout while the COMMIT may have been applied: **a new, connection-loss-free path to the ambiguous
      outcome**, on both planes. A response that arrives before the timeout is a truthful success. None of these is a
      false success.
+   - **Server-side delays are not always cancelled with nothing committed.** A cancel arriving after the commit record
+     was written, for example during a synchronous-replication wait, leaves the COMMIT committed locally (PostgreSQL
+     reports success with a warning). The rule "a timed-out commit may have been applied; never treat it as not
+     applied" covers every such case.
    - **Effect on the approved design:** this narrows I3 and adds an I5 path. It is not an observability matter.
 
 ### 11.4 Classification
