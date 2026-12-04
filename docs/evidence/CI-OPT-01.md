@@ -345,7 +345,7 @@ Exit 2 for a base that is not a commit was already correct. "Base has no spec �
 |---|---|
 | Documentation-only PR | not yet observed; fixtures and manual runs only |
 | Backend-only PR (P1-D, PR #26) | **observed** on 2026-12-03, details below |
-| Backend-only PR becoming ready | not yet observed; fixtures only |
+| Backend-only PR becoming ready | **observed** on 2026-12-04 (P1-D, PR #26), §14.2 |
 | Frontend-only PR | not yet observed; fixtures only |
 
 ### 14.1 First automatic backend-only PR (P1-D, PR #26)
@@ -370,5 +370,29 @@ Exit 2 for a base that is not a commit was already correct. "Base has no spec �
 
 - **Runner minutes:** 4.78 measured, as the sum of job durations from the GitHub API, not billing data. This compares
   with 12.6–12.9 for draft PR runs before CI-OPT-01 (§7), and matches the ≈4–5 projected for a backend-only change.
-- **Still not observed:** the ready-for-review event of a backend-only PR, a documentation-only PR and a frontend-only
-  PR. P1-D stays a draft, so its ready-for-review case has not occurred.
+- **Still not observed (at the time):** the ready-for-review event of a backend-only PR, a documentation-only PR and a
+  frontend-only PR. The ready-for-review case was observed later (§14.2).
+
+### 14.2 Backend-only PR becoming ready for review (P1-D, PR #26), and its post-merge push
+
+- **Ready-for-review run:** [47292324010](https://github.com/ersngn/docrelay/actions/runs/47292324010), event
+  `pull_request` (ready for review), head `0ab83b7`, 2026-12-04.
+  - **Classification:** `classified`; backend `true`, frontend `false`, contract `false`.
+  - **Jobs:**
+    - change classification: success, 0.12 min;
+    - hygiene and backlog scripts: success, 0.25 min;
+    - .NET build and tests: success (1665/1665), 3.82 min;
+    - frontend, both E2E suites, Storybook/visual and OpenAPI: skipped (**no visual matrix**);
+    - `CI gate`: success, 0.17 min.
+  - **Runner minutes:** 4.35 measured (sum of job durations from the GitHub API).
+- **Post-merge push to main:** [47295028957](https://github.com/ersngn/docrelay/actions/runs/47295028957), event `push`,
+  merge commit `d49521a`.
+  - **Classification:** backend `true`, frontend `false`, contract `false`.
+  - **Jobs:**
+    - classification 0.13 min;
+    - hygiene 0.20 min;
+    - .NET build and tests 4.63 min (1665/1665);
+    - `CI gate` success 0.13 min;
+    - the rest skipped.
+  - **Runner minutes:** 5.10 measured.
+- **Still not observed:** a documentation-only PR and a frontend-only PR.

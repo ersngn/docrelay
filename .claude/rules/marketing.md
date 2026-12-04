@@ -1,3 +1,9 @@
+---
+paths:
+  - "apps/marketing/**/*"
+  - "docs/marketing/**/*"
+  - "docs/billing/**/*"
+---
 # Marketing implementation rules (apps/marketing/**)
 - Marketing is a separate Next.js App Router app with isolated public-host deployment, independent from authenticated `apps/portal` and .NET API.
 - Read `docs/marketing/MARKETING_PRD.md` before any marketing story; `docs/marketing/MKT-01.md` is the first marketing implementation prompt.

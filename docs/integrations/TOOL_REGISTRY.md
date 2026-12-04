@@ -2,7 +2,7 @@
 
 |Tool|Type|Activation|Purpose|
 |---|---|---|---|
-|Superpowers|plugin|Core|Approved-story design/TDD/review; no reopening accepted specs|
+|Superpowers|plugin|Core|Techniques inside `docs/development/DEVELOPMENT_WORKFLOW.md` §8 (planning aid, TDD, debugging, verification); its execution, parallel-agent, review and branch-finishing workflows are not used; no reopening accepted specs|
 |Graphify|Python CLI + skill|After F01|Dependency graph from code; can be heavy|
 |Caveman|plugin/CLI/router|Deferred|Potential token savings; risk to tool/prompt routing|
 |Claude-Mem|plugin + worker|Opt-in|Session context only; never source of truth|

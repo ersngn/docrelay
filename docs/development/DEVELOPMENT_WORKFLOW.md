@@ -1,0 +1,206 @@
+# Development workflow (risk-based, owner-gated)
+
+- **Status:** approved by the owner (DEV-OPT-01, 2026-12-04). Canonical: CLAUDE.md, skills and agent files point here
+  and do not restate it. Evidence and rationale: `docs/evidence/DEV-OPT-01.md`.
+- **Precedence:** CLAUDE.md invariants and owner decisions, then this workflow, then the task skills, then plugin
+  techniques (`.claude/rules/tool-routing.md`). A plugin instruction never overrides a gate defined here.
+- **Goal:** fewer avoidable correction rounds, without weakening correctness, security, tests or owner approval.
+
+## 1. Work items
+
+A task is either:
+- a **backlog story** (or agreed subtask), selected with `python3 scripts/backlog.py next` or `show <id>`, with
+  completion recorded in `docs/backlog/progress.json` only as CLAUDE.md describes; or
+- an **owner-authorized work package** (for example P1-x, CI-OPT-01, DEV-OPT-01): an explicit owner instruction names
+  it and its scope. It is not in the backlog, `backlog.py` is not used to select it, and it never gets a
+  `progress.json` entry. Its acceptance criteria are the owner's instruction. An owner instruction that names a
+  concrete change (for example "fix the flaky test X") is such a package. Without a backlog story or an owner
+  instruction, no task starts.
+
+Both use one branch (`task/<id>-<slug>`, or a cloud-assigned `claude/*` branch), one PR, and the evidence file
+`docs/evidence/<id>.md`. Backlog selection is unchanged.
+
+**Branch first.** Before writing any task artifact (design note, evidence file, code), create the isolated feature
+branch from the latest main, or verify the authorized existing one: the current branch, a clean working tree, and its
+base. Task artifacts are never written on main.
+
+## 2. Risk levels
+
+Classify by **actual impact**, never by diff size or task label. The main session proposes the level when the task is
+Ready and records it in the evidence file and the PR. A reviewer may raise it; only the owner may lower it.
+
+| Level | The task … |
+|---|---|
+| **HIGH** | **changes** a mechanism or contract that others rely on: transaction executors, concurrency, locking, idempotency, outbox/inbox or retry mechanisms; RLS, grants, roles or the tenant scope; migrations or schema; authentication or authorization policy infrastructure; a new or changed public API or error-code contract; billing or payments; secret handling, upload scanning or token mechanisms; cross-module BuildingBlocks infrastructure; the raw-SQL inventory; the CI workflow, classifier or `CI gate`; repository approval gates |
+| **MEDIUM** | **uses** those mechanisms through existing ports (most product stories); frontend work that consumes API contracts or session state; test-infrastructure changes; refactoring inside one module |
+| **LOW** | documentation, copy, token-conformant styling, repository metadata, and test additions that weaken nothing |
+
+**Not LOW:** a test change that removes, loosens or skips an existing security or correctness assertion is at least
+MEDIUM, and HIGH when it concerns a HIGH mechanism.
+
+## 3. Flow per level
+
+Every task, whatever its level, ends with **acceptance verification** (each criterion checked against actual results)
+and a **final diff review** by the main session (`git diff <base>...<head>`: scope, secrets, data boundaries, claims).
+
+| Level | Before implementation | After implementation |
+|---|---|---|
+| LOW | Short plan | Checks, final diff review, CI, owner review. No reviewer agent required |
+| MEDIUM | Plan in the PR: scope, acceptance criteria, non-goals, test list | `code-reviewer`; `security-reviewer` when the change touches a **security-relevant path** (below); fix findings (§6); checks; CI; owner review |
+| HIGH | Design note (§4) → `architect-reviewer` → **owner design approval** (the main session stops here) | Test-first from the approved test matrix → `code-reviewer` (Opus) and `security-reviewer` → fix findings (§6) → checks → CI → owner review |
+
+**Security-relevant paths:** tenant-data persistence or queries, RLS and the workspace scope, authentication or
+authorization, recipient sessions and links, uploads and file handling, billing, secrets and tokens, PII in logs,
+errors or tests.
+
+The HIGH design review (`architect-reviewer`) runs from `/implement-task` before implementation. The post-implementation
+reviews run through `/review-task`.
+
+A change to the approved design or to an invariant during implementation needs **renewed owner approval** before it is
+implemented.
+
+**Resuming an approved HIGH design.** The owner's approval is recorded in the design note with:
+- the date;
+- the commit SHA of the approved design note;
+- the main SHA it was reviewed against (its baseline).
+
+Implementation may then start or resume, in the same or a later session, **without repeating the design gate**, if:
+- the design note is unchanged since the approved commit (`git diff <approved-sha> -- docs/evidence/<id>.md`, except
+  for added implementation evidence);
+- the scope and the invariants are unchanged;
+- the relevant baseline is unchanged: no commit on main since the baseline changes the sources, contracts or decisions
+  the design relies on (`git log <baseline>..origin/main -- <paths named in the design>`).
+
+If any of these changed, `architect-reviewer` reviews the delta and the owner approves again before implementation
+continues.
+
+## 4. HIGH design note
+
+A "Design" section in `docs/evidence/<id>.md`, written before implementation. An ADR is used only when a canonical
+decision (an approved ADR, the SAD, a contract) changes. Contents:
+- the invariants the change establishes or preserves;
+- a **failure-mode table**: concurrent and interleaved use, faults at each step, resource ownership and lifetime
+  (who closes what, and when), outcome truthfulness (what the caller is told in each case);
+- the **programming contract**: what is enforced (and by which test) versus what is a convention callers must follow;
+- scope, non-goals and the acceptance criteria;
+- the **test matrix** from `architect-reviewer` (scenarios derived from the requirements and failure modes, not from
+  the implementation; each invariant with a negative control).
+
+## 5. Definition of Ready and Definition of Done
+
+**Ready:**
+- the task's identity and authorization (backlog story or named work package);
+- a risk level;
+- stable, testable acceptance criteria;
+- scope and non-goals;
+- prerequisites merged;
+- human gates identified;
+- HIGH: an owner-approved design note and test matrix.
+
+**Done:** the backend Definition of Done (`BACKEND_ENGINEERING_STANDARDS.md` §17) and code review checklist (§16)
+apply as written. In addition:
+- every acceptance criterion has recorded evidence: the commands actually run and their results. Unrun checks are
+  reported as not run;
+- no claim is unverified. That includes "equivalent mutant", "unreachable" and "rolled back";
+- no open Blocker or Major, except a limitation the owner explicitly accepted, with an accurate account of its impact
+  (§6);
+- the evidence file and the affected documents are updated, and the scope was respected;
+- HIGH: each new invariant has a negative control, run on a freshly built binary.
+
+## 6. Reviews
+
+**Independence.** Reviewers are the project subagents in `.claude/agents/`. Each runs in a separate, read-only context
+with a `Read, Grep, Glob` allowlist: no edits, no shell, no MCP, no persistent memory, and no approvals or merges. The
+main session fills in the fixed template in the agent file. It gives:
+- the task ID and the approved acceptance criteria;
+- the base and head SHAs;
+- the path of a diff file, produced outside the repository with
+  `git diff <base>...<head> > <scratch>/<id>-<head>.diff`, with the changed-file list
+  (`git diff --name-status <base>...<head>`) and the SHAs in its first lines;
+- the relevant source paths;
+- for HIGH, the approved design note and test matrix.
+
+It adds no summary of its own. Evidence files and implementer statements are **claims to verify**, not proof.
+
+**Reproduction.** A reviewer that needs a run returns a reproduction request: the proposed test or command, and the
+result that would confirm or refute the finding.
+
+**Vetting.** The main session never executes a reviewer-provided command blindly. It first checks the request against:
+- the task scope and authorization;
+- the configured permissions;
+- the security and data-boundary rules (`.claude/rules/data-boundaries.md`). That means synthetic data only, no
+  production or external targets, no credentials or secrets, nothing destructive, and no change outside the task
+  branch.
+
+It runs a request that passes, as written, and returns the raw output to the same reviewer (through the same agent
+instance where possible). An unsafe or unauthorized request is not run: it is reported, to the reviewer and in the
+review record, and to the owner when it blocks a finding.
+
+**Models.** `architect-reviewer` runs on Opus. `code-reviewer` runs on Sonnet by default; for HIGH the main session
+passes `model: opus` on the Agent call. `security-reviewer` inherits the session model.
+
+**Severity.**
+
+| Severity | Meaning |
+|---|---|
+| Blocker | A reachable security breach, data loss, data-integrity or tenant-isolation failure, or a false success outcome |
+| Major | Violates a stated invariant or contract under plausible use; or an invariant has no test |
+| Minor | Robustness, clarity or a test gap that touches no stated invariant |
+| Nit | Style or wording |
+
+**Merge criteria.** There is no open Blocker or Major. A finding becomes a documented limitation only by the owner's
+explicit acceptance, with an accurate account of its impact, whatever its severity. A reachable security breach, data
+loss, tenant-isolation failure or false success outcome is never waived merely to meet the round target (§7). In HIGH work, a Minor
+that touches a stated invariant is fixed or listed for the owner. Other Minors may be deferred with a tracked
+follow-up. Reviewers report; only the owner accepts and merges.
+
+**Entry point.** `/review-task` runs the review for the task's level. It is the one review path: Superpowers review
+workflows and ad-hoc reviewer agents are not used for DocRelay changes.
+
+## 7. Stop and escalate to the owner
+
+The main session stops and asks the owner when:
+- a fix would change the approved design, an invariant or a contract;
+- a second review round finds a new Blocker or Major in the same component or invariant. This means redesign, not
+  another patch. A review round is one pass over a head commit, by the reviewer agents or by the owner. A finding the
+  owner accepted as a limitation is not counted again;
+- the scope would grow beyond the authorization;
+- a human gate is reached (security, compliance, billing, merge, deployment);
+- a reachable production data-integrity or security defect is found outside the task's scope (stop and report);
+- a required capability (Docker, PostgreSQL, a reviewer agent) is unavailable. This is reported, not worked around.
+
+**Target:** at most two owner review rounds per task. It is an efficiency target, not an acceptance limit.
+
+## 8. Tool and skill routing
+
+- **One execution path:** CLAUDE.md, this workflow, and `/next-task`, `/implement-task` and `/review-task`. The main
+  session is the only writer in a working tree. Subagents never write.
+- **Superpowers** techniques may support the main session: `brainstorming` and `writing-plans` as input to a plan or
+  design note, `test-driven-development`, `systematic-debugging` and `verification-before-completion`. They must not
+  bypass risk classification, owner gates, the single writer, review boundaries or the stop rules.
+- **Not used for DocRelay tasks:**
+  - `subagent-driven-development`: continuous execution, its own rulings, implementer subagents;
+  - `dispatching-parallel-agents`: concurrent writers;
+  - `executing-plans`: unattended execution;
+  - `requesting-code-review`: a second review path;
+  - `finishing-a-development-branch`: offers to merge.
+
+## 9. Enforced controls versus conventions
+
+| Control | Kind |
+|---|---|
+| Reviewer tool allowlists (`tools` in `.claude/agents/*.md`) | **Enforced** by Claude Code, for the named agent type only. A general-purpose agent gets every tool |
+| Local permission rules (`.claude/settings.json`: ask on push and PR creation, deny `gh pr merge`, force push, hard reset, `.env` and secrets) | **Enforced** locally by Claude Code, not on GitHub |
+| CI jobs and `CI gate`, architecture tests, hygiene, backlog and script checks, the change-aware classifier | **Enforced** as checks: they run and report. They do not block a merge, because the repository has no branch protection (GitHub API 403, private Free plan) |
+| Risk level, Definition of Ready/Done, review order, severity, stop rules, the single writer, model routing, owner approval and merge | **Convention** (instructions), verified by owner review |
+
+## 10. Measurement
+
+Per task, in the evidence file:
+- every owner interaction, and the owner rounds that found a Blocker or Major;
+- Blockers and Majors found before implementation (design review) and after (reviewer agents, owner);
+- duration from authorization to ready and to merge;
+- commits and wall-clock time after the first "complete" claim, as a rework proxy (not effort);
+- CI job minutes, using the `gh api` method recorded in `docs/evidence/DEV-OPT-01.md`.
+
+Results from single tasks are anecdotal.
