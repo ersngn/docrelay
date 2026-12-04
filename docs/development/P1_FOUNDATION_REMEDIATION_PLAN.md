@@ -3,11 +3,13 @@
 - **Status:** **planning only**, except P1-E, which the owner authorized separately (2026-12-03) and merged (PR #24),
   and P1-D, which the owner authorized separately (2026-12-03) and merged (PR #26, merge commit `d49521a`, 2026-12-04),
   and P1-D.1, which the owner authorized separately (2026-12-04) and merged (PR #28, merge commit `e15d0dc`,
-  2026-12-04). The P1-D.2 **design phase** is authorized (2026-12-04); its implementation is not.
+  2026-12-04), and P1-C, which the owner authorized separately (2026-12-04) and merged (PR #29, merge commit `cec159e`).
+  The P1-D.2 design is approved (2026-12-04); its implementation is stage 1 of the owner's fixed execution queue (below).
   Owner decision Q8 of the I01-T01 remediation (2026-12-03) approved the preparation of this plan. Each further item
   needs its own owner instruction.
 - **Implementation needs a separate owner instruction per item:**
-  - only P1-E (PR #24, merged), P1-D (PR #26, merged) and P1-D.1 (PR #28, merged) have been implemented;
+  - only P1-E (PR #24, merged), P1-D (PR #26, merged), P1-D.1 (PR #28, merged) and P1-C (PR #29, merged) have been
+    implemented;
   - nothing here was implemented in PR #23;
   - merged migration behaviour is never rewritten silently.
 - **Source:** the backend audit of PR #23 (findings H7 and M9–M12, §M), plus what the I01-T01 remediation learned.
@@ -39,7 +41,7 @@
 |---|---|---|---|---|---|
 | P1-A | Freeze merged migration SQL (audit H7) | The 12 `InitialSchema` migrations, `MessagingSchema`, `WorkspaceRegistry`: capture the rendered SQL into `Sql/{id}/*.sql`, pin the hashes, extend `MigrationScriptTests`; `TenantMigrationBuilderExtensions` stays only for **new** migrations, or is retired | P1-B (independent expectations first, so equivalence is checked by an oracle that does not move) | High: touches every module's history. Mitigated by byte-equivalence proof on fresh and upgrade paths, and catalog invariants | L (split per module group: Messaging; Workspaces; the 11 empty module schemas) |
 | P1-B | Independent catalog expectations for merged schemas | Replace the canonical scratch copies built from `TenantSql`/`MessagingSql` (`CatalogInvariants.DispatchQueueViolationsAsync`, the tenant policy facts, `ProbeSchema`) with test-owned reviewed expectations, as `IdentityCatalogExpectation` does; add structure, expression and negative mutation controls | — | Medium: test-only, but a wrong snapshot could hide drift. Mitigated by capturing from the merged main and reviewing it line by line against ADR-013/016 | M |
-| P1-C | One role-verification helper (audit M9) | `RuntimeDataSource`, `SchedulerDataSource` (`DispatchQueue.cs`) and `ControlPlaneDataSource` share one `RoleVerifyingDataSource` builder with per-role SQL; the inventory rows RS-05/06/09 collapse | — | Medium: connection-open security path. Mitigated by the existing role-drift, preset and superuser tests on all three roles | S |
+| P1-C | One role-verification helper (audit M9) | `RuntimeDataSource`, `SchedulerDataSource` (`DispatchQueue.cs`) and `ControlPlaneDataSource` share one `RoleVerifyingDataSource` builder with per-role SQL; the inventory rows RS-05/06/09 collapse | — | Medium: connection-open security path. Mitigated by the existing role-drift, preset and superuser tests on all three roles. (Classified **HIGH** under the workflow when it was implemented: P1-C evidence §1) | S |
 | P1-D | One tenant transaction mechanism (audit M10) | Fold `ExecuteInTenantTransactionAsync` and `TransactionBehavior` onto one internal executor with explicit commit and rollback outcomes, like `IControlPlaneTransaction`; keep the interceptor scope and the pool-reuse guarantees. **Also (found during P1-E):** refuse to commit after a failed or cancelled command, as the control plane does (P1-E §7, `KnownRisk-P1D` tests, needs a savepoint decision); exception-safe cleanup; reset a context whose enlistment failed | P1-E | High: every tenant write path. Mitigated by the F02 RLS, pool-reuse and pipeline tests, plus new executor tests mirroring `ControlPlaneTransactionTests` | M |
 | P1-E | Commit cancellation semantics | Commit with `CancellationToken.None` in `TenantUnitOfWorkImpl.CommitAsync` and `TenantTransactionExtensions` (a started commit is never abandoned by the request token; the provider command timeout still applies, P1-D.1 evidence §11); cancellation still applies before the commit | — | Low to medium: behaviour under cancellation only. Mitigated by cancellation tests before and after the commit | S |
 | P1-F | EF Core replacement of justified candidates (audit M12) | RS-13 `PostgresIdempotencyStore.CompleteAsync` → `ExecuteUpdateAsync`; RS-15 `JobRows.SetAsync` → `ExecuteUpdateAsync`, **after** proving the `Math.Max` → `GREATEST` translation and `version + 1` in generated SQL as `docrelay_app` | P1-H (generated-SQL test helper) | Medium: the job fencing invariant. Mitigated by generated-SQL tests and the existing job and lease tests | S |
@@ -79,6 +81,18 @@ and the owner approved the corrected design on 2026-12-04 at `822bea4` (§8 ther
 wording, the configuration as initial development and test defaults, and three PRs (B+C; A; D with the errata).
 **P1-D.2 implementation is paused** until P1-C is merged and the design's data-source delta has been reviewed.
 
+**Owner instruction (fixed execution queue for the remaining P1 scope; one package at a time, each with its own
+branch, PR and manual owner merge):**
+1. **P1-D.2**, three PRs on the approved design;
+2. **P1-B**, independent catalog expectations;
+3. **P1-A.1, P1-A.2, P1-A.3**, frozen migration SQL (Messaging; Workspaces; the remaining modules);
+4. **P1-H**, shared generated-SQL and command-capture test infrastructure;
+5. **P1-F**, the two EF Core replacements (RS-13, RS-15);
+6. **P1-G**, focused analyzer and `.editorconfig` improvements.
+
+P1-I and P1-J are cross-cutting verification requirements of every package, not packages. The queue is frozen: no P1
+extension or new numbered package is created. The next package starts only on the owner's explicit instruction.
+
 **Open production-readiness requirements from P1-D and P1-D.1, and I01-T03** (owner decisions; P1-D evidence §19,
 P1-D.1 evidence §12; not implemented, not closed by any step above unless an owner instruction says so):
 - a server-side transaction timeout policy;
@@ -114,8 +128,8 @@ reviewable PR per step:
 | 2 | P1-D: one tenant transaction executor | P1-E | **Merged** (PR #26, merge commit `d49521a963e909d7fc8d2c001d7068b35ace42e4`, 2026-12-04; post-merge main CI [47295028957](https://github.com/ersngn/docrelay/actions/runs/47295028957) success; evidence `docs/evidence/P1-D.md`) |
 | 2a | DEV-OPT-01: risk-based development workflow and independent reviewers (not a P1 item; it governs the steps below) | P1-D | **Merged** (PR #27, merge commit `bdd83a8`, 2026-12-04; evidence `docs/evidence/DEV-OPT-01.md`) |
 | 2b | P1-D.1: control-plane verified commit (the first HIGH-risk pilot of DEV-OPT-01) | P1-D, DEV-OPT-01 merged | **Merged** (PR #28, merge commit `e15d0dcf6a94220fc5717c4831706955cea8ed9c`, 2026-12-04; post-merge main CI [47387138285](https://github.com/ersngn/docrelay/actions/runs/47387138285) success; design B′ approved 2026-12-04, design commit `0c78219`; evidence `docs/evidence/P1-D.1.md`). Resolves `KnownRisk-ControlPlaneMidStream`. Merged with one owner-accepted **development-only** limitation (M-1, command timeout) and the open `KnownRisk-ControlPlaneReplacedTransaction`. Production readiness stays blocked by the four P1-D.2 workstreams (see above) |
-| 2c | **P1-D.2 — Transaction Ownership Integrity** (proposed; HIGH risk) | P1-D.1 merged, main CI green, explicit owner authorization | **Design approved by the owner (2026-12-04, `822bea4`, main `e15d0dc`); implementation paused until P1-C is merged and the data-source delta is reviewed.** The design note is `docs/evidence/P1-D.2.md` (decisions: §8). Scope and conditions in "P1-D.2 (proposed)" below |
-| 3 | P1-C: one role-verification helper | — | **Authorized by the owner (2026-12-04) as the next work package, before the P1-D.2 implementation.** Its record is `docs/evidence/P1-C.md` on its own branch |
+| 2c | **P1-D.2 — Transaction Ownership Integrity** (HIGH risk) | P1-D.1 merged, main CI green, explicit owner authorization | **Design approved by the owner (2026-12-04, `822bea4`; decisions in `docs/evidence/P1-D.2.md` §8); implementation is stage 1 of the fixed queue:** three PRs (outcome classification, logging and timeout policy; transaction ownership; retry safety and historical errata). The data-source delta after P1-C is §9 of that file |
+| 3 | P1-C: one role-verification helper | — | **Merged** (PR #29, merge commit `cec159e8c92204e9bc9f6186e7bf4954db3f24c0`; post-merge main CI [47446751626](https://github.com/ersngn/docrelay/actions/runs/47446751626) success, 1695 tests; classified HIGH; evidence `docs/evidence/P1-C.md`) |
 | 4 | P1-B: independent catalog expectations for merged schemas | — | Not started |
 | 5 | P1-A.1: freeze the Messaging migration SQL | P1-B | Not started |
 | 6 | P1-A.2: freeze the Workspaces migrations' SQL | P1-B | Not started |

@@ -5,9 +5,10 @@
 - **Authorization (2026-12-04):** investigation, architecture, design documentation, bounded diagnostic experiments
   and independent architectural review only. **Production implementation is not authorized.**
 - **Status:** **design approved by the owner (2026-12-04), with the refinements recorded in §8.** Approved design
-  commit `822bea42e8e79935d50eed8dbe47b8c8a4d1815c`, reviewed against main `e15d0dc`. **Implementation is paused**
-  until P1-C is merged and this design's data-source delta has been reviewed (§8.4). Nothing in `src/` changed, and
-  nothing in `tests/` changed on this branch.
+  commit `822bea42e8e79935d50eed8dbe47b8c8a4d1815c`, reviewed against main `e15d0dc`. P1-C has since merged (main
+  `cec159e`); **the data-source delta it causes is §9 and awaits the owner's approval.** Implementation is stage 1 of
+  the owner's fixed P1 queue and starts after that approval. Nothing in `src/` or `tests/` is changed by this work
+  package yet.
 - **Risk level: HIGH.** It concerns both transaction executors' ownership, commit outcome and timeout behaviour
   (workflow §2).
 - **Branch:** `task/P1-D.2-transaction-ownership-integrity`, created from main
@@ -1553,3 +1554,55 @@ These decisions are recorded on this design branch. No standalone design PR is o
 - All open production-readiness requirements and both diagnostic branches are preserved.
 
 **Not done:** no production change, no merge, no deployment, no closed gate, no P1-D.2 implementation, no P1-B.
+
+## 9. Design delta after P1-C (data sources)
+
+### 9.1 What changed under the design
+
+- **Main moved from `e15d0dc` to `cec159e`** (PR #29, P1-C). Post-merge main CI
+  [47446751626](https://github.com/ersngn/docrelay/actions/runs/47446751626): success, 1695 tests, 0 failed.
+- **The only commit that touches a source this design names is the P1-C refactor** (`dd76f05`): the runtime,
+  control-plane and scheduler data sources now build through one internal `RoleVerifyingDataSource.Build`, which forces
+  the five connection flags and installs the role check.
+- **P1-C also added tests this work must keep green:** only that builder creates a data source, and only the three
+  `Create` members call it, one call site each; the forced flags for all three sources; the check statements by
+  fingerprint; the credential and preset matrices; fail-closed behaviour.
+
+### 9.2 What does not change
+
+The invariants (§2.3), the outcome classes and rules (§2.5), the ADR wording (§7.1), the approved values (§8.2), the
+PR grouping (§8.3), the test matrix and its IDs (§2.13), and every open production-readiness requirement.
+
+### 9.3 What changes: where the settings are applied, not what they are
+
+| Design statement | As approved | After P1-C |
+|---|---|---|
+| "Pin the client-side settings in the three data-source factories" (§2.6.4 item 1, §7.2) | three places | **once, in the shared builder**, next to the five flags. Each factory passes its own limits |
+| "The factory appends its settings after any options the connection string carries" (§2.6.4 item 2) | three places | once, in the shared builder. The role check and its refusals are untouched |
+| Pool sizes per host and role (§8.2) | the values, not the route | each host states its pool sizes in one small options value (API: runtime 20, control 10; Worker: runtime 4, control 2, scheduler 4). The three registrations read it and default to the API values; a test per host asserts the effective sizes |
+| "Tests reach short values through an internal factory overload" (§7.2) | one overload per factory | an internal `Create(connectionString, limits)` on each factory, to which the public `Create(connectionString)` delegates. The builder still has exactly three call sites, so P1-C's architecture test holds unchanged |
+| The commit bound is "the commit batch's own timeout" (§7.2) | set by the executor | each data-source wrapper carries the limits it was built with (internal), and the executor sets the batch timeout from them. A test that builds a source with short limits therefore also shortens the commit bound |
+| The role check's own timeout (P1-C left it to this work) | the provider default | the role check runs under the pinned command timeout and the server's statement limit like every statement. A check that exceeds them fails, and the connection is refused (P1-C's fail-closed test covers a failing check) |
+
+### 9.4 Effect on the test matrix
+
+No row is added or removed.
+
+| Row | Effect |
+|---|---|
+| TC-01 (effective settings of all three sources) | extends P1-C's `RoleVerifiedDataSourceTests`, which already asserts the five flags for all three, with the pinned settings and the pool sizes per host |
+| TC-02 (server-side values as the real roles, also after a pool return) | unchanged |
+| TC-12 (the Migrator carries no forced timeout) | unchanged: the Migrator does not use the builder |
+| TC-13 (override attempts; role and scope refusals kept) | the refusal half already exists as P1-C's credential and preset matrices and must stay green unchanged; TC-13 adds the override half |
+
+### 9.5 Constraints P1-C adds for this implementation
+
+- No new caller of the shared builder and no other way to create a data source (P1-C's architecture test).
+- The substring `OpenConnection` stays out of any file that names `RuntimeDataSource` or `ControlPlaneDataSource`
+  (the source-text guardrails).
+- The check statements and refusal messages stay byte-identical (P1-C's fingerprint and message tests).
+- No inventory change follows from the delta: startup options are connection settings, not SQL statements.
+
+### 9.6 Review and approval of the delta
+
+*The focused `architect-reviewer` result and the owner's decision are recorded below.*
