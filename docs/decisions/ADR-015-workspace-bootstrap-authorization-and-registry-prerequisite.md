@@ -1137,6 +1137,68 @@ PR #23. **Unmerged, and subject to the owner's review; not merge-approved.**
   - **every cleanup step is protected** (context reset, transaction dispose, connection dispose; any non-fatal
     exception). A cleanup failure never replaces a committed outcome or the original exception, and is logged without
     detail (event 41001). A context that could not be reset fails closed on its next use.
+  - **Clarification (P1-D.1, 2026-12-04, approved design B′; `docs/evidence/P1-D.1.md`).** "Never reported as
+    committed" rests on two complementary controls:
+    - **the command guard** records every failed or cancelled *EF* command of the active transaction, and the executor
+      refuses the commit before the commit round trip;
+    - **the verified commit** covers failures the guard cannot see: a reader failing while its rows are consumed, or a
+      raw command. The executor sends the COMMIT as one pipelined batch, a `SELECT 1` probe followed by `COMMIT`, with
+      `CancellationToken.None`. On an aborted transaction the probe fails (25P02), PostgreSQL skips the COMMIT, and the
+      commit is refused like a failed command.
+
+    **What stays as stated above:**
+    - one round trip at commit ("no extra round trip");
+    - the cancellation semantics: the request token is checked before the commit starts and never cancels a started
+      commit;
+    - fail-closed refusal;
+    - a COMMIT that fails at the server, or whose connection is lost, is reported as that provider failure (possibly
+      ambiguous), never as success.
+
+    **Corrected (P1-D.1 evidence §11):** "a started commit is never abandoned" holds for the request token only.
+    - **The provider's command timeout still applies to the commit step.** That is Npgsql's default of 30 s, unless a
+      deployed connection string overrides it; neither data source pins it.
+    - **On timeout**, Npgsql tries to cancel the COMMIT and reports a failure (`NpgsqlException`, inner
+      `TimeoutException`).
+    - **Observed on the tenant executor (TC-06):** with the COMMIT held inside a deferred trigger, a timeout failure
+      was reported and nothing was committed. That the server honoured the cancel is inferred from that result.
+    - **If the delay is in transport, or the response is lost after the COMMIT completed:** the COMMIT may have been
+      applied, and the reported failure is ambiguous (the same outcome class as a lost connection). This is inferred,
+      not reproduced.
+    - **A delay on the server does not guarantee "not applied" either:** a cancel that arrives after the commit record
+      was written leaves the COMMIT applied (from PostgreSQL's documented behaviour, for example a cancelled
+      synchronous-replication wait; not executed here). TC-06's result holds for its shape only.
+    - **The control plane** uses the same batch API, so this applies to it by code reading.
+    - **This narrows the approved invariant** that a started commit is never cancelled, and adds a path to the
+      ambiguous outcome. It is a Major-class limitation: not downgraded, and not resolved.
+
+    **Owner amendment (2026-12-04, narrowly scoped; P1-D.1 evidence §12):**
+    - **The intended invariant stands:** a started commit is never cancelled or abandoned. Restoring it, or a separate
+      explicit owner decision supported by sufficient evidence, is a production-readiness obligation (proposed P1-D.2,
+      workstream C).
+    - **Accepted temporarily, for development only, to merge P1-D.1:** the implemented guarantee is narrower.
+      `CancellationToken.None` prevents cancellation by the request token, not the provider's command timeout.
+    - **This is not production risk acceptance.** Production readiness stays blocked on it.
+    - **Rules that apply meanwhile:**
+      - a timed-out or disconnected COMMIT may already have been applied;
+      - an ambiguous commit is never classified as a confirmed rollback;
+      - no blind retries are introduced.
+    - **Evidence limits:**
+      - a timeout after an applied COMMIT was not reproduced (it is inferred);
+      - the control-plane timeout scenarios were not executed;
+      - no baseline comparison was run, so this record does not claim that P1-D.1 introduced a timeout regression.
+
+    **The `SELECT 1` probe** is a correctness check of the transaction's state, under the structured-awaiting contract
+    (P1-D). It is not a "dummy database operation" in the sense of A4.13: it neither pads nor equalizes timing. It runs
+    only on committing paths, which on registration and resend are the issuing paths, so it can only widen the A4.13
+    gap. Locally that effect was bounded at or below the run-to-run spread (about 0.02–0.05 ms), a P1-D.1 input to
+    I01-T03, which stays open.
+
+    **The verified commit does not detect a transaction ended or replaced behind the executor** (work that sends a raw
+    ROLLBACK or COMMIT, and possibly BEGIN, on the shared connection). Depending on the variant this gives a false
+    success with lost writes, or a false failure or rollback with partially committed writes. That pre-existing risk is
+    characterized as `KnownRisk-ControlPlaneReplacedTransaction`. It has no known production path, and is excluded only
+    by development-time controls (the IL-checked raw-SQL inventory of call sites and the lifecycle-owner test), not at
+    runtime. It is proposed for P1-D.2.
 - **Decoy timing:** the decoy runs after the transaction has ended (row locks released), as at `c708891`.
 - **A1.1 wording:** references to `ControlPlaneUnitOfWork` / `ControlPlaneScope.EnterUser` now mean this executor and
   `ControlPlaneTransactionOptions.ForUser`. The guardrail tests are retargeted with the same exact-file assertions.

@@ -217,14 +217,27 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
   - exception-safe cleanup that never overrides a committed outcome.
 - **A database error aborts the PostgreSQL transaction** (no savepoints in executor-owned transactions), and PostgreSQL
   answers a later COMMIT with a silent rollback. Both executors therefore refuse to commit after any failed or cancelled
-  command (enforced). The tenant executor also verifies the commit itself: a probe pipelined before COMMIT, in the same
-  round trip, fails on an aborted transaction, which covers failures that EF command interception never sees (a reader
-  failing mid-stream). Code that catches a provider exception still returns a rollback outcome, so that the answer is
-  explicit.
+  command (enforced). Both executors also verify the commit itself (the tenant executor since P1-D, the control plane
+  since P1-D.1): a probe pipelined before COMMIT, in the same round trip, fails on an aborted transaction, which covers
+  failures that EF command interception never sees (a reader failing mid-stream, a raw command). Under structured
+  awaiting nothing runs between the probe and the COMMIT. Code that catches a provider exception still returns a
+  rollback outcome, so that the answer is explicit. The verified commit does not detect a transaction ended or replaced
+  behind the executor (`KnownRisk-ControlPlaneReplacedTransaction`, P1-D.1 evidence §9.1; open, proposed P1-D.2).
 - **Cleanup never changes an outcome:** a committed result or the original exception always stands, and an
   unrecoverable context fails closed.
-- **Commit uses `CancellationToken.None`:** a started commit is never abandoned. Cancellation applies until then. Both
-  data planes follow this (control plane since PR #23, tenant plane since P1-E).
+- **Commit uses `CancellationToken.None`:** the request token never cancels a started commit. Cancellation applies until
+  then. Both data planes follow this (control plane since PR #23, tenant plane since P1-E).
+  - **Known limitation (Major class; P1-D.1 evidence §11–§12):** `CancellationToken.None` does not disable the
+    provider's command timeout (Npgsql's default, 30 s, unless a connection string overrides it). On timeout Npgsql
+    tries to cancel the COMMIT and reports a failure whose outcome may be ambiguous.
+  - **Rules:**
+    - a timed-out or disconnected COMMIT may already have been applied;
+    - never classify an ambiguous commit as a confirmed rollback, or as "not applied";
+    - never add a blind retry.
+  - **Status (owner decision, 2026-12-04):** accepted temporarily for development only. It is not production risk
+    acceptance. The intended invariant (a started commit is never cancelled or abandoned) stands, and production
+    readiness is blocked until the limitation is resolved (proposed P1-D.2) or reconsidered by an explicit owner
+    decision supported by sufficient evidence.
 - **Deliberate multi-transaction flows** (Identity: an unscoped lookup, then a user-scoped write) are explicit separate
   executor calls, documented on the handler. Never fold them into a universal behavior.
 - **Document the lock order and keep it.** Identity locks the account, then the token.
