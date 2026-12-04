@@ -221,7 +221,8 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
   since P1-D.1): a probe pipelined before COMMIT, in the same round trip, fails on an aborted transaction, which covers
   failures that EF command interception never sees (a reader failing mid-stream, a raw command). Under structured
   awaiting nothing runs between the probe and the COMMIT. Code that catches a provider exception still returns a
-  rollback outcome, so that the answer is explicit.
+  rollback outcome, so that the answer is explicit. The verified commit does not detect a transaction ended or replaced
+  behind the executor (`KnownRisk-ControlPlaneReplacedTransaction`, P1-D.1 evidence §9.1; open, proposed P1-D.2).
 - **Cleanup never changes an outcome:** a committed result or the original exception always stands, and an
   unrecoverable context fails closed.
 - **Commit uses `CancellationToken.None`:** the request token never cancels a started commit. Cancellation applies until

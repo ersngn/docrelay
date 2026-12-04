@@ -1,11 +1,12 @@
 # P1 — Foundation remediation work package (proposal; each item needs its own owner authorization)
 
 - **Status:** **planning only**, except P1-E, which the owner authorized separately (2026-12-03) and merged (PR #24),
-  and P1-D, which the owner authorized separately (2026-12-03) and merged (PR #26, merge commit `d49521a`, 2026-12-04).
+  and P1-D, which the owner authorized separately (2026-12-03) and merged (PR #26, merge commit `d49521a`, 2026-12-04),
+  and P1-D.1, which the owner authorized separately (2026-12-04) and which is implemented in PR #28 (not merged).
   Owner decision Q8 of the I01-T01 remediation (2026-12-03) approved the preparation of this plan. Each further item
   needs its own owner instruction.
 - **Implementation needs a separate owner instruction per item:**
-  - only P1-E (PR #24, merged) and P1-D (PR #26, merged) have been implemented;
+  - only P1-E (PR #24, merged), P1-D (PR #26, merged) and P1-D.1 (PR #28, not merged) have been implemented;
   - nothing here was implemented in PR #23;
   - merged migration behaviour is never rewritten silently.
 - **Source:** the backend audit of PR #23 (findings H7 and M9–M12, §M), plus what the I01-T01 remediation learned.
@@ -67,12 +68,13 @@ merges, as its first HIGH-risk pilot. P1-D.1 still needs its own authorization. 
 P1-D.2 does not begin until PR #28 is merged, main CI is green, and the owner explicitly authorizes the next task. Its
 implementation needs a separate HIGH-risk design approval.
 
-**Open production-readiness requirements from P1-D** (owner decisions, P1-D evidence §19; not implemented, not closed by
-any step above unless an owner instruction says so):
+**Open production-readiness requirements from P1-D and P1-D.1, and I01-T03** (owner decisions; P1-D evidence §19,
+P1-D.1 evidence §12; not implemented, not closed by any step above unless an owner instruction says so):
 - a server-side transaction timeout policy;
 - recovery of connections held by abandoned readers or commands (accepted development-stage limitation, §18.4);
 - a connection-pool exhaustion assessment.
-- **from P1-D.1** (evidence §11–§12; all open, all on both executors unless stated): the four P1-D.2 workstreams
+- **from P1-D.1** (evidence §7.1, §9 and §11–§12; all open, all on both executors unless stated): the four P1-D.2
+  workstreams
   below resolved, or each covered by an explicit owner decision supported by sufficient evidence:
   - **A.** transaction ownership integrity (`KnownRisk-ControlPlaneReplacedTransaction`);
   - **B.** accurate COMMIT and rollback outcome classification, and operational logging;
@@ -81,6 +83,9 @@ any step above unless an owner instruction says so):
     accepted by the owner **for development only** (2026-12-04). That is not production risk acceptance;
   - **D.** ambiguous-commit handling and retry safety, including tenant idempotency coverage and the control-plane
     identity operations.
+- **the historical errata** listed under "P1-D.2 (proposed)" below are corrected, whether or not P1-D.2 is authorized
+  and however its workstreams are closed. (This tracking line was added on the final security review's finding, so
+  the errata keep a trigger of their own. It is subject to the owner's confirmation.)
 - **I01-T03** (registration timing) stays open.
 
 **Owner sequencing decision (2026-12-03, with the P1-D authorization):** P1-D moves directly after P1-E. The order is
@@ -93,7 +98,7 @@ reviewable PR per step:
 | 1 | P1-E: commit cancellation semantics | — | **Merged** (PR #24, merge commit `c7fd489`, 2026-12-03; evidence `docs/evidence/P1-E.md`) |
 | 2 | P1-D: one tenant transaction executor | P1-E | **Merged** (PR #26, merge commit `d49521a963e909d7fc8d2c001d7068b35ace42e4`, 2026-12-04; post-merge main CI [47295028957](https://github.com/ersngn/docrelay/actions/runs/47295028957) success; evidence `docs/evidence/P1-D.md`) |
 | 2a | DEV-OPT-01: risk-based development workflow and independent reviewers (not a P1 item; it governs the steps below) | P1-D | **Merged** (PR #27, merge commit `bdd83a8`, 2026-12-04; evidence `docs/evidence/DEV-OPT-01.md`) |
-| 2b | P1-D.1: control-plane verified commit (the first HIGH-risk pilot of DEV-OPT-01) | P1-D, DEV-OPT-01 merged | **Implemented in PR #28, not merged** (design B′ approved 2026-12-04, design commit `0c78219`; evidence `docs/evidence/P1-D.1.md`). Resolves `KnownRisk-ControlPlaneMidStream` once merged. Merges with one owner-accepted **development-only** limitation (M-1, command timeout) and the open `KnownRisk-ControlPlaneReplacedTransaction`; both block production readiness (see above) |
+| 2b | P1-D.1: control-plane verified commit (the first HIGH-risk pilot of DEV-OPT-01) | P1-D, DEV-OPT-01 merged | **Implemented in PR #28, not merged** (design B′ approved 2026-12-04, design commit `0c78219`; evidence `docs/evidence/P1-D.1.md`). Resolves `KnownRisk-ControlPlaneMidStream` once merged. Merges with one owner-accepted **development-only** limitation (M-1, command timeout) and the open `KnownRisk-ControlPlaneReplacedTransaction`. Production readiness stays blocked by the four P1-D.2 workstreams (see above) |
 | 2c | **P1-D.2 — Transaction Ownership Integrity** (proposed; HIGH risk) | P1-D.1 merged, main CI green, explicit owner authorization | **Proposed only; not authorized, not started.** Design first; scope and conditions in "P1-D.2 (proposed)" below |
 | 3 | P1-C: one role-verification helper | — | Not started. Its readiness is reconsidered after the P1-D.2 design (owner decision 2026-12-04) |
 | 4 | P1-B: independent catalog expectations for merged schemas | — | Not started |
@@ -111,9 +116,9 @@ design workstreams, not approved implementation tasks.
 
 | Workstream | Scope | What P1-D.1 established |
 |---|---|---|
-| **A.** Transaction ownership integrity in both executors | A transaction ended or replaced behind an executor (raw ROLLBACK or COMMIT, possibly followed by BEGIN; or API-level replacement) | Control plane: false success with lost writes, executed and characterized (`KnownRisk-ControlPlaneReplacedTransaction`), identical before P1-D.1. Other variants and the tenant executor: by code reading. No known production path; excluded only by development-time controls (IL-checked raw-SQL call sites, lifecycle-owner test), not at runtime |
-| **B.** Accurate COMMIT and rollback outcome classification, and operational logging | COMMIT-error attribution; the rollback attempt after a failed COMMIT; the cleanup events | Tenant, tested cases on Npgsql 10.0.4 and PostgreSQL 17.8: `BatchCommand` was null and `EndedByServer` was not reached; an error-level 41002 was logged in the tested failure cases; no false success (classification B). Control plane 41001: inferred by code reading |
-| **C.** A bounded command, cancellation and server-side timeout policy | The provider command timeout and `CancellationTimeout` (not pinned in code); server-side timeouts; the P1-D requirement for a server-side transaction timeout policy | Tenant: for a COMMIT held on the server past the command timeout, a failure was reported and nothing was committed (observed; that the server honoured the cancel is inferred). A timeout after an applied COMMIT: inferred, not reproduced. Control plane: not executed. This is **M-1** |
+| **A.** Transaction ownership integrity in both executors | A transaction ended or replaced behind an executor (raw ROLLBACK or COMMIT, possibly followed by BEGIN; or API-level replacement) | Control plane: false success with lost writes, executed and characterized (`KnownRisk-ControlPlaneReplacedTransaction`), identical before P1-D.1. Other variants, by code reading: a false failure or rollback with partially committed writes. The tenant executor is presumed affected, by code reading. No known production path; excluded only by development-time controls (IL-checked raw-SQL call sites, lifecycle-owner test), not at runtime |
+| **B.** Accurate COMMIT and rollback outcome classification, and operational logging | COMMIT-error attribution; the rollback attempt after a failed COMMIT; the cleanup events | Tenant, tested cases on Npgsql 10.0.4 and PostgreSQL 17.8: `BatchCommand` was null and `EndedByServer` was not reached; an error-level 41002 was logged in the tested failure cases; no false success (classification B). Control plane 41001: inferred by code reading. These events share the signature of the only runtime signal of `KnownRisk-ControlPlaneReplacedTransaction` (inferred by code reading), so this workstream is not only log-noise cleanup |
+| **C.** A bounded command, cancellation and server-side timeout policy | The provider command timeout and `CancellationTimeout` (not pinned in code); server-side timeouts; the P1-D requirement for a server-side transaction timeout policy | Tenant, TC-06 only (a COMMIT blocked inside a deferred trigger, before its commit record): a timeout failure was reported and nothing was committed (observed; that the server honoured the cancel is inferred). **This does not generalize:** a timeout after the commit record was written, or after an applied COMMIT, may report a failure for a committed transaction (inferred, not reproduced). Control plane: not executed. This is **M-1** |
 | **D.** Ambiguous-commit handling and retry safety | Callers' behaviour after an ambiguous commit; tenant idempotency coverage; control-plane identity operations | Tenant: an applied COMMIT with a lost acknowledgement was reported as a failure (observed). Whether the tenant idempotency store covers it is not verified; the control-plane identity flows have no idempotency cover |
 
 **Conditions for the eventual design:**
@@ -127,8 +132,13 @@ design workstreams, not approved implementation tasks.
 
 **Closeout obligations carried by P1-D.2** (historical errata; nothing is rewritten silently, P1-D.1 evidence §11.5):
 - errata notes in `docs/evidence/P1-D.md` §16.4, `docs/evidence/P1-E.md` and `docs/evidence/I01-T01.md`;
+- the statement "a transaction ended behind the executor is refused by Npgsql", which does not hold for ROLLBACK
+  followed by BEGIN (P1-D.1 evidence §7.1): in `docs/evidence/P1-D.md` §4, in `RAW_SQL_INVENTORY.md` RS-21, and in the
+  tenant executor's `VerifiedCommitAsync` comment;
 - the tenant executor's comments on the commit (`TenantUnitOfWork.cs`, `TenantTransactionExtensions.cs`,
-  `TenantUnitOfWorkImpl.cs`).
+  `TenantUnitOfWorkImpl.cs`);
+- the evidence pointers in the control-plane comments, the `ControlPlaneVerifiedCommitTests` summary and the
+  inventory rows RS-21 and RS-23, which cite P1-D.1 evidence §11 and should also cite §12.
 
 **Diagnostic input:** branch `diagnostic/p1-d-tenant-commit-attribution` at `407e2514` (P1-D.1 evidence §11). Its
 tests fail on purpose, so it is never merged or cherry-picked. Any reusable regression test is redesigned as a normal

@@ -1162,7 +1162,11 @@ PR #23. **Unmerged, and subject to the owner's review; not merge-approved.**
     - **Observed on the tenant executor (TC-06):** with the COMMIT held inside a deferred trigger, a timeout failure
       was reported and nothing was committed. That the server honoured the cancel is inferred from that result.
     - **If the delay is in transport, or the response is lost after the COMMIT completed:** the COMMIT may have been
-      applied, and the reported failure is ambiguous (the same outcome class as a lost connection).
+      applied, and the reported failure is ambiguous (the same outcome class as a lost connection). This is inferred,
+      not reproduced.
+    - **A delay on the server does not guarantee "not applied" either:** a cancel that arrives after the commit record
+      was written leaves the COMMIT applied (from PostgreSQL's documented behaviour, for example a cancelled
+      synchronous-replication wait; not executed here). TC-06's result holds for its shape only.
     - **The control plane** uses the same batch API, so this applies to it by code reading.
     - **This narrows the approved invariant** that a started commit is never cancelled, and adds a path to the
       ambiguous outcome. It is a Major-class limitation: not downgraded, and not resolved.
