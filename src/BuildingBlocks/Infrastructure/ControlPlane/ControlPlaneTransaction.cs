@@ -146,9 +146,10 @@ public sealed partial class ControlPlaneTransaction(
     /// transaction PostgreSQL aborted, even through a failure the command guard never saw (a reader failing while its
     /// rows are consumed, a raw command), the probe fails with 25P02 and PostgreSQL skips the COMMIT: refused like a
     /// failed command. Only the probe can raise that state: a COMMIT on an aborted transaction silently rolls back
-    /// instead, and after the probe failed PostgreSQL skips it. Npgsql does not always attribute the error to a batch
-    /// command (observed: null), so the refusal excludes only an error attributed to the COMMIT. Every other failure (the
-    /// COMMIT failing at the server, a lost connection) propagates unchanged. The commit is never cancelled; disposing the batch is protected cleanup, so it
+    /// instead, and after the probe failed PostgreSQL skips it. Npgsql 10.0.4 left the error's batch command null in the
+    /// measured case, so the refusal does not require attribution to the probe; excluding an error attributed to the
+    /// COMMIT is defensive only. Every other failure (the COMMIT failing at the server, a lost connection) propagates
+    /// unchanged. The commit is never cancelled; disposing the batch is protected cleanup, so it
     /// can neither replace a failure nor turn a confirmed commit into one.
     /// </summary>
     private async Task VerifiedCommitAsync()

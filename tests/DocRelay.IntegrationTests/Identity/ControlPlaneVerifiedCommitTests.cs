@@ -201,8 +201,9 @@ public sealed class ControlPlaneVerifiedCommitTests(PostgresFixture fixture) : I
             return TransactionOutcome.Commit(1);
         }, Ct));
 
-        Assert.NotNull(error);
-        Assert.Contains(PostgresErrorCodes.InFailedSqlTransaction, error.ToString(), StringComparison.Ordinal);
+        // The flush failed (F1b), before the verified commit: not the probe's refusal.
+        var flush = Assert.IsAssignableFrom<DbUpdateException>(error);
+        Assert.Equal(PostgresErrorCodes.InFailedSqlTransaction, Assert.IsType<PostgresException>(flush.InnerException).SqlState);
         Assert.Equal(before, await StampAsync());
         Assert.Equal(queued, await Admin.ScalarAsync<long>(db, "SELECT count(*) FROM identity.outbound_messages"));
         Assert.Empty(x.Context.ChangeTracker.Entries());
@@ -265,6 +266,41 @@ public sealed class ControlPlaneVerifiedCommitTests(PostgresFixture fixture) : I
 
         AssertProviderFailure(error);
         Assert.Equal(before, await StampAsync());
+    }
+
+    /// <summary>
+    /// T18b, a <b>characterization of a pre-existing latent risk</b> (not a desired behaviour; security review Nit-2,
+    /// P1-D.1 evidence §7): work that ends the executor's transaction behind it and begins a new one on the shared
+    /// connection (raw ROLLBACK, then raw BEGIN) makes the executor commit that new, empty transaction and report success,
+    /// while the work's writes were rolled back. Identical on the baseline executor before P1-D.1 (measured). Not reachable
+    /// from production code: every raw statement (<c>CreateCommand</c>, <c>CommandText</c>, <c>ExecuteSql</c>,
+    /// <c>SqlQuery</c>, batches) is pinned by the IL-checked raw-SQL inventory, and every transaction lifecycle call by the
+    /// lifecycle-owner test. A correction (detecting a replaced transaction) is a design change for a separate owner
+    /// decision.
+    /// </summary>
+    [Fact]
+    [Trait("Category", "KnownRisk-ControlPlaneReplacedTransaction")]
+    public async Task Known_risk_a_transaction_replaced_behind_the_executor_is_reported_as_committed()
+    {
+        await using var x = Start();
+        var before = await StampAsync();
+
+        var error = await Record.ExceptionAsync(() => x.Transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped, async ct =>
+        {
+            await WriteStampAsync(x.Context, "lost-replaced", ct);
+            var connection = x.Context.Database.GetDbConnection();
+            foreach (var sql in new[] { "ROLLBACK", "BEGIN" })
+            {
+                await using DbCommand raw = connection.CreateCommand();
+                raw.CommandText = sql;
+                await raw.ExecuteNonQueryAsync(ct);
+            }
+
+            return TransactionOutcome.Commit(1);
+        }, Ct));
+
+        Assert.Null(error); // reported as committed …
+        Assert.Equal(before, await StampAsync()); // … but the work's write was rolled back behind the executor
     }
 
     // ---- the commit step itself (I3, I5) -----------------------------------------------------------------------------

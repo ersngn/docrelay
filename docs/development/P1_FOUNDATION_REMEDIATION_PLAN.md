@@ -75,7 +75,7 @@ reviewable PR per step:
 | 1 | P1-E: commit cancellation semantics | — | **Merged** (PR #24, merge commit `c7fd489`, 2026-12-03; evidence `docs/evidence/P1-E.md`) |
 | 2 | P1-D: one tenant transaction executor | P1-E | **Merged** (PR #26, merge commit `d49521a963e909d7fc8d2c001d7068b35ace42e4`, 2026-12-04; post-merge main CI [47295028957](https://github.com/ersngn/docrelay/actions/runs/47295028957) success; evidence `docs/evidence/P1-D.md`) |
 | 2a | DEV-OPT-01: risk-based development workflow and independent reviewers (not a P1 item; it governs the steps below) | P1-D | Owner-authorized 2026-12-04; draft PR; evidence `docs/evidence/DEV-OPT-01.md` |
-| 2b | P1-D.1: control-plane verified commit (the first HIGH-risk pilot of DEV-OPT-01) | P1-D, DEV-OPT-01 merged | **Implemented in a draft PR, not merged** (design approved 2026-12-04, design commit `0c78219`; evidence `docs/evidence/P1-D.1.md`). `KnownRisk-ControlPlaneMidStream` is resolved there, pending review and merge |
+| 2b | P1-D.1: control-plane verified commit (the first HIGH-risk pilot of DEV-OPT-01) | P1-D, DEV-OPT-01 merged | **Implemented in a draft PR, not merged** (design approved 2026-12-04, design commit `0c78219`; evidence `docs/evidence/P1-D.1.md`). Resolves `KnownRisk-ControlPlaneMidStream` once merged. Recorded and still open: the pre-existing, non-production-reachable `KnownRisk-ControlPlaneReplacedTransaction` (evidence §7.1; a correction needs a separate owner decision) |
 | 3 | P1-C: one role-verification helper | — | Not started |
 | 4 | P1-B: independent catalog expectations for merged schemas | — | Not started |
 | 5 | P1-A.1: freeze the Messaging migration SQL | P1-B | Not started |

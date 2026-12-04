@@ -1,8 +1,9 @@
 # P1-D.1 — Control-plane verified commit
 
 - **Type:** owner-authorized work package (not a backlog story; no `progress.json` entry).
-- **Authorization:** the owner authorized the **design phase only** (2026-12-04, received about 11:03 UTC). Implementation
-  waits for the owner's design approval (`docs/development/DEVELOPMENT_WORKFLOW.md` §3).
+- **Authorization:** the owner authorized the design phase (2026-12-04, about 11:03 UTC). The owner then approved B′
+  and the implementation, subject to the architect's confirmation, which was given (§4). Scoped draft PR; no merge or
+  deployment.
 - **Risk level: HIGH.** It changes a transaction executor's commit mechanism (workflow §2).
 - **Branch:** `task/P1-D.1-control-plane-verified-commit`, created from main `bdd83a8ea9ddb8b8697ed8a313c7340edb7a9d4c`
   (DEV-OPT-01 merged) before any file was written. Clean tree; no open PR covers P1-D.1.
@@ -100,9 +101,12 @@ and its refusal, the cancellation check, rollback, cleanup and logging all stay 
 
 **Why it holds:**
 - **One round trip, as today.** ADR-015 A4.6 states "There is no extra round trip", so no ADR amendment is needed.
-- **No timing change on the authentication paths.** The issuing paths keep one round trip at commit, so the accepted
-  timing gap (ADR-015 A3.4, A4.5, A4.13) does not widen by design. R2 (§3) confirms this by measurement during
-  implementation.
+- **Timing, measured rather than inferred:** the issuing paths keep one round trip at commit. The probe still adds a small
+  server-side cost (parse, bind and execute of `SELECT 1`), and only on the paths that commit, which on registration
+  and resend are the issuing paths. It can therefore only widen the accepted gap (ADR-015 A3.4, A4.5, A4.13), by that
+  cost. §5.5 measures it: no change above the local resolution of about 0.02–0.05 ms. It is an input to I01-T03. The
+  probe is a correctness check, not an A4.13 "dummy database operation": it does not narrow the gap, and it is not a
+  timing mitigation.
 - **No window between the probe and the COMMIT.** Within one pipelined batch, under structured awaiting, nothing
   can run in between.
 
@@ -319,9 +323,9 @@ The tests were written and run against the **unchanged** executor first.
 | T14 | `BackendStandardsTests` (inventory, lifecycle owners) |
 
 **Commit-boundary tests T8–T10:**
-- they use a test-only deferred constraint trigger, created in the class's isolated database by the admin role, which
-  waits on an advisory lock or raises inside COMMIT;
-- the trigger is never created in a product schema, migration or grant.
+- they use a test-only deferred constraint trigger, created in the `identity` schema of the class's isolated test
+  database by the admin role, which waits on an advisory lock or raises inside COMMIT;
+- the trigger exists only in that database (dropped with it), never in a migration, template or grant.
 
 ### 5.4 Negative controls (fresh builds; `ControlPlaneVerifiedCommitTests`, `ControlPlaneFaultTests`, `ControlPlaneTransactionTests`)
 
@@ -370,7 +374,89 @@ code (§2.7).
       this was not measured;
     - 15 samples per case;
     - timing equivalence is not claimed from the round-trip count, only measured locally.
-  - **The gap itself (about 2.1 ms register, about 1.3 ms resend) remains, and I01-T03 stays open.**
+  - **The gap itself (about 2.1 ms register, about 1.3 ms resend at 15 samples) remains, and I01-T03 stays open.**
+  - **Exact command:**
+    `DOCRELAY_TIMING_REPORT=<file> dotnet test --project tests/DocRelay.IntegrationTests -c Release --no-build --filter-class "DocRelay.IntegrationTests.Identity.VerificationTimingCharacterizationTests"`,
+    run in a baseline worktree at `bdd83a8` and at the implementation head, alternating `base-1, impl-1, …, impl-3`.
+
+**Reproduction B** (security review Minor-1: does the measurement resolve the probe's cost?):
+- **Vetting:** the same test with `Samples` temporarily raised from 15 to 200 (not committed); local and synthetic;
+  alternating 3 + 3 runs. Median (min–max) in ms per run:
+
+| Case | Baseline | Implementation |
+|---|---|---|
+| register: new email (issues) | 2.68 (2.26–5.58); 2.67 (2.48–5.52); 2.67 (2.39–6.43) | 2.70 (2.43–11.10); 2.64 (2.36–6.08); 2.70 (2.40–6.09) |
+| register: pending, valid token | 1.41 (1.13–3.99); 1.42 (1.27–3.44); 1.42 (1.26–4.64) | 1.42 (1.28–3.95); 1.39 (1.21–2.49); 1.42 (1.27–3.57) |
+| register: confirmed | 1.37 (1.13–3.66); 1.37 (1.27–3.24); 1.38 (1.22–3.45) | 1.37 (1.25–4.31); 1.37 (1.20–3.88); 1.38 (1.24–3.65) |
+| resend: unknown email | 1.38 (1.11–5.21); 1.37 (1.22–4.06); 1.37 (1.23–5.54) | 1.37 (1.24–4.48); 1.36 (1.22–3.96); 1.38 (1.17–4.02) |
+| resend: pending, eligible (issues) | 2.14 (1.79–4.05); 2.12 (1.93–5.06); 2.14 (1.80–6.44) | 2.16 (1.99–4.58); 2.12 (1.92–4.83); 2.13 (1.96–4.85) |
+| resend: pending, capped | 1.41 (1.17–3.40); 1.41 (1.28–3.93); 1.42 (1.24–3.82) | 1.41 (1.25–3.74); 1.40 (1.13–4.00); 1.41 (1.27–3.54) |
+| resend: confirmed | 1.38 (1.08–2.40); 1.38 (1.23–3.33); 1.38 (1.18–2.74) | 1.38 (1.23–4.51); 1.36 (1.21–4.12); 1.38 (1.14–3.34) |
+
+- **Issuing minus non-issuing gap (median of run-medians):**
+  - register: baseline 1.300 (1.31, 1.30, 1.29), implementation 1.320 (1.33, 1.27, 1.32), **Δ +0.02 ms**;
+  - resend: baseline 0.760 (0.76, 0.74, 0.76), implementation 0.760 (0.78, 0.76, 0.75), **Δ 0.00 ms**.
+  - Non-issuing medians: Δ 0.00 ms.
+- **Result:** any probe cost is at or below about 0.02–0.05 ms, the run-to-run spread of the gap, locally. Absolute
+  values differ from R2 (warm-up, 200 samples). Not measured against a remote database.
+- **The gap remains (about 1.3 ms register, about 0.76 ms resend), and I01-T03 stays open.**
+
+## 7. Independent post-implementation reviews (base `bdd83a8`, head `fa7536d`)
+
+**Reviewers:** `code-reviewer` (Opus, HIGH) and `security-reviewer`, in separate read-only contexts. Each received only
+the fixed inputs: task, criteria, SHAs, a diff file outside the repository, source paths and the design.
+
+**Verdict:** **no Blocker or Major** in either review.
+
+| Finding | Severity | Resolution |
+|---|---|---|
+| Code M1: batch-disposal protection has no test (the mutant "unprotected dispose" survives) | Minor (I4) | **Listed for the owner:** no deterministic fault point without a production seam. Verified by code review in both reviews |
+| Code M2: T5's activity poll not limited to the test database | Minor | Fixed (`datname = current_database()`) |
+| Code M3: T6 does not pin the failing step | Minor | Fixed: asserts `DbUpdateException` with a 25P02 inner exception (the flush, not the probe) |
+| Code N1–N4 (defensive clause wording, line wrap, stale evidence and plan wording, R2 reproducibility) | Nit | Fixed: comment reworded; §1, §5.3 and §5.5 updated (exact R2 command recorded). The plan row is made true by this PR |
+| Security Minor-1: timing equivalence inferred from round trips in §2.3; R2 resolution too coarse; min and max missing | Minor | Fixed: §2.3 reworded; reproduction B (200 samples) recorded with min and max (§5.5) |
+| Security Minor-2: ADR-015 A4.6 credits "never reported as committed" to the guard alone; is the probe an A4.13 "dummy operation"? | Minor | **Owner decision:** a clarifying ADR note, or leave the ADR as is. Here §2.3 states that the probe is a correctness check, not an A4.13 dummy operation, and A4.6's "no extra round trip" holds |
+| Security Nit-1: "never created in a product schema" | Nit | Fixed (§5.3) |
+| Security Nit-2: a transaction replaced behind the executor (raw ROLLBACK, then BEGIN) | **Confirmed by reproduction A** | See §7.1 |
+
+### 7.1 Reproduction A: a transaction replaced behind the executor (pre-existing latent risk)
+
+- **Vetting:** a test in the isolated database, synthetic data.
+- **Result on the implementation:** work sends a raw `ROLLBACK` and then a raw `BEGIN` on the shared connection, then
+  returns Commit. The executor **returns the value (success)**, and the work's write is **not committed**. The probe
+  succeeds on the new, empty transaction; Npgsql does not treat the original transaction as completed.
+- **Result on the baseline executor (`bdd83a8`, same test):** **identical**. This predates P1-D.1 (plain `CommitAsync`).
+- **Reachability:** not reachable from production code. Every raw statement (`CreateCommand`, `CommandText`,
+  `ExecuteSql`, `SqlQuery`, `new NpgsqlCommand`, batches) is pinned by the IL-checked raw-SQL inventory, and every
+  transaction lifecycle call by `Only_the_transaction_executors_control_transaction_lifecycles`.
+- **Classification:** not a P1-D.1 regression, and not a defect of the approved design's mechanism. It corrects the
+  design note's F16 claim ("the batch fails the same way"), which holds for a raw ROLLBACK but not for a ROLLBACK
+  followed by BEGIN.
+- **Recorded as:** the characterization test
+  `Known_risk_a_transaction_replaced_behind_the_executor_is_reported_as_committed` (trait
+  `KnownRisk-ControlPlaneReplacedTransaction`).
+- **A correction is a design change for a separate owner decision:** detecting a replaced transaction, for example by
+  comparing the transaction id at the commit.
+- **Out of scope, not verified:** whether the tenant executor shares this behaviour.
+
+### 7.2 Other reproduction requests
+
+- **R-A (code review):** run. 42/42 control-plane tests (including T18b) and 88/88 architecture tests after the fixes.
+- **R-B (code review, optional, "no ROLLBACK after a successful batch"):** not run. A ROLLBACK at disposal would add a
+  round trip after every commit on the issuing paths. R2 and reproduction B measure the whole handler latency, and
+  show no such cost above about 0.02–0.05 ms.
+- **R-C (code review, outside scope):** not run. Whether the tenant executor's COMMIT-failure attribution
+  (`EndedByServer`) works on Npgsql 10.0.4 is information for the owner. It is not a P1-D.1 change.
+
+## 8. Verification
+
+| Check | Result |
+|---|---|
+| Full backend suite, CI filter, at `fa7536d` (before the review fixes) | **1677/1677 passed**, 0 skipped; locked restore; `--no-incremental` Release build with 0 warnings |
+| After the review fixes (tests, comments and docs only): control-plane suites and architecture | 42/42 (`ControlPlaneVerifiedCommitTests`, `ControlPlaneFaultTests`, `ControlPlaneTransactionTests`) and 88/88 |
+| Hygiene, 183 script tests, backlog, dependency plan, problem resources, `git diff --check` on the final tree | OK |
+| **Full backend suite on the final tree, locally** | **Not run: environment blocker.** The host disk filled up (about 640 MiB free, 100%) and Docker Desktop could not start, so the PostgreSQL test containers were unavailable. The attempted run reported mass failures and an inflated count, which are environment errors, not results. Freeing space would touch the owner's other worktrees and caches, so it was not done |
+| Automatic PR CI (full backend suite on the final commit) | Recorded in the PR |
 
 ## 6. Pilot metrics (DEV-OPT-01 §9)
 
@@ -379,8 +465,8 @@ code (§2.7).
 | Owner interactions | 2 (design-phase authorization; conditional B′ approval) |
 | Owner rounds with a Blocker or Major | 0 |
 | Blockers and Majors found before implementation (architect review) | 0 Blockers, 4 Majors (3 confirmed by verification, 1 accepted; 1 also confirmed by reproduction R1); 3 Minors, 1 Nit |
-| Blockers and Majors found after implementation | see §7 (independent code and security review) |
+| Blockers and Majors found after implementation | 0 (code and security reviews, §7); 1 pre-existing latent risk confirmed by reproduction A (not a regression, not production-reachable) |
 | Authorization → design ready for approval | about 11:03 → 11:35 UTC on 2026-12-04 (wall clock; one architect review round, about 14 min of it, plus R1) |
 | Commits after the first "complete" claim | n/a |
 | Design review rounds before owner approval | 2 (architect: Revise; then a focused confirmation: CONFIRMED) |
-| CI job minutes | 0 (no CI run yet; the design phase is local, and the branch is not pushed) |
+| CI job minutes | recorded in the PR after the automatic run |

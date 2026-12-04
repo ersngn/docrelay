@@ -221,7 +221,7 @@ public sealed class ControlPlaneFaultTests(PostgresFixture fixture) : IAsyncLife
             var sleeping = context.Database.SqlQuery<int>($"SELECT 1 AS \"Value\" FROM pg_sleep(30)").ToListAsync(local.Token);
             var deadline = DateTime.UtcNow.AddSeconds(15);
             while (await Admin.ScalarAsync<long>(db,
-                "SELECT count(*) FROM pg_stat_activity WHERE state = 'active' AND usename = 'docrelay_control' AND query LIKE '%pg_sleep(30)%'") == 0)
+                "SELECT count(*) FROM pg_stat_activity WHERE state = 'active' AND usename = 'docrelay_control' AND datname = current_database() AND query LIKE '%pg_sleep(30)%'") == 0)
             {
                 Assert.True(DateTime.UtcNow < deadline, "the sleeping command never reached the server");
                 await Task.Delay(20, ct);
