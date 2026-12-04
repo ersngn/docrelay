@@ -52,6 +52,7 @@ public sealed class TenantTransactionFaultTests(PostgresFixture fixture) : IAsyn
         s.AddSingleton(_faults);
         s.AddTenantDbContext<FaultyContext>(ProbeDbContext.SchemaName);
         s.ConfigureDbContext<FaultyContext>(o => o.AddInterceptors(new AdoptionFault(_faults)));
+        s.ConfigureDbContext<ProbeDbContext>(o => o.AddInterceptors(new SaveGate(_faults)));
     });
 
     private Task<long> Parents(string name) => _h.AdminScalarAsync("SELECT count(*) FROM tenancy_probe.parents WHERE name = $1", name);
@@ -75,6 +76,28 @@ public sealed class TenantTransactionFaultTests(PostgresFixture fixture) : IAsyn
         public ManualResetEventSlim? DatabaseGate;
 
         public TaskCompletionSource AtDatabase { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>When set, the next SaveChanges of the probe context signals <see cref="AtSave"/> and waits for the gate
+        /// (once), after the scope interceptor admitted it and before EF builds any command.</summary>
+        public ManualResetEventSlim? SaveGate;
+
+        public TaskCompletionSource AtSave { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    /// <summary>Holds a SaveChanges of the probe context outside every command hook (test-side interceptor).</summary>
+    private sealed class SaveGate(Faults faults) : SaveChangesInterceptor
+    {
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref faults.SaveGate, null) is { } gate)
+            {
+                faults.AtSave.TrySetResult();
+                await Task.Run(() => gate.Wait(TimeSpan.FromSeconds(30)), CancellationToken.None);
+            }
+
+            return result;
+        }
     }
 
     /// <summary>A tenant context (no entities of its own) whose change tracker or database facade throws once armed.</summary>
@@ -416,7 +439,10 @@ public sealed class TenantTransactionFaultTests(PostgresFixture fixture) : IAsyn
         }
     }
 
-    // ---- P1-D final review §4: an operation still using the connection when the outcome is decided -------------------
+    // ---- P1-D resource lifecycle: work still running when the outcome is decided ----------------------------------------
+
+    private const string Pending = "rollback is pending";
+    private const string Confirmed = "rolled back, not committed";
 
     private async Task WaitForActiveAsync(string marker)
     {
@@ -429,39 +455,72 @@ public sealed class TenantTransactionFaultTests(PostgresFixture fixture) : IAsyn
         }
     }
 
+    /// <summary>Whether the backend <paramref name="pid"/> still has a transaction open on the server.</summary>
+    private Task<long> OpenTransactions(int pid) =>
+        _h.AdminScalarAsync("SELECT count(*) FROM pg_stat_activity WHERE pid = $1 AND xact_start IS NOT NULL", pid);
+
+    private async Task WaitForTransactionEndAsync(int pid)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        while (await OpenTransactions(pid) != 0)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "the abandoned transaction was never ended on the server");
+            await Task.Delay(20, Ct);
+        }
+    }
+
     private static Task<int> BackendPidAsync(ProbeDbContext probe, CancellationToken ct) =>
         probe.Database.SqlQuery<int>($"SELECT pg_backend_pid() AS \"Value\"").SingleAsync(ct);
 
-    /// <summary>The single physical connection was not handed to the next transaction while (or because) it was used
-    /// concurrently: the next transaction runs on a fresh backend and commits.</summary>
-    private async Task AssertNextTransactionUsesAFreshConnectionAsync(int usedConcurrently, string name)
+    private Task WriteInAsync(ProbeDbContext probe, Guid workspace, string name, CancellationToken ct) =>
+        probe.ExecuteInTenantTransactionAsync(async c =>
+        {
+            probe.Parents.Add(new ProbeParent { Id = Guid.CreateVersion7(), WorkspaceId = workspace, Name = name });
+            await probe.SaveChangesAsync(c);
+        }, ct);
+
+    /// <summary>A new DI scope (pool of one) gets a connection and commits.</summary>
+    private async Task AssertNextScopeCommitsAsync(string name)
     {
         await using var next = Start();
-        var pid = await next.Executor.ExecuteAsync(async ct =>
+        await next.Executor.ExecuteAsync(async ct =>
         {
             await WriteAsync(next.Probe, name, ct);
-            return TransactionOutcome.Commit(await BackendPidAsync(next.Probe, ct));
+            return TransactionOutcome.Commit(0);
         }, Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct);
-        Assert.NotEqual(usedConcurrently, pid);
         Assert.Equal(1L, await Parents(name));
     }
 
+    /// <summary>The abandoned context is never reset concurrently and never reused: the owner's next transaction in the same
+    /// scope is rejected, so nothing the child left tracked can reach a later transaction.</summary>
+    private async Task AssertOwnerCannotReuseAsync(Run x, string name)
+    {
+        var reuse = await Record.ExceptionAsync(() => x.Executor.ExecuteAsync(async ct =>
+        {
+            await WriteAsync(x.Probe, name, ct);
+            return TransactionOutcome.Commit(0);
+        }, Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct));
+        Assert.Equal(TenantDbContext.UnusableMessage, Assert.IsType<InvalidOperationException>(reuse).Message);
+        Assert.Equal(0L, await Parents(name));
+    }
+
     /// <summary>
-    /// An unawaited child of the owner's flow still executes a command when the work returns Commit. The transaction is
-    /// disqualified (never committed, partially or otherwise), the executor neither waits for the child nor touches the
-    /// connection it is using (no blocking disposal, no corrupted protocol state), the context it shares is unusable,
-    /// and the physical connection is never reused: the next transaction gets a fresh one.
+    /// An unawaited child of the owner's flow still executes a command when the work returns Commit. The commit is refused
+    /// and the outcome says the rollback is pending (not that it happened): the executor neither waits for the child nor
+    /// touches the connection it uses. The server transaction stays open exactly until the child's command ends; then
+    /// the connection is closed on the child's thread (Npgsql rolls the transaction back before the connection is pooled
+    /// again). Nothing commits, the shared context is unusable, and the pool of one serves the next scope.
     /// </summary>
     [Fact]
-    public async Task A_command_still_running_when_the_work_returns_disqualifies_the_transaction_and_its_connection_is_never_reused()
+    public async Task A_command_still_running_refuses_the_commit_and_its_rollback_is_pending_until_the_child_releases_the_connection()
     {
         await using var x = Start();
-        var used = 0;
+        var pid = 0;
         Task<int>? child = null;
         var outcome = await Record.ExceptionAsync(() => x.Executor.ExecuteAsync(async ct =>
         {
             await WriteAsync(x.Probe, "owner-before-child", ct);
-            used = await BackendPidAsync(x.Probe, ct);
+            pid = await BackendPidAsync(x.Probe, ct);
             child = Task.Run(() => x.Probe.Database.ExecuteSqlAsync(
                 $"INSERT INTO tenancy_probe.parents (id, workspace_id, name) SELECT {Guid.CreateVersion7()}, {_wa}, 'child-in-flight' FROM pg_sleep(2)",
                 CancellationToken.None));
@@ -470,30 +529,35 @@ public sealed class TenantTransactionFaultTests(PostgresFixture fixture) : IAsyn
         }, Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct));
 
         Assert.False(child!.IsCompleted); // decided without waiting for the child …
-        Assert.Contains("rolled back, not committed", Assert.IsType<InvalidOperationException>(outcome).Message, StringComparison.Ordinal);
-        Assert.Null(await Record.ExceptionAsync(() => child.WaitAsync(TimeSpan.FromSeconds(30), Ct))); // … and without disturbing it
+        Assert.Contains(Pending, Assert.IsType<InvalidOperationException>(outcome).Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(Confirmed, outcome.Message, StringComparison.Ordinal);
+        Assert.Equal(1L, await OpenTransactions(pid)); // … and truthfully: the server transaction is still open
 
+        Assert.Null(await Record.ExceptionAsync(() => child.WaitAsync(TimeSpan.FromSeconds(30), Ct))); // undisturbed
+        await WaitForTransactionEndAsync(pid);
         Assert.Equal(0L, await Parents("owner-before-child"));
         Assert.Equal(0L, await Parents("child-in-flight"));
-        var direct = await Assert.ThrowsAsync<InvalidOperationException>(() => BackendPidAsync(x.Probe, Ct));
-        Assert.Equal(TenantDbContext.UnusableMessage, direct.Message);
-        await AssertNextTransactionUsesAFreshConnectionAsync(used, "after-command-in-flight");
+        await AssertOwnerCannotReuseAsync(x, "owner-after-command-in-flight");
+        await AssertNextScopeCommitsAsync("after-command-in-flight");
     }
 
-    /// <summary>The same for a reader the child keeps open (the connection is fetching): it is released only when the
-    /// child disposes the reader.</summary>
+    /// <summary>
+    /// A reader the child keeps open well past the outcome: the transaction's lifetime is the reader's, not a bound of
+    /// the executor. While it is held, the server transaction stays open and the pool of one cannot serve another scope;
+    /// when the child disposes the reader, the connection is released on its thread and the waiting scope proceeds.
+    /// </summary>
     [Fact]
-    public async Task A_reader_still_open_when_the_work_returns_disqualifies_the_transaction_and_its_connection_is_never_reused()
+    public async Task A_reader_held_open_keeps_the_transaction_until_the_child_disposes_it_then_the_pool_recovers()
     {
         await using var x = Start();
-        var used = 0;
+        var pid = 0;
         var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task? child = null;
         var outcome = await Record.ExceptionAsync(() => x.Executor.ExecuteAsync(async ct =>
         {
             await WriteAsync(x.Probe, "owner-before-reader", ct);
-            used = await BackendPidAsync(x.Probe, ct);
+            pid = await BackendPidAsync(x.Probe, ct);
             child = Task.Run(async () =>
             {
                 await foreach (var _ in x.Probe.Database.SqlQuery<int>($"SELECT g AS \"Value\" FROM generate_series(1, 100000) g").AsAsyncEnumerable())
@@ -507,13 +571,209 @@ public sealed class TenantTransactionFaultTests(PostgresFixture fixture) : IAsyn
             return TransactionOutcome.Commit(1);
         }, Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct));
 
-        Assert.False(child!.IsCompleted);
-        Assert.Contains("rolled back, not committed", Assert.IsType<InvalidOperationException>(outcome).Message, StringComparison.Ordinal);
-        release.SetResult();
-        Assert.Null(await Record.ExceptionAsync(() => child.WaitAsync(TimeSpan.FromSeconds(30), Ct)));
+        Assert.Contains(Pending, Assert.IsType<InvalidOperationException>(outcome).Message, StringComparison.Ordinal);
+        var next = AssertNextScopeCommitsAsync("after-reader-held");
+        await Task.Delay(TimeSpan.FromSeconds(1.5), Ct); // held beyond the normal execution window
+        Assert.False(next.IsCompleted); // the only connection is still the abandoned transaction's
+        Assert.Equal(1L, await OpenTransactions(pid));
 
+        release.SetResult();
+        Assert.Null(await Record.ExceptionAsync(() => child!.WaitAsync(TimeSpan.FromSeconds(30), Ct)));
+        await next; // released on the child's thread: the waiting scope gets the connection and commits
         Assert.Equal(0L, await Parents("owner-before-reader"));
-        await AssertNextTransactionUsesAFreshConnectionAsync(used, "after-reader-in-flight");
+        await AssertOwnerCannotReuseAsync(x, "owner-after-reader");
+    }
+
+    /// <summary>
+    /// Review §4 A and C: a child join is suspended between its database commands (no command in flight) when the owner
+    /// returns Commit. The running operation disqualifies the transaction; the idle connection is rolled back now (a
+    /// confirmed rollback). Its contexts are neither reset concurrently nor reused: the entity the child tracks after the
+    /// outcome never reaches the owner's next transaction in the same scope.
+    /// </summary>
+    [Fact]
+    public async Task A_child_suspended_between_commands_leaves_its_contexts_unusable_and_no_stale_tracking_reaches_a_later_transaction()
+    {
+        await using var x = Start();
+        var between = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? child = null;
+        var outcome = await Record.ExceptionAsync(() => x.Executor.ExecuteAsync(async ct =>
+        {
+            await WriteAsync(x.Probe, "owner-a", ct);
+            child = Task.Run(() => x.Probe.ExecuteInTenantTransactionAsync(async c =>
+            {
+                x.Probe.Parents.Add(new ProbeParent { Id = Guid.CreateVersion7(), WorkspaceId = _wa, Name = "child-a-first" });
+                await x.Probe.SaveChangesAsync(c);
+                between.SetResult();
+                await resume.Task; // suspended between two database commands
+                x.Probe.Parents.Add(new ProbeParent { Id = Guid.CreateVersion7(), WorkspaceId = _wa, Name = "child-a-stale" });
+            }, CancellationToken.None));
+            await between.Task.WaitAsync(TimeSpan.FromSeconds(15), ct);
+            return TransactionOutcome.Commit(1);
+        }, Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct));
+
+        Assert.Contains(Confirmed, Assert.IsType<InvalidOperationException>(outcome).Message, StringComparison.Ordinal);
+        resume.SetResult();
+        Assert.NotNull(await Record.ExceptionAsync(() => child!.WaitAsync(TimeSpan.FromSeconds(30), Ct))); // its flush is refused
+        Assert.Equal(0L, await Parents("owner-a"));
+        Assert.Equal(0L, await Parents("child-a-first"));
+        await AssertOwnerCannotReuseAsync(x, "owner-after-a");
+        Assert.Equal(0L, await Parents("child-a-stale"));
+        await AssertNextScopeCommitsAsync("after-child-between-commands");
+    }
+
+    /// <summary>
+    /// Review §4 B: a child of the owner's flow is inside SaveChanges, held by a test interceptor after the scope
+    /// interceptor admitted it and before any command exists, when the owner returns Commit. The SaveChanges in progress
+    /// disqualifies the transaction (nothing of the owner commits without it); the connection is idle, so the rollback is
+    /// confirmed; the context is unusable, and the child's save fails when it continues.
+    /// </summary>
+    [Fact]
+    public async Task A_child_suspended_inside_SaveChanges_outside_the_command_hooks_disqualifies_the_transaction()
+    {
+        await using var x = Start();
+        using var gate = new ManualResetEventSlim();
+        Task? child = null;
+        var outcome = await Record.ExceptionAsync(() => x.Executor.ExecuteAsync(async ct =>
+        {
+            await WriteAsync(x.Probe, "owner-b", ct);
+            _faults.SaveGate = gate;
+            child = Task.Run(async () =>
+            {
+                x.Probe.Parents.Add(new ProbeParent { Id = Guid.CreateVersion7(), WorkspaceId = _wa, Name = "child-b" });
+                await x.Probe.SaveChangesAsync(CancellationToken.None);
+            });
+            await _faults.AtSave.Task.WaitAsync(TimeSpan.FromSeconds(15), ct);
+            return TransactionOutcome.Commit(1);
+        }, Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct));
+
+        Assert.Contains(Confirmed, Assert.IsType<InvalidOperationException>(outcome)?.Message ?? "", StringComparison.Ordinal);
+        gate.Set();
+        Assert.NotNull(await Record.ExceptionAsync(() => child!.WaitAsync(TimeSpan.FromSeconds(30), Ct)));
+        Assert.Equal(0L, await Parents("owner-b"));
+        Assert.Equal(0L, await Parents("child-b"));
+        await AssertOwnerCannotReuseAsync(x, "owner-after-b");
+        await AssertNextScopeCommitsAsync("after-child-in-save");
+    }
+
+    /// <summary>
+    /// Pool blast radius: one scope abandons a busy transaction while two other workspace scopes run concurrently on a
+    /// pool of three. Their pooled connections are not cleared (the same physical connections serve them before and
+    /// during the abandonment), both commit, and the abandoning workspace commits again after its child released.
+    /// </summary>
+    [Fact]
+    public async Task Abandoning_a_busy_transaction_does_not_disturb_other_workspace_scopes_or_their_pooled_connections()
+    {
+        Guid wb = Guid.CreateVersion7(), wc = Guid.CreateVersion7();
+        await using var h3 = MessagingHarness.Create(db, runtime: csb => csb.MaxPoolSize = 3);
+        await h3.SeedWorkspaceAsync(wb);
+        await h3.SeedWorkspaceAsync(wc);
+
+        async Task<int[]> BothAsync(string suffix)
+        {
+            var started = new Barrier(2);
+            Task<int> One(Guid workspace) => Task.Run(async () =>
+            {
+                await using var scope = h3.Api.CreateAsyncScope();
+                scope.ServiceProvider.GetRequiredService<WorkspaceScope>().Enter(workspace);
+                var probe = scope.ServiceProvider.GetRequiredService<ProbeDbContext>();
+                return await scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>().ExecuteAsync(async ct =>
+                {
+                    await WriteInAsync(probe, workspace, $"{workspace:N}-{suffix}", ct);
+                    started.SignalAndWait(TimeSpan.FromSeconds(15), ct); // both connections are in use at once
+                    return TransactionOutcome.Commit(await BackendPidAsync(probe, ct));
+                }, Ct);
+            });
+            var pids = await Task.WhenAll(One(wb), One(wc)).WaitAsync(TimeSpan.FromSeconds(30), Ct);
+            started.Dispose();
+            return [.. pids.Order()];
+        }
+
+        var warm = await BothAsync("warm");
+
+        await using var w1 = h3.Api.CreateAsyncScope();
+        w1.ServiceProvider.GetRequiredService<WorkspaceScope>().Enter(_wa);
+        var probe1 = w1.ServiceProvider.GetRequiredService<ProbeDbContext>();
+        Task<int>? child = null;
+        var w1Pid = 0;
+        var outcome = await Record.ExceptionAsync(() => w1.ServiceProvider.GetRequiredService<ITenantUnitOfWork>().ExecuteAsync(async ct =>
+        {
+            await WriteInAsync(probe1, _wa, "w1-owner", ct);
+            w1Pid = await BackendPidAsync(probe1, ct);
+            child = Task.Run(() => probe1.Database.ExecuteSqlAsync(
+                $"INSERT INTO tenancy_probe.parents (id, workspace_id, name) SELECT {Guid.CreateVersion7()}, {_wa}, 'w1-child' FROM pg_sleep(2)",
+                CancellationToken.None));
+            await WaitForActiveAsync("w1-child");
+            return TransactionOutcome.Commit(1);
+        }, Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct));
+        Assert.Contains(Pending, Assert.IsType<InvalidOperationException>(outcome).Message, StringComparison.Ordinal);
+
+        var during = await BothAsync("during"); // while W1's child still holds its connection
+        Assert.False(child!.IsCompleted);
+        // The warm connection W1 did not take is still pooled and serves another scope: nothing was cleared.
+        Assert.Subset(during.ToHashSet(), warm.Where(pid => pid != w1Pid).ToHashSet());
+        await child.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        // After the child released it, W1's connection went back to the pool as well: every warm session still exists.
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        while (await h3.AdminScalarAsync("SELECT count(*) FROM pg_stat_activity WHERE pid = ANY($1) AND xact_start IS NULL", warm) != warm.Length)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "a pooled session was closed or kept its transaction");
+            await Task.Delay(20, Ct);
+        }
+
+        Assert.Equal(1L, await Parents($"{wb:N}-during"));
+        Assert.Equal(1L, await Parents($"{wc:N}-during"));
+        Assert.Equal(0L, await Parents("w1-owner"));
+        Assert.Equal(0L, await Parents("w1-child"));
+
+        await using var again = h3.Api.CreateAsyncScope();
+        again.ServiceProvider.GetRequiredService<WorkspaceScope>().Enter(_wa);
+        var probeAgain = again.ServiceProvider.GetRequiredService<ProbeDbContext>();
+        await again.ServiceProvider.GetRequiredService<ITenantUnitOfWork>().ExecuteAsync(async ct =>
+        {
+            await WriteInAsync(probeAgain, _wa, "w1-after", ct);
+            return TransactionOutcome.Commit(0);
+        }, Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        Assert.Equal(1L, await Parents("w1-after"));
+    }
+
+    /// <summary>
+    /// The deferred release meets a failing provider: the server ends the abandoned session (terminated here) while the
+    /// child still holds its reader. The child's release fails inside the provider; the broken physical connection is
+    /// discarded on its own (no pool-wide clearing), nothing commits, and the pool of one serves the next scope.
+    /// </summary>
+    [Fact]
+    public async Task A_provider_failure_during_the_deferred_release_discards_only_that_connection()
+    {
+        await using var x = Start();
+        var pid = 0;
+        var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? child = null;
+        var outcome = await Record.ExceptionAsync(() => x.Executor.ExecuteAsync(async ct =>
+        {
+            await WriteAsync(x.Probe, "owner-before-terminated", ct);
+            pid = await BackendPidAsync(x.Probe, ct);
+            child = Task.Run(async () =>
+            {
+                await foreach (var _ in x.Probe.Database.SqlQuery<int>($"SELECT g AS \"Value\" FROM generate_series(1, 100000) g").AsAsyncEnumerable())
+                {
+                    reading.TrySetResult();
+                    await release.Task;
+                    break;
+                }
+            });
+            await reading.Task.WaitAsync(TimeSpan.FromSeconds(15), ct);
+            return TransactionOutcome.Commit(1);
+        }, Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct));
+        Assert.Contains(Pending, Assert.IsType<InvalidOperationException>(outcome).Message, StringComparison.Ordinal);
+
+        Assert.Equal(1L, await _h.AdminScalarAsync("SELECT CASE WHEN pg_terminate_backend($1) THEN 1 ELSE 0 END::bigint", pid));
+        release.SetResult();
+        await Record.ExceptionAsync(() => child!.WaitAsync(TimeSpan.FromSeconds(30), Ct)); // the provider may report the loss
+        Assert.True(child!.IsCompleted);
+        Assert.Equal(0L, await Parents("owner-before-terminated"));
+        await AssertNextScopeCommitsAsync("after-terminated-release");
     }
 
     /// <summary>

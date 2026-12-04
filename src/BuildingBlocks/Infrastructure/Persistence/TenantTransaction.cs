@@ -50,6 +50,10 @@ internal sealed class TenantTransaction(NpgsqlConnection connection, NpgsqlTrans
     /// <summary>Set when the server already ended the transaction (its COMMIT failed): there is nothing to roll back.</summary>
     public bool EndedByServer { get; set; }
 
+    /// <summary>Set when the outcome was decided while an operation, a SaveChanges or a command of this transaction was
+    /// still running (an unawaited child): its contexts can never be reset safely.</summary>
+    public bool WorkStillRunning { get; set; }
+
     public void MarkFailed() => Interlocked.Exchange(ref _failed, 1);
 
     /// <summary>Ends the generation: its marker stops authorizing.</summary>
@@ -197,8 +201,9 @@ internal sealed class JoinedOperation(TenantTransaction transaction)
 /// The scope marker of one executor generation: authorizes commands only until the generation ends, and admits them
 /// only until its outcome is being decided (P1-D final review §4). It counts the generation's EF commands in flight;
 /// closing the admission and reading that count are one atomic step, so a command is either admitted before the outcome
-/// (and then seen as in flight) or refused. The drain action (the deferred close of a connection still in use) is the
-/// only reference it ever holds, and only until the last command ends.
+/// (and then seen as in flight) or refused; SaveChanges calls of enlisted contexts are admitted and counted the same way.
+/// The drain action (the release of a connection still in use) is the only reference it ever holds, and only until the
+/// last command ends.
 /// </summary>
 internal sealed class ScopeMarker
 {
@@ -206,6 +211,7 @@ internal sealed class ScopeMarker
     private int _ended;
     private bool _closed;
     private int _inFlight;
+    private int _saving;
     private Action? _onDrained;
 
     public bool IsLive => Volatile.Read(ref _ended) == 0;
@@ -248,13 +254,39 @@ internal sealed class ScopeMarker
         drained?.Invoke();
     }
 
-    /// <summary>Closes the admission for good; true if a command is still in flight.</summary>
+    /// <summary>Admits a SaveChanges of an enlisted context (it can be in progress without any command in flight).</summary>
+    public bool TryBeginSave()
+    {
+        lock (_gate)
+        {
+            if (_closed || !IsLive)
+            {
+                return false;
+            }
+
+            _saving++;
+            return true;
+        }
+    }
+
+    public void EndSave()
+    {
+        lock (_gate)
+        {
+            if (_saving > 0)
+            {
+                _saving--;
+            }
+        }
+    }
+
+    /// <summary>Closes the admission for good; true if a command or a SaveChanges is still in progress.</summary>
     public bool CloseAdmission()
     {
         lock (_gate)
         {
             _closed = true;
-            return _inFlight > 0;
+            return _inFlight > 0 || _saving > 0;
         }
     }
 

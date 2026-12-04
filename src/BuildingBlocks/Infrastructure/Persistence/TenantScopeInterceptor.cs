@@ -37,6 +37,7 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
     private readonly IWorkspaceScope _workspaceScope = workspaceScope ?? throw new ArgumentNullException(nameof(workspaceScope));
     private readonly ConditionalWeakTable<DbTransaction, object> _scopedTransactions = new();
     private readonly ConditionalWeakTable<DbCommand, ScopeMarker> _admitted = new();
+    private readonly ConditionalWeakTable<Microsoft.EntityFrameworkCore.DbContext, ScopeMarker> _saving = new();
 
     // ---- connections --------------------------------------------------------------------------
 
@@ -264,26 +265,44 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
 
     // A SaveChanges of a context enlisted in the live executor transaction is refused at its start when it does not come
     // from the owner's flow, before EF builds any command.
+    // It is also admitted and counted until it ends, so the executor sees a SaveChanges in progress between its commands.
     InterceptionResult<int> ISaveChangesInterceptor.SavingChanges(DbContextEventData eventData, InterceptionResult<int> result)
     {
-        RequireOwnerForEnlisted(eventData?.Context);
+        BeginSave(eventData?.Context);
         return result;
     }
 
     ValueTask<InterceptionResult<int>> ISaveChangesInterceptor.SavingChangesAsync(
         DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken)
     {
-        RequireOwnerForEnlisted(eventData?.Context);
+        BeginSave(eventData?.Context);
+        return ValueTask.FromResult(result);
+    }
+
+    int ISaveChangesInterceptor.SavedChanges(SaveChangesCompletedEventData eventData, int result)
+    {
+        EndSave(eventData?.Context);
+        return result;
+    }
+
+    ValueTask<int> ISaveChangesInterceptor.SavedChangesAsync(SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken)
+    {
+        EndSave(eventData?.Context);
         return ValueTask.FromResult(result);
     }
 
     // A SaveChanges can fail without any failed command (an UPDATE that affected no row: DbUpdateConcurrencyException).
     // Without savepoints, the statements it already executed stay in the transaction, so the failure disqualifies it.
-    void ISaveChangesInterceptor.SaveChangesFailed(DbContextErrorEventData eventData) => ReportFailure(eventData?.Context);
+    void ISaveChangesInterceptor.SaveChangesFailed(DbContextErrorEventData eventData)
+    {
+        ReportFailure(eventData?.Context);
+        EndSave(eventData?.Context);
+    }
 
     Task ISaveChangesInterceptor.SaveChangesFailedAsync(DbContextErrorEventData eventData, CancellationToken cancellationToken)
     {
         ReportFailure(eventData?.Context);
+        EndSave(eventData?.Context);
         return Task.CompletedTask;
     }
 
@@ -291,6 +310,7 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
     InterceptionResult ISaveChangesInterceptor.ThrowingConcurrencyException(ConcurrencyExceptionEventData eventData, InterceptionResult result)
     {
         ReportFailure(eventData?.Context);
+        EndSave(eventData?.Context);
         return result;
     }
 
@@ -298,14 +318,20 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
         ConcurrencyExceptionEventData eventData, InterceptionResult result, CancellationToken cancellationToken)
     {
         ReportFailure(eventData?.Context);
+        EndSave(eventData?.Context);
         return ValueTask.FromResult(result);
     }
 
-    void ISaveChangesInterceptor.SaveChangesCanceled(DbContextEventData eventData) => ReportFailure(eventData?.Context);
+    void ISaveChangesInterceptor.SaveChangesCanceled(DbContextEventData eventData)
+    {
+        ReportFailure(eventData?.Context);
+        EndSave(eventData?.Context);
+    }
 
     Task ISaveChangesInterceptor.SaveChangesCanceledAsync(DbContextEventData eventData, CancellationToken cancellationToken)
     {
         ReportFailure(eventData?.Context);
+        EndSave(eventData?.Context);
         return Task.CompletedTask;
     }
 
@@ -383,12 +409,27 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
         }
     }
 
-    private void RequireOwnerForEnlisted(Microsoft.EntityFrameworkCore.DbContext? context)
+    private void BeginSave(Microsoft.EntityFrameworkCore.DbContext? context)
     {
         if (context?.Database.CurrentTransaction is { } current && executor?.Invoke() is { } owner
-            && owner.Current?.Owns(current.GetDbTransaction()) == true)
+            && owner.Current is { } generation && generation.Owns(current.GetDbTransaction()))
         {
             RequireOwnerFlow(owner);
+            if (!generation.Marker.TryBeginSave())
+            {
+                throw new InvalidOperationException(TenantUnitOfWork.FinishingMessage);
+            }
+
+            _saving.AddOrUpdate(context, generation.Marker);
+        }
+    }
+
+    // Removed before it is counted down, so a SaveChanges ends once even if several end hooks fire for it.
+    private void EndSave(Microsoft.EntityFrameworkCore.DbContext? context)
+    {
+        if (context is not null && _saving.TryGetValue(context, out var marker) && _saving.Remove(context))
+        {
+            marker.EndSave();
         }
     }
 

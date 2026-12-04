@@ -53,14 +53,22 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
     private const string CommitProbeSql = "SELECT 1";
     private const string CommitSql = "COMMIT";
 
-    private const string AbortedMessage =
-        "A command of this tenant transaction failed or was cancelled, so PostgreSQL aborted it; it was rolled back, not committed (fail closed).";
+    // Outcomes of a refused commit: each says only what is known (P1-D resource lifecycle review §6).
+    private const string Disqualified =
+        "The tenant transaction was aborted and its commit refused (a command or SaveChanges failed or was cancelled, a " +
+        "context could not join, or an operation of it overlapped or was still running when the outcome was decided)";
+
+    private const string AbortedMessage = Disqualified + "; it was rolled back, not committed (fail closed).";
+
+    private const string RollbackPendingMessage = Disqualified + "; it was not committed. Its rollback is pending: an operation " +
+        "of it still uses the connection, which is released (and the transaction rolled back by the provider) when that " +
+        "operation's command or reader ends (fail closed).";
+
+    private const string RollbackUnconfirmedMessage = Disqualified + "; it was not committed. Its rollback could not be " +
+        "confirmed; its connection was disposed, so the transaction can never commit (fail closed).";
 
     internal const string FinishingMessage =
         "The tenant transaction's outcome is being decided: no new command or operation may start in it any more (fail closed).";
-
-    /// <summary>How long the deferred close of a connection still in use waits for the provider to become idle.</summary>
-    private static readonly TimeSpan IdleWait = TimeSpan.FromSeconds(10);
 
     private const string OverlapMessage =
         "Database operations on one tenant transaction never overlap: another operation of this transaction is still running " +
@@ -240,10 +248,12 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
     /// </summary>
     private static void Quiesce(TenantTransaction transaction)
     {
-        var busy = transaction.Marker.CloseAdmission();
+        var busy = transaction.Marker.CloseAdmission(); // commands and SaveChanges calls in progress
         var leased = transaction.TryEnterTopLevel();
         if (busy || !leased)
         {
+            // Work of this transaction is still running: its contexts may be in use until it ends (see EndAsync).
+            transaction.WorkStillRunning = true;
             transaction.MarkFailed();
         }
     }
@@ -381,16 +391,21 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
 
     private async Task CommitAsync(TenantTransaction transaction, CancellationToken cancellationToken)
     {
+        if (transaction.Failed)
+        {
+            throw Refused(await RollbackAsync(transaction).ConfigureAwait(false), inner: null);
+        }
+
         try
         {
-            if (transaction.Failed)
-            {
-                throw new InvalidOperationException(AbortedMessage);
-            }
-
             // P1-E: cancellation applies until the commit starts; a started commit is never abandoned.
             cancellationToken.ThrowIfCancellationRequested();
             await VerifiedCommitAsync(transaction).ConfigureAwait(false);
+        }
+        catch (PostgresException error) when (!transaction.Committed && error.SqlState == PostgresErrorCodes.InFailedSqlTransaction)
+        {
+            transaction.MarkFailed(); // the probe found the transaction aborted: PostgreSQL skipped the COMMIT
+            throw Refused(await RollbackAsync(transaction).ConfigureAwait(false), error);
         }
         catch when (!transaction.Committed)
         {
@@ -398,6 +413,13 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
             throw;
         }
     }
+
+    private static InvalidOperationException Refused(RollbackState rollback, Exception? inner) => rollback switch
+    {
+        RollbackState.Pending => new InvalidOperationException(RollbackPendingMessage, inner),
+        RollbackState.Unconfirmed => new InvalidOperationException(RollbackUnconfirmedMessage, inner),
+        _ => new InvalidOperationException(AbortedMessage, inner),
+    };
 
     /// <summary>
     /// COMMIT in one round trip with a probe pipelined before it. On an aborted transaction the probe fails (25P02) and
@@ -415,11 +437,6 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
             await batch.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
             transaction.Committed = true;
         }
-        catch (PostgresException error) when (error.SqlState == PostgresErrorCodes.InFailedSqlTransaction)
-        {
-            transaction.MarkFailed();
-            throw new InvalidOperationException(AbortedMessage, error);
-        }
         catch (PostgresException error) when (ReferenceEquals(error.BatchCommand, batch.BatchCommands[1]))
         {
             transaction.EndedByServer = true; // the COMMIT itself failed: PostgreSQL already ended the transaction
@@ -431,12 +448,36 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
         }
     }
 
-    // While a command is still in flight the connection is not touched (Npgsql connections are not thread-safe): closing
-    // the physical connection after it ends the transaction on the server (see EndAsync).
-    private Task RollbackAsync(TenantTransaction transaction) =>
-        transaction.EndedByServer || transaction.Committed || transaction.Marker.Busy
-            ? Task.CompletedTask
-            : ProtectedAsync(Points.Rollback, () => transaction.Transaction.RollbackAsync(CancellationToken.None));
+    private enum RollbackState
+    {
+        /// <summary>Committed, or ended by the server: nothing to roll back.</summary>
+        NotNeeded,
+
+        Confirmed,
+
+        /// <summary>A command or reader of another flow still uses the connection: it is not touched (Npgsql connections
+        /// are not thread-safe); the provider rolls the transaction back when that operation releases it (EndAsync).</summary>
+        Pending,
+
+        Unconfirmed,
+    }
+
+    private async Task<RollbackState> RollbackAsync(TenantTransaction transaction)
+    {
+        if (transaction.EndedByServer || transaction.Committed)
+        {
+            return RollbackState.NotNeeded;
+        }
+
+        if (transaction.Marker.Busy)
+        {
+            return RollbackState.Pending;
+        }
+
+        return await ProtectedAsync(Points.Rollback, () => transaction.Transaction.RollbackAsync(CancellationToken.None)).ConfigureAwait(false)
+            ? RollbackState.Confirmed
+            : RollbackState.Unconfirmed;
+    }
 
     private async Task EndAsync(TenantTransaction transaction)
     {
@@ -445,15 +486,32 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
         Interlocked.CompareExchange(ref _current, null, transaction);
 
         var enlisted = transaction.TakeEnlisted();
-        if (transaction.Marker.Busy)
+        if (transaction.WorkStillRunning)
         {
-            await AbandonBusyAsync(transaction, enlisted).ConfigureAwait(false);
-            return;
+            // An operation, SaveChanges or command of another flow may still use these contexts (no command counter proves
+            // otherwise): they are neither reset concurrently nor reused. Unusable, they can never join a later transaction,
+            // so nothing tracked by that work reaches one.
+            foreach (var enlistment in enlisted)
+            {
+                enlistment.Context.MarkUnusable();
+            }
+
+            LogAbandoned(_logger, transaction.Marker.Busy);
+        }
+        else
+        {
+            foreach (var enlistment in enlisted)
+            {
+                await ResetAsync(enlistment).ConfigureAwait(false);
+            }
         }
 
-        foreach (var enlistment in enlisted)
+        if (transaction.Marker.Busy)
         {
-            await ResetAsync(enlistment).ConfigureAwait(false);
+            // The connection belongs to the command or reader still running: it is released by the thread that ends it,
+            // right after it ends (no admission is open any more, so it is the last one). Nothing waits for it here.
+            transaction.Marker.WhenDrained(() => ReleaseAfterLastCommand(transaction));
+            return;
         }
 
         await CloseAsync(transaction).ConfigureAwait(false);
@@ -467,39 +525,28 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
     }
 
     /// <summary>
-    /// The end of a generation whose command (a child task the work did not await) is still using the connection. Neither
-    /// the connection nor the contexts are touched now, and nothing waits for the child: its contexts become unusable, the
-    /// physical connection is marked never to be pooled again (Npgsql closes it when it is returned, which ends the
-    /// transaction on the server), and the transaction and connection are disposed once the last command ended and the
-    /// provider is idle (bounded), on the thread pool.
+    /// Runs synchronously on the thread whose command (or reader) of an abandoned generation ended last, inside its EF
+    /// hook: sequential use of the connection, never concurrent. Closing it closes a reader still open on that thread, and
+    /// Npgsql rolls the transaction back when it returns the connection to the pool (a broken connection is discarded).
+    /// The provider transaction object is not disposed afterwards: Npgsql reuses it for the next user of the connection.
     /// </summary>
-    private async Task AbandonBusyAsync(TenantTransaction transaction, Enlistment[] enlisted)
+    private void ReleaseAfterLastCommand(TenantTransaction transaction)
     {
-        foreach (var enlistment in enlisted)
+        try
         {
-            enlistment.Context.MarkUnusable();
+            transaction.Connection.Dispose();
         }
-
-        await ProtectedAsync(Points.ConnectionDispose, () =>
+        catch (Exception ex) when (IsCleanupFailure(ex))
         {
-            // Npgsql: a connection busy now is closed when it is returned (idle ones are closed now); never pooled again.
-            (_dataSource ?? throw new InvalidOperationException("No runtime data source.")).DataSource.Clear();
-            return Task.CompletedTask;
-        }).ConfigureAwait(false);
-        transaction.Marker.WhenDrained(() => _ = Task.Run(() => CloseWhenIdleAsync(transaction)));
-    }
-
-    private async Task CloseWhenIdleAsync(TenantTransaction transaction)
-    {
-        // The last command ended in an EF hook that runs just before its reader is closed: let the provider finish.
-        var deadline = DateTime.UtcNow + IdleWait;
-        while ((transaction.Connection.FullState & (System.Data.ConnectionState.Executing | System.Data.ConnectionState.Fetching)) != 0
-            && DateTime.UtcNow < deadline)
-        {
-            await Task.Delay(10).ConfigureAwait(false);
+            try
+            {
+                LogCleanupFailure(_logger, Points.ConnectionDispose, ex.GetType().Name);
+            }
+            catch (Exception logFailure) when (IsCleanupFailure(logFailure))
+            {
+                // Nowhere left to report it; the provider discards a connection it could not reset.
+            }
         }
-
-        await CloseAsync(transaction).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -562,6 +609,9 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
 
     /// <summary>Every exception during cleanup except a process-fatal one: cleanup must never change the outcome.</summary>
     private static bool IsCleanupFailure(Exception ex) => ex is not OutOfMemoryException;
+
+    [LoggerMessage(EventId = 41003, Level = LogLevel.Warning, Message = "A tenant transaction ended with work still running (an unawaited operation); its contexts are unusable and its rollback is pending: {RollbackPending}")]
+    private static partial void LogAbandoned(ILogger logger, bool rollbackPending);
 
     [LoggerMessage(EventId = 41002, Level = LogLevel.Error, Message = "Tenant transaction cleanup failed ({Step}, {ErrorType}); the outcome stands")]
     private static partial void LogCleanupFailure(ILogger logger, string step, string errorType);

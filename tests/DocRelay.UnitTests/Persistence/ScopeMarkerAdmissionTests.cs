@@ -41,6 +41,21 @@ public sealed class ScopeMarkerAdmissionTests
         Assert.False(marker.Busy);
     }
 
+    /// <summary>A SaveChanges in progress (with no command in flight) is reported when the admission closes, without
+    /// marking the provider busy; after the close no SaveChanges is admitted.</summary>
+    [Fact]
+    public void A_SaveChanges_in_progress_is_reported_at_closing_but_does_not_make_the_provider_busy()
+    {
+        var marker = new ScopeMarker();
+        Assert.True(marker.TryBeginSave());
+        Assert.True(marker.CloseAdmission());
+        Assert.False(marker.Busy);
+        Assert.False(marker.TryBeginSave());
+        marker.EndSave();
+        marker.EndSave(); // an extra end never goes negative
+        Assert.False(new ScopeMarker().CloseAdmission());
+    }
+
     [Fact]
     public void An_idle_marker_runs_the_drain_action_at_once()
     {
