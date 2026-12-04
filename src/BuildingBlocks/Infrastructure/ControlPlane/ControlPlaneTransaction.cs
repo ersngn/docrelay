@@ -14,7 +14,8 @@ namespace DocRelay.BuildingBlocks.Infrastructure.ControlPlane;
 /// open; <c>set_config('app.user_id', …, true)</c> runs for a scoped transaction (the only writer of that setting); every
 /// registered control-plane context joins (without EF's automatic savepoints, and only if it has nothing staged).</item>
 /// <item><b>Commit:</b> only for a commit outcome: staged EF changes are flushed, cancellation is checked one last time,
-/// then the commit runs with <see cref="CancellationToken.None"/> (a started commit is never abandoned). A commit is
+/// then the commit runs with <see cref="CancellationToken.None"/> (the request token never cancels a started commit; the
+/// provider's command timeout still bounds it, P1-D.1 evidence §11). A commit is
 /// refused (rollback, exception) when any command of the transaction failed or was cancelled, even if the work caught
 /// the error: PostgreSQL has aborted the transaction and its COMMIT would silently roll back. The guard sees only EF
 /// commands, so the commit is also <b>verified</b> (P1-D.1): a probe is pipelined before COMMIT in the same round trip;
@@ -121,7 +122,7 @@ public sealed partial class ControlPlaneTransaction(
 
                 // Cancellation applies until the commit starts, also for work that only wrote immediately.
                 cancellationToken.ThrowIfCancellationRequested();
-                await VerifiedCommitAsync().ConfigureAwait(false); // never abandon a started commit
+                await VerifiedCommitAsync().ConfigureAwait(false); // the request token never cancels a started commit
             }
             else
             {

@@ -1148,7 +1148,10 @@ PR #23. **Unmerged, and subject to the owner's review; not merge-approved.**
 
     **What stays as stated above:**
     - one round trip at commit ("no extra round trip");
-    - the cancellation semantics (checked before the commit starts; a started commit is never abandoned);
+    - the cancellation semantics: the request token is checked before the commit starts and never cancels a started
+      commit. Correction (P1-D.1 evidence §11): the provider's command timeout (Npgsql's default, 30 s; set by neither
+      data source) still bounds the commit step. A COMMIT exceeding it is cancelled by the provider and reported as a
+      failure; that was observed on the tenant executor, and the control plane uses the same batch API;
     - fail-closed refusal;
     - a COMMIT that fails at the server, or whose connection is lost, is reported as that provider failure (possibly
       ambiguous), never as success.
