@@ -142,38 +142,157 @@ internal sealed class Enlistment(TenantDbContext context, bool autoSavepoints)
     public void Complete() => Volatile.Write(ref _completed, 1);
 }
 
-/// <summary>A joined operation in progress. A nested join runs inside it (one at a time: its child lease); its own
-/// operations never overlap. Held in the executor's async-local, so it flows into the operation's work (and into child
-/// tasks that work starts; once the operation finished, such a child can no longer use it).</summary>
+/// <summary>
+/// A joined operation in progress. A nested join runs inside it (one at a time: its child lease); its own operations
+/// never overlap. Held in the executor's async-local, so it flows into the operation's work (and into child tasks that
+/// work starts). The child lease and the operation's completion are <b>one</b> atomic state (P1-D final review §2): a
+/// child is either admitted before the operation finished, and then reported by <see cref="Finish"/> (which
+/// disqualifies the transaction), or refused. No interleaving admits a late child that <see cref="Finish"/> missed.
+/// </summary>
 internal sealed class JoinedOperation(TenantTransaction transaction)
 {
-    private int _childBusy;
-    private int _finished;
+    private const int Idle = 0;
+    private const int ChildBusy = 1;
+    private const int Finished = 2;
+    private const int FinishedWhileBusy = 3;
+
+    private int _state;
 
     public TenantTransaction Transaction { get; } = transaction;
 
-    /// <summary>The operation returned: a child task it started that is still running must not use it any more.</summary>
-    public bool Finished => Volatile.Read(ref _finished) != 0;
+    /// <summary>Takes the single child lease: only while the operation is running and no child holds it.</summary>
+    public bool TryEnterChild() => Interlocked.CompareExchange(ref _state, ChildBusy, Idle) == Idle;
 
-    /// <summary>A nested join takes this operation's single child lease, only while the operation is still running.</summary>
-    public bool TryEnterChild() => !Finished && Interlocked.CompareExchange(ref _childBusy, 1, 0) == 0;
+    /// <summary>Returns the child lease (a finished operation stays finished).</summary>
+    public void ExitChild()
+    {
+        if (Interlocked.CompareExchange(ref _state, Idle, ChildBusy) != ChildBusy)
+        {
+            Interlocked.CompareExchange(ref _state, Finished, FinishedWhileBusy);
+        }
+    }
 
-    public void ExitChild() => Volatile.Write(ref _childBusy, 0);
-
-    /// <summary>Marks the operation finished; true if a child operation it started is still running (an overlap).</summary>
+    /// <summary>Marks the operation finished, atomically with the child lease; true if a child operation it started is
+    /// still running (an overlap). After this, no child lease is ever lent.</summary>
     public bool Finish()
     {
-        Volatile.Write(ref _finished, 1);
-        return Volatile.Read(ref _childBusy) != 0;
+        while (true)
+        {
+            var current = Volatile.Read(ref _state);
+            var next = current switch
+            {
+                Idle => Finished,
+                ChildBusy => FinishedWhileBusy,
+                _ => current,
+            };
+            if (next == current || Interlocked.CompareExchange(ref _state, next, current) == current)
+            {
+                return next == FinishedWhileBusy;
+            }
+        }
     }
 }
 
-/// <summary>The scope marker of one executor generation: authorizes commands only until the generation ends.</summary>
+/// <summary>
+/// The scope marker of one executor generation: authorizes commands only until the generation ends, and admits them
+/// only until its outcome is being decided (P1-D final review §4). It counts the generation's EF commands in flight;
+/// closing the admission and reading that count are one atomic step, so a command is either admitted before the outcome
+/// (and then seen as in flight) or refused. The drain action (the deferred close of a connection still in use) is the
+/// only reference it ever holds, and only until the last command ends.
+/// </summary>
 internal sealed class ScopeMarker
 {
+    private readonly Lock _gate = new();
     private int _ended;
+    private bool _closed;
+    private int _inFlight;
+    private Action? _onDrained;
 
     public bool IsLive => Volatile.Read(ref _ended) == 0;
 
     public void End() => Interlocked.Exchange(ref _ended, 1);
+
+    /// <summary>Admits a command: only while the generation is live and its outcome is not being decided.</summary>
+    public bool TryBeginCommand()
+    {
+        lock (_gate)
+        {
+            if (_closed || !IsLive)
+            {
+                return false;
+            }
+
+            _inFlight++;
+            return true;
+        }
+    }
+
+    /// <summary>An admitted command ended (executed, failed, cancelled, or its reader is being disposed).</summary>
+    public void EndCommand()
+    {
+        Action? drained = null;
+        lock (_gate)
+        {
+            if (_inFlight == 0)
+            {
+                return;
+            }
+
+            if (--_inFlight == 0 && _closed)
+            {
+                drained = _onDrained;
+                _onDrained = null;
+            }
+        }
+
+        drained?.Invoke();
+    }
+
+    /// <summary>Closes the admission for good; true if a command is still in flight.</summary>
+    public bool CloseAdmission()
+    {
+        lock (_gate)
+        {
+            _closed = true;
+            return _inFlight > 0;
+        }
+    }
+
+    public bool IsClosed
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _closed;
+            }
+        }
+    }
+
+    /// <summary>A command admitted earlier is still using the connection.</summary>
+    public bool Busy
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _inFlight > 0;
+            }
+        }
+    }
+
+    /// <summary>Runs <paramref name="action"/> once no command is in flight: now, or when the last one ends.</summary>
+    public void WhenDrained(Action action)
+    {
+        lock (_gate)
+        {
+            if (_inFlight > 0)
+            {
+                _onDrained = action;
+                return;
+            }
+        }
+
+        action();
+    }
 }

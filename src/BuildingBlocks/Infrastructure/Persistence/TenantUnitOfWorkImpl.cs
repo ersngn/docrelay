@@ -56,6 +56,12 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
     private const string AbortedMessage =
         "A command of this tenant transaction failed or was cancelled, so PostgreSQL aborted it; it was rolled back, not committed (fail closed).";
 
+    internal const string FinishingMessage =
+        "The tenant transaction's outcome is being decided: no new command or operation may start in it any more (fail closed).";
+
+    /// <summary>How long the deferred close of a connection still in use waits for the provider to become idle.</summary>
+    private static readonly TimeSpan IdleWait = TimeSpan.FromSeconds(10);
+
     private const string OverlapMessage =
         "Database operations on one tenant transaction never overlap: another operation of this transaction is still running " +
         "(parallel joins are not supported); the transaction is disqualified (fail closed).";
@@ -86,6 +92,12 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
 
     /// <summary>The live generation, for the scope interceptor (scope markers and failure reports).</summary>
     internal TenantTransaction? Current => Volatile.Read(ref _current);
+
+    /// <summary>
+    /// The live generation if the calling flow owns it (the owner's flow, or a flow it started), else null: commands and
+    /// failure reports of any other flow (a delayed child of an ended generation, a foreign flow) never count for it.
+    /// </summary>
+    internal TenantTransaction? OwnedByCaller => Current is { } current && ReferenceEquals(_flow.Value, current.Flow) ? current : null;
 
     public Task<T> ExecuteAsync<T>(Func<CancellationToken, Task<TransactionOutcome<T>>> work, CancellationToken cancellationToken)
     {
@@ -220,13 +232,17 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
     }
 
     /// <summary>
-    /// Before the outcome: takes the top-level lease and keeps it through the end, so no joined operation can start during
-    /// commit, rollback or cleanup. If an operation is still running (a child task the work did not await), its effects are
-    /// incomplete: the transaction is disqualified, never committed partially.
+    /// Before the outcome: closes the command admission (no command of this generation starts any more, even from an
+    /// operation that already holds a lease) and takes the top-level lease, keeping it through the end, so no joined
+    /// operation can start during commit, rollback or cleanup. If an operation is still running or a command is still in
+    /// flight (a child task the work did not await), the work is incomplete: the transaction is disqualified, never
+    /// committed partially.
     /// </summary>
     private static void Quiesce(TenantTransaction transaction)
     {
-        if (!transaction.TryEnterTopLevel())
+        var busy = transaction.Marker.CloseAdmission();
+        var leased = transaction.TryEnterTopLevel();
+        if (busy || !leased)
         {
             transaction.MarkFailed();
         }
@@ -299,6 +315,12 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
         {
             throw new InvalidOperationException(
                 "The active tenant transaction belongs to another flow of this scope; tenant transactions are never used concurrently.");
+        }
+
+        if (transaction.Marker.IsClosed)
+        {
+            transaction.MarkFailed(); // a nested join of an operation still running while the outcome is decided
+            throw new InvalidOperationException(FinishingMessage);
         }
 
         return transaction;
@@ -409,8 +431,10 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
         }
     }
 
+    // While a command is still in flight the connection is not touched (Npgsql connections are not thread-safe): closing
+    // the physical connection after it ends the transaction on the server (see EndAsync).
     private Task RollbackAsync(TenantTransaction transaction) =>
-        transaction.EndedByServer || transaction.Committed
+        transaction.EndedByServer || transaction.Committed || transaction.Marker.Busy
             ? Task.CompletedTask
             : ProtectedAsync(Points.Rollback, () => transaction.Transaction.RollbackAsync(CancellationToken.None));
 
@@ -420,14 +444,62 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
         transaction.End();
         Interlocked.CompareExchange(ref _current, null, transaction);
 
-        foreach (var enlistment in transaction.TakeEnlisted())
+        var enlisted = transaction.TakeEnlisted();
+        if (transaction.Marker.Busy)
+        {
+            await AbandonBusyAsync(transaction, enlisted).ConfigureAwait(false);
+            return;
+        }
+
+        foreach (var enlistment in enlisted)
         {
             await ResetAsync(enlistment).ConfigureAwait(false);
         }
 
+        await CloseAsync(transaction).ConfigureAwait(false);
+    }
+
+    private async Task CloseAsync(TenantTransaction transaction)
+    {
         await ProtectedAsync(Points.TransactionDispose, () => transaction.Transaction.DisposeAsync().AsTask()).ConfigureAwait(false);
         // Disposing returns the physical connection to the pool, where Npgsql resets it (DISCARD ALL) before reuse.
         await ProtectedAsync(Points.ConnectionDispose, () => transaction.Connection.DisposeAsync().AsTask()).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The end of a generation whose command (a child task the work did not await) is still using the connection. Neither
+    /// the connection nor the contexts are touched now, and nothing waits for the child: its contexts become unusable, the
+    /// physical connection is marked never to be pooled again (Npgsql closes it when it is returned, which ends the
+    /// transaction on the server), and the transaction and connection are disposed once the last command ended and the
+    /// provider is idle (bounded), on the thread pool.
+    /// </summary>
+    private async Task AbandonBusyAsync(TenantTransaction transaction, Enlistment[] enlisted)
+    {
+        foreach (var enlistment in enlisted)
+        {
+            enlistment.Context.MarkUnusable();
+        }
+
+        await ProtectedAsync(Points.ConnectionDispose, () =>
+        {
+            // Npgsql: a connection busy now is closed when it is returned (idle ones are closed now); never pooled again.
+            (_dataSource ?? throw new InvalidOperationException("No runtime data source.")).DataSource.Clear();
+            return Task.CompletedTask;
+        }).ConfigureAwait(false);
+        transaction.Marker.WhenDrained(() => _ = Task.Run(() => CloseWhenIdleAsync(transaction)));
+    }
+
+    private async Task CloseWhenIdleAsync(TenantTransaction transaction)
+    {
+        // The last command ended in an EF hook that runs just before its reader is closed: let the provider finish.
+        var deadline = DateTime.UtcNow + IdleWait;
+        while ((transaction.Connection.FullState & (System.Data.ConnectionState.Executing | System.Data.ConnectionState.Fetching)) != 0
+            && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10).ConfigureAwait(false);
+        }
+
+        await CloseAsync(transaction).ConfigureAwait(false);
     }
 
     /// <summary>

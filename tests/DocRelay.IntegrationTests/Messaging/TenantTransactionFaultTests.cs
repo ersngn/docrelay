@@ -69,6 +69,12 @@ public sealed class TenantTransactionFaultTests(PostgresFixture fixture) : IAsyn
         public bool AdoptionThenDatabase { get; set; }
 
         public void Disarm() => Tracker = Database = Adoption = AdoptionThenDatabase = false;
+
+        /// <summary>When set, the next access to the faulty context's database facade signals <see cref="AtDatabase"/> and
+        /// waits for the gate (once): it holds a join between its admission and its enlistment record.</summary>
+        public ManualResetEventSlim? DatabaseGate;
+
+        public TaskCompletionSource AtDatabase { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     /// <summary>A tenant context (no entities of its own) whose change tracker or database facade throws once armed.</summary>
@@ -77,7 +83,19 @@ public sealed class TenantTransactionFaultTests(PostgresFixture fixture) : IAsyn
     {
         public override string Schema => ProbeDbContext.SchemaName;
 
-        public override DatabaseFacade Database => faults.Database ? throw new NotSupportedException(Detail) : base.Database;
+        public override DatabaseFacade Database
+        {
+            get
+            {
+                if (Interlocked.Exchange(ref faults.DatabaseGate, null) is { } gate)
+                {
+                    faults.AtDatabase.TrySetResult();
+                    gate.Wait(TimeSpan.FromSeconds(30));
+                }
+
+                return faults.Database ? throw new NotSupportedException(Detail) : base.Database;
+            }
+        }
 
         public override ChangeTracker ChangeTracker => faults.Tracker ? throw new NotSupportedException(Detail) : base.ChangeTracker;
     }
@@ -396,5 +414,134 @@ public sealed class TenantTransactionFaultTests(PostgresFixture fixture) : IAsyn
                 }
             }
         }
+    }
+
+    // ---- P1-D final review §4: an operation still using the connection when the outcome is decided -------------------
+
+    private async Task WaitForActiveAsync(string marker)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        while (await _h.AdminScalarAsync(
+            "SELECT count(*) FROM pg_stat_activity WHERE state = 'active' AND pid <> pg_backend_pid() AND position($1 in query) > 0", marker) == 0)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "the child's command never reached the server");
+            await Task.Delay(20, Ct);
+        }
+    }
+
+    private static Task<int> BackendPidAsync(ProbeDbContext probe, CancellationToken ct) =>
+        probe.Database.SqlQuery<int>($"SELECT pg_backend_pid() AS \"Value\"").SingleAsync(ct);
+
+    /// <summary>The single physical connection was not handed to the next transaction while (or because) it was used
+    /// concurrently: the next transaction runs on a fresh backend and commits.</summary>
+    private async Task AssertNextTransactionUsesAFreshConnectionAsync(int usedConcurrently, string name)
+    {
+        await using var next = Start();
+        var pid = await next.Executor.ExecuteAsync(async ct =>
+        {
+            await WriteAsync(next.Probe, name, ct);
+            return TransactionOutcome.Commit(await BackendPidAsync(next.Probe, ct));
+        }, Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        Assert.NotEqual(usedConcurrently, pid);
+        Assert.Equal(1L, await Parents(name));
+    }
+
+    /// <summary>
+    /// An unawaited child of the owner's flow still executes a command when the work returns Commit. The transaction is
+    /// disqualified (never committed, partially or otherwise), the executor neither waits for the child nor touches the
+    /// connection it is using (no blocking disposal, no corrupted protocol state), the context it shares is unusable,
+    /// and the physical connection is never reused: the next transaction gets a fresh one.
+    /// </summary>
+    [Fact]
+    public async Task A_command_still_running_when_the_work_returns_disqualifies_the_transaction_and_its_connection_is_never_reused()
+    {
+        await using var x = Start();
+        var used = 0;
+        Task<int>? child = null;
+        var outcome = await Record.ExceptionAsync(() => x.Executor.ExecuteAsync(async ct =>
+        {
+            await WriteAsync(x.Probe, "owner-before-child", ct);
+            used = await BackendPidAsync(x.Probe, ct);
+            child = Task.Run(() => x.Probe.Database.ExecuteSqlAsync(
+                $"INSERT INTO tenancy_probe.parents (id, workspace_id, name) SELECT {Guid.CreateVersion7()}, {_wa}, 'child-in-flight' FROM pg_sleep(2)",
+                CancellationToken.None));
+            await WaitForActiveAsync("child-in-flight");
+            return TransactionOutcome.Commit(1);
+        }, Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct));
+
+        Assert.False(child!.IsCompleted); // decided without waiting for the child …
+        Assert.Contains("rolled back, not committed", Assert.IsType<InvalidOperationException>(outcome).Message, StringComparison.Ordinal);
+        Assert.Null(await Record.ExceptionAsync(() => child.WaitAsync(TimeSpan.FromSeconds(30), Ct))); // … and without disturbing it
+
+        Assert.Equal(0L, await Parents("owner-before-child"));
+        Assert.Equal(0L, await Parents("child-in-flight"));
+        var direct = await Assert.ThrowsAsync<InvalidOperationException>(() => BackendPidAsync(x.Probe, Ct));
+        Assert.Equal(TenantDbContext.UnusableMessage, direct.Message);
+        await AssertNextTransactionUsesAFreshConnectionAsync(used, "after-command-in-flight");
+    }
+
+    /// <summary>The same for a reader the child keeps open (the connection is fetching): it is released only when the
+    /// child disposes the reader.</summary>
+    [Fact]
+    public async Task A_reader_still_open_when_the_work_returns_disqualifies_the_transaction_and_its_connection_is_never_reused()
+    {
+        await using var x = Start();
+        var used = 0;
+        var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? child = null;
+        var outcome = await Record.ExceptionAsync(() => x.Executor.ExecuteAsync(async ct =>
+        {
+            await WriteAsync(x.Probe, "owner-before-reader", ct);
+            used = await BackendPidAsync(x.Probe, ct);
+            child = Task.Run(async () =>
+            {
+                await foreach (var _ in x.Probe.Database.SqlQuery<int>($"SELECT g AS \"Value\" FROM generate_series(1, 100000) g").AsAsyncEnumerable())
+                {
+                    reading.TrySetResult();
+                    await release.Task;
+                    break;
+                }
+            });
+            await reading.Task.WaitAsync(TimeSpan.FromSeconds(15), ct);
+            return TransactionOutcome.Commit(1);
+        }, Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct));
+
+        Assert.False(child!.IsCompleted);
+        Assert.Contains("rolled back, not committed", Assert.IsType<InvalidOperationException>(outcome).Message, StringComparison.Ordinal);
+        release.SetResult();
+        Assert.Null(await Record.ExceptionAsync(() => child.WaitAsync(TimeSpan.FromSeconds(30), Ct)));
+
+        Assert.Equal(0L, await Parents("owner-before-reader"));
+        await AssertNextTransactionUsesAFreshConnectionAsync(used, "after-reader-in-flight");
+    }
+
+    /// <summary>
+    /// A join admitted before the outcome was decided but whose enlistment comes after the cleanup took the records (held
+    /// here between its admission and its record): its record is refused, so the context is never changed after the
+    /// final reset (no ended connection, savepoints still on) and stays usable.
+    /// </summary>
+    [Fact]
+    public async Task A_join_that_records_its_enlistment_after_the_cleanup_is_refused_and_leaves_its_context_untouched()
+    {
+        await using var x = Start();
+        using var gate = new ManualResetEventSlim();
+        Task? late = null;
+        var outcome = await Record.ExceptionAsync(() => x.Executor.ExecuteAsync(async ct =>
+        {
+            _faults.DatabaseGate = gate;
+            late = Task.Run(() => x.Faulty.ExecuteInTenantTransactionAsync(_ => Task.CompletedTask, CancellationToken.None));
+            await _faults.AtDatabase.Task.WaitAsync(TimeSpan.FromSeconds(15), ct); // admitted, holding the lease, not recorded
+            return TransactionOutcome.Commit(1);
+        }, Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct));
+
+        Assert.IsType<InvalidOperationException>(outcome); // a running operation disqualified it
+        gate.Set();
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => late!.WaitAsync(TimeSpan.FromSeconds(30), Ct));
+        Assert.Contains("has ended; no context can enlist", refused.Message, StringComparison.Ordinal);
+        Assert.True(x.Faulty.Database.AutoSavepointsEnabled);
+        Assert.Null(x.Faulty.Database.CurrentTransaction);
+        Assert.Equal(System.Data.ConnectionState.Closed, x.Faulty.Database.GetDbConnection().State);
+        await AssertExecutorAndOtherContextsRecoveredAsync(x, "after-late-record");
     }
 }

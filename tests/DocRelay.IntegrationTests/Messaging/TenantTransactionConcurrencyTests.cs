@@ -409,4 +409,64 @@ public sealed class TenantTransactionConcurrencyTests(PostgresFixture fixture) :
         Assert.Equal(0L, await Parents("late-join"));
         Assert.Equal(1L, await Parents("second-owner")); // the later owner was not disqualified by the stray child
     }
+
+    /// <summary>
+    /// P1-D final review §3: a delayed child of transaction A uses a shared context directly (no join) while transaction B
+    /// of the same scope has enlisted that context, so the command carries B's live transaction and scope marker. B's
+    /// marker must not authorize A's flow: the command is refused before it reaches the provider, and the refusal does not
+    /// disqualify B (it is not B's failure).
+    /// </summary>
+    [Theory]
+    [InlineData("query", false)]
+    [InlineData("query", true)]
+    [InlineData("non-query", false)]
+    [InlineData("non-query", true)]
+    [InlineData("save-changes", false)]
+    [InlineData("save-changes", true)]
+    public async Task A_delayed_child_cannot_use_a_shared_context_directly_inside_a_later_transaction(string access, bool sync)
+    {
+        await using var scope = Scope();
+        var uow = scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>();
+        var probe = scope.ServiceProvider.GetRequiredService<ProbeDbContext>();
+        var go = Gate();
+        Task<Exception?>? child = null;
+
+        await uow.ExecuteAsync(ct =>
+        {
+            child = Task.Run(async () =>
+            {
+                await go.Task; // transaction A has ended; B is active and has enlisted the same context
+                return await Record.ExceptionAsync(() => DirectAsync(probe, access, sync));
+            });
+            return Task.FromResult(TransactionOutcome.Commit(0));
+        }, Ct);
+
+        var stale = await uow.ExecuteAsync(async ct =>
+        {
+            await WriteAsync(probe, "b-owner", ct); // probe now carries B's transaction and B's live scope marker
+            go.SetResult();
+            return TransactionOutcome.Commit(await child!);
+        }, Ct);
+
+        Assert.Contains("has ended", Assert.IsType<InvalidOperationException>(stale).Message, StringComparison.Ordinal);
+        Assert.Equal(1L, await Parents("b-owner")); // B committed: neither touched nor disqualified by A's child
+        Assert.Equal(0L, await Parents("stale-direct"));
+    }
+
+    private Task DirectAsync(ProbeDbContext probe, string access, bool sync)
+    {
+        switch (access)
+        {
+            case "query":
+                return sync ? Task.FromResult(probe.Parents.ToList()) : probe.Parents.ToListAsync(CancellationToken.None);
+            case "non-query":
+                // If it ran inside B, it would rename B's row.
+                return sync
+                    ? Task.FromResult(probe.Database.ExecuteSql($"UPDATE tenancy_probe.parents SET name = 'stale-direct' WHERE name = 'b-owner'"))
+                    : probe.Database.ExecuteSqlAsync($"UPDATE tenancy_probe.parents SET name = 'stale-direct' WHERE name = 'b-owner'", CancellationToken.None);
+            default:
+                probe.Parents.Add(new ProbeParent { Id = Guid.CreateVersion7(), WorkspaceId = _wa, Name = "stale-direct" });
+                return sync ? Task.FromResult(probe.SaveChanges()) : probe.SaveChangesAsync(CancellationToken.None);
+        }
+    }
 }

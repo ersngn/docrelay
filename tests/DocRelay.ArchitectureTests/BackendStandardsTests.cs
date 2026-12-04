@@ -234,7 +234,8 @@ public sealed partial class BackendStandardsTests
         // internal member (a hook, a manual step, a setter) fails here and must be reviewed.
         var members = executor.GetMethods(All).Where(static m => !m.IsPrivate).Select(static m => m.Name)
             .Order(StringComparer.Ordinal).ToList();
-        Assert.Equal(["ExecuteAsync", "ExecuteStandaloneAsync", "JoinAsync", "RejectStaleFlow", "get_Current", "get_IsActive", "get_IsAvailable"], members);
+        Assert.Equal(["ExecuteAsync", "ExecuteStandaloneAsync", "JoinAsync", "RejectStaleFlow", "get_Current", "get_IsActive", "get_IsAvailable",
+            "get_OwnedByCaller"], members);
     }
 
     /// <summary>

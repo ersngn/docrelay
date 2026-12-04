@@ -36,6 +36,7 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
 
     private readonly IWorkspaceScope _workspaceScope = workspaceScope ?? throw new ArgumentNullException(nameof(workspaceScope));
     private readonly ConditionalWeakTable<DbTransaction, object> _scopedTransactions = new();
+    private readonly ConditionalWeakTable<DbCommand, ScopeMarker> _admitted = new();
 
     // ---- connections --------------------------------------------------------------------------
 
@@ -198,26 +199,83 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
         return ValueTask.FromResult(result);
     }
 
+    // An admitted executor command ends here (non-query and scalar), or when its reader is disposed (a reader keeps the
+    // connection busy until then), or in the failed and cancelled hooks below.
+    public int NonQueryExecuted(DbCommand command, CommandExecutedEventData eventData, int result)
+    {
+        EndCommand(command);
+        return result;
+    }
+
+    public ValueTask<int> NonQueryExecutedAsync(DbCommand command, CommandExecutedEventData eventData, int result, CancellationToken cancellationToken = default)
+    {
+        EndCommand(command);
+        return ValueTask.FromResult(result);
+    }
+
+    public object? ScalarExecuted(DbCommand command, CommandExecutedEventData eventData, object? result)
+    {
+        EndCommand(command);
+        return result;
+    }
+
+    public ValueTask<object?> ScalarExecutedAsync(DbCommand command, CommandExecutedEventData eventData, object? result, CancellationToken cancellationToken = default)
+    {
+        EndCommand(command);
+        return ValueTask.FromResult(result);
+    }
+
+    public InterceptionResult DataReaderDisposing(DbCommand command, DataReaderDisposingEventData eventData, InterceptionResult result)
+    {
+        EndCommand(command);
+        return result;
+    }
+
     // A failed or cancelled command aborts a PostgreSQL transaction (savepoints are off in the executor): the executor
     // must not commit it. Reader, scalar and non-query execution, sync and async, all end here. A reader failing while it
     // is being consumed is not reported by EF; the executor's verified commit covers it.
-    void IDbCommandInterceptor.CommandFailed(DbCommand command, CommandErrorEventData eventData) => ReportFailure(command);
+    void IDbCommandInterceptor.CommandFailed(DbCommand command, CommandErrorEventData eventData)
+    {
+        ReportFailure(command);
+        EndCommand(command);
+    }
 
     Task IDbCommandInterceptor.CommandFailedAsync(DbCommand command, CommandErrorEventData eventData, CancellationToken cancellationToken)
     {
         ReportFailure(command);
+        EndCommand(command);
         return Task.CompletedTask;
     }
 
-    void IDbCommandInterceptor.CommandCanceled(DbCommand command, CommandEndEventData eventData) => ReportFailure(command);
+    void IDbCommandInterceptor.CommandCanceled(DbCommand command, CommandEndEventData eventData)
+    {
+        ReportFailure(command);
+        EndCommand(command);
+    }
 
     Task IDbCommandInterceptor.CommandCanceledAsync(DbCommand command, CommandEndEventData eventData, CancellationToken cancellationToken)
     {
         ReportFailure(command);
+        EndCommand(command);
         return Task.CompletedTask;
     }
 
     // ---- SaveChanges ----------------------------------------------------------------------------
+
+    // A SaveChanges of a context enlisted in the live executor transaction is refused at its start when it does not come
+    // from the owner's flow, before EF builds any command.
+    InterceptionResult<int> ISaveChangesInterceptor.SavingChanges(DbContextEventData eventData, InterceptionResult<int> result)
+    {
+        RequireOwnerForEnlisted(eventData?.Context);
+        return result;
+    }
+
+    ValueTask<InterceptionResult<int>> ISaveChangesInterceptor.SavingChangesAsync(
+        DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken)
+    {
+        RequireOwnerForEnlisted(eventData?.Context);
+        return ValueTask.FromResult(result);
+    }
 
     // A SaveChanges can fail without any failed command (an UPDATE that affected no row: DbUpdateConcurrencyException).
     // Without savepoints, the statements it already executed stay in the transaction, so the failure disqualifies it.
@@ -288,15 +346,59 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
             throw new InvalidOperationException(
                 "Tenant commands must run inside a workspace-scoped transaction (use ExecuteInTenantTransactionAsync).");
         }
+
+        // An executor transaction's live marker authorizes only its owner's flow (and flows it started): a delayed child
+        // of an ended generation, or a foreign flow, is refused here, before the provider executes anything.
+        if (marker is ScopeMarker scopeMarker && executor?.Invoke() is { } owner)
+        {
+            RequireOwnerFlow(owner);
+
+            // Admitted only until the outcome is being decided; counted until it ends, so the executor sees it in flight.
+            if (!scopeMarker.TryBeginCommand())
+            {
+                throw new InvalidOperationException(TenantUnitOfWork.FinishingMessage);
+            }
+
+            _admitted.AddOrUpdate(command, scopeMarker);
+        }
     }
 
-    private void ReportFailure(DbCommand command) => executor?.Invoke()?.Current?.ReportFailure(command.Transaction);
+    // Removed before it is counted down, so a command ends once even if several end hooks fire for it.
+    private void EndCommand(DbCommand command)
+    {
+        if (_admitted.TryGetValue(command, out var marker) && _admitted.Remove(command))
+        {
+            marker.EndCommand();
+        }
+    }
+
+    // Only failures of the owning flow count: a refused command of a stale or foreign flow is not this transaction's.
+    private void ReportFailure(DbCommand command) => executor?.Invoke()?.OwnedByCaller?.ReportFailure(command.Transaction);
 
     private void ReportFailure(Microsoft.EntityFrameworkCore.DbContext? context)
     {
         if (context?.Database.CurrentTransaction is { } current)
         {
-            executor?.Invoke()?.Current?.ReportFailure(current.GetDbTransaction());
+            executor?.Invoke()?.OwnedByCaller?.ReportFailure(current.GetDbTransaction());
+        }
+    }
+
+    private void RequireOwnerForEnlisted(Microsoft.EntityFrameworkCore.DbContext? context)
+    {
+        if (context?.Database.CurrentTransaction is { } current && executor?.Invoke() is { } owner
+            && owner.Current?.Owns(current.GetDbTransaction()) == true)
+        {
+            RequireOwnerFlow(owner);
+        }
+    }
+
+    private static void RequireOwnerFlow(TenantUnitOfWork owner)
+    {
+        owner.RejectStaleFlow();
+        if (owner.OwnedByCaller is null)
+        {
+            throw new InvalidOperationException(
+                "This command does not come from the flow that owns the active tenant transaction; it is refused (fail closed).");
         }
     }
 
@@ -316,6 +418,7 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
     private void ApplyScope(DbConnection connection, DbTransaction transaction)
     {
         var owner = OwnerOf(transaction);
+        var admitted = Admit(owner);
         try
         {
             using var command = CreateScopeCommand(connection, transaction, RequireScope());
@@ -335,6 +438,10 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
 
             throw;
         }
+        finally
+        {
+            admitted?.EndCommand();
+        }
 
         _scopedTransactions.AddOrUpdate(transaction, (object?)owner?.Marker ?? NativeMarker);
     }
@@ -342,6 +449,7 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
     private async Task ApplyScopeAsync(DbConnection connection, DbTransaction transaction, CancellationToken cancellationToken)
     {
         var owner = OwnerOf(transaction);
+        var admitted = Admit(owner);
         try
         {
             var command = CreateScopeCommand(connection, transaction, RequireScope());
@@ -363,8 +471,30 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
 
             throw;
         }
+        finally
+        {
+            admitted?.EndCommand();
+        }
 
         _scopedTransactions.AddOrUpdate(transaction, (object?)owner?.Marker ?? NativeMarker);
+    }
+
+    // The scope command of an executor enlistment runs on the shared connection outside EF's command interception: it is
+    // admitted (and counted in flight) like any other command of the generation, or refused once the outcome is decided.
+    private static ScopeMarker? Admit(TenantTransaction? owner)
+    {
+        if (owner is null)
+        {
+            return null;
+        }
+
+        if (!owner.Marker.TryBeginCommand())
+        {
+            owner.MarkFailed();
+            throw new InvalidOperationException(TenantUnitOfWork.FinishingMessage);
+        }
+
+        return owner.Marker;
     }
 
     private void Unmark(DbTransaction transaction) => _scopedTransactions.Remove(transaction);
