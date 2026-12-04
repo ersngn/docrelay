@@ -456,6 +456,7 @@ SQL access exists.
 |---|---|
 | `dotnet restore DocRelay.slnx --locked-mode` | OK, no lockfile or package change |
 | `dotnet build DocRelay.slnx -c Release --no-incremental` | 0 warnings, 0 errors |
+| **Final acceptance tree (wording corrections and owner decisions, §19)** | **1665/1665 passed**, 0 failed, 0 skipped with the CI filter; locked restore and a `--no-incremental` Release build: 0 warnings, 0 errors; hygiene (1590 files), 183 script tests, backlog, dependency plan, problem resources and `git diff --check`: OK; classification: backend only |
 | **Final tree after the final resource lifecycle review (`3a4f7f5` + docs)** | **1665/1665 passed**, 0 failed, 0 skipped with the CI filter (main `8d7678a`: 1587; +78). Locked restore and a `--no-incremental` Release build: 0 warnings, 0 errors. Hygiene (1590 files), 183 script tests, backlog, dependency plan, problem resources and `git diff --check`: OK. Classification: backend only |
 | **Final tree after the final concurrency boundary review (`43a61d5` + docs)** | **1660/1660 passed**, 0 failed, 0 skipped with the CI filter (`--filter-not-trait "Category=RemoteAws"`; main `8d7678a`: 1587; +73). Without the filter, 1660 passed and 1 skipped (the operator-gated remote storage spike). Locked restore and a `--no-incremental` Release build: 0 warnings, 0 errors. Hygiene (1590 files), 183 script tests, backlog, dependency plan, problem resources and `git diff --check`: OK. Classification: backend only |
 | **Final tree after the targeted review (`11806c6`)** | **1643/1643 passed**, 0 failed, 0 skipped (main `8d7678a`: 1587; +56); architecture 88/88; hygiene (1588 files), 183 script tests, backlog, dependency plan, problem resources: OK; classification backend only |
@@ -526,7 +527,8 @@ reported as committed. Confirmed correct:
 - **Unawaited children (§18):** a transaction that ends with a command or reader of an unawaited child still running keeps
   its connection and its (never committing) server transaction until that command or reader ends. A reader the child
   never disposes holds both until the process ends: neither the request scope, the data source nor garbage collection
-  releases it (measured). Bounding that case needs an owner decision (§18.9). The executor itself waits for nothing.
+  releases it (measured). The owner accepted this as a development-stage limitation (§19). The executor itself waits for
+  nothing.
 - **Out of scope** (P1 plan): P1-H (shared test infrastructure), P1-C, P1-B, P1-A, P1-F, P1-G and the P2 service-locator
   redesign.
 
@@ -953,8 +955,8 @@ The public API and the exception type (`InvalidOperationException`) are unchange
 |---|---|
 | Commit confirmed | The value is returned (cleanup never changes it; §16.4) |
 | Commit refused, rollback confirmed | "…aborted and its commit refused …; it was rolled back, not committed (fail closed)." |
-| Commit refused, a command or reader still uses the connection | "…; it was not committed. Its rollback is pending: … released (and the transaction rolled back by the provider) when that operation's command or reader ends (fail closed)." |
-| Commit refused, rollback failed | "…; it was not committed. Its rollback could not be confirmed; its connection was disposed, so the transaction can never commit (fail closed)." |
+| Commit refused, a command or reader still uses the connection | "…; it was not committed. Its rollback is pending: … the transaction stays open, uncommitted, until that operation's command or reader ends; only then is the connection released for the provider to roll the transaction back (fail closed)." |
+| Commit refused, rollback failed (or any state other than confirmed or pending) | "…; it was not committed. Its rollback could not be confirmed; the executor never sends COMMIT for it, so it can never commit (fail closed)." |
 | Commit outcome ambiguous (the connection was lost during COMMIT, or COMMIT itself failed) | The provider exception, unchanged (§16.4); never success, never a claimed rollback |
 | Work threw | The original exception, unchanged |
 
@@ -1010,3 +1012,56 @@ tests (12) and the four executor classes (65). Earlier batches were not repeated
    a provider limitation.
 2. **Collateral unusability:** all contexts of an abandoned transaction are unusable for the rest of their scope
    (§18.5). A finer rule would need to know which context the child uses.
+
+## 19. Owner decisions and readiness (reviewed head `ebaeae3`)
+
+### 19.1 Decisions
+
+1. **Option (a) accepted as a development-stage limitation:** an abandoned reader or command may keep its connection
+   and an uncommitted server transaction (§18.4).
+2. **Production-readiness requirements** (not implemented in P1-D; tracked here and in the backend standard):
+   - a server-side transaction timeout policy;
+   - abandoned-connection recovery;
+   - a pool exhaustion assessment.
+3. **Option (c) rejected:** no backend termination, no background cleanup service, no new dependency.
+4. **Accepted:** every context enlisted in an abandoned transaction is unusable for the rest of its scope.
+5. **Programming contract:** every database operation inside a transaction is awaited (structured). Parallel database
+   operations and fire-and-forget database work inside a transaction are prohibited.
+
+### 19.2 Production caller audit (contract 5)
+
+Read-only, over `src/` at `ebaeae3`:
+- **Concurrency primitives:** no `Task.Run`, `Task.WhenAll`, `Task.WhenAny`, `Parallel.*`, `ContinueWith`,
+  `ThreadPool`, `new Thread`, discarded `_ = …Async(…)` or `async void` anywhere in production code.
+- **Executor entry points:** every call to `ITenantUnitOfWork.ExecuteAsync`, `ExecuteInTenantTransactionAsync` and the
+  control-plane `ExecuteAsync` is awaited or returned to an awaiting caller:
+  - `TransactionBehavior`;
+  - `Outbox`;
+  - `PostgresIdempotencyStore`;
+  - the job commands;
+  - `RegisterHandler`, `VerifyEmailHandler` and `VerificationReissue` (`FindAsync` returns its task, expression-bodied).
+- **Inside the transactional work:** every database call (EF queries, `ExecuteSql`, `SaveChanges`, and the
+  `JobCommands`, `AccountStore` and `IdentityUserStore` helpers) is awaited, or returned from an expression-bodied
+  method whose caller awaits it.
+
+**No violation found.** No currently reachable production data-integrity or security defect was found.
+
+### 19.3 Remaining provider limitations (Npgsql 10.0.4)
+
+- There is no supported API to reclaim, cancel safely or retire a single connection that another thread holds. Pool
+  clearing is pool-wide, and `NpgsqlCommand.Cancel` has no documented thread-safety guarantee.
+- Request-scope disposal, data-source disposal and garbage collection never release a rented connection, nor end its
+  server transaction (measured, §18.1).
+- Npgsql reuses the `NpgsqlTransaction` object per physical connection, so it is never disposed after the connection
+  is released.
+- Concurrent use of one connection is unsupported (rollback throws, transaction disposal blocks; §17.3).
+
+### 19.4 Outcome wording corrections
+
+Only misleading wording was changed (no behaviour change):
+- **Unconfirmed rollback:** no longer claims that the connection "was disposed". The message is built before disposal,
+  and disposal can fail. It now says only what is certain: COMMIT is never sent.
+- **Pending rollback:** says the transaction stays open and uncommitted until the operation ends, and only then is
+  released. It no longer reads as a promise that this happens.
+- **Fallback branch:** every state other than a confirmed rollback (or a pending one) is now reported as unconfirmed.
+- **Warning 41003:** reports whether the connection is still in use, instead of "rollback is pending: False".

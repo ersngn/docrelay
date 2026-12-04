@@ -61,11 +61,11 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
     private const string AbortedMessage = Disqualified + "; it was rolled back, not committed (fail closed).";
 
     private const string RollbackPendingMessage = Disqualified + "; it was not committed. Its rollback is pending: an operation " +
-        "of it still uses the connection, which is released (and the transaction rolled back by the provider) when that " +
-        "operation's command or reader ends (fail closed).";
+        "of it still uses the connection, and the transaction stays open, uncommitted, until that operation's command or " +
+        "reader ends; only then is the connection released for the provider to roll the transaction back (fail closed).";
 
     private const string RollbackUnconfirmedMessage = Disqualified + "; it was not committed. Its rollback could not be " +
-        "confirmed; its connection was disposed, so the transaction can never commit (fail closed).";
+        "confirmed; the executor never sends COMMIT for it, so it can never commit (fail closed).";
 
     internal const string FinishingMessage =
         "The tenant transaction's outcome is being decided: no new command or operation may start in it any more (fail closed).";
@@ -414,11 +414,12 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
         }
     }
 
+    // Only a confirmed rollback is reported as one.
     private static InvalidOperationException Refused(RollbackState rollback, Exception? inner) => rollback switch
     {
+        RollbackState.Confirmed => new InvalidOperationException(AbortedMessage, inner),
         RollbackState.Pending => new InvalidOperationException(RollbackPendingMessage, inner),
-        RollbackState.Unconfirmed => new InvalidOperationException(RollbackUnconfirmedMessage, inner),
-        _ => new InvalidOperationException(AbortedMessage, inner),
+        _ => new InvalidOperationException(RollbackUnconfirmedMessage, inner),
     };
 
     /// <summary>
@@ -610,8 +611,8 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
     /// <summary>Every exception during cleanup except a process-fatal one: cleanup must never change the outcome.</summary>
     private static bool IsCleanupFailure(Exception ex) => ex is not OutOfMemoryException;
 
-    [LoggerMessage(EventId = 41003, Level = LogLevel.Warning, Message = "A tenant transaction ended with work still running (an unawaited operation); its contexts are unusable and its rollback is pending: {RollbackPending}")]
-    private static partial void LogAbandoned(ILogger logger, bool rollbackPending);
+    [LoggerMessage(EventId = 41003, Level = LogLevel.Warning, Message = "A tenant transaction ended with work still running (an unawaited operation); it was not committed and its contexts are unusable; connection still in use by that work: {ConnectionInUse}")]
+    private static partial void LogAbandoned(ILogger logger, bool connectionInUse);
 
     [LoggerMessage(EventId = 41002, Level = LogLevel.Error, Message = "Tenant transaction cleanup failed ({Step}, {ErrorType}); the outcome stands")]
     private static partial void LogCleanupFailure(ILogger logger, string step, string errorType);

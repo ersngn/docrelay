@@ -209,6 +209,11 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
     decided (an unawaited child task) disqualifies the transaction: its contexts become unusable (never reset
     concurrently or reused), and a connection still in use is released by the thread that ends its last command, never
     concurrently (P1-D evidence §17–§18);
+  - **structured awaiting (owner decision, P1-D evidence §19):** every database operation inside a transaction is
+    awaited before the work returns. Parallel database operations and fire-and-forget database work inside a
+    transaction are prohibited. An abandoned reader may keep its connection and an uncommitted server transaction
+    (accepted development-stage limitation). A server-side transaction timeout policy, abandoned-connection recovery
+    and a pool exhaustion assessment are production-readiness requirements;
   - exception-safe cleanup that never overrides a committed outcome.
 - **A database error aborts the PostgreSQL transaction** (no savepoints in executor-owned transactions), and PostgreSQL
   answers a later COMMIT with a silent rollback. Both executors therefore refuse to commit after any failed or cancelled
