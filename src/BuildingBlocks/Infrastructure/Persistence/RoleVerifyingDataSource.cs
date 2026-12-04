@@ -25,8 +25,30 @@ internal static class RoleVerifyingDataSource
     /// </summary>
     internal sealed record Verification(string Role, string CheckSql, string Refusal);
 
+    /// <summary>
+    /// MUTATION BRANCH ONLY (mutation/p1-c-role-verification; owner decision PC-2). Never merged. A test selects one
+    /// deliberate defect here; <see cref="Build"/> reads it once, when the data source is built. Null = unmutated.
+    /// </summary>
+    internal static readonly AsyncLocal<string?> Mutant = new();
+
+    private static Verification Mutate(Verification verification, string? mutant) => (mutant, verification.Role) switch
+    {
+        // the runtime source is wired to another role's name
+        ("role-wiring", DatabaseRoles.Runtime) => verification with { Role = DatabaseRoles.Control },
+        // one character of the control-plane refusal changes
+        ("message", DatabaseRoles.Control) => verification with { Refusal = verification.Refusal.Replace("refusing", "refusing ", StringComparison.Ordinal) },
+        // the scheduler is given the runtime statement (no user-setting check)
+        ("scheduler-gets-runtime-sql", DatabaseRoles.Scheduler) => verification with { CheckSql = RuntimeDataSource.RoleCheckSql },
+        // the runtime is given the control-plane statement (a stricter check)
+        ("runtime-gets-control-sql", DatabaseRoles.Runtime) => verification with { CheckSql = ControlPlane.ControlPlaneDataSource.RoleCheckSql },
+        _ => verification,
+    };
+
     internal static NpgsqlDataSource Build(string connectionString, Verification verification)
     {
+        var mutant = Mutant.Value;
+        verification = Mutate(verification, mutant);
+        var remembered = new int[1];
         var builder = new NpgsqlDataSourceBuilder(connectionString);
         var settings = builder.ConnectionStringBuilder;
         // Ambient System.Transactions must not open connections outside the scoped-transaction model.
@@ -41,13 +63,24 @@ internal static class RoleVerifyingDataSource
         builder.UsePhysicalConnectionInitializer(
             connection =>
             {
+                if (mutant == "sync-unverified")
+                {
+                    return; // the synchronous initializer does nothing
+                }
+
                 using var command = CreateCheck(connection, verification);
                 ThrowUnlessVerified(command.ExecuteScalar(), verification);
             },
             async connection =>
             {
+                if (mutant == "remember" && Volatile.Read(ref remembered[0]) == 1)
+                {
+                    return; // a verification result is remembered for the data source
+                }
+
                 await using var command = CreateCheck(connection, verification);
                 ThrowUnlessVerified(await command.ExecuteScalarAsync().ConfigureAwait(false), verification);
+                Volatile.Write(ref remembered[0], 1);
             });
         return builder.Build();
     }
