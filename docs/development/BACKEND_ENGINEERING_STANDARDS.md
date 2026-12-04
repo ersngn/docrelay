@@ -225,10 +225,18 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
 - **Cleanup never changes an outcome:** a committed result or the original exception always stands, and an
   unrecoverable context fails closed.
 - **Commit uses `CancellationToken.None`:** the request token never cancels a started commit. Cancellation applies until
-  then. Both data planes follow this (control plane since PR #23, tenant plane since P1-E). **Correction (P1-D.1
-  evidence §11):** the provider's command timeout (Npgsql's default, 30 s, unless a connection string overrides it)
-  still applies to the commit step. Npgsql then tries to cancel the COMMIT and reports a failure whose outcome may be
-  ambiguous (the COMMIT may have been applied). Treat such a failure like any ambiguous commit: never as "not applied".
+  then. Both data planes follow this (control plane since PR #23, tenant plane since P1-E).
+  - **Known limitation (Major class; P1-D.1 evidence §11–§12):** `CancellationToken.None` does not disable the
+    provider's command timeout (Npgsql's default, 30 s, unless a connection string overrides it). On timeout Npgsql
+    tries to cancel the COMMIT and reports a failure whose outcome may be ambiguous.
+  - **Rules:**
+    - a timed-out or disconnected COMMIT may already have been applied;
+    - never classify an ambiguous commit as a confirmed rollback, or as "not applied";
+    - never add a blind retry.
+  - **Status (owner decision, 2026-12-04):** accepted temporarily for development only. It is not production risk
+    acceptance. The intended invariant (a started commit is never cancelled or abandoned) stands, and production
+    readiness is blocked until the limitation is resolved (proposed P1-D.2) or reconsidered by an explicit owner
+    decision supported by sufficient evidence.
 - **Deliberate multi-transaction flows** (Identity: an unscoped lookup, then a user-scoped write) are explicit separate
   executor calls, documented on the handler. Never fold them into a universal behavior.
 - **Document the lock order and keep it.** Identity locks the account, then the token.

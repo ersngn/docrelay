@@ -2,8 +2,9 @@
 
 - **Type:** owner-authorized work package (not a backlog story; no `progress.json` entry).
 - **Authorization:** the owner authorized the design phase (2026-12-04, about 11:03 UTC). The owner then approved B′
-  and the implementation, subject to the architect's confirmation, which was given (§4). Scoped draft PR; no merge or
-  deployment.
+  and the implementation, subject to the architect's confirmation, which was given (§4). No merge or deployment.
+- **Status:** implemented in PR #28. It merges, if the owner approves, with one owner-accepted **development-only**
+  limitation (M-1) and open production-readiness requirements (§12).
 - **Risk level: HIGH.** It changes a transaction executor's commit mechanism (workflow §2).
 - **Branch:** `task/P1-D.1-control-plane-verified-commit`, created from main `bdd83a8ea9ddb8b8697ed8a313c7340edb7a9d4c`
   (DEV-OPT-01 merged) before any file was written. Clean tree; no open PR covers P1-D.1.
@@ -66,14 +67,19 @@ the related outcome and cleanup guarantees; regression tests with the real `docr
     - **The provider's command timeout still applies to the commit step.** That is Npgsql's default of 30 s, unless a
       connection string overrides it; it is not pinned in code.
     - **On timeout,** Npgsql tries to cancel and reports a failure:
-      - with the COMMIT still executing on the server, the cancel was honoured and nothing committed (tenant, TC-06);
+      - with the COMMIT still executing on the server, a timeout failure was reported and nothing was committed
+        (tenant, TC-06, observed); that the server honoured the cancel is inferred;
       - with a transport delay, or a response lost after the COMMIT completed, the COMMIT may have been applied (an
         ambiguous outcome, inferred).
     - **The control plane** uses the same batch API, so this applies to it by code reading.
     - **The executed tests T7 and T8** (cancellation before the commit; the request token during the commit) are
       unaffected.
-    - **This narrows I3 and adds a path to I5. It needs the owner's explicit acceptance as a limitation (§11.4).** The
-      invariant's text is kept as approved.
+    - **This narrows I3 and adds a path to I5.** It is Major class (M-1).
+  - **Owner amendment (2026-12-04, narrowly scoped; §12.1):**
+    - the intended invariant above stands, and restoring it is a production-readiness obligation;
+    - for development only, to merge P1-D.1, the implemented guarantee is accepted as narrower: the request token never
+      cancels a started commit, and the provider's command timeout still applies;
+    - this is not production risk acceptance.
 - **I4:** a confirmed commit stays a success whatever cleanup does; a failure stays the original exception whatever
   cleanup does.
 - **I5:** a COMMIT that fails at the server, or whose outcome is unknown (the connection was lost during it), is
@@ -413,6 +419,10 @@ code (§2.7).
   values differ from R2 (warm-up, 200 samples). Not measured against a remote database.
 - **The gap remains (about 1.3 ms register, about 0.76 ms resend), and I01-T03 stays open.**
 
+## 6. Pilot metrics
+
+Moved to §10.
+
 ## 7. Independent post-implementation reviews (base `bdd83a8`, head `fa7536d`)
 
 **Reviewers:** `code-reviewer` (Opus, HIGH) and `security-reviewer`, in separate read-only contexts. Each received only
@@ -648,6 +658,20 @@ diagnosis with cleanup candidates went to the owner, outside this file.
 - **Locally:** not run (§9.5).
 - **Repeated runs** (code review RR-1, security review RR-3): not run locally. Each CI run counts as one iteration.
 
+## 10. Pilot metrics (DEV-OPT-01 §9)
+
+| Metric | Value |
+|---|---|
+| Owner interactions | 5 (design-phase authorization; conditional B′ approval; closeout decisions; remote diagnostic authorization; risk decision and final closeout) |
+| Owner rounds with a Blocker or Major | 0 found by the owner. The owner did reject classification D as insufficient evidence, which led to the diagnostic |
+| Blockers and Majors found before implementation (architect review) | 0 Blockers, 4 Majors (3 confirmed by verification, 1 accepted; 1 also confirmed by reproduction R1); 3 Minors, 1 Nit |
+| Blockers and Majors found after implementation | 0 in the post-implementation reviews (§7) and 0 in the closeout reviews (code and security on `fdd6caf..024e4ed`; their Minors are fixed in §9 and §9.6); 1 pre-existing latent risk confirmed by reproduction A (not a regression; no known production path) |
+| Authorization → design ready for approval | about 11:03 → 11:35 UTC on 2026-12-04 (wall clock; one architect review round, about 14 min of it, plus R1) |
+| Commits after the first "complete" claim | 6 after the implementation commit `9405070` (`fdd6caf`, `024e4ed`, `77b6aad`, `ed4ebf9`, `980e466`, `d88165d`), plus the final closeout commits. Only `fdd6caf` and `024e4ed` changed tests; the rest are comments and documentation |
+| Design review rounds before owner approval | 2 (architect: Revise; then a focused confirmation: CONFIRMED) |
+| Diagnostic CI | 1 manual backend run on the diagnostic branch (47370249725). It **failed by design** (7 intentionally failing tests), so it is not a passing run. Matrix review before it: 5 Majors, then ready. Result review: 0 Majors (code), 1 Major (security M-1; accepted by the owner for development only) |
+| PR CI runs (measured job minutes) | 47354231419 (`fdd6caf`, success, 6.40); 47357465601 (`024e4ed`, success, 5.20); 47359384554 (`77b6aad`, success, 6.38); 47376887225 (`980e466`, cancelled: superseded by the next push); 47377226328 (`d88165d`, success, 5.20). The final head's runs are recorded in the PR |
+
 ## 11. Tenant executor COMMIT attribution: remote diagnostic (owner-authorized, 2026-12-04)
 
 ### 11.1 Setup
@@ -726,10 +750,12 @@ diagnosis with cleanup candidates went to the owner, outside this file.
      transaction), or the connector is disposed. Even a ROLLBACK sent on an idle connection would be harmless (a
      warning).
    - **The real cost is the log:**
-     - on every failed or ambiguous COMMIT, an error-level "cleanup failed (rollback, …)";
-     - the **control plane** does the same: its `RollbackAsync` runs after every failed COMMIT and logs 41001 "(rollback,
-       …)" (by code reading, expected by its comment);
-     - this routine noise has the **same signature** as the only runtime signal of
+     - **observed** in the tested failure cases (TC-02, TC-04, TC-05, TC-06): an error-level "cleanup failed (rollback,
+       …)" although the reported outcome was the original failure. Whether every failed or ambiguous COMMIT logs it
+       was not tested;
+     - **inferred by code reading, not executed:** the control plane's `RollbackAsync` runs after a failed COMMIT and
+       would log 41001 "(rollback, …)" the same way;
+     - **inferred by code reading:** such a log has the same signature as the only runtime signal of
        `KnownRisk-ControlPlaneReplacedTransaction` (a transaction ended behind the executor also ends in a refused
        rollback). Operators could learn to ignore it.
 
@@ -749,8 +775,8 @@ diagnosis with cleanup candidates went to the owner, outside this file.
      command timeout (Npgsql's default, 30 s, **unless a deployed connection string overrides it**; neither data
      source pins it or `CancellationTimeout`) still applies to the commit step. On timeout, Npgsql tries to cancel and
      reports `NpgsqlException(TimeoutException)`.
-   - **Observed (TC-06):** with the COMMIT still executing on the server, the cancel was honoured and nothing
-     committed.
+   - **Observed (TC-06):** with the COMMIT still executing on the server, a timeout failure was reported and nothing
+     was committed. That the server honoured the cancel is inferred from that result.
    - **Inferred, not observed:** with a transport delay, or a response lost after the COMMIT completed, the server
      ignores the cancel (no statement running). Npgsql then breaks the connector after `CancellationTimeout` and
      reports a timeout while the COMMIT may have been applied: **a new, connection-loss-free path to the ambiguous
@@ -761,6 +787,12 @@ diagnosis with cleanup candidates went to the owner, outside this file.
      reports success with a warning). The rule "a timed-out commit may have been applied; never treat it as not
      applied" covers every such case.
    - **Effect on the approved design:** this narrows I3 and adds an I5 path. It is not an observability matter.
+   - **Evidence limits:**
+     - a timeout after an applied COMMIT was **not reproduced** (security review RR-1 was not run);
+     - the control-plane timeout scenarios were **not executed**;
+     - **no baseline comparison was run.** TC-06 ran on merged main's tenant executor, which P1-D.1 does not change. For
+       the control plane, the commit path before P1-D.1 (a plain `CommitAsync`) was not measured under a timeout. This
+       record therefore does not claim that P1-D.1 introduced a timeout regression.
 
 ### 11.4 Classification
 
@@ -778,8 +810,11 @@ limitation, with no correctness violation. The affirmative evidence, scoped to w
 executor retries.
 
 **Separately, the command-timeout finding (§11.3 item 5) is Major class.** Under the workflow's merge criteria
-(§6) it may stand only as a limitation the **owner explicitly accepts**, with the account above, pending P1-D.2. Until
-that decision, PR #28 is not presented as mergeable.
+(§6) it may stand only as a limitation the **owner explicitly accepts**, with the account above.
+
+**Owner decision (2026-12-04, §12):**
+- classification B is accepted, strictly limited to the tested tenant COMMIT attribution scenarios;
+- M-1 is accepted as a temporary development-only limitation, with conditions. It stays Major and unresolved.
 
 ### 11.5 Corrected historical claims (not rewritten in place)
 
@@ -799,13 +834,13 @@ that decision, PR #28 is not presented as mergeable.
     - `RAW_SQL_INVENTORY.md` RS-21 and RS-23;
     - the P1-E row of the P1 plan;
     - the I3 note in §2.2.
-  - **Outside PR #28 (proposed as a separate documentation change):**
+  - **Outside PR #28 (recorded as P1-D.2 closeout obligations by owner decision, §12.4):**
     - errata in `docs/evidence/P1-D.md` §16.4 (no forward pointer was added there, which is the owner's choice);
     - errata in `docs/evidence/P1-E.md` (the code note, §1);
     - errata in `docs/evidence/I01-T01.md` (the cancellation row);
     - tenant comments: `TenantUnitOfWork.cs` (port XML), `TenantTransactionExtensions.cs`, and
       `TenantUnitOfWorkImpl.cs` (class XML, the `CommitAsync` comment, the `VerifiedCommitAsync` summary, and the
-      unreachable `EndedByServer` comment).
+      comment on the `EndedByServer` branch, which was not reached in the tested scenarios).
 
 ### 11.6 Limitations
 
@@ -833,23 +868,159 @@ DIAG-REPORT TC-06 harness=ok value=none error=NpgsqlException(inner=TimeoutExcep
 
 **Reviews of this result:** `code-reviewer` (Opus) found no Blocker or Major (5 Minors, 5 Nits); `security-reviewer`
 found **1 Major** (M-1, the command timeout) and Minors m-1 to m-5. All are addressed in this section and in the in-scope
-corrections, and M-1 is listed for the owner's acceptance.
+corrections. M-1 was listed for the owner's acceptance, which was given for development only (§12.1).
 - **Code review RR-1 to RR-3** (read-only `git` and `gh`):
   - PR #28's cumulative diff touches only control-plane, test and documentation files;
   - the diagnostic commit is not an ancestor of PR #28;
   - the diagnostic source is identical to what was reviewed;
   - the run was `workflow_dispatch` on `407e2514`, with 0 SAFETY-VIOLATION lines.
 
-## 10. Pilot metrics (DEV-OPT-01 §9)
+## 12. Owner risk decision and final closeout (2026-12-04)
 
-| Metric | Value so far |
+### 12.1 M-1: conditional, development-only risk acceptance
+
+**M-1:** `CancellationToken.None` prevents cancellation by the request token, not the provider's command timeout. A
+started commit can therefore end with a provider failure whose outcome is ambiguous (§11.3 item 5).
+
+**Decision (owner):** M-1 is accepted as a **temporary, development-only limitation** for merging P1-D.1. It keeps its
+Major classification and is **not resolved**.
+
+**Conditions (all part of the decision):**
+- this is not production risk acceptance;
+- production readiness stays blocked until the limitation is resolved, or separately reconsidered through an explicit
+  owner decision supported by sufficient evidence;
+- a timed-out or disconnected COMMIT may already have been applied;
+- an ambiguous commit is never classified as a confirmed rollback;
+- no blind retries are introduced;
+- the Major classification and all existing characterization evidence are preserved;
+- observed outcomes are kept apart from inferred ones;
+- the production implementation in PR #28 is not changed to address M-1.
+
+**Amendment to the approved invariant I3 (narrowly scoped):**
+- **Intended invariant (unchanged; a production-readiness obligation):** a started commit is never cancelled or
+  abandoned.
+- **Implemented guarantee, accepted for development:** the request token never cancels a started commit (T8). The
+  provider's command timeout still applies to the commit step.
+
+**What the evidence shows, and what it does not:**
+
+| Statement | Status |
 |---|---|
-| Owner interactions | 4 (design-phase authorization; conditional B′ approval; closeout decisions; remote diagnostic authorization) |
-| Owner rounds with a Blocker or Major | 0 |
-| Blockers and Majors found before implementation (architect review) | 0 Blockers, 4 Majors (3 confirmed by verification, 1 accepted; 1 also confirmed by reproduction R1); 3 Minors, 1 Nit |
-| Blockers and Majors found after implementation | 0 in the post-implementation reviews (§7) and 0 in the closeout reviews (code and security on `fdd6caf..024e4ed`; their Minors are fixed in §9 and §9.6); 1 pre-existing latent risk confirmed by reproduction A (not a regression; no known production path) |
-| Authorization → design ready for approval | about 11:03 → 11:35 UTC on 2026-12-04 (wall clock; one architect review round, about 14 min of it, plus R1) |
-| Commits after the first "complete" claim | 5 after the implementation commit `9405070`: `fdd6caf`, `024e4ed`, `77b6aad`, `ed4ebf9`, and the final diagnostic-review corrections |
-| Design review rounds before owner approval | 2 (architect: Revise; then a focused confirmation: CONFIRMED) |
-| Diagnostic CI | 1 manual backend run on the diagnostic branch (47370249725; red by design). Matrix review before it: 5 Majors, then ready. Result review: 0 Majors (code), 1 Major (security M-1, command timeout; owner acceptance requested) |
-| CI runs and job minutes | PR runs recorded before the final head: 47354231419 (`fdd6caf`, 6.40 min), 47357465601 (`024e4ed`). The final head's run is recorded in the PR |
+| Tenant executor: for a COMMIT still executing on the server past the command timeout, a timeout failure is reported and nothing is committed | Observed (TC-06). That the server honoured the cancel is inferred |
+| A timeout after the COMMIT was applied (a transport delay or a lost response) reports a failure for a committed transaction | Inferred; **not reproduced** |
+| The control plane under a command timeout | **Not executed**; by code reading (the same batch API) |
+| Whether P1-D.1 introduced this behaviour on the control plane | **Not established:** no baseline comparison was run, and no regression is claimed |
+
+### 12.2 Tenant COMMIT attribution: classification B, limited to the tested cases
+
+**Decision (owner):** classification B is accepted for the tested cases only: TC-00 to TC-06 on Npgsql 10.0.4 and
+PostgreSQL 17.8, on the merged tenant executor (run 47370249725). The raw observations are preserved in §11.7.
+
+**Boundaries of the claims:**
+- **`EndedByServer`:** it was not reached in the tested scenarios. This is not a claim that the branch is dead code in
+  general.
+- **Misleading cleanup events (41002):** they were observed in the specific failure cases TC-02, TC-04, TC-05 and TC-06.
+- **Control-plane event 41001:** its behaviour is inferred by code reading; it was not executed.
+- **Client-side rollback refusal:** it is supported by the TC-00 calibration (the exception message says "completed",
+  no notice) and by the exception types in TC-02 and TC-06. What reached the network was not measured directly.
+- **TC-05:** it did not verify same-scope recovery; only the next scope was checked.
+- **The diagnostic CI run failed by design** (7 intentionally failing tests). It is never a passing CI run; its
+  evidence is the report lines.
+
+### 12.3 P1-D.2: sequencing and proposed scope
+
+**Sequence (owner decision):** P1-D.1 closeout and merge, then the P1-D.2 **design**, then P1-C readiness is
+reconsidered.
+
+**P1-D.2 — Transaction Ownership Integrity** is a separate HIGH-risk work package with four **design workstreams**
+(not approved implementation tasks):
+- **A.** transaction ownership integrity in both executors;
+- **B.** accurate COMMIT and rollback outcome classification, and operational logging;
+- **C.** a bounded command, cancellation and server-side timeout policy;
+- **D.** ambiguous-commit handling and retry safety, including tenant idempotency coverage and the control-plane
+  identity operations.
+
+**Conditions:**
+- the design compares the relevant baseline with the current behaviour, considers alternatives and proposes the
+  smallest justified solution;
+- nothing is pre-approved: not disabling `CommandTimeout`, not a transaction marker, not a new result type, not
+  control-plane idempotency;
+- no change to API contracts, schemas, grants, RLS, dependencies or the existing architecture without the required
+  explicit design approval;
+- the existing P1-D production-readiness requirements and I01-T03 stay open;
+- P1-D.2 does not begin until PR #28 is merged, main CI is green and the owner explicitly authorizes the next task.
+  Its implementation needs a separate HIGH-risk design approval.
+
+The canonical record is `docs/development/P1_FOUNDATION_REMEDIATION_PLAN.md` ("P1-D.2 (proposed)").
+
+### 12.4 Historical errata
+
+The corrections outside PR #28's scope (§11.5: the P1-D, P1-E and I01-T01 evidence notes, and the tenant executor's
+comments) are recorded as **P1-D.2 closeout obligations**. No historical test outcome is rewritten, and PR #28 is not
+expanded into tenant production or unrelated documentation changes.
+
+### 12.5 Diagnostic branch preservation
+
+| Item | Where |
+|---|---|
+| Branch | `diagnostic/p1-d-tenant-commit-attribution` (remote), kept for owner review and the P1-D.2 design |
+| Tested commit | `407e2514cdad8a9880f9405849a91c6137afac54` |
+| Diagnostic source | `tests/DocRelay.IntegrationTests/Messaging/TenantCommitAttributionDiagnosticTests.cs` at that commit |
+| CI run | [47370249725](https://github.com/ersngn/docrelay/actions/runs/47370249725): failed by design |
+| Sanitized report lines | §11.7 |
+| Review findings | §11.1 (matrix review), §11.7 (result reviews) |
+| Limitations | §11.6, §12.2 |
+
+**Rules:**
+- the branch holds intentionally failing tests, so it is **never merged**, and its commit is never cherry-picked into
+  PR #28 or main;
+- it is not deleted without separate owner authorization;
+- any reusable regression test is deliberately redesigned as a normal passing test under the appropriate approved
+  work package.
+
+### 12.6 Status summary
+
+**Implemented and tested in PR #28:**
+- the verified commit refuses a transaction PostgreSQL aborted, in one round trip (T1, T1s, T3, T16);
+- the command guard's refusal still works on its own (T4, T5);
+- the request token cancels until the commit starts, and never a started commit (T7, T8);
+- a COMMIT failing at the server, or losing its connection, is reported as that provider failure (T9, T10, T11);
+- cleanup, including a throwing logger, never changes an outcome (T12, T13, the throwing-logger test);
+- 9 of 9 negative controls killed (§5.4).
+
+**Accepted development-only limitations:**
+- M-1, the command-timeout bound on the commit step (§12.1);
+- the batch-disposal protection is verified by code review only (§9.3).
+
+**Open production-readiness requirements:**
+- the P1-D.2 workstreams A to D, which include `KnownRisk-ControlPlaneReplacedTransaction` and M-1;
+- the P1-D requirements: a server-side transaction timeout policy, abandoned-connection recovery and a pool
+  exhaustion assessment;
+- I01-T03 (registration timing).
+
+**Superseded historical statements:**
+- P1-D evidence §16.4, "`EndedByServer`; no rollback" (§11.5);
+- "a started commit is never abandoned", in its absolute form (§11.5);
+- in this file: the classification D of §9.4 and its user-scoped attribution inference (§11.5); and the design note's
+  F16 expectation that the batch fails after a transaction was ended behind the executor, which does not hold for
+  ROLLBACK followed by BEGIN (§7.1).
+
+**Proposed future design work:** P1-D.2 (§12.3). It is not authorized.
+
+### 12.7 Final verification
+
+**Cumulative diff against the latest main (`bdd83a8`), checked with `git diff --name-status`:**
+- **Production code:** `ControlPlaneTransaction.cs`, and `IControlPlaneTransaction.cs` (documentation comment only).
+- **Tests:** `ControlPlaneVerifiedCommitTests.cs` (added), `ControlPlaneMidStreamCharacterizationTests.cs` (removed; it
+  became the regression test), `ControlPlaneFaultTests.cs`.
+- **Documents:** ADR-015 (A4.6 clarification and amendment), `BACKEND_ENGINEERING_STANDARDS.md`,
+  `RAW_SQL_INVENTORY.md`, `P1_FOUNDATION_REMEDIATION_PLAN.md`, and this file.
+- **Not in the diff:** any tenant persistence file, the diagnostic test, migrations, project or lock files, API or
+  database documents, backlog or `progress.json`, workflows and scripts.
+- **The diagnostic commit** `407e2514` is not an ancestor of this branch.
+
+**No behaviour change since the reviewed implementation:** between `fa7536d` (the head both post-implementation
+reviewers examined) and the final head, the only changes under `src/` are comments.
+
+**Independent review of the final closeout delta, and the CI runs on the final head:** recorded below once available,
+and in the PR description.

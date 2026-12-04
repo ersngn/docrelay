@@ -1159,13 +1159,29 @@ PR #23. **Unmerged, and subject to the owner's review; not merge-approved.**
       deployed connection string overrides it; neither data source pins it.
     - **On timeout**, Npgsql tries to cancel the COMMIT and reports a failure (`NpgsqlException`, inner
       `TimeoutException`).
-    - **Observed on the tenant executor (TC-06):** with the COMMIT held inside a deferred trigger, the cancel was
-      honoured and nothing was committed.
+    - **Observed on the tenant executor (TC-06):** with the COMMIT held inside a deferred trigger, a timeout failure
+      was reported and nothing was committed. That the server honoured the cancel is inferred from that result.
     - **If the delay is in transport, or the response is lost after the COMMIT completed:** the COMMIT may have been
       applied, and the reported failure is ambiguous (the same outcome class as a lost connection).
     - **The control plane** uses the same batch API, so this applies to it by code reading.
     - **This narrows the approved invariant** that a started commit is never cancelled, and adds a path to the
-      ambiguous outcome. Accepting it as a limitation is an owner decision; a fix is proposed for P1-D.2.
+      ambiguous outcome. It is a Major-class limitation: not downgraded, and not resolved.
+
+    **Owner amendment (2026-12-04, narrowly scoped; P1-D.1 evidence §12):**
+    - **The intended invariant stands:** a started commit is never cancelled or abandoned. Restoring it, or a separate
+      explicit owner decision supported by sufficient evidence, is a production-readiness obligation (proposed P1-D.2,
+      workstream C).
+    - **Accepted temporarily, for development only, to merge P1-D.1:** the implemented guarantee is narrower.
+      `CancellationToken.None` prevents cancellation by the request token, not the provider's command timeout.
+    - **This is not production risk acceptance.** Production readiness stays blocked on it.
+    - **Rules that apply meanwhile:**
+      - a timed-out or disconnected COMMIT may already have been applied;
+      - an ambiguous commit is never classified as a confirmed rollback;
+      - no blind retries are introduced.
+    - **Evidence limits:**
+      - a timeout after an applied COMMIT was not reproduced (it is inferred);
+      - the control-plane timeout scenarios were not executed;
+      - no baseline comparison was run, so this record does not claim that P1-D.1 introduced a timeout regression.
 
     **The `SELECT 1` probe** is a correctness check of the transaction's state, under the structured-awaiting contract
     (P1-D). It is not a "dummy database operation" in the sense of A4.13: it neither pads nor equalizes timing. It runs
