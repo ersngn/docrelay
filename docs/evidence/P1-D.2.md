@@ -23,6 +23,7 @@
 | **[P]** | Provider source inspection: Npgsql tag `v10.0.4` (commit `a445c040bf90b22e8921c4a079549c6ce154c9e3`), the published source of the pinned package; line numbers are that tag's. Not executed |
 | **[R]** | Reflection over the pinned assembly `Npgsql.dll` 10.0.4, run locally on 2026-12-04 |
 | **[D]** | PostgreSQL 17 documentation, fetched 2026-12-04 |
+| **[G]** | PostgreSQL source inspection: tag `REL_17_8` (`postgres.c`, `xact.c`). Not executed |
 | **[H]** | Hypothesis or inference. Not executed, and not directly stated by a source above |
 
 ## 1. Ready check
@@ -165,8 +166,8 @@ Each finding states what kind of item it is: a **correction** (a defect in curre
 | F-25 | No timeout, pool size, keepalive or host shutdown setting is pinned in production code, except a 5 s `CommandTimeout` on the lease verifier and a transaction-local 5 s `lock_timeout` for idempotency reservations. No server-side timeout exists anywhere | operational | [S] |
 | F-26 | **M-1 is not shown to be a P1-D.1 regression.** By F-5 the same command timeout governed the commit before P1-D.1. No baseline run exists, so this is source inspection, not an executed comparison | fact for the M-1 record | [P] |
 | F-27 | The bootstrap script and two tests forbid role-level settings (`pg_db_role_setting` must be empty). `ALTER ROLE … SET statement_timeout` is therefore not available without changing them | constraint | [S] |
-| F-28 | Settings given at session start "constitute defaults for the life of the session, but do not affect other sessions". `RESET` restores "the value that the parameter would have had, if no SET had ever been issued". The provider's pool reset is `DISCARD ALL` or a sequence with `RESET ALL` (F-10), and it sends `Options` as the startup options (F-44). Session defaults given there should therefore survive the pool reset. Which value wins when an option is given twice is not documented | research (DX-06) | [D], [P]; the end-to-end result and the precedence are [H] |
-| F-29 | **Corrected by DX-06b: `statement_timeout` does not act on the commit step at all.** A COMMIT held in a deferred trigger for 15 s under a 1.5 s `statement_timeout` was not ended, and it committed when released. With F-20, a production COMMIT is bounded only by the client-side commit bound and by `transaction_timeout` | constraint | [E] run 47415408153 |
+| F-28 | Settings given at session start "constitute defaults for the life of the session, but do not affect other sessions". `RESET` restores "the value that the parameter would have had, if no SET had ever been issued". The provider's pool reset is `DISCARD ALL` or a sequence with `RESET ALL` (F-10), and it sends `Options` as the startup options (F-44). Session defaults given there should therefore survive the pool reset. Which value wins when an option is given twice is not documented | executed: DX-06a (§6) | [D], [P]; the end-to-end result and the precedence [E] run 47415408153 |
+| F-29 | **Corrected by DX-06b: `statement_timeout` does not act on the commit step.** Executed for one shape: a COMMIT held in a deferred trigger for 15 s under a 1.5 s `statement_timeout` was not ended, and it committed when released. In general, by PostgreSQL's source: `finish_xact_command()` disables the statement timeout before it calls `CommitTransactionCommand()`, which runs the deferred triggers and writes the commit record. With F-20, a production COMMIT is bounded only by the client-side commit bound and by `transaction_timeout` | constraint | the shape [E] run 47415408153; the general statement [G] |
 | F-30 | Two data sources in the API process and three in the Worker, each with the provider's default pool of 100, against a server default of 100 connections | operational | [S], [R]; server default [H] |
 | F-31 | ADR-014 says the lease verifier "is bounded by `statement_timeout`". The code uses a client-side `CommandTimeout = 5` and no `statement_timeout` | out of scope, reported (§4.3) | [S] |
 
@@ -386,7 +387,7 @@ and for choosing among existing behaviours. Callers observe what they observe to
 | 4 | Server-rejected commit | execution started and failed with any other server error of severity `ERROR`, or with the provider's timeout failure, **and the session survived** (F-7, F-8) | no | the provider's exception, unchanged |
 | 5 | Connection loss before commit | a provider I/O failure, or a connection found not open, **before** execution of the commit batch started | no: the commit was never requested | the provider's exception; the rollback is implicit and unconfirmed |
 | 6 | Ambiguous commit outcome | execution started and failed, and the session did **not** survive, or the severity is `FATAL` or `PANIC`. This includes every failure while writing the batch (F-43) | **unknown** | the provider's exception, unchanged. Never a rollback claim |
-| 7 | Transaction ownership violation | the marker probe's violation signal with the session intact; or the commit batch could not be constructed while the connection is open; or the provider refused a rollback client-side while the connection is open | this batch: no. **Earlier effects: unknown** | `InvalidOperationException` with a distinct message |
+| 7 | Transaction ownership violation | the marker probe's violation signal with the session intact; or the commit batch could not be constructed while the connection is open; or the provider refused the executor's first rollback client-side, while the connection is open, on a transaction for which no commit batch was started | this batch: no. **Earlier effects: unknown** | `InvalidOperationException` with a distinct message |
 | 8 | Cleanup failure after a known outcome | a protected cleanup step failed after the outcome was decided | as decided | nothing: the outcome stands (I-9) |
 | 9 | Unknown or unsupported provider state | none of the rules matched. This includes any other failure of the execute call with the session intact, such as the provider's "operation in progress" refusal (F-46) | **unknown**; handled as class 6 if execution started, else as class 5 | the original exception |
 
@@ -413,9 +414,12 @@ Notes:
   - The implementation may instead take the signal from a check that does no I/O at all: assigning the transaction
     to a command, which the provider refuses for a completed transaction (F-2). TA-21 pins whichever is used.
   - **Fallback:** any other rollback failure on an open connection is class 9, never class 2.
-  - **It applies on every path that calls rollback** (a rollback outcome, an exception, a refusal) and takes
+  - **It applies only to the executor's first rollback call on a transaction for which it started no commit
+    batch:** a rollback outcome, an exception from the work, or a refusal decided before the batch. There it takes
     precedence over classes 2 and 3. Example: after the work closed and reopened the connection (M32), EF commands
-    fail, the transaction is refused, and that refusal's rollback is then refused client-side: class 7.
+    fail, the transaction is refused before any batch, and that refusal's rollback is refused client-side: class 7.
+  - **Any other refused rollback is class 9.** After a commit batch ran, the same refusal also follows a COMMIT the
+    server rejected or cancelled (executed: DX-02a, DX-03a against DX-05d), so it proves nothing there.
   - This is the one place where the design interprets a provider exception type. §2.5.3 avoids the same
     interpretation after a failed commit, because there the call itself can be avoided; on a rollback path it cannot.
 - **A contract refusal** (nesting, a second user in one scope, a commit outcome from a rollback-only transaction) is
@@ -432,8 +436,8 @@ Notes:
   the transaction and the connection through the existing protected steps. The provider rolls back a transaction that
   is still open and ignores one that already ended (F-10).
 - **Kept:** the refusal path (class 3) still rolls back explicitly, because there the transaction is expected to be
-  open and aborted, and the refusal message reports the rollback state. If the provider refuses that rollback, rule 7
-  applies.
+  open and aborted, and the refusal message reports the rollback state. If the provider refuses that rollback, it is
+  class 7 when no commit batch was started, and class 9 otherwise (§2.5.2).
 - **Removed:** the tenant `EndedByServer` flag and its attribution filter (F-22).
 - **Alternatives considered:** suppressing the event when the rollback throws `InvalidOperationException` on an open
   connection (it interprets a provider exception type); a state-independent raw `ROLLBACK` command (new inventory
@@ -524,7 +528,7 @@ Symbols: **L** lock, **S** statement, **I** idle in transaction, **X** whole tra
 **`CommandTimeout` of zero for the commit** was considered and is **not recommended**: the client would never give up,
 so a frozen server with a live socket pins the request, the connection and the pool slot without limit (against
 I-19). It also needs TCP keepalive as a hard requirement, which code cannot guarantee. And it is not enough for the
-wider form of I-6: S and X would also have to be kept off the commit batch, and transport loss abandons a commit
+wider form of I-6: X would also have to be kept off the commit batch, and transport loss abandons a commit
 whatever is set (§2.6.4 item 5).
 
 #### 2.6.4 Recommended for C (not approved)
@@ -537,12 +541,11 @@ whatever is set (§2.6.4 item 5).
      source) [S].
    - **The factory appends its settings after any options the connection string carries.** The existing role check
      and its refusal tests (a preset role, a preset `app.workspace_id` or `app.user_id`) stay as they are. That the
-     later value wins is [H] (F-28): DX-06 and TC-13. If it does not, the factory instead refuses a connection string
-     whose options set a pinned parameter (fail closed).
+     later value wins was executed (DX-06a); TC-13 keeps it true.
    - Forcing the options also closes the `PGOPTIONS` environment path (F-44).
    - A session-level `SET` of a pinned timeout inside the work would switch it off for that transaction. The constant
      screen covers it at development time, and the pool reset restores the default for the next user (TC-14).
-   - It depends on F-28 (the values survive the pool reset): DX-06 before implementation.
+   - That the values survive the pool reset was executed (DX-06a); TC-02 keeps it true.
    - Not compatible with transaction pooling in front of PostgreSQL (deferred, ADR-013); that would need a new
      decision.
 3. **A finite commit bound Cc**, set on the commit batch (F-9).
@@ -550,13 +553,15 @@ whatever is set (§2.6.4 item 5).
    - `S < C`, with a margin for the server's answer to travel: the server ends a slow statement before the client
      gives up;
    - `Cc ≥ C`;
-   - `Cc + K <` the worker's lease margin (`lease / 3`, 40 s by default): a commit is not awaited past the margin
-     that ADR-016's accepted narrow risk assumes;
-   - `H ≥ Cc + K` plus a margin: a graceful shutdown lets a commit in flight end or be classified;
+   - the **worst-case commit wait** stays below the worker's lease margin (`lease / 3`, 40 s by default): a commit
+     is not awaited past the margin that ADR-016's accepted narrow risk assumes. The worst case is the larger of
+     `Cc + W + K` and `Cc + 2W` (§7.2);
+   - `H` is above the worst-case commit wait, with a margin: a graceful shutdown lets a commit in flight end or be
+     classified;
    - `I` above the longest legitimate client-side gap inside a transaction; `X` above the longest legitimate
      transaction;
    - the sum of all pools of all processes stays below the server's connection limit minus a reserve.
-   - *Illustration only:* S 15 s, I 30 s, X 60 s, C 20 s, Cc 20 s, K 2 s, H 30 s.
+   - The recommended values are in §7.2.
 5. **The commit invariant (owner decision OD-5).** ADR-015 A4.6's intended invariant is "a started commit is never
    cancelled or abandoned". Under the recommended policy a started commit can be:
 
@@ -572,9 +577,10 @@ whatever is set (§2.6.4 item 5).
 
    The alternatives:
    - **OD-5a (recommended): restate the invariant to what can be guaranteed.** The request token never cancels a
-     started commit. The executor waits for it up to Cc. A commit still before its commit record may be cancelled by
-     a server or client bound, with a definite "not committed". Otherwise an expired bound or a lost transport gives
-     an **ambiguous** outcome: a failure that may have been applied, never a rollback, never retried by the executor.
+     started commit. The executor waits for it up to the commit bound and the provider's cancel handling. A commit
+     still before its commit record may be ended by the provider's cancel request at that bound, with a definite
+     "not committed". Otherwise an expired bound, a session the server ended, or a lost transport gives an
+     **ambiguous** outcome: a failure that may have been applied, never a rollback, never retried by the executor.
      *Cost:* the wider wording is given up; a caller can receive a failure for work that applied.
    - **OD-5b: keep "never cancelled".** Cc = 0 (no client timer, so no provider cancel), and X kept off the commit
      batch. *Cost:* nothing bounds a frozen server with a live socket (against I-19); TCP keepalive becomes a hard
@@ -1053,6 +1059,29 @@ same round trip, and would make those paths look more like the committing ones. 
 one provider exception type on rollback paths, with a fallback; and two of the three OD-5 alternatives have no
 verified mechanism. These fixes were applied after round 2 and were not reviewed again.
 
+### 3.4 Round 3: focused confirmation of the diagnostic-driven delta (`0bac055`..`ddf927e`)
+
+**Verdict: revise, for documentation only.** The reviewer checked §6, §7 and the corrected sections against the 19
+report lines, the diagnostic source at `fe9a5b0`, the provider source and the repository. It found that every
+"confirmed" in §6.2 follows from its line, that the refutation of DX-06b is valid for its shape, that the cleanup
+conclusion drawn from DX-02a, DX-03a and DX-05d is sound, and that §7.2's values, §7.3 and §7.7 agree with the
+sources. **No design change and no further run were needed.** The owner decides; the reviewer approves nothing.
+
+| # | Severity | Finding | Resolution |
+|---|---|---|---|
+| A-1 | Major | The proposed ADR wording (§7.1) was stronger than the evidence in item 2 ("at most the commit bound"; the worst case is longer) and narrower than the design in item 3 ("not committed" excluded the cases where COMMIT was never sent, and said nothing on ownership violations) | §7.1 items 2 and 3 rewritten |
+| A-2 | Minor | `Cc + W + K` is the common path, not the worst case: the cancel connection is retried once (`Cc + 2W`), which equalled H; name resolution has no timeout; `PGGSSENCMODE` is another environment path | §6.3 item 2; §7.2: the worst case is 30 s, H is recommended as 35 s, two caveats, and pinning the GSS mode is offered to the owner |
+| A-3 | Minor | Statements left outdated by DX-06b and by the W correction; F-29's "at all" was wider than one executed shape | §2.6.3, §2.6.4 items 2, 4 and 5, F-28; F-29 now separates the executed shape [E] from the general statement, which PostgreSQL's source supports [G] |
+| A-4 | Minor | Rule 7's third signal was not scoped tightly enough | §2.5.2 and §2.5.3: only the executor's first rollback on a transaction for which no commit batch was started; any other refused rollback is class 9 |
+
+**Verified before applying** (read-only): the provider's default GSS mode and its retry; the missing timeout on name
+resolution; and, in PostgreSQL's source at `REL_17_8`, that `finish_xact_command()` disables the statement timeout
+before `CommitTransactionCommand()`, and that `CommitTransaction` disables the transaction timeout, with interrupts
+held, before it writes the commit record.
+
+**The commit invariant drew a Major twice** (R-4 in round 1, A-1 here), both times because its wording claimed more
+than the mechanism gives. §7.1 is therefore the part of this note that most needs the owner's own reading.
+
 ## 4. Owner design-approval gate
 
 ### 4.1 Decisions requested (first gate; decided in §4.4)
@@ -1189,9 +1218,12 @@ does not.
 1. **`statement_timeout` does not act on the commit step.** F-29, §2.6.2, §2.6.3, §2.6.4 item 5 and TC-04 are
    corrected in place. The commit step is bounded by the client-side commit bound and by `transaction_timeout` only.
    No new mechanism follows from this; the commit invariant's wording does (§7.1).
-2. **The worst-case commit wait includes the provider's cancel connection.** The cancel request opens a connection
-   with the connect timeout W before the cancellation wait K starts (`NpgsqlConnector.cs:2256-2263`) [P]. The ordering
-   constraint is therefore `Cc + W + K`, not `Cc + K` (§7.2).
+2. **The worst-case commit wait includes the provider's cancel connection** [P]. The cancel request opens a
+   connection with the connect timeout W before the cancellation wait K starts (`NpgsqlConnector.cs:2256-2263`). With
+   the provider's default GSS encryption mode ("prefer") a failed cancel connection is retried once with a fresh W
+   (`:2268-2281`), and a cancel that could not be delivered breaks the connection without waiting K. The worst case
+   is therefore the larger of `Cc + W + K` and `Cc + 2W`, not `Cc + K` (§7.2). The run did not exercise this: in
+   DX-02b the cancel connection passed without delay, and the measured 4.0 s is `Cc + K`.
 3. **Appending the forced options works.** The fail-closed alternative of §2.6.4 item 2 is not needed.
 4. **Nothing else changes:** the marker and its coverage, the classes and rules, the `Unscoped` option U3, the
    recorded limitation R-a, and no new mechanism for workstream D.
@@ -1201,7 +1233,12 @@ does not.
 - DX-02, DX-03, DX-05 and DX-06 are provider-level. That the **executors** behave accordingly is proven by the
   subpackages' tests (the TB, TA and TC rows), not by this run.
 - One run, one PostgreSQL version, one provider version, one execution per case.
-- `transaction_timeout` firing after the commit record was not produced. Class 6 covers it by rule.
+- `lock-still-held=True` in the held-commit lines is a constant of the report, true by construction (the lock is
+  released only afterwards). It is not a measurement.
+- DX-06b proves the statement-limit result for its shape. The general statement rests on PostgreSQL's source (F-29).
+- `transaction_timeout` firing after the commit record was not produced. PostgreSQL disables that timer, with
+  interrupts held, before it writes the commit record (`xact.c`, `CommitTransaction`) [G]; class 6 still covers a
+  session ended during the commit batch, by rule.
 - The confirmatory experiments DX-01, DX-04 and DX-08 were not run (not authorized, and not design-critical).
 - DX-07 used the test suite's idempotent command; no production command uses idempotency yet (F-35).
 
@@ -1244,17 +1281,22 @@ acceptance that follows it.
 >
 > 1. **Request-cancellation independence.** Cancellation of the request is honoured until the executor starts the
 >    commit step. From then on the request's cancellation token has no effect on the commit.
-> 2. **Bounded commit step.** The executor waits for the commit's answer for at most the commit bound. The server
->    ends a session whose transaction exceeds the transaction limit. Both values are pinned by the data-source
->    factories and cannot be changed by a connection string.
-> 3. **Truthful outcome.** The executor reports a commit as:
+> 2. **Bounded commit step.** The executor sets a commit bound on the commit step. Its wait ends at the latest when
+>    that bound, the provider's cancel connection and the provider's cancellation wait have expired. The server also
+>    ends a session whose transaction exceeds the transaction limit. The data-source factories pin the connection
+>    values and the server-side limits, so a connection string cannot weaken them. A statement inside the work that
+>    changes a limit for its own session is excluded at development time, not at runtime.
+> 3. **Truthful outcome.** Every outcome describes the executor's own transaction. The executor reports a commit as:
 >    - **committed** only when the server confirmed it;
->    - **not committed** only when the server's answer proves it: the server reported an error and the session
->      stayed usable. This includes a commit that was still before its commit record when the provider's cancel
->      request at the commit bound ended it;
+>    - **not committed** only when the executor never sent the COMMIT, or the server reported an error and the
+>      session stayed usable. The second case includes a commit that was still before its commit record when the
+>      provider's cancel request at the commit bound ended it;
 >    - **ambiguous** in every other case: the bound expired without an answer, the session was lost, or the server
 >      ended the session. An ambiguous outcome is reported as a failure that may have been applied. It is never
 >      reported or classified as a rollback, or as "not applied".
+>
+>    When the executor finds that its transaction was ended or replaced behind it, it reports an ownership
+>    violation and says that the effects of the earlier work are unknown.
 > 4. **No blind retry.** The executor never repeats a commit or a transaction. A caller repeats an operation after an
 >    ambiguous outcome only through a repeat-safe path, as the backend standards define it.
 > 5. **What is not guaranteed.** A transport failure, a bound that expires without an answer, or a process that stops
@@ -1285,13 +1327,14 @@ limit).
 | `CommandTimeout` (C) | 20 s | connection setting, forced | S plus 5 s for the answer to travel: the server answers first for statements of the work |
 | Commit bound (Cc) | 20 s | the commit batch's own timeout | a production COMMIT has no work before its commit record (F-20); 20 s without an answer means an unhealthy server or network |
 | `CancellationTimeout` (K) | 2 s | connection setting, forced | the provider's default, made explicit |
-| `Timeout` (W): connect, pool wait, and the cancel connection | 5 s | connection setting, forced | a request fails fast when the pool is exhausted, before any transaction begins; it also bounds the provider's cancel connection |
-| Host shutdown timeout (H) | 30 s | `HostOptions`, API and Worker | at least `Cc + W + K` |
+| `Timeout` (W): connect, pool wait, and the cancel connection | 5 s | connection setting, forced | a request fails fast when the pool is exhausted, before any transaction begins; it also bounds each attempt of the provider's cancel connection |
+| Host shutdown timeout (H) | 35 s | `HostOptions`, API and Worker | above the worst-case commit wait of 30 s |
 | TCP keepalive | not pinned | operations | not needed for the bounds above |
 
 **Ordering that these values satisfy:**
 - statements of the work: 5 s (own lock waits) < S 15 s < C 20 s;
-- the commit step: worst case `Cc + W + K` = 27 s, below the worker's lease margin (40 s) and below H (30 s);
+- the commit step: the worst-case wait is the larger of `Cc + W + K` (27 s) and `Cc + 2W` (30 s), so 30 s. That is
+  below the worker's lease margin (40 s) and below H (35 s);
 - I 30 s and X 60 s are above S; X is below the lease (120 s).
 
 **Pools (`MaxPoolSize`, forced; `MinPoolSize` 0):**
@@ -1305,6 +1348,14 @@ limit).
 (about 15), stays below the server's limit minus its reserved connections. With PostgreSQL's default limit of 100:
 one API and one Worker use 40; two APIs and one Worker use 70. A third API instance needs a higher server limit or
 smaller pools. **This is the part that must be re-evaluated with real deployment facts.**
+
+**Two caveats on the commit bound [P]:**
+- `Cc + 2W` exists because the provider retries a failed cancel connection once when GSS encryption is in its
+  default "prefer" mode. Pinning that mode to "disable" would reduce the worst case to 27 s and would also close
+  the `PGGSSENCMODE` environment path (the same kind of path as `PGOPTIONS`, F-44). It is a security-relevant
+  connection setting, so it is **offered, not recommended here**: the owner decides.
+- Name resolution in the provider's synchronous connect has no timeout (`NpgsqlConnector.cs:1321`). The bound above
+  assumes the database host resolves promptly.
 
 **Effective settings and override protection:**
 - every value above is written by the factory after the connection string is parsed, as the five flags are today, so
@@ -1337,7 +1388,8 @@ smaller pools. **This is the part that must be re-evaluated with real deployment
 | Acceptance | TB-01 to TB-16 and TC-01 to TC-14 pass with their negative controls on the real roles | TA-01 to TA-25 pass with their negative controls; `KnownRisk-ControlPlaneReplacedTransaction` is converted for commit paths; TA-20 and TA-22 carry a known-risk trait | TD-01 to TD-09 pass; every errata item of §2.16 is done |
 | For every PR | the checks change-aware CI selects are green; `code-reviewer` (Opus) and `security-reviewer` find no Blocker or Major; no API, schema, grant, RLS or dependency change; the open items of §7.8 stay recorded as open |||
 
-The 67 rows of §2.13 are reused as they are, with one row changed by the diagnostic (TC-04).
+The 67 rows of §2.13 are reused as they are, with one row changed by the diagnostic (TC-04). Until PR 2 adds the
+ownership rule, a refused rollback in PR 1 is class 9, which is safe.
 
 ### 7.4 Caller inventory for the `Unscoped` decision (OD-4) [S]
 
