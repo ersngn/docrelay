@@ -1,7 +1,8 @@
 # P1-C — One role-verification helper
 
 - **Type:** owner-authorized work package (2026-12-04; not a backlog story; no `progress.json` entry).
-- **Status:** **implemented in PR #29** (§6), on the owner-approved design. Not merged.
+- **Status:** **implemented in PR #29** (§6), on the owner-approved design; reviewed (§7); ready for owner review.
+  Not merged.
 - **Risk level: HIGH** (§1).
 - **Branch:** `task/P1-C-role-verifying-data-source`, created from main
   `e15d0dcf6a94220fc5717c4831706955cea8ed9c` before any file was written. PR #29.
@@ -259,7 +260,9 @@ schema, grant, RLS, dependency, public API or CI workflow. No timeout, pool or s
 
 | Check | Result |
 |---|---|
-| PR CI on the head `7ff14a8`, run [47436159397](https://github.com/ersngn/docrelay/actions/runs/47436159397) | **success.** Backend only: **1693 passed, 0 failed, 0 skipped**; hygiene and scripts: success; `CI gate`: success. 4.92 job minutes |
+| PR CI on `7ff14a8` (the reviewed head), run [47436159397](https://github.com/ersngn/docrelay/actions/runs/47436159397) | **success.** Backend only: **1693 passed, 0 failed, 0 skipped**; hygiene and scripts: success; `CI gate`: success. 4.92 job minutes |
+| PR CI on `8ff7d9a` (the last head that changes code or tests), run [47440931474](https://github.com/ersngn/docrelay/actions/runs/47440931474) | **success.** Backend only: **1695 passed, 0 failed, 0 skipped** (T-7 and its negative control added); hygiene and scripts: success; `CI gate`: success. 6.15 job minutes |
+| PR CI on the final head | the commit that records this section changes documentation only. Its automatic run is recorded in the PR description |
 | Unit tests, local, on the refactor | 237 passed, 0 failed |
 | Architecture tests, local, on the refactor | 89 passed, 0 failed (the first local run failed 2: the inventory parser read the first version of the "Removed by P1-C" table as inventory rows; the table's columns were reordered) |
 | Script unit tests, hygiene, backlog, dependency plan, problem resources, local | pass |
@@ -321,7 +324,7 @@ MUTATION-REPORT mutant=sync-unverified expectation=T-4-FAILED-for-all-three [T-4
 | 3 | Least-privilege, role-drift, preset and superuser protections preserved | T-3, T-3b, T-4, T-5; `DatabaseRoleTests`, `RoleDriftTests`, `IdentityDatabaseSecurityTests`, `DispatchQueueSecurityTests` green in CI |
 | 4 | RS-05, RS-06, RS-09 consolidated | RS-25; the inventory tests |
 | 5 | Public interfaces and runtime behaviour unchanged | the three types' shape is untouched; 1678 pre-existing tests green; T-1 to T-5 pass before and after the refactor |
-| 6 | Role-specific regression tests and applicable checks pass | PR CI run 47436159397 |
+| 6 | Role-specific regression tests and applicable checks pass | PR CI runs 47436159397 and 47440931474 (§6.3) |
 
 ### 6.6 Added after the reviews
 
@@ -333,8 +336,14 @@ MUTATION-REPORT mutant=sync-unverified expectation=T-4-FAILED-for-all-three [T-4
 - **Its negative control is in the suite**, because it needs PostgreSQL and the one authorized mutation run was
   already used: `The_fail_closed_checks_detect_a_builder_that_fails_open` runs the same checks against two deliberately
   wrong builders owned by the test (one accepts everything but a false answer, one swallows a failing check) and
-  requires the checks to fail. **Limit:** this proves the checks are sensitive to those defects; it does not mutate
-  the production builder itself.
+  requires the checks to fail. **Limits of this control** (the security reviewer rates it partial):
+  1. it runs look-alike builders; it does not mutate the production builder. T-7 itself does run the production
+     builder through the same checks;
+  2. it accepts any assertion failure and does not pin which check failed;
+  3. it stops at the first failing check for each defect (the NULL answer on the asynchronous path, and the failing
+     statement on the asynchronous path). That the no-row checks and the synchronous checks would also catch a defect
+     is shown by reading, not by execution;
+  4. nothing shows that the look-alike with both defects switched off passes.
 - **T-6 tightened (security review F-3):** it now pins every call site of the builder, not only every owner.
 
 ## 7. Independent post-implementation reviews (base `e15d0dc`, head `7ff14a8`)
@@ -388,6 +397,44 @@ was loosened, and that the diff holds no secret or personal data.
 **Process note:** the branch head moved during this review, because the implementation evidence was committed while
 it ran. The reviewer noticed and reviewed the diff file it was given. The unreviewed delta is listed in §7.3.
 
-### 7.3 Confirmation round
+### 7.3 Confirmation round (head `8ff7d9a`; delta `7ff14a8..8ff7d9a`)
 
-*Recorded below once it has run on the final head.*
+Both reviewers received the delta diff and the raw outputs of their reproduction requests. The delta changes three
+documentation files and two test files; no file under `src/` changed after the reviewed head.
+
+- **`code-reviewer`: no open Blocker or Major.** Major-1 and Minor-1 are resolved. It checked the raw outputs against
+  §6 (the design note unchanged since approval, the tests written first, the CI totals 1678, 1692, 1693, 1695, the
+  local runs, the 14 local mutants, the mutation run) and accepted the six remote mutants as covering the same checks
+  as the six it had named. The delta adds no new Blocker or Major.
+- **`security-reviewer`: no open Blocker or Major.** F-1 is resolved: T-7 drives the production builder on both paths,
+  and by reading, both mutants it had named now fail T-7. The F-3 fix is correct. It rates the in-suite negative
+  control as **partial** (the four limits in §6.6): a residual Minor for the owner, not fixed here, because tightening
+  it would change tests again after the review.
+
+### 7.4 Listed for the owner
+
+| # | Item | Status |
+|---|---|---|
+| 1 | The in-suite negative control of T-7 is partial (§6.6). Its two production mutants were shown to fail T-7 by reading, not by a run | open; a test-only tightening, or one more mutation run, would close it |
+| 2 | The branch `mutation/p1-c-role-verification` carries a deliberate defect switch; main is not protected, so "never merged" is a convention | owner decision: delete the remote branch now that its run is recorded, or keep it. Not deleted here |
+| 3 | T-6 does not see connections opened from a raw connection string (the Migrator and design time) | the approved exclusion of C-8; unchanged |
+| 4 | The runtime check does not refuse a preset `app.user_id` (PC-3) | preserved by owner decision; recorded, no task |
+| 5 | No check statement refuses a role with `REPLICATION`; a `session_authorization` startup option is not characterized by a test | behaviour of main, preserved; recorded, no task |
+
+## 8. Pilot metrics (DEV-OPT-01 §10)
+
+| Metric | Value |
+|---|---|
+| Owner interactions | 2: the authorization, and the design approval with PC-1 to PC-3 |
+| Owner rounds that found a Blocker or Major | 0 |
+| Majors found before implementation | 2 (architect review of the design), resolved before approval |
+| Majors found after implementation | 2: missing evidence (code review), an untested fail-closed clause (security review). Neither was a code defect; both are resolved |
+| Blockers | 0 |
+| Commits after the first complete code state (`dd76f05`) | 4: a comment fix, the evidence, the review fixes (tests only), the review record |
+| PR CI runs before the final head | 3: one with a red gate (a comment named a repository path), two green. 16.25 job minutes |
+| Mutation runs | 1, failed by design. 4.47 job minutes |
+| Local negative controls | 14 of 14 killed |
+
+Two process errors of mine, recorded so they are not repeated: the script unit tests were not run locally before the
+first push, which cost one red CI run; and documentation was committed while the security review was reading the
+branch, so its head moved under the reviewer.
