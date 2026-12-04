@@ -113,17 +113,22 @@ Each finding states what kind of item it is: a **correction** (a defect in curre
 | # | Finding | Label |
 |---|---|---|
 | F-1 | A provider transaction counts as completed when the connector's status is idle: `IsCompleted => _connector is null \|\| _connector.TransactionStatus == TransactionStatus.Idle` (`NpgsqlTransaction.cs:45`). The status comes from each round trip's ReadyForQuery (`NpgsqlConnector.cs:1985`). So a raw `ROLLBACK` followed by a raw `BEGIN` makes the **same object live again** | [P] |
-| F-2 | Assigning a completed transaction to a command throws `InvalidOperationException("Transaction is already completed")` (`NpgsqlCommand.cs:1670`). The `NpgsqlBatch(connection, transaction)` constructor assigns it (`NpgsqlBatch.cs:107`). This is the refusal P1-D experiment E5 observed, and it happens **before anything is sent** | [P]; E5 [E] |
+| F-2 | Assigning a completed transaction to a command throws `InvalidOperationException("Transaction is already completed")` (`NpgsqlCommand.cs:1670-1671`). The `NpgsqlBatch(connection, transaction)` constructor assigns it (`NpgsqlBatch.cs:107`). This is the refusal P1-D experiment E5 observed, and it happens **before anything is sent** | [P]; E5 [E] |
 | F-3 | One transaction object per connector, reused: `connector.Transaction ??= new NpgsqlTransaction(connector)` (`NpgsqlConnection.cs:644`). Reference equality never identifies a transaction | [P] |
 | F-4 | `PostgresException.BatchCommand` is set only when the connection setting `IncludeFailedBatchedCommand` is true (`NpgsqlDataReader.cs:545, 736`). Its default is false, and no data source sets it. **This explains the null `BatchCommand` in the diagnostic run** | [P], [R] |
 | F-5 | The pre-P1-D.1 commit path, `NpgsqlTransaction.CommitAsync`, runs under `StartUserAction` with no command, so its read and write timeout is `Settings.CommandTimeout` (`NpgsqlTransaction.cs:126-137`, `NpgsqlConnector.cs:2920-2921`), and a provider cancel is attempted on timeout. **The command timeout bounded the commit before P1-D.1 as well** | [P] |
 | F-6 | On a read timeout the provider sends one cancel request, then waits `CancellationTimeout` more (0 means no limit, a negative value skips the wait). If that wait also expires it **breaks the connection** (`NpgsqlReadBuffer.cs:150-178, 333-362`) | [P] |
 | F-7 | A `57014` that arrives after the provider's own cancel is converted to `NpgsqlException(inner TimeoutException)` and the connection is **not** broken (`NpgsqlConnector.cs:1809-1819`) | [P] |
-| F-8 | A server error breaks the connection immediately only for SQLSTATE classes 53, 58, F0, XX and 57P01, 57P02, 57P03 (`PostgresErrorCodes.cs:468-477`). Any other error is thrown after ReadyForQuery was read. An error not followed by ReadyForQuery (the server closed the socket) surfaces after the I/O failure broke the connection (`NpgsqlConnector.cs:1772-1786, 1826-1831`) | [P] |
+| F-8 | A server error breaks the connection immediately only for SQLSTATE classes 53, 58, F0, XX and 57P01, 57P02, 57P03 (`PostgresErrorCodes.cs:468-477`). Any other error is thrown after ReadyForQuery was read. An error not followed by ReadyForQuery (the server closed the socket) surfaces after the I/O failure broke the connection (`NpgsqlConnector.cs:1772-1786, 1826-1831`). A broken connection's `FullState` is `Broken` (`:2551`) | [P] |
 | F-9 | `NpgsqlBatch.Timeout` is the batch's own command timeout (`NpgsqlBatch.cs:24-28`), so the commit batch can carry its own bound | [P], [R] |
-| F-10 | Disposing a provider transaction rolls it back if it is still open, does nothing if it is completed, and **swallows** a rollback failure (`NpgsqlTransaction.cs:336-366`) | [P] |
+| F-10 | Disposing a provider transaction rolls it back if it is still open, does nothing if it is completed, and **swallows** a rollback failure (`NpgsqlTransaction.cs:336-366`). When a connection returns to the pool, the provider rolls back a transaction that is still open or failed, then resets the session with `DISCARD ALL`, or with a sequence that includes `RESET ALL` (`NpgsqlConnector.cs:2689-2722, 2755-2784`) | [P] |
 | F-11 | Defaults: `CommandTimeout` 30 s, `CancellationTimeout` 2000 ms, `Timeout` 15 s, `KeepAlive` 0, `TcpKeepAlive` false, `MaxPoolSize` 100, `IncludeFailedBatchedCommand` false. `InternalCommandTimeout` is obsolete ("no longer needed and does nothing") | [R] |
 | F-12 | `NpgsqlTransaction.IsCompleted`, `NpgsqlConnection.Connector` and the connector's transaction status are internal. **No public API exposes the transaction state** | [R], [P] |
+| F-42 | **A broken connection takes its pool with it.** When a connection breaks on an I/O or timeout failure, or on a critical server error, the provider marks the database offline and clears the data source's pool (`NpgsqlConnector.cs:2519-2526`) | [P] |
+| F-43 | A failure or timeout while **writing** always breaks the connection (`NpgsqlWriteBuffer.cs:175-183, 230, 268`) | [P] |
+| F-44 | `Options` is sent as the startup `options` parameter. When the connection string has none, the provider uses the `PGOPTIONS` environment variable (`NpgsqlConnector.cs:902-904`). Today an environment variable can therefore set session parameters for every data source | [P] |
+| F-45 | `PostgresException.InvariantSeverity` is the severity "not localized"; `Severity` can be localized (`PostgresException.cs:242-252`) | [P] |
+| F-46 | `NpgsqlOperationInProgressException` derives from `NpgsqlException`: a client-side refusal at execute is a provider exception, not a server error | [P] |
 
 **Workstream A**
 
@@ -135,8 +140,12 @@ Each finding states what kind of item it is: a **correction** (a defect in curre
 | F-16 | A raw `COMMIT` alone makes the commit step fail (F-2) although the earlier work **is durable**: a false failure. A raw `COMMIT` then `BEGIN` commits the earlier work prematurely; the reported outcome then describes only the later part | hardening | [H] |
 | F-17 | A later tenant adoption re-applies the scope in whatever transaction is current. After a replacement it would therefore scope the replacement transaction, and that context's writes could commit while the earlier work was lost | hardening (a design constraint for any marker) | [S] |
 | F-18 | No production code path issues transaction control behind an executor. This rests on the two development-time controls of §2.1 | mitigation (development time only) | [S] |
-| F-19 | Server-side code cannot end the executor's transaction: "If CALL is executed in a transaction block, then the called procedure cannot execute transaction control statements" | mitigation | [D] |
+| F-19 | Server-side code cannot end the executor's transaction: "If CALL is executed in a transaction block, then the called procedure cannot execute transaction control statements", and the same for `DO` | mitigation | [D] |
 | F-20 | No deferrable constraint or constraint trigger exists in the production schema. Today a COMMIT has no user-level work before its commit record | fact | [S] |
+| F-47 | **Savepoints are outside every control.** The lifecycle-owner test does not match EF's `CreateSavepoint`, `RollbackToSavepoint`, `ReleaseSavepoint` or the provider's `Save` and `Release` (`BackendStandardsTests.cs:139-152`). `TenantScopeInterceptor` overrides no savepoint hook, and the control plane has no transaction interceptor. Work could roll back part of an executor's transaction, including another joined operation's writes, or make an aborted transaction usable again, and the commit would report success. No production code uses savepoints | hardening (a gap that predates this work; found by the architect review) | the gap [S]; the outcome [H] |
+| F-48 | The tenant pipeline commits every successful result, also when no context ever adopted the transaction (`TenantUnitOfWork.cs:76-80`). Such a transaction never sends a scope statement | design constraint for the marker (found by the architect review) | [S] |
+| F-49 | In an aborted transaction PostgreSQL runs nothing but transaction control (25P02). **No setting can be read there, so ownership cannot be verified in an aborted transaction** | limit of any marker | [E] for 25P02 (existing refusal tests); the conclusion follows |
+| F-50 | The executors verify nothing on a rollback outcome or an exception: they call the provider's rollback (`TenantUnitOfWorkImpl.cs:211-227`, `ControlPlaneTransaction.cs:127-138`). A refused commit on the tenant plane says "it was rolled back, not committed" (`TenantUnitOfWorkImpl.cs:61`) | constraint: see I-5 (found by the architect review) | [S] |
 
 **Workstream B**
 
@@ -154,9 +163,9 @@ Each finding states what kind of item it is: a **correction** (a defect in curre
 | F-25 | No timeout, pool size, keepalive or host shutdown setting is pinned in production code, except a 5 s `CommandTimeout` on the lease verifier and a transaction-local 5 s `lock_timeout` for idempotency reservations. No server-side timeout exists anywhere | operational | [S] |
 | F-26 | **M-1 is not shown to be a P1-D.1 regression.** By F-5 the same command timeout governed the commit before P1-D.1. No baseline run exists, so this is source inspection, not an executed comparison | fact for the M-1 record | [P] |
 | F-27 | The bootstrap script and two tests forbid role-level settings (`pg_db_role_setting` must be empty). `ALTER ROLE … SET statement_timeout` is therefore not available without changing them | constraint | [S] |
-| F-28 | `RESET` restores "the value that the parameter would have had, if no SET had ever been issued", whose source may be "command-line options". `DISCARD ALL` includes `RESET ALL`. Session defaults given in the connection's startup options should therefore survive the pool reset | research (DX-06) | [D]; the conclusion is [H] |
+| F-28 | Settings given at session start "constitute defaults for the life of the session, but do not affect other sessions". `RESET` restores "the value that the parameter would have had, if no SET had ever been issued". The provider's pool reset is `DISCARD ALL` or a sequence with `RESET ALL` (F-10), and it sends `Options` as the startup options (F-44). Session defaults given there should therefore survive the pool reset. Which value wins when an option is given twice is not documented | research (DX-06) | [D], [P]; the end-to-end result and the precedence are [H] |
 | F-29 | `statement_timeout` cannot bound the durable part of a COMMIT (the commit record's flush). With F-20, a slow production COMMIT today is a slow flush, which only the client-side bound limits | constraint | [H] (PostgreSQL internals) |
-| F-30 | Three data sources per process, each with the provider's default pool of 100, against a server default of 100 connections | operational | [R]; server default [H] |
+| F-30 | Two data sources in the API process and three in the Worker, each with the provider's default pool of 100, against a server default of 100 connections | operational | [S], [R]; server default [H] |
 | F-31 | ADR-014 says the lease verifier "is bounded by `statement_timeout`". The code uses a client-side `CommandTimeout = 5` and no `statement_timeout` | out of scope, reported (§4.3) | [S] |
 
 **Workstream D**
@@ -185,8 +194,8 @@ owner decisions (§4.1), not silent changes.
 | I-2 | No cross-tenant data access; scope stays transaction-local and fail closed | ADR-013; Database Design §02 |
 | I-3 | Default-deny authorization; nothing here changes an authorization decision | CLAUDE.md invariants |
 | I-4 | Only the executor begins, commits or rolls back its transaction | standards §10; lifecycle-owner test |
-| I-5 | A transaction ended or replaced behind an executor, or committed prematurely, is never reported as a normal outcome | new; closes `KnownRisk-ControlPlaneReplacedTransaction` |
-| I-6 | Request cancellation never cancels a started commit | P1-E; ADR-015 A4.6 |
+| I-5 | A transaction ended or replaced behind an executor, or committed prematurely, is never reported as a normal outcome. **The recommended design meets this on the commit path of a transaction that is not aborted (I-5a). It does not meet it on rollback, exception and aborted paths, or for savepoints (I-5b): see the conflicts below** | the owner's invariant 5; I-5a would close `KnownRisk-ControlPlaneReplacedTransaction` |
+| I-6 | ADR-015 A4.6, owner amendment: "The intended invariant stands: a started commit is never cancelled or abandoned." **Implemented today, and preserved here, is the narrower form:** request cancellation never cancels a started commit. The wider form is the subject of OD-5 | P1-E; ADR-015 A4.6 |
 | I-7 | An ambiguous commit is never reported or classified as a confirmed rollback, or as "not applied" | ADR-015 A4.6 owner amendment |
 | I-8 | No blind retry of a potentially applied effect (definition in §2.7.1) | ADR-015 A4.6 owner amendment; ADR-013 |
 | I-9 | Cleanup never replaces the original failure or a confirmed success | standards §10 |
@@ -199,15 +208,21 @@ owner decisions (§4.1), not silent changes.
 | I-16 | No SQL text, parameter, token, email address, PII or customer data in logs | CLAUDE.md; data boundaries |
 | I-17 | No unapproved schema, API, grant, RLS or dependency change | the brief; CLAUDE.md |
 | I-18 | Outcome claims are exact: "committed", "not committed" and "unknown" are distinct, and a claim is made only when the server's answer proves it | new (workstream B) |
-| I-19 | A started commit is bounded: it cannot hold a request, a connection or a pool slot without limit | new (workstream C); see the conflict below |
+| I-19 | A started commit is bounded: it cannot hold a request, a connection or a pool slot without limit | new (workstream C); it conflicts with the wider form of I-6 |
 
 **Conflicts found:**
 - **I-5 against I-13**, for `Unscoped` control-plane transactions only. Detecting a replacement needs a server-side
   reference set **before** the replacement. An `Unscoped` transaction has no statement of its own at begin, so the
   reference costs one round trip there. Decision OD-4.
-- **I-19 against the absolute form of "a started commit is never cancelled or abandoned".** Any finite client bound
-  can end the wait for a commit that later applies. No timeout policy removes this: a transport failure during COMMIT
-  is ambiguous by nature. Decision OD-5.
+- **I-19 against the wider form of I-6** ("never cancelled or abandoned"). Every bound either cancels a started
+  commit that is still before its commit record, or abandons one that may apply later. Transport loss abandons one
+  whatever is configured. §2.6.4 item 5 lists each way. Decision OD-5.
+- **I-5 on paths that do not commit.** The ownership check runs in the commit batch. After a premature `COMMIT`
+  behind the executor, a later rollback outcome, exception or aborted transaction is still reported as a rollback or
+  a refusal, while the earlier work is durable. On an aborted transaction no check is possible at all (F-49).
+  Decision OD-11.
+- **I-5 and I-1 for savepoints** (F-47): a partial rollback behind the executor is not detected by any candidate. The
+  design adds development-time prevention only. Listed for the owner under OD-11.
 
 ### 2.4 Workstream A: transaction ownership integrity
 
@@ -219,8 +234,10 @@ owner decisions (§4.1), not silent changes.
 | Raw `COMMIT` | commit step fails; earlier work durable [H] | the same [H] | **false failure** |
 | `ROLLBACK`, then `BEGIN` | later writes fail RLS; a trailing replacement reports success with the work lost [H] | reported committed, work lost [E] | **false success** |
 | `COMMIT`, then `BEGIN` | earlier work durable; the outcome covers the later part only [H] | the same [H] | **partial commit**; a reported rollback can hide durable effects |
-| Provider or EF lifecycle API | blocked at development time by the lifecycle-owner test [S]. At runtime the same object returns (F-3), so the outcomes equal the raw paths [H] | the same | as the raw paths |
-| Connection closed, or closed and reopened | the provider refuses later commands and the commit batch (F-1, F-2) [H] | the same [H] | true failure, unclassified |
+| A premature `COMMIT`, then a rollback outcome, an exception or an aborted transaction | reported as a rollback or a refusal ("rolled back, not committed"); the earlier work is durable (F-50) [H] | the same [H] | **false rollback** |
+| Savepoint, then a partial rollback | not detected; reported as committed without the rolled-back part (F-47) [H] | the same [H] | **false success** for the lost part |
+| Provider or EF lifecycle API | commit, rollback, begin, adopt and enlist calls are blocked at development time by the lifecycle-owner test [S]; savepoint calls are not (F-47). At runtime the same object returns (F-3), so the outcomes equal the raw paths [H] | the same | as the raw paths |
+| Connection closed, or closed and reopened, by the work | the open transaction is rolled back on close (F-10); the provider refuses later EF commands and the commit batch (F-1, F-2) [H] | the same; a raw command on a reopened connection would run outside any transaction [H] | a failure, unclassified; no test exists (TA-23) |
 | Stale references | generation marker and flow ownership reject them [E] P1-D | contexts are detached at the end; the guard requires the active transaction [S] | fail closed |
 | Nested and joined | leases; the atomic claim [E] P1-D | the atomic claim [E] | fail closed |
 | Unawaited work at the outcome | `Quiesce` disqualifies the transaction [E] P1-D | **convention only** (structured awaiting) [S] | tenant: fail closed. Control plane: unchanged, see §2.9 |
@@ -240,6 +257,7 @@ owner decisions (§4.1), not silent changes.
 | Detects replacement | no | no (prevents some) | no (prevents some) | **yes**, every path, raw or API | yes | **no**: the state is identical after `ROLLBACK`+`BEGIN` (F-1), and not public (F-12) |
 | Detects a premature COMMIT | no | no (prevents some) | no (prevents some) | yes, at the commit boundary | yes, at the commit boundary | only "ended, not restarted" (already F-2) |
 | Is detection too late | n/a | n/a (prevention) | n/a (prevention) | **late for a premature COMMIT** (already durable); in time for the replacement's own commit | the same | the same |
+| Where detection applies | n/a | n/a | every EF command | **the commit path of a transaction that is not aborted.** Not a rollback outcome, an exception or an aborted transaction (F-49, F-50), unless the rollback is also probed (§2.4.3 item 5) | the same | n/a |
 | Permissions, isolation | none | none | none | a custom `app.*` setting, as today's scope settings: no grant [D]. RLS does not read it | `pg_locks` is readable by default; a transaction ID needs none | none |
 | Abort and connection loss | n/a | n/a | n/a | an aborted transaction still fails with 25P02 first; connection loss is unchanged | the same | n/a |
 | PostgreSQL and Npgsql | n/a | n/a | relies on EF text reaching the interceptor | plain SQL; one extra bind parameter | `pg_current_xact_id()` forces an ID; `…_if_assigned()` is NULL at begin, so it cannot be a begin reference [D] | needs internals: rejected |
@@ -248,7 +266,7 @@ owner decisions (§4.1), not silent changes.
 | Pool | n/a | n/a | n/a | transaction-local; gone at the end, and reset on return [D] | none | none |
 | Testability | exists | simple, with a planted control | needs a statement splitter and false-positive cases (`CASE … END`) | deterministic integration tests per path | deterministic | n/a |
 | Complexity | none | low | medium, and heuristic | low to medium | medium | n/a |
-| What it leaves | F-13, F-15, F-16 at runtime | dynamic SQL; API calls made by reflection | commands that bypass EF; dynamic splitting errors | a premature COMMIT's effects; deliberate marker forgery (out of the threat model) | the same, at higher cost | everything |
+| What it leaves | F-13, F-15, F-16 at runtime | dynamic SQL; API calls made by reflection | commands that bypass EF; dynamic splitting errors | a premature COMMIT's effects; **a premature COMMIT followed by a rollback or an abort; savepoint rollbacks (F-47)**; deliberate marker forgery (out of the threat model) | the same, at higher cost | everything |
 
 Also rejected: a savepoint as marker (it forces subtransactions for all later writes) and a transaction-scoped advisory
 lock (it needs `pg_locks` to verify).
@@ -259,12 +277,17 @@ in-session mechanism can stop it: such code can also set the tenant scope.
 
 #### 2.4.3 Recommended for A (not approved)
 
-1. **Detection and containment at runtime: the ownership marker (A3)**, on the tenant executor and on `ForUser`
+"Ownership marker" below means the new server-side setting. It is unrelated to the existing in-process `ScopeMarker`.
+
+1. **Detection and containment at the commit: the ownership marker (A3)**, on the tenant executor and on `ForUser`
    control-plane transactions, at **no extra round trip**:
    - **Established once per transaction**, inside the statement the transaction already sends at begin: the tenant's
      first scope statement, and the control plane's `set_config('app.user_id', …)`. The value is a fresh random value
      per transaction, sent as a bind parameter. It is not derived from a tenant, user or request, and it is not a
      secret.
+   - **Recorded as established only after that statement succeeded.** A transaction that never established it (a
+     tenant transaction no context adopted, F-48) commits with today's probe. No command of the executor ran in it,
+     so there is nothing to verify.
    - **Never re-established** by a later adoption (F-17). Later adoptions send today's scope statement unchanged.
    - **Verified by the commit probe**, in the existing pipelined batch: the probe becomes a constant, parameterized
      expression that raises a server error when the setting differs from the expected value. PostgreSQL then discards
@@ -274,11 +297,36 @@ in-session mechanism can stop it: such code can also set the tenant scope.
      transaction was ended or replaced behind the executor and that **the effects of the earlier work are unknown**.
      It never says "rolled back". Whatever transaction is open is rolled back by disposal (§2.5.3).
    - **A transaction ended and not restarted** (F-2) gets the same classification, from the structural fact that the
-     commit batch could not even be constructed while the connection is open (§2.5.2 rule 6).
-2. **Prevention at development time: the constant screen (A1)**, added to the existing two controls. It covers
-   transaction control and session resets (`RESET ALL`, `DISCARD`, `SET ROLE`, `SET SESSION AUTHORIZATION`), with the
-   executors' own `COMMIT` allow-listed and a planted negative control.
-3. **`Unscoped` control-plane transactions: owner decision OD-4.** The options:
+     commit batch could not even be constructed while the connection is open (§2.5.2 rule 7).
+2. **What the marker covers, and what it does not:**
+   - **covered:** every commit outcome of a transaction that is not aborted. A replaced transaction, or one ended
+     behind the executor, is never reported as committed;
+   - **not covered:** a rollback outcome, an exception, and an aborted transaction (F-49, F-50). After a premature
+     `COMMIT`, these still end as a rollback or a refusal while the earlier work is durable;
+   - **not covered:** a partial rollback through a savepoint (F-47). The marker is set before any savepoint the work
+     could create, so it survives one.
+3. **Two zero-cost corrections on the paths that do not commit:**
+   - a **rollback that the provider refuses client-side** while the connection is open (the transaction is no longer
+     active, F-1) is an ownership violation, not a cleanup failure;
+   - **the wording of rollback and refusal claims** describes the executor's own transaction only ("this transaction
+     was not committed by the executor"), never "all work was rolled back".
+4. **Prevention at development time**, added to the existing two controls:
+   - **the constant screen (A1):** transaction control (`BEGIN`, `START TRANSACTION`, `COMMIT`, `END`, `ROLLBACK`,
+     `ABORT`, `… AND CHAIN`, `PREPARE TRANSACTION`), savepoints (`SAVEPOINT`, `ROLLBACK TO`, `RELEASE`), session resets
+     (`RESET ALL`, `DISCARD`, `SET ROLE`, `SET SESSION AUTHORIZATION`) and a session `SET` of the pinned timeouts. The
+     executors' own `COMMIT` is allow-listed; a planted constant is the negative control;
+   - **the lifecycle-owner test extended to the savepoint APIs** (F-47), with a planted call as the negative control.
+5. **Rollback paths: owner decision OD-11.** The options:
+   - **R-a (recommended):** items 2 and 3 as they stand. The limitation is recorded: after a premature `COMMIT`, a
+     rollback outcome or an abort is not detected. It stays prevented at development time only.
+   - **R-b:** also pipeline the marker probe before `ROLLBACK`, for a transaction the executor does not know to be
+     aborted. It is still one round trip there, and it covers rollback outcomes and exceptions. It cannot cover an
+     aborted transaction (F-49), where the probe fails first and the rollback then needs a second round trip. It adds
+     a raw batch per executor, changes every rollback, and changes the timing of the most common Identity path (the
+     non-issuing registration and resend paths roll back), which is an I01-T03 input.
+   - **Why R-a:** the marker's purpose, no false success, holds either way; R-b changes the timing-sensitive paths to
+     narrow a case that needs a premature `COMMIT` first; and neither option covers the aborted case.
+6. **`Unscoped` control-plane transactions: owner decision OD-4.** The options:
    - **U1:** a marker statement at begin for every `Unscoped` transaction: +1 round trip each, including the
      registration and resend lookups.
    - **U2:** no marker for `Unscoped`. The known risk stays open for them (today: `VerifyEmail`, the activation).
@@ -287,12 +335,13 @@ in-session mechanism can stop it: such code can also set the tenant scope.
      Today that is `VerifyEmail` only; the lookups of `Register` and `Resend` always roll back [S] and stay unchanged.
    - U1 and U3 add a round trip at begin, which ADR-015 A4.6 does not allow today, so both need its amendment. Neither
      pads or equalizes timing (I-14). U3 leaves the registration path's round trips unchanged; I01-T03 stays open.
-4. **Not recommended now: the runtime text screen (A2).** It is the only candidate that could stop a premature COMMIT
-   before it runs, but it is heuristic and adds per-command parsing. Reconsider it if the marker ever fires in
-   operation.
+7. **Not recommended now: the runtime text screen (A2).** It is the only candidate that could stop a premature COMMIT
+   or a raw savepoint before it runs, but it is heuristic and adds per-command parsing. Reconsider it if the marker
+   ever fires in operation, or if OD-11's limitation is not acceptable.
 
-**What stays true after A:** a premature COMMIT's effects are not reversed. They are detected at the commit boundary,
-reported as an ownership violation with unknown effects, and logged for an operator.
+**What stays true after A:** a premature COMMIT's effects are not reversed. On a commit path they are detected at the
+commit boundary, reported as an ownership violation with unknown effects, and logged for an operator. On the other
+paths they are not detected (item 2).
 
 ### 2.5 Workstream B: outcome classification and operational logging
 
@@ -301,11 +350,13 @@ reported as an ownership violation with unknown effects, and logged for an opera
 The classification uses only facts that do not depend on which batch command an error is attributed to:
 
 - **Phase:** which step the executor was in. It knows structurally whether the commit batch was constructed, and
-  whether its execution was started.
+  whether its execution was started. **"Execution started" means the executor invoked the batch's execute call.**
+  Immediately before that call it checks the connection's state.
 - **Kind of failure:** a server error (with its SQLSTATE and severity), a provider I/O or timeout failure, or a
   client-side refusal.
 - **Session state after the failure:** whether the connection is still open (public `NpgsqlConnection.FullState`).
-- **Severity:** `FATAL` or `PANIC` always counts as a lost session, as a second, independent signal.
+- **Severity:** `FATAL` or `PANIC` always counts as a lost session, as a second, independent signal. It is read from
+  `InvariantSeverity`, which is not localized (F-45).
 
 **The load-bearing rule:** a failed commit batch proves "this COMMIT did not apply" **only** when the server reported
 an error and the session survived. Reasoning: the batch is one pipeline ended by one Sync; after an error the server
@@ -313,6 +364,10 @@ an error and the session survived. Reasoning: the batch is one pipeline ended by
 ReadyForQuery (F-8). So either the probe failed and the COMMIT was discarded, or the COMMIT itself failed. That a
 failed COMMIT never leaves its transaction committed is [H] (PostgreSQL internals), supported for two shapes by [E]
 TC-02 and TC-06. Everything else is **ambiguous**.
+
+**Scope of every claim:** a class describes the executor's own transaction and its **database** effects. It says
+nothing about work a premature `COMMIT` made durable earlier (I-5b), and nothing about an external effect performed
+inside the transaction, which ADR-016 governs.
 
 #### 2.5.2 Classes and rules
 
@@ -323,21 +378,29 @@ and for choosing among existing behaviours. Callers observe what they observe to
 |---|---|---|---|---|
 | 1 | Confirmed commit | the commit batch returned | yes | the work's value |
 | 2 | Confirmed rollback | a rollback outcome, or a failure before the commit batch; the explicit rollback succeeded | no | the value (rollback outcome) or the original exception |
-| 3 | Aborted-transaction refusal | a failed command was recorded, or the batch failed with 25P02 and the session survived | no | `InvalidOperationException`, the existing refusal messages |
-| 4 | Server-rejected commit | the batch failed with any other server error, or with the provider's timeout failure, **and the session survived** (F-7, F-8) | no | the provider's exception, unchanged |
-| 5 | Connection loss before commit | a provider I/O failure, or a lost session, **before** the commit batch's execution started | no: the commit was never requested | the provider's exception; the rollback is implicit and unconfirmed |
-| 6 | Ambiguous commit outcome | the batch's execution started and failed, and the session did **not** survive, or the severity is `FATAL` or `PANIC` | **unknown** | the provider's exception, unchanged. Never a rollback claim |
-| 7 | Transaction ownership violation | the marker probe's violation signal with the session intact; or the commit batch could not be constructed while the connection is open | this batch: no. **Earlier effects: unknown** | `InvalidOperationException` with a distinct message |
+| 3 | Aborted-transaction refusal | a failed command was recorded, or the batch failed with 25P02 and the session survived | no | `InvalidOperationException`, the existing refusal messages, reworded per §2.4.3 item 3 |
+| 4 | Server-rejected commit | execution started and failed with any other server error of severity `ERROR`, or with the provider's timeout failure, **and the session survived** (F-7, F-8) | no | the provider's exception, unchanged |
+| 5 | Connection loss before commit | a provider I/O failure, or a connection found not open, **before** execution of the commit batch started | no: the commit was never requested | the provider's exception; the rollback is implicit and unconfirmed |
+| 6 | Ambiguous commit outcome | execution started and failed, and the session did **not** survive, or the severity is `FATAL` or `PANIC`. This includes every failure while writing the batch (F-43) | **unknown** | the provider's exception, unchanged. Never a rollback claim |
+| 7 | Transaction ownership violation | the marker probe's violation signal with the session intact; or the commit batch could not be constructed while the connection is open; or the provider refused a rollback client-side while the connection is open | this batch: no. **Earlier effects: unknown** | `InvalidOperationException` with a distinct message |
 | 8 | Cleanup failure after a known outcome | a protected cleanup step failed after the outcome was decided | as decided | nothing: the outcome stands (I-9) |
-| 9 | Unknown or unsupported provider state | none of the rules matched | **unknown**; handled as class 6 if the batch's execution started, else as class 5 | the original exception |
+| 9 | Unknown or unsupported provider state | none of the rules matched. This includes any other failure of the execute call with the session intact, such as the provider's "operation in progress" refusal (F-46) | **unknown**; handled as class 6 if execution started, else as class 5 | the original exception |
 
 Notes:
-- Rule 4's timeout case: a provider timeout with the session intact means the server answered the provider's cancel
-  with 57014 (F-7). The other timeout case, where the response never arrives and the provider breaks the connection
-  (F-6), is class 6.
-- Rule 7's signal is a SQLSTATE produced by the executor's own probe. A deferred trigger could in theory raise the
-  same SQLSTATE at COMMIT. Both mean "not committed"; only the label could then be the louder one. No production
-  deferred trigger exists (F-20).
+- **Order of evaluation** for a failed commit step: 7 (the batch could not be constructed), 5, then for a started
+  execution 3, 7 (the probe's signal), 4, 6, and 9 for anything left. A rule that proves less never overrides one
+  that proves more.
+- **Rule 4's timeout case** depends on provider behaviour: a provider timeout with the session intact means the
+  server answered the provider's cancel with 57014 (F-7). The other timeout case, where the response never arrives
+  and the provider breaks the connection (F-6), is class 6. DX-02 executes both. **Fallback if either is contradicted,
+  now or by a later provider version: every provider timeout is class 6.**
+- **Rule 7's first signal** is a SQLSTATE produced by the executor's own probe. A deferred trigger could in theory
+  raise the same SQLSTATE at COMMIT. Both mean "not committed"; only the label could then be the louder one. No
+  production deferred trigger exists (F-20).
+- **Rule 7's third signal** rests on the provider refusing a rollback before any I/O when its transaction is no
+  longer active (`NpgsqlTransaction.cs:385-390`) [P]. TA-21 pins it.
+- **A contract refusal** (nesting, a second user in one scope, a commit outcome from a rollback-only transaction) is
+  a programming error raised by the executor itself. The transaction is rolled back: class 2, with that exception.
 - `IncludeFailedBatchedCommand` is **not** needed and stays off: no behaviour depends on attribution, and exceptions
   keep no reference to commands.
 
@@ -355,13 +418,17 @@ Notes:
 - **Alternatives considered:** suppressing the event when the rollback throws `InvalidOperationException` on an open
   connection (it interprets a provider exception type); a state-independent raw `ROLLBACK` command (new inventory
   rows and a round trip). Disposal needs neither.
-- **Cost:** a rollback failure inside the provider's disposal is swallowed by the provider (F-10). In that case the
-  connection is broken and the server discards the transaction, so "not committed" still holds.
+- **Cost:** a rollback failure inside the provider's disposal is swallowed by the provider (F-10) and does not
+  reach the executor's cleanup event. "Not committed" still holds: the server's error already proved it, and the
+  transaction ends either with the broken connection or, if the connection returns to the pool, with the provider's
+  rollback on return (F-10).
 
 #### 2.5.4 Logging
 
-- **One outcome event per transaction that did not end as class 1 or as a plain rollback outcome.** Proposed event
-  IDs 41004 (control plane) and 41005 (tenant), next to the existing 41001 to 41003.
+- **One outcome event per transaction that ended in class 3, 4, 5, 6, 7 or 9.** Classes 1 and 2 log nothing: a
+  rollback outcome is normal, and an exception from the work propagates to the host as today. A rollback that could
+  not be confirmed logs one event. Proposed event IDs 41004 (control plane) and 41005 (tenant), next to the existing
+  41001 to 41003.
 - **Fields, all non-sensitive:** class; phase; exception type name; SQLSTATE (five characters); severity; session
   state after the failure (open or lost); rollback state where one exists.
 - **Never logged:** message text of a server error, SQL text, parameters, the marker value, workspace or user
@@ -375,6 +442,7 @@ Notes:
   | Unknown provider state | Error | as ambiguous; report the provider state |
   | Aborted-transaction refusal | Warning | work swallowed a database error |
   | Connection loss before commit | Warning | not committed |
+  | Rollback not confirmed | Warning | not committed; the server ends the transaction with the session |
   | Server-rejected commit | Information | not committed |
   | Cleanup failure | Error (41001, 41002 unchanged) | now only for genuine failures |
 
@@ -408,6 +476,9 @@ acceptance.
   the commit record's flush (F-29).
 - Therefore the design orders the bounds so that **the server answers first** wherever it can, and treats the
   remaining client-side expiry as what it is: an ambiguous outcome (class 6).
+- **Every bound acts on a started commit in one of two ways.** It **cancels** a commit that is still before its
+  commit record, with a definite answer, or it **abandons** a commit whose outcome then stays unknown. Neither is
+  what the wider form of I-6 says. §2.6.4 item 5 lists them for the owner.
 
 #### 2.6.3 Candidates
 
@@ -417,12 +488,12 @@ Symbols: **L** lock, **S** statement, **I** idle in transaction, **X** whole tra
 | Bound | Governs | Clock starts | Cancels the server operation | May the transaction already be committed | Caller observes | Cleanup; connection and pool | Outcome | Owner of the setting | Test |
 |---|---|---|---|---|---|---|---|---|---|
 | **L** `lock_timeout` | one lock wait | when the wait starts | yes: that statement (55P03) | no | a failed command | transaction aborted, refused, rolled back; connection reusable | confirmed | code (already used by F04) | exists (F04) |
-| **S** `statement_timeout` | each statement, including a COMMIT's work before its commit record | "from the time a command arrives at the server" [D] | yes (57014) | no, for the cancelled statement | a failed command; at commit, class 4 | as L | confirmed | code, as a session default | TC-03, TC-04 |
+| **S** `statement_timeout` | each statement, including a COMMIT's work before its commit record | "from the time a command arrives at the server" [D] | yes (57014). **At commit this cancels a started commit that is still before its commit record** | no, for the cancelled statement | a failed command; at commit, class 4 | as L | confirmed | code, as a session default | TC-03, TC-04 |
 | **I** `idle_in_transaction_session_timeout` | gaps between statements inside a transaction | when the session goes idle in a transaction | terminates the session | no: no commit was requested | the next command fails | the server releases locks and the snapshot; the connection is discarded | confirmed (class 5) | code, as a session default | TC-05 |
-| **X** `transaction_timeout` (PostgreSQL 17) | the whole transaction | at the transaction's start | terminates the session | if it fires during the commit batch: **treated as unknown** (a `FATAL`) | the running command fails | as I | class 5 before the batch, class 6 during it | code, as a session default | TC-06 |
+| **X** `transaction_timeout` (PostgreSQL 17) | the whole transaction | at the transaction's start | terminates the session. **During the commit batch this abandons a started commit** | if it fires during the commit batch: **treated as unknown** (a `FATAL`) | the running command fails | as I | class 5 before the batch, class 6 during it | code, as a session default | TC-06, TB-16 |
 | **C** Npgsql `CommandTimeout` | the client's wait for each read of a command | per read | sends one cancel request (F-6) | n/a for ordinary commands | provider timeout failure | intact if the server answered the cancel, else broken and discarded | confirmed for ordinary commands | code, pinned | TC-01 |
-| **Cc** commit batch timeout (F-9) | the client's wait for the commit batch | per read | sends one cancel request | **yes**, if the response is late or lost | provider timeout failure | as C | class 4 if the session survived, else class 6 | code, pinned; the value is an owner decision | TB-07, TB-08 |
-| **K** Npgsql `CancellationTimeout` | the wait for the server's answer after a provider cancel | at the cancel | no | as Cc | as Cc | on expiry the connection is broken | as Cc | code, pinned | TB-08 |
+| **Cc** commit batch timeout (F-9) | the client's wait for the commit batch | per read | sends one cancel request. **It cancels a started commit that is still before its commit record** | **yes**, if the response is late or lost | provider timeout failure | as C | class 4 if the session survived, else class 6 | code, pinned; the value is an owner decision | TB-07, TB-08 |
+| **K** Npgsql `CancellationTimeout` | the wait for the server's answer after a provider cancel | at the cancel | no. **On expiry a started commit is abandoned** | as Cc | as Cc | on expiry the connection is broken, **and the data source's pool is cleared** (F-42) | as Cc | code, pinned | TB-08 |
 | **W** Npgsql `Timeout` | connect, and the wait for a pool slot | at the request | n/a | no: nothing began | a failure before BEGIN | none needed | confirmed | code, pinned | TC-10 |
 | TCP keepalive | a dead peer | idle time on the socket | no | as a transport failure | provider I/O failure | broken, discarded | class 5 or 6 by phase | operations | not in CI |
 | **H** host shutdown timeout | the graceful shutdown window | at the stop signal | no | a commit in flight completes, or the process ends first | the HTTP client sees a reset | process exit | ambiguous to the remote caller | code, pinned | TC-11 |
@@ -430,7 +501,9 @@ Symbols: **L** lock, **S** statement, **I** idle in transaction, **X** whole tra
 
 **`CommandTimeout` of zero for the commit** was considered and is **not recommended**: the client would never give up,
 so a frozen server with a live socket pins the request, the connection and the pool slot without limit (against
-I-19). It also needs TCP keepalive as a hard requirement, which code cannot guarantee.
+I-19). It also needs TCP keepalive as a hard requirement, which code cannot guarantee. And it is not enough for the
+wider form of I-6: S and X would also have to be kept off the commit batch, and transport loss abandons a commit
+whatever is set (§2.6.4 item 5).
 
 #### 2.6.4 Recommended for C (not approved)
 
@@ -440,14 +513,19 @@ I-19). It also needs TCP keepalive as a hard requirement, which code cannot guar
    `idle_in_transaction_session_timeout` and `transaction_timeout`.
    - No infrastructure, role-setting or grant change (F-27), and the Migrator is unaffected (it builds no data
      source) [S].
+   - **The factory appends its settings after any options the connection string carries.** The existing role check
+     and its refusal tests (a preset role, a preset `app.workspace_id` or `app.user_id`) stay as they are. That the
+     later value wins is [H] (F-28): DX-06 and TC-13.
+   - Forcing the options also closes the `PGOPTIONS` environment path (F-44).
+   - A session-level `SET` of a pinned timeout inside the work would switch it off for that transaction. The constant
+     screen covers it at development time, and the pool reset restores the default for the next user (TC-14).
    - It depends on F-28 (the values survive the pool reset): DX-06 before implementation.
-   - The factory must own the startup options; today tests pass options through the connection string to prove
-     refusals. The role check itself is unchanged.
    - Not compatible with transaction pooling in front of PostgreSQL (deferred, ADR-013); that would need a new
      decision.
 3. **A finite commit bound Cc**, set on the commit batch (F-9).
 4. **Ordering constraints.** The numbers are owner and operations decisions; the inequalities are the design:
-   - `S + K < C`: the server ends a slow statement, and its answer arrives, before the client gives up;
+   - `S < C`, with a margin for the server's answer to travel: the server ends a slow statement before the client
+     gives up;
    - `Cc ≥ C`;
    - `Cc + K <` the worker's lease margin (`lease / 3`, 40 s by default): a commit is not awaited past the margin
      that ADR-016's accepted narrow risk assumes;
@@ -456,12 +534,33 @@ I-19). It also needs TCP keepalive as a hard requirement, which code cannot guar
      transaction;
    - the sum of all pools of all processes stays below the server's connection limit minus a reserve.
    - *Illustration only:* S 15 s, I 30 s, X 60 s, C 20 s, Cc 20 s, K 2 s, H 30 s.
-5. **The commit invariant, restated (owner decision OD-5):**
-   - unchanged: the request token never cancels a started commit;
-   - new wording for the rest: the executor waits for a started commit up to Cc. If the bound expires or the
-     transport fails, the outcome is **ambiguous**: reported as a failure that may have been applied, never as a
-     rollback, never retried by the executor.
-   - The alternative is to keep the absolute wording, which requires Cc = 0 and its consequences (§2.6.3).
+5. **The commit invariant (owner decision OD-5).** ADR-015 A4.6's intended invariant is "a started commit is never
+   cancelled or abandoned". Under the recommended policy a started commit can be:
+
+   | | By | When | Outcome |
+   |---|---|---|---|
+   | **cancelled** | the server's S | the commit is still before its commit record (no such work exists in production today, F-20) | definite: not committed (class 4) |
+   | **cancelled** | the provider's cancel at Cc | the same, and the server answers within K | definite: not committed (class 4) |
+   | **abandoned** | the provider, at Cc + K | no answer arrived | unknown (class 6); the connection is broken and the pool cleared (F-42) |
+   | **abandoned** | the server's X | the transaction exceeded X during the commit batch | unknown (class 6) |
+   | **abandoned** | transport loss | at any time; **no setting prevents it** | unknown (class 6) |
+   | **abandoned** | the host, at H | the process stops before the commit answered | unknown to the remote caller |
+   | never cancelled | the request token | unchanged | n/a |
+
+   The alternatives:
+   - **OD-5a (recommended): restate the invariant to what can be guaranteed.** The request token never cancels a
+     started commit. The executor waits for it up to Cc. A commit still before its commit record may be cancelled by
+     a server or client bound, with a definite "not committed". Otherwise an expired bound or a lost transport gives
+     an **ambiguous** outcome: a failure that may have been applied, never a rollback, never retried by the executor.
+     *Cost:* the wider wording is given up; a caller can receive a failure for work that applied.
+   - **OD-5b: keep "never cancelled".** Cc = 0 (no client timer, so no provider cancel), and S and X switched off for
+     the commit batch. *Cost:* nothing bounds a frozen server with a live socket (against I-19); TCP keepalive
+     becomes a hard requirement that code cannot guarantee; "never abandoned" still fails on transport loss and at
+     host shutdown.
+   - **OD-5c: a middle form.** Keep S and X off the commit batch but keep the finite Cc. The server then never
+     cancels a started commit; the client still cancels or abandons one at Cc. *Cost:* fewer definite answers than
+     OD-5a for the same bound.
+   - **In no alternative is "never abandoned" achievable**, because transport loss abandons a commit by nature.
 6. **The P1-D requirements:**
    - *server-side transaction timeout policy:* items 2 and 4;
    - *abandoned-connection recovery:* with S and X, a command of an abandoned generation that is blocked ends within
@@ -491,6 +590,8 @@ I-19). It also needs TCP keepalive as a hard requirement, which code cannot guar
   - an operation whose repeat is decided from committed state under a lock (F-37, F-38);
   - a write guarded by `If-Match` (the contract: a repeat after an applied change fails the precondition);
   - a repeat after a **confirmed** not-applied outcome (classes 2 to 5). The executor still never repeats it itself.
+    These classes cover the executor's own transaction and database effects only (§2.5.1): they do not hold after
+    a premature `COMMIT` behind the executor (I-5b), or for an external effect inside the transaction (ADR-016).
 
 #### 2.7.2 Tenant idempotency (F04) case by case [S]
 
@@ -538,10 +639,10 @@ email is I01-T04 and not on main.
 | M1 | Healthy commit | marker verified, COMMIT in the same round trip | the value | committed | 1 |
 | M2 | A command failed; the work swallowed it | refuses; explicit rollback | refusal | none | 3 |
 | M3 | A reader failed mid-stream; the work swallowed it | the probe fails with 25P02 | refusal | none | 3 |
-| M4 | Raw `ROLLBACK`, then `BEGIN` | the probe's violation signal; COMMIT discarded; disposal rolls back | ownership violation | none | 7 |
+| M4 | Raw `ROLLBACK`, then `BEGIN`, then a commit outcome | the probe's violation signal; COMMIT discarded; disposal rolls back | ownership violation | none | 7 |
 | M5 | As M4, then another tenant context joins and writes | that context scopes the replacement; the marker is not re-established; the probe fails | ownership violation | none | 7 |
-| M6 | Raw `COMMIT`, then `BEGIN`, then more work | as M4 for the later part | ownership violation, effects unknown | **the earlier part is durable** | 7 |
-| M7 | Raw `COMMIT` or `ROLLBACK` alone | the batch cannot be constructed; nothing is sent | ownership violation, effects unknown | COMMIT: earlier part durable. ROLLBACK: none | 7 |
+| M6 | Raw `COMMIT`, then `BEGIN`, then more work and a commit outcome | as M4 for the later part | ownership violation, effects unknown | **the earlier part is durable** | 7 |
+| M7 | Raw `COMMIT` or `ROLLBACK` alone, then a commit outcome | the batch cannot be constructed; nothing is sent | ownership violation, effects unknown | COMMIT: earlier part durable. ROLLBACK: none | 7 |
 | M8 | Lifecycle API replacement | as M4 or M6 | ownership violation | as M4 or M6 | 7 |
 | M9 | `RESET ALL` inside the work | the marker and the scope are gone; the probe fails | ownership violation | none from this commit | 7 |
 | M10 | COMMIT rejected by the server | no rollback call; disposal | the provider's error | none | 4 |
@@ -561,6 +662,15 @@ email is I01-T04 and not on main.
 | M24 | The marker statement itself fails | the transaction is disqualified | refusal | none | 3 |
 | M25 | Same DI scope, next transaction after any of the above | a fresh connection and transaction; contexts were reset or marked unusable (unchanged) | normal | independent | unchanged |
 | M26 | Host stops while a commit is in flight | the commit ends or Cc expires within H | the remote caller sees a reset | as the commit | remote: ambiguous |
+| M27 | Raw `COMMIT` or `ROLLBACK` alone, then a rollback outcome or an exception | the provider refuses the rollback client-side while the connection is open | ownership violation, effects unknown | COMMIT: earlier part durable. ROLLBACK: none | 7 |
+| M28 | Raw `COMMIT`, then `BEGIN`, then a rollback outcome or an exception (under R-a) | rolls back the replacement transaction | the rollback value or the exception; **no violation is reported** | **the earlier part is durable** | 2: a **known limitation** (OD-11); R-b would give class 7 |
+| M29 | Raw `COMMIT`, then `BEGIN`, then a failed command | refuses; rolls back the replacement transaction; cannot verify (F-49) | refusal, worded for the executor's own transaction | **the earlier part is durable** | 3: a **known limitation** under both R-a and R-b |
+| M30 | A savepoint, then a partial rollback, then a commit outcome | the marker is intact; commits | the value | committed **without** the rolled-back part | 1: a **known limitation** (F-47); prevented at development time only |
+| M31 | A tenant transaction no context adopted, commit outcome | today's probe; commits | the value | nothing to commit | 1 |
+| M32 | The work closes the shared connection, or closes and reopens it | the batch cannot be constructed, or the connection is found not open | ownership violation, or connection loss | none from the transaction; a raw command on a reopened connection is durable on its own | 7 or 5 |
+| M33 | A control-plane command still running at the commit (unawaited) | the provider refuses the execute call | the provider's exception | none | 9, handled as 6 |
+| M34 | X fires during the commit batch | the connection is broken | provider error (`FATAL`) | unknown | 6 |
+| M35 | Any break of a connection (M12 to M14, M34) | the provider clears the data source's pool (F-42) | later requests open new connections | n/a | operational |
 
 **Resource ownership is unchanged:** the executor opens and disposes its connection and transaction; contexts are
 reset or marked unusable; an abandoned generation's connection is released by its last command.
@@ -572,7 +682,9 @@ reset or marked unusable; an abandoned generation's connection is released by it
 | Only the executors call transaction lifecycle APIs | the lifecycle-owner test (exists) | |
 | Raw-SQL call sites are inventoried | the inventory test (exists) | |
 | No SQL constant controls a transaction or resets the session | the constant screen (new, TA-15) | |
-| A transaction ended, replaced or committed behind an executor never reports a normal outcome | the marker tests (new, TA-02 to TA-12) | |
+| A transaction ended, replaced or committed behind an executor is never reported as **committed** | the marker tests (new, TA-02 to TA-12, TA-19, TA-25) | |
+| After a premature `COMMIT`, a rollback outcome or an abort is not reported as a normal outcome | only where the provider refuses the rollback (new, TA-21) | **otherwise convention**: no test can enforce it under R-a (TA-20 characterizes it) |
+| No savepoint is created, released or rolled back to in an executor's transaction | API calls: the extended lifecycle-owner test (new, TA-22a). SQL constants: the constant screen | dynamic SQL: convention; **not detected at runtime** |
 | Dynamic SQL text that controls a transaction is not written | | convention; the marker detects the result |
 | A rollback-only `Unscoped` transaction never commits (if U3) | executor refusal (new, TA-11) | |
 | Outcome claims follow §2.5.2 | classifier tests (new, TB-01 to TB-09) | |
@@ -591,7 +703,7 @@ beyond this package. It is listed, not changed.
 |---|---|---|---|---|
 | Content | record the limits; a runbook | B (classification, cleanup, logging); pin client timeouts; A1 constant screen; D rules and tests | O-1 plus the A3 marker, server-side timeouts, pool and shutdown settings, the restated commit invariant | O-2 plus the runtime text screen, in-executor resolution with `pg_xact_status`, a public "outcome unknown" code, a control-plane idempotency store |
 | Correctness guarantees | none new | exact outcome claims (I-18); no misleading events | adds I-5 and I-19 | adds fewer ambiguous answers to callers |
-| Remaining failure modes | all of §2.2 | replacement and premature COMMIT at runtime; no server-side bound | a premature COMMIT's effects; transport ambiguity; the unread-reader slot | a premature COMMIT's effects |
+| Remaining failure modes | all of §2.2 | replacement and premature COMMIT at runtime; no server-side bound | a premature COMMIT's effects; a premature COMMIT followed by a rollback or an abort; savepoint rollbacks; transport ambiguity; the unread-reader slot | a premature COMMIT's effects; aborted paths |
 | Security and isolation | unchanged | unchanged | a non-sensitive transaction-local setting; session defaults | a new public error code; new tables |
 | Overhead, round trips | 0 | 0 | 0 on tenant and `ForUser`; +1 on committing `Unscoped` (U3) | a second connection on failures; parsing per command |
 | PostgreSQL and Npgsql | n/a | public API only | public API only; needs PostgreSQL 17 for X (already the minimum) | the same |
@@ -601,7 +713,7 @@ beyond this package. It is listed, not changed.
 | Maintainability | n/a | simpler than today (attribution code removed) | one small mechanism per executor | several mechanisms |
 | Delivery risk | none | low | medium | high |
 | Complexity | none | low | medium | high |
-| Closes | nothing | F-21 to F-23; pins F-25 partly | the known risk (per OD-4); the P1-D requirements; M-1 by decision OD-5 | the same |
+| Would allow closing, subject to the owner's decisions and implementation evidence | nothing | F-21 to F-23; F-25 in part | the known risk on commit paths (per OD-4, OD-11); the P1-D requirements; M-1 by decision OD-5 | the same |
 
 All options keep the modular monolith, EF Core first, PostgreSQL, the separate API and Worker hosts and the role
 boundaries. Merging the executors was not considered further (the brief).
@@ -611,7 +723,8 @@ boundaries. Merging the executors was not considered further (the brief).
 | Kind | Items |
 |---|---|
 | **Required corrections** | the misleading cleanup events and the attribution-dependent branch (F-21 to F-23); the historical errata (§2.16) |
-| **Preventive hardening** | the ownership marker (A3); the constant screen (A1) |
+| **Preventive hardening** | the ownership marker (A3); the constant screen (A1); the lifecycle-owner test extended to savepoints |
+| **Known limitations for explicit owner acceptance** | a premature COMMIT followed by a rollback or an abort (OD-11); savepoint rollbacks at runtime (F-47); a premature COMMIT's effects; transport ambiguity; the unread-reader pool slot |
 | **Operational requirements** | pinned client timeouts; server-side session timeouts; the commit bound; pool sizes; host shutdown timeout; the pool budget and runbook |
 | **Existing mitigations, kept** | F-14, F-18, F-19, F-32, F-36 to F-38, F-41; RLS fail-closed after a lost scope |
 | **Unresolved research** | the hypotheses of §2.14 |
@@ -625,9 +738,9 @@ sequence of subpackages, **each needing its own explicit owner approval**. None 
 | | P1-D.2a | P1-D.2b | P1-D.2c | P1-D.2d |
 |---|---|---|---|---|
 | Workstream | B | C | A | D, and the closeout |
-| Scope | the internal classifier; the outcome events; cleanup after a failed commit; removal of `EndedByServer` | pinned client settings; startup-option session timeouts; the commit bound; pool sizes; host shutdown timeouts; the pool budget and runbook | the marker on both executors; the `Unscoped` decision; the constant screen; the known-risk test converted | the standards text; the F04 and control-plane acknowledgement-loss tests; the Identity repeat table; the historical errata; the final status record |
+| Scope | the internal classifier; the outcome events; cleanup after a failed commit; removal of `EndedByServer`; the reworded rollback and refusal claims | pinned client settings; startup-option session timeouts; the commit bound; pool sizes; host shutdown timeouts; the pool budget and runbook | the marker on both executors; the `Unscoped` decision; the refused-rollback rule; the constant screen; the savepoint API check; the known-risk test converted | the standards text; the F04 and control-plane acknowledgement-loss tests; the Identity repeat table; the historical errata; the final status record |
 | Non-goals | no public type; no new exception | no infrastructure or role-setting change; no keepalive policy in code | no runtime text screen; no identity change | no new mechanism or contract |
-| Depends on | nothing | P1-D.2a (classes 4 and 6); OD-5, OD-6 | P1-D.2a (class 7); OD-3, OD-4 | P1-D.2a |
+| Depends on | nothing | P1-D.2a (classes 4 and 6); OD-5, OD-6 | P1-D.2a (class 7); OD-3, OD-4, OD-11 | P1-D.2a |
 | Risk | HIGH | HIGH | HIGH | MEDIUM |
 | Affected | both executors; their tests | three data sources; both hosts; both executors' commit batch; ADR-015 A4.6 | both executors; `TenantScopeInterceptor`; `ControlPlaneTransactionOptions` (if U3); inventory rows; ADR-015 A4.6 | standards; tests; evidence and comments |
 | Acceptance | §2.13 TB | §2.13 TC | §2.13 TA; `KnownRisk-ControlPlaneReplacedTransaction` closed to the extent OD-4 allows | §2.13 TD; every errata item of §2.16 done |
@@ -641,6 +754,21 @@ Major. P1-C readiness is reconsidered after this design review, as the owner dec
 Roles are the real runtime roles: `docrelay_app` (tenant), `docrelay_control` (control plane), `docrelay_scheduler`.
 "Recovery" means: the same DI scope and the next scope can run a new transaction, and the pool slot returns. **NC** is
 the negative control or mutation that must make the test fail. "Exists" names a test already on main.
+
+**Conventions for every row:**
+- **Durable state is read by an independent connection** that row-level security does not restrict (the fixture's
+  owner connection), after the tested session ended.
+- **A held COMMIT uses the existing advisory-lock gate** of the commit tests, never a sleep.
+- Rows from the architect review are marked **(AR)**.
+
+**Invariants without a row of their own** are covered by suites that already exist and must stay green unchanged:
+
+| Invariant | Covered by |
+|---|---|
+| I-3 default-deny authorization | the pipeline and endpoint authorization tests; no change touches an authorization decision |
+| I-12 least privilege, RLS | `DatabaseRoleTests`, `RoleDriftTests` (role settings stay empty), `IdentityDatabaseSecurityTests`, `DispatchQueueSecurityTests`; TC-13 keeps the role refusals |
+| I-14 no timing equalization | no delay, jitter or dummy statement is added; TA-01 and TA-09 pin the round trips; the marker statement of OD-4 is the only added statement and needs its own approval |
+| I-15 I01-T03 open | a record, not a test: nothing here closes it |
 
 **TB: classification and logging (P1-D.2a)**
 
@@ -658,6 +786,10 @@ the negative control or mutation that must make the test fail. "Exists" names a 
 | TB-10 | I-9 | both | a cleanup step throws; the logger throws | the outcome | as the outcome | 8; 41001 or 41002 | unusable contexts fail closed | exists | exists (T12, T13, throwing logger) |
 | TB-11 | I-16 | both | a failing statement whose parameter, and whose server message, contain a sentinel | failure | none | the sentinel appears in **no** log entry; only the listed fields | n/a | log the exception message | new |
 | TB-12 | I-1 | both | positive control: a healthy commit | the value | row present | 1; no outcome event | recovers | n/a | exists |
+| TB-13 (AR) | I-7 | both; relay | the relay closes while the batch is being written, or just after | provider I/O failure | as the server decided: read afterwards | 6 | next scope recovers | classify the I/O failure as class 5 | new |
+| TB-14 (AR) | I-1, I-18 | control plane | a command of the work is still running at the commit (unawaited) | the provider's refusal | no row | 9, never 1 | next scope recovers | treat the refusal as success | new |
+| TB-15 (AR) | I-7 | none (unit) | a server error whose `Severity` text is localized and whose `InvariantSeverity` is `FATAL` | n/a | n/a | a lost session (class 6) | n/a | classify by `Severity` | new; no database |
+| TB-16 (AR) | I-7, I-19 | both; COMMIT held | X fires during the commit batch | provider error | unknown: read afterwards | 6; the connection is broken | next scope recovers | classify as class 4 | new |
 
 **TA: ownership (P1-D.2c)**
 
@@ -673,7 +805,7 @@ the negative control or mutation that must make the test fail. "Exists" names a 
 | TA-08 | I-5 | control plane, `ForUser` | raw `COMMIT`, `BEGIN`, then a write | as TA-04 | as TA-04 | 7 | recovers | as TA-04 | new |
 | TA-09 | I-13 | control plane, `ForUser` | none | the value | row present | 1 | recovers | n/a | new: no added round trip |
 | TA-10 | I-5 | control plane, `Unscoped`, per OD-4 | raw `ROLLBACK`, `BEGIN` | U1, U3: ownership violation. U2: the known risk stays characterized | no row | 7 | recovers | as TA-02 | the known-risk test, converted |
-| TA-11 | I-4 | control plane, rollback-only (U3) | the work returns a commit outcome | refusal | no row | 3 | recovers | allow the commit | new (U3 only) |
+| TA-11 | I-4 | control plane, rollback-only (U3) | the work returns a commit outcome | a contract refusal | no row | 2, with the contract exception | recovers | allow the commit | new (U3 only) |
 | TA-12 | I-5 | both; test code | provider API: roll back, then begin on the shared connection | ownership violation | no row | 7 | recovers | as TA-02 | new |
 | TA-13 | I-2, I-10 | both; a pool of one | none; two transactions on one backend | the values | rows present | 1 | the marker is absent at the second begin | make the marker session-level | new |
 | TA-14 | I-13 | both | a read-only transaction | the value | none | 1 | no transaction ID was allocated before the commit | force an ID in the probe | new |
@@ -681,6 +813,14 @@ the negative control or mutation that must make the test fail. "Exists" names a 
 | TA-16 | I-1 | both | an aborted transaction | refusal | no row | 3, not 7 | recovers | exists | exists |
 | TA-17 | I-5 | both | `RESET ALL` in the work | ownership violation | none from this commit | 7 | recovers | as TA-02 | new |
 | TA-18 | I-1 | tenant | the first scope statement fails | refusal | no row | 3 | recovers | exists for the scope statement | exists; marker variant added |
+| TA-19 (AR) | I-18, I-1 | tenant; a pool of one; an earlier transaction on the same backend established a marker | the work returns a commit outcome without any context adopting | the value | nothing | 1; no event | recovers | the probe always requires the marker | new |
+| TA-20 (AR) | I-5b, I-7, I-18 | both | raw `COMMIT`, `BEGIN`, then (a) a swallowed failure, (b) a rollback outcome, (c) an exception | under R-a: the refusal, the value or the exception, never worded as "all work rolled back". Under R-b: ownership violation for (b) and (c) | **first row present** | R-a: 3, 2, 2 (the recorded limitation). R-b: 3, 7, 7 | recovers | the old wording; or a claim that the earlier part was rolled back | new; it characterizes a limitation under R-a |
+| TA-21 (AR) | I-5 | both | raw `COMMIT` alone, then a rollback outcome | ownership violation | row present | 7, not 8 | recovers | classify as a cleanup failure | new |
+| TA-22 (AR) | I-1, I-4 | both; test code | raw `SAVEPOINT` and `ROLLBACK TO`; EF savepoint calls | **today's behaviour, characterized:** the value, without the rolled-back part | the rolled-back row absent | 1 (the recorded limitation, F-47) | recovers | n/a: a characterization | new |
+| TA-22a (AR) | I-4 | none (architecture) | a planted savepoint API call in a production type | n/a | n/a | the lifecycle-owner test fails for the planted call only | n/a | the planted call | new |
+| TA-23 (AR) | I-5 | both; test code | the work closes the shared connection; closes and reopens it; then writes | ownership violation or connection loss, never the value | none from the transaction; a raw write after a reopen is characterized | 7 or 5, never 1 | next scope recovers | classify as class 1 | new |
+| TA-24 (AR) | I-2 | tenant; an EF-native transaction outside the executor | none | unchanged | row present | no marker is sent | recovers | send the marker for native transactions | new |
+| TA-25 (AR) | I-5 | tenant; the standalone path of `TenantTransactionExtensions` | as TA-02 and TA-04 | ownership violation | as TA-02 and TA-04 | 7 | recovers | as TA-02 | new |
 
 **TC: timeouts and resources (P1-D.2b)**
 
@@ -691,13 +831,15 @@ the negative control or mutation that must make the test fail. "Exists" names a 
 | TC-03 | I-19, I-1 | both; a row lock held by another session | a statement exceeds S | refusal or 57014 | no row | 3; session intact | both scopes recover | no S | new |
 | TC-04 | I-19, I-18 | both; COMMIT held by the test trigger | S expires during the commit | the server's error | no row | 4 | recovers | no S: TB-07's client timeout happens instead | new |
 | TC-05 | I-19 | both | the work parks longer than I inside the transaction | provider error at the next command | no row | 5 | a second session takes the row lock after I; next scope recovers | no I | new |
-| TC-06 | I-19 | both | the transaction exceeds X | provider error | no row | 5 before the batch | next scope recovers | no X | new |
+| TC-06 | I-19 | both | the transaction exceeds X during the work (during the commit batch: TB-16) | provider error | no row | 5 before the batch | next scope recovers | no X | new |
 | TC-07 | I-10, I-19 | tenant; a pool of one; an unawaited command blocked on a lock | S ends the blocked command | refusal (unchanged) | no row | 3; 41003 | the slot returns once the command ends | no S: the next transaction waits W and fails | new; builds on the P1-D abandoned tests |
 | TC-08 | I-6 | both; COMMIT held | the request token is cancelled after the commit started | the value | row present | 1 | recovers | pass the token to the batch | exists (T8, tenant tests) |
 | TC-09 | I-19 | both | Cc differs from C | n/a | n/a | the commit batch uses Cc | n/a | leave the batch on the default | new (with TB-07) |
 | TC-10 | I-19 | both; a saturated pool | one more transaction | provider failure after W | none | 5; nothing began | recovers when a slot frees | no W | new; a pool-timeout observation exists (P1-D) |
 | TC-11 | I-6, I-19 | API and Worker hosts; COMMIT held | the host is stopped | the remote caller sees a reset or the result | as the commit | the host stops within H | n/a | H below Cc | new; medium difficulty |
 | TC-12 | I-17 | Migrator | none | n/a | n/a | the Migrator's connection carries no forced timeout | n/a | n/a | new (unit) |
+| TC-13 (AR) | I-19, I-2 | all three roles | a connection string with `Options=-c statement_timeout=0`; one with a preset role; one with a preset `app.workspace_id` | n/a | n/a | the pinned timeout wins; the role and scope presets are still refused | n/a | replace the options instead of appending; drop the role check | new; the refusal tests exist |
+| TC-14 (AR) | I-10, I-19 | both; a pool of one; test code | the work runs a session-level `SET statement_timeout = 0` | the value | row present | 1 | the next user of the backend has S again | `NoResetOnClose` true | new |
 
 **TD: retry safety (P1-D.2d)**
 
@@ -720,18 +862,25 @@ acknowledgement loss (TB-06, TD-01, TD-04).
 ### 2.14 Bounded diagnostic plan (needs explicit authorization; nothing was pushed or dispatched)
 
 **Why:** local execution is unavailable (§1.3), and the recommendation rests on hypotheses that an execution can
-settle before implementation starts. Only hypotheses that could change the design are included.
+settle before implementation starts.
+
+**Design-critical: a different result changes the design.**
 
 | ID | Hypothesis | If it fails |
 |---|---|---|
-| DX-01 | The baseline commit call (`CommitAsync` with no token) times out like the batch (F-5) | the M-1 record changes: a regression would have to be stated |
-| DX-02 | A timeout whose response is withheld after an applied COMMIT gives a failure, a lost session and a present row; one whose response arrives inside K gives success | §2.5.2 rules 4 and 6 need another signal |
-| DX-03 | The session state after each failure kind (server error, 25P02, termination, dropped response) is as rules 4 to 6 assume, on **both** executors | the classification rules change |
-| DX-04 | Tenant replacement behaves as F-15 and F-16 say; a raw `COMMIT` alone gives a failure with durable work, on both executors | the scope of A on the tenant plane changes |
-| DX-05 | The marker: gone after `ROLLBACK`+`BEGIN` and after `COMMIT`; the probe's error makes PostgreSQL discard the COMMIT; the session survives; no transaction ID is allocated; nothing is left for the next pool user | A3 is not viable as designed |
-| DX-06 | Session defaults from startup options survive the pool reset; S ends a COMMIT held before its commit record with 57014 and an intact session; I and X end a session as §2.6.3 says | the placement in §2.6.4 changes |
+| DX-02 | A timeout whose response is withheld after an applied COMMIT gives a failure, a lost session and a present row; one whose response arrives inside K gives success; one the server answers with 57014 leaves the session intact | §2.5.2 rule 4's timeout case falls back to class 6 |
+| DX-03 | The session state after each failure kind (server error, 25P02, termination, dropped response, a `FATAL` timeout) is as rules 4 to 6 assume, on **both** executors | the classification rules change |
+| DX-05 | The marker: gone after `ROLLBACK`+`BEGIN` and after `COMMIT`; still present after `ROLLBACK TO SAVEPOINT`; the probe's error makes PostgreSQL discard the COMMIT; the session survives; no transaction ID is allocated; on a reused backend an unset marker never equals a new value (it may read as empty rather than NULL) | A3 is not viable as designed |
+| DX-06 | Session defaults from startup options survive the pool reset; a forced value appended after a connection-string value wins; S ends a COMMIT held before its commit record with 57014 and an intact session; I and X end a session as §2.6.3 says, and a session ended during the commit batch is reported as lost | the placement in §2.6.4 changes |
 | DX-07 | F04: after acknowledgement loss, the same key replays and the effect exists once | a defect in merged code: stop and report |
-| DX-08 | Control plane: an applied COMMIT whose acknowledgement is lost is reported as a failure | the control-plane record changes |
+
+**Confirmatory: the architect review judged these answerable without a run. They can move into the subpackages.**
+
+| ID | Hypothesis | Status |
+|---|---|---|
+| DX-01 | The baseline commit call (`CommitAsync` with no token) times out like the batch | answered by provider source (F-5); a run would turn [P] into [E] for the M-1 record |
+| DX-04 | Tenant replacement behaves as F-15 and F-16 say; a raw `COMMIT` alone gives a failure with durable work | it does not change the mechanism; the TA rows execute it |
+| DX-08 | Control plane: an applied COMMIT whose acknowledgement is lost is reported as a failure | follows from the code (every exception propagates); TD-04 executes it |
 
 **Execution plan, if authorized:**
 - **One** new branch `diagnostic/p1-d2-design-hypotheses` from main `e15d0dc`, holding **one** new test file under
@@ -769,6 +918,7 @@ measured (no local database); TA-01 and TA-09 assert the round-trip counts.
 - **`BACKEND_ENGINEERING_STANDARDS.md` §10:** the ownership rule, the outcome classes, the timeout ordering, the
   repeat-safety rule.
 - **`RAW_SQL_INVENTORY.md`:** RS-21 to RS-24 (the probe text); the rows of the two scope statements.
+- **`BackendStandardsTests`:** the lifecycle-owner test gains the savepoint APIs; the constant screen is new.
 - **No change** to the API contract, OpenAPI, schema, grants, RLS, dependencies, CI workflows or the bootstrap script.
 - **Historical errata (closeout obligations from the P1 plan, done in P1-D.2d, never rewritten in place):**
   - errata notes in `docs/evidence/P1-D.md` §16.4, `P1-E.md` and `I01-T01.md`;
@@ -793,7 +943,9 @@ measured (no local database); TA-01 and TA-09 assert the round-trip counts.
 | Logging | fewer false error events; one Critical event class that should never fire. Fields are fixed (TB-11) |
 | A too-short S, I or X | would fail legitimate work. The values are owner decisions; the tests use the real data sources |
 | Bounded commit | a caller can receive a failure for work that applied. That is the existing ambiguous outcome, now classified and bounded |
-| Not addressed | a premature COMMIT's durable effects; a pool slot held by an unread reader; transport ambiguity |
+| A broken connection clears its pool (F-42) | existing provider behaviour. Each ambiguous commit that breaks its connection is followed by new connections for that data source. Stated for the pool assessment |
+| `PGOPTIONS` today (F-44) | an environment variable can set session parameters on every data source today; the role check still refuses a role or scope preset. Forcing the options closes that path |
+| Not addressed | a premature COMMIT's durable effects; a premature COMMIT followed by a rollback or an abort (OD-11); savepoint rollbacks at runtime; a pool slot held by an unread reader; transport ambiguity |
 
 ### 2.18 Design-phase scope and acceptance
 
@@ -803,7 +955,59 @@ measured (no local database); TA-01 and TA-09 assert the round-trip counts.
 
 ## 3. Independent design review (`architect-reviewer`)
 
-*Pending at this commit. The review, its findings, its test matrix and its verdict are added below once it has run.*
+### 3.1 Round 1: review of `879ce03` (Opus, separate read-only context)
+
+**Verdict: revise.** No redesign. The reviewer judged the architecture sound (a commit-boundary ownership marker,
+classification without attribution, timeout ordering) and found four Majors that the first draft missed or
+overstated. The owner decides; the reviewer approves nothing.
+
+**Confirmed by the reviewer against the sources:** F-1 to F-10 against the provider files; F-13, F-14, F-17, F-20,
+F-27 and F-39 against the repository; the premises of U3; and that run 47370249725 is described as failing by design.
+It added one supporting observation: in that run TC-06's rollback threw `InvalidOperationException`, not the
+`ObjectDisposedException` of TC-04 and TC-05, which is consistent with a session that survived the answered timeout.
+
+| # | Severity | Finding | Resolution in this note |
+|---|---|---|---|
+| R-1 | Major | I-5 and I-18 were overstated: ownership is verified only on the commit path of a transaction that is not aborted. After a premature `COMMIT`, a rollback outcome, an exception or an abort is still reported as a rollback or a refusal | I-5 now states what is covered (I-5a) and what is not (I-5b); F-49, F-50; §2.4.3 items 2, 3 and 5; the refused-rollback rule (class 7); reworded claims; M27 to M29; TA-20, TA-21; **owner decision OD-11** |
+| R-2 | Major | A missing failure mode: partial rollback through savepoints, on both executors, outside every existing control | F-47; §2.4.1; M30; the lifecycle-owner test extended to savepoint APIs (TA-22a); the constant screen extended; TA-22 characterizes the runtime gap, which stays a recorded limitation (OD-11) |
+| R-3 | Major | The tenant marker would raise a false ownership violation when no context adopted the transaction | F-48; §2.4.3 item 1 ("recorded as established only after that statement succeeded"); M31; TA-19; DX-05 extended |
+| R-4 | Major | OD-5 and the M-1 treatment understated how a started commit can be cancelled or abandoned: the provider's cancel at Cc, S on the commit, X during the batch, and the pool cleared on a break | I-6 quotes ADR-015 A4.6's intended invariant; §2.6.2; §2.6.3 rows; §2.6.4 item 5 lists every way with its class and three alternatives with costs; F-42; M34, M35 |
+| m-1 | Minor | Define "execution started" | §2.5.1 (the execute call); classes 5 and 6; F-43; TB-13 |
+| m-2 | Minor | Detect `FATAL` and `PANIC` through `InvariantSeverity` | F-45; §2.5.1; TB-15 |
+| m-3 | Minor | A client-side refusal at execute needs a rule | F-46; class 9; M33; TB-14 |
+| m-4 | Minor | Connection replacement had no test | §2.4.1; M32; TA-23 |
+| m-5 | Minor | Startup options: append or replace, the role refusals, `PGOPTIONS`, a session `SET` of a timeout, a stronger citation for F-28 | §2.6.4 item 2; F-28, F-44; TC-13, TC-14 |
+| m-6 | Minor | I-3, I-12, I-14, I-15 had no test rows | the mapping table in §2.13 |
+| m-7 | Minor | Durable state must be read independently; held commits use the existing gate | the conventions in §2.13 |
+| m-8 | Minor | Class 2 logging and TA-11's label | §2.5.2 notes; §2.5.4; TA-11 |
+| m-9 | Minor | F-10's "the connection is broken" rested on a debug assertion | F-10; the "Cost" paragraph of §2.5.3 |
+| m-10 | Minor | "Not applied" covers database effects only | §2.5.1; §2.7.1 |
+| Nits | Nit | "Closes" in §2.10; the marker's name against `ScopeMarker`; F-2's line; `DO` in F-19; the `S + K < C` margin | all applied, except the rename: the term is kept, with a sentence that separates it from `ScopeMarker` |
+
+**Reproduction requests (vetted before running; workflow §6):**
+
+| # | Request | Vetting | Result |
+|---|---|---|---|
+| RR-1 | Do `InvariantSeverity` and `Severity` exist in 10.0.4, and which is localized | read-only; answered from the provider source | both exist; `InvariantSeverity` is "not localized" (`PostgresException.cs:242-252`). m-2 confirmed [P] |
+| RR-2 | A planted savepoint call in a production type, then the lifecycle-owner test | **not run:** it needs an edit under `src/`, which this phase does not authorize, and the test's own name list answers it | the list at `BackendStandardsTests.cs:139-152` matches no savepoint method. R-2 confirmed [S] |
+| RR-3 | Does the provider read `PGOPTIONS` | read-only; provider source | yes, when the connection string has no options (`NpgsqlConnector.cs:902-904`). Recorded as F-44 [P] |
+| RR-4 | Does an unset custom setting read as empty rather than NULL on a reused backend | needs a database | **not run** (no local database). Folded into DX-05. The design no longer depends on it: a transaction without an established marker omits the marker term |
+| RR-5 | The documentation passage on settings given at session start | read-only; documentation fetch | "Settings established in this way constitute defaults for the life of the session, but do not affect other sessions." F-28 updated [D]. Precedence of a repeated option: not documented [H] |
+
+**On the diagnostic plan,** the reviewer judged DX-02, DX-03, DX-05, DX-06 and DX-07 design-critical, and DX-01, DX-04
+and DX-08 answerable without a run. §2.14 is split accordingly, and DX-05 and DX-06 gained the cases it asked for.
+
+### 3.2 Test matrix
+
+The reviewer agreed with the rows of §2.13 and added TA-19 to TA-25, TB-13 to TB-16, TC-13 and TC-14, and changes to
+TA-11 and TC-06. They are in §2.13, marked **(AR)**. One adaptation: its TA-22 expected a refusal or a detection of
+savepoint use; under the recommended design nothing refuses or detects it at runtime, so TA-22 characterizes the
+limitation and TA-22a enforces the development-time control. A runtime refusal would be a design addition for the
+owner to request (OD-11).
+
+### 3.3 Round 2: confirmation of the revision
+
+*Pending at this commit.*
 
 ## 4. Owner design-approval gate
 
@@ -811,22 +1015,26 @@ measured (no local database); TA-01 and TA-09 assert the round-trip counts.
 
 | # | Decision | Recommendation |
 |---|---|---|
-| OD-1 | Authorize the bounded diagnostic run of §2.14, or fold the hypotheses into the subpackages | authorize the run before the design is final |
+| OD-1 | The diagnostic run of §2.14: the design-critical set only (DX-02, 03, 05, 06, 07); all eight; or none, with every hypothesis folded into its subpackage | the design-critical set, before the design is final |
 | OD-2 | The package option of §2.10 | O-2 |
-| OD-3 | The ownership marker of §2.4.3 as the mechanism for A | approve in principle, subject to DX-05 |
+| OD-3 | The ownership marker of §2.4.3 as the mechanism for A, with the coverage stated in its item 2 | approve in principle, subject to DX-05 |
 | OD-4 | `Unscoped` control-plane transactions: U1, U2 or U3 (I-5 against I-13) | U3 |
-| OD-5 | The commit invariant: the restated wording with a finite bound, or the absolute wording with no client bound | the restated wording |
+| OD-5 | The commit invariant (§2.6.4 item 5): OD-5a restate it to what can be guaranteed; OD-5b keep "never cancelled" with no client bound and no server bound on the commit; OD-5c keep server bounds off the commit only. "Never abandoned" is not achievable in any of them | OD-5a |
 | OD-6 | Timeout placement (startup options forced in code) and the values S, I, X, C, Cc, K, H and the pool sizes | the placement, subject to DX-06; the values are yours and operations' |
 | OD-7 | The outcome event IDs and levels of §2.5.4 | as proposed |
 | OD-8 | Keep 500 for an ambiguous outcome; keep `VerifyEmail`'s repeat answer and record it as an Identity follow-up; no control-plane idempotency store | as stated |
 | OD-9 | Delivery as subpackages a, b, c, d, each separately approved | as proposed |
 | OD-10 | Push this branch and open a draft PR for the design record | your choice; not done |
+| OD-11 | Paths that do not commit (I-5b): R-a accept the recorded limitation (a premature COMMIT followed by a rollback or an abort is not detected; savepoint rollbacks are prevented at development time only); R-b also probe before ROLLBACK; or ask for runtime prevention (the text screen A2, a savepoint refusal in the interceptors) | R-a |
 
 ### 4.2 Not closed by this design
 
 M-1 (Major, development-only acceptance); `KnownRisk-ControlPlaneReplacedTransaction`; the P1-D requirements (a
 server-side transaction timeout policy, abandoned-connection recovery, a pool exhaustion assessment); the historical
 errata; I01-T03. P1-C has not started.
+
+**New open items this design found** (not introduced by it): the savepoint gap (F-47); the rollback-path limit of
+any commit-boundary check (F-49, F-50); `PGOPTIONS` reaching every data source (F-44).
 
 ### 4.3 Findings outside this package's scope (reported, not changed)
 
