@@ -568,7 +568,7 @@ whatever is set (§2.6.4 item 5).
    | | By | When | Outcome |
    |---|---|---|---|
    | **cancelled** | the provider's cancel at Cc | the commit is still before its commit record (no such work exists in production today, F-20), and the server answers within K | definite: not committed (class 4). Executed: DX-02a |
-   | **abandoned** | the provider, at Cc + K | no answer arrived | unknown (class 6); the connection is broken and the pool cleared (F-42). Executed with an applied COMMIT: DX-02b |
+   | **abandoned** | the provider, at the worst-case commit wait (`Cc + W + K`, or `Cc + 2W` when the cancel cannot be delivered) | no answer arrived | unknown (class 6); the connection is broken and the pool cleared (F-42). Executed with an applied COMMIT: DX-02b |
    | **abandoned** | the server's X | the transaction exceeded X during the commit batch | unknown by rule (class 6). Executed before the commit record: DX-06d, nothing committed |
    | not affected | the server's S | S never acts on the commit step (DX-06b) | n/a |
    | **abandoned** | transport loss | at any time; **no setting prevents it** | unknown (class 6) |
@@ -1082,6 +1082,10 @@ held, before it writes the commit record.
 **The commit invariant drew a Major twice** (R-4 in round 1, A-1 here), both times because its wording claimed more
 than the mechanism gives. §7.1 is therefore the part of this note that most needs the owner's own reading.
 
+**Targeted check of the fixes (`ddf927e`..`6a229a7`): ready for final owner design approval.** The reviewer found
+A-1 to A-4 resolved and named two leftover sentences about the commit bound: the name-resolution qualifier in
+§7.1 item 2, and one `Cc + K` row in §2.6.4 item 5. Both were corrected afterwards and were not reviewed again.
+
 ## 4. Owner design-approval gate
 
 ### 4.1 Decisions requested (first gate; decided in §4.4)
@@ -1282,7 +1286,8 @@ acceptance that follows it.
 > 1. **Request-cancellation independence.** Cancellation of the request is honoured until the executor starts the
 >    commit step. From then on the request's cancellation token has no effect on the commit.
 > 2. **Bounded commit step.** The executor sets a commit bound on the commit step. Its wait ends at the latest when
->    that bound, the provider's cancel connection and the provider's cancellation wait have expired. The server also
+>    that bound, the provider's cancel connection and the provider's cancellation wait have expired, provided the
+>    database host name resolves promptly (name resolution has no timeout in the provider). The server also
 >    ends a session whose transaction exceeds the transaction limit. The data-source factories pin the connection
 >    values and the server-side limits, so a connection string cannot weaken them. A statement inside the work that
 >    changes a limit for its own session is excluded at development time, not at runtime.
