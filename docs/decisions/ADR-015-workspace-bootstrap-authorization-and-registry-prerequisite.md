@@ -1149,12 +1149,23 @@ PR #23. **Unmerged, and subject to the owner's review; not merge-approved.**
     **What stays as stated above:**
     - one round trip at commit ("no extra round trip");
     - the cancellation semantics: the request token is checked before the commit starts and never cancels a started
-      commit. Correction (P1-D.1 evidence §11): the provider's command timeout (Npgsql's default, 30 s; set by neither
-      data source) still bounds the commit step. A COMMIT exceeding it is cancelled by the provider and reported as a
-      failure; that was observed on the tenant executor, and the control plane uses the same batch API;
+      commit;
     - fail-closed refusal;
     - a COMMIT that fails at the server, or whose connection is lost, is reported as that provider failure (possibly
       ambiguous), never as success.
+
+    **Corrected (P1-D.1 evidence §11):** "a started commit is never abandoned" holds for the request token only.
+    - **The provider's command timeout still applies to the commit step.** That is Npgsql's default of 30 s, unless a
+      deployed connection string overrides it; neither data source pins it.
+    - **On timeout**, Npgsql tries to cancel the COMMIT and reports a failure (`NpgsqlException`, inner
+      `TimeoutException`).
+    - **Observed on the tenant executor (TC-06):** with the COMMIT held inside a deferred trigger, the cancel was
+      honoured and nothing was committed.
+    - **If the delay is in transport, or the response is lost after the COMMIT completed:** the COMMIT may have been
+      applied, and the reported failure is ambiguous (the same outcome class as a lost connection).
+    - **The control plane** uses the same batch API, so this applies to it by code reading.
+    - **This narrows the approved invariant** that a started commit is never cancelled, and adds a path to the
+      ambiguous outcome. Accepting it as a limitation is an owner decision; a fix is proposed for P1-D.2.
 
     **The `SELECT 1` probe** is a correctness check of the transaction's state, under the structured-awaiting contract
     (P1-D). It is not a "dummy database operation" in the sense of A4.13: it neither pads nor equalizes timing. It runs

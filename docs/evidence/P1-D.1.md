@@ -62,11 +62,18 @@ the related outcome and cleanup guarantees; regression tests with the real `docr
   not) never reports success. The caller gets an exception, and nothing of the transaction is committed.
 - **I3:** P1-E holds. Cancellation applies until the commit starts. The commit step (probe plus COMMIT, one call) is
   never cancelled or abandoned once started.
-  - **Correction (§11, owner-authorized diagnostic):** "never cancelled" holds for the **request token**. The provider's
-    **command timeout** (Npgsql's default, 30 s) still cancels a COMMIT that exceeds it, and the failure is reported
-    (observed on the tenant executor, TC-06). The control plane uses the same batch API, so the same applies by code
-    reading. The executed tests T8 (request token) and T7 are unaffected. The invariant's text is kept as approved;
-    this note records its actual bound.
+  - **Correction (§11, owner-authorized diagnostic):** "never cancelled" holds for the **request token** only.
+    - **The provider's command timeout still applies to the commit step.** That is Npgsql's default of 30 s, unless a
+      connection string overrides it; it is not pinned in code.
+    - **On timeout,** Npgsql tries to cancel and reports a failure:
+      - with the COMMIT still executing on the server, the cancel was honoured and nothing committed (tenant, TC-06);
+      - with a transport delay, or a response lost after the COMMIT completed, the COMMIT may have been applied (an
+        ambiguous outcome, inferred).
+    - **The control plane** uses the same batch API, so this applies to it by code reading.
+    - **The executed tests T7 and T8** (cancellation before the commit; the request token during the commit) are
+      unaffected.
+    - **This narrows I3 and adds a path to I5. It needs the owner's explicit acceptance as a limitation (§11.4).** The
+      invariant's text is kept as approved.
 - **I4:** a confirmed commit stays a success whatever cleanup does; a failure stays the original exception whatever
   cleanup does.
 - **I5:** a COMMIT that fails at the server, or whose outcome is unknown (the connection was lost during it), is
@@ -670,7 +677,7 @@ diagnosis with cleanup candidates went to the owner, outside this file.
   The revision added the executor's internal generation flags (read-only), a calibration case, deterministic
   termination and an in-test TCP relay for TC-05. Focused re-review: **ready to execute**, no new Blocker or Major.
   Three labelling Minors were fixed before the run.
-- **Environment:** the real runtime role (`docrelay_app`); an isolated database per class; a pool of one; synthetic
+- **Environment:** the real runtime role (`docrelay_app`); an isolated database per test (xUnit creates one per test instance); a pool of one; synthetic
   data. A test-only deferred trigger on `tenancy_probe.parents` blocks or raises inside COMMIT. TC-00 runs on the admin
   connection; it calibrates Npgsql's client-side state machine, which is role-independent.
 - **What is observed and what is inferred:**
@@ -680,94 +687,153 @@ diagnosis with cleanup candidates went to the owner, outside this file.
     on a broken connection), or a server notice 25P01 (an attempt sent to the server). TC-00 calibrated them.
   - Everything else in the table is a recorded observation, unless marked "inference".
 
-### 11.2 Observations (verbatim reports, sanitized)
+### 11.2 Observations (summarized; the raw report lines are in §11.7)
 
-| Case | Observation |
-|---|---|
-| TC-00 calibration (raw Npgsql, same batch shape) | `PostgresException(ERROR, P0001, batchCommand=null)`, `ReferenceEquals(BatchCommand, COMMIT)=False`. Then `RollbackAsync` throws `InvalidOperationException` (message: "completed"); no notice; rows 0. **Npgsql refuses the rollback client-side and sends nothing to the server** |
-| TC-01 successful COMMIT | value 1; `EndedByServer=False Committed=True Failed=False`; rows 1; no 41002 or 41003; no notice; same-scope joined transaction ok (count 1); next scope (pool of one) committed |
-| TC-02 server-rejected COMMIT (deferred trigger raises) | no value; `PostgresException(ERROR, P0001, batchCommand=null)` (the provider's original exception, not a cleanup exception); `EndedByServer=False Committed=False Failed=False`; rows 0; **one 41002 "(rollback, InvalidOperationException)"**; no notice; same scope ok (count 0); next scope committed |
-| TC-03 transaction aborted before COMMIT (swallowed mid-stream failure) | no value; `InvalidOperationException` with the **confirmed-rollback** refusal, inner `PostgresException(ERROR, 25P02, batchCommand=null)`; `Failed=True`; rows 0; no 41002; same scope ok; next scope committed |
-| TC-04 server termination inside COMMIT (pid-specific `pg_terminate_backend`, backend gone before the lock release) | no value; `PostgresException(FATAL, 57P01, batchCommand=null)`, preserved as the reported failure; `EndedByServer=False`; rows 0; **one 41002 "(rollback, ObjectDisposedException)"**; same scope ok; next scope (a new physical connection) committed |
-| TC-05 COMMIT applied, acknowledgement lost (in-test relay: server-to-client bytes discarded, row confirmed committed on the server, then client RST) | row committed on the server before the reset (1); 106 server bytes discarded; **no value**; `NpgsqlException(inner=EndOfStreamException)`, not a `PostgresException`; `EndedByServer=False`; rows after 1; one 41002 "(rollback, ObjectDisposedException)"; next scope committed |
-| TC-06 COMMIT longer than the command timeout (`CommandTimeout=2`, the COMMIT held in the trigger) | no value; `NpgsqlException(inner=TimeoutException)`; `EndedByServer=False`; **rows 0 after the lock release: the provider cancelled the COMMIT on the server**; one 41002 "(rollback, InvalidOperationException)"; same scope ok; next scope committed |
+"Observed" means recorded in the raw report. "Inference" marks a conclusion drawn from it.
+
+| Case | Observed | Inference |
+|---|---|---|
+| TC-00 calibration (raw Npgsql, same batch shape, admin connection) | `PostgresException(ERROR, P0001, batchCommand=null)`; `ReferenceEquals(BatchCommand, COMMIT)=False`; `RollbackAsync` throws `InvalidOperationException` whose message says "completed"; no notice; rows 0 | Npgsql refuses the rollback client-side and sends nothing (no 25P01 notice). Only the negative case is calibrated: there is no positive control that a sent ROLLBACK produces a captured notice |
+| TC-01 successful COMMIT | value 1; `EndedByServer=False Committed=True Failed=False`; rows 1; no 41002/41003; no notice; same scope (joined) ok, count 1; next scope (pool of one) committed | — |
+| TC-02 server-rejected COMMIT (deferred trigger raises) | no value; `PostgresException(ERROR, P0001, batchCommand=null)`; `EndedByServer=False Committed=False Failed=False`; rows 0; one 41002 "(rollback, InvalidOperationException)"; no notice; same scope ok, count 0; next scope committed | The rollback was refused client-side, because the transaction was completed: inferred from the exception type plus TC-00 (the message was not captured here) |
+| TC-03 aborted before COMMIT (swallowed mid-stream failure) | no value; `InvalidOperationException` with the confirmed-rollback refusal, inner `PostgresException(ERROR, 25P02, batchCommand=null)`; `Failed=True`; rows 0; no 41002; same scope ok; next scope committed | The probe caught the abort; the guard did not see it |
+| TC-04 server termination inside COMMIT (pid-specific, backend gone before the lock release) | no value; `PostgresException(FATAL, 57P01, batchCommand=null)` reported; `EndedByServer=False`; rows 0; one 41002 "(rollback, ObjectDisposedException)"; same scope ok; next scope committed | The next scope used a new physical connection |
+| TC-05 COMMIT applied, acknowledgement lost (in-test relay) | the row was committed on the server before the client reset (1); 106 server bytes discarded; no value; `NpgsqlException(inner=EndOfStreamException)`; `EndedByServer=False`; rows after 1; one 41002 "(rollback, ObjectDisposedException)"; next scope committed. No same-scope check and no notices were captured in this case | — |
+| TC-06 COMMIT longer than the command timeout (`CommandTimeout=2`, COMMIT held in the trigger, the operation ended while the lock was held) | no value; `NpgsqlException(inner=TimeoutException)`; `EndedByServer=False`; rows 0 after the lock release (+500 ms); one 41002 "(rollback, InvalidOperationException)"; no notice; same scope ok; next scope committed | Npgsql's cancel was honoured on the server (the COMMIT was still executing), so nothing committed |
 
 ### 11.3 Findings
 
-1. **Attribution.** On Npgsql 10.0.4 every COMMIT-time error observed had `PostgresException.BatchCommand == null`:
-   P0001 from the trigger, 57P01 termination, and the raw calibration. The tenant executor's
-   `ReferenceEquals(error.BatchCommand, batch.BatchCommands[1])` therefore never matched, and **`EndedByServer` was never
-   set** (observed `False` in TC-02, TC-04, TC-05 and TC-06). The `EndedByServer` branch is unreachable in every case
-   tested.
-2. **Rollback after a server-ended or broken transaction.** The executor attempts a rollback in TC-02 and TC-04 to
-   TC-06. **Nothing is sent to the server**:
-   - Npgsql refuses client-side (`InvalidOperationException`, transaction completed) in TC-00, TC-02 and TC-06;
-   - or the connector is already disposed (`ObjectDisposedException`) in TC-04 and TC-05;
-   - no 25P01 notice appeared anywhere.
+1. **Attribution.** Every server error observed in TC-00, TC-02, TC-03 (probe, 25P02), TC-04 and TC-06 had
+   `PostgresException.BatchCommand == null`. The tenant executor's
+   `ReferenceEquals(error.BatchCommand, batch.BatchCommands[1])` (`TenantUnitOfWorkImpl.VerifiedCommitAsync`) never
+   matched, and **`EndedByServer` was not set in any tested case** (observed `False` in TC-02, TC-04, TC-05 and TC-06).
+   This holds for Npgsql 10.0.4 and PostgreSQL 17.8 only (§11.6).
+2. **The futile rollback attempt.**
+   - **Implementation path:**
+     1. `CommitAsync`: `catch when (!transaction.Committed)`;
+     2. → `RollbackAsync`: `EndedByServer` false and not Busy;
+     3. → `ProtectedAsync(Points.Rollback, Transaction.RollbackAsync)`: it fails, logs 41002, and returns
+        `Unconfirmed`;
+     4. the result is discarded, and the original exception is rethrown.
+   - **Observed consequences:**
+     - an error-level 41002 in TC-02, TC-04, TC-05 and TC-06, with step and exception type only;
+     - the original provider exception is the reported failure;
+     - rows as listed;
+     - the pool recovers in all cases, and the same scope in every case where it was checked (TC-05 not checked);
+     - no 25P01 notice where notices were captured (TC-02, TC-04, TC-06).
+   - **Inferred from TC-00 and the exception types:** nothing reaches the server. Npgsql refuses client-side (completed
+     transaction), or the connector is disposed. Even a ROLLBACK sent on an idle connection would be harmless (a
+     warning).
+   - **The real cost is the log:**
+     - on every failed or ambiguous COMMIT, an error-level "cleanup failed (rollback, …)";
+     - the **control plane** does the same: its `RollbackAsync` runs after every failed COMMIT and logs 41001 "(rollback,
+       …)" (by code reading, expected by its comment);
+     - this routine noise has the **same signature** as the only runtime signal of
+       `KnownRisk-ControlPlaneReplacedTransaction` (a transaction ended behind the executor also ends in a refused
+       rollback). Operators could learn to ignore it.
 
-   **Actual consequences** (examined, not assumed):
-   - one error-level event 41002 "Tenant transaction cleanup failed (rollback, …); the outcome stands", with step and
-     type only;
-   - the original provider exception is preserved and reported;
-   - the database state is unchanged by the attempt;
-   - the same scope's contexts and the pool of one recover (the next transaction commits).
-
-   The cost is a **misleading error-level log** on every failed or ambiguous COMMIT.
+     P1-D.2 input: classify by the batch exception, and give a client-side "transaction already ended" refusal its own
+     distinct event.
 3. **Never false success.** No scenario returned a value unless the COMMIT was confirmed (TC-01).
-4. **Ambiguous outcome (TC-05).** A COMMIT applied on the server whose acknowledgement is lost is reported as a
-   **failure while the row is committed**. This is the accepted ambiguous semantics (I5 / P1-D §16.4), now observed
-   with a genuine applied COMMIT (not a termination before COMMIT completed), on a pure transport failure
-   (`EndOfStreamException`, no server error). Callers that retry after it can duplicate effects; idempotency (P1-E/F04)
-   is the mitigation. TC-04 (57P01) shows that a server termination is a different family (`PostgresException`, FATAL).
-5. **Command timeout (TC-06).** "A started commit is never abandoned" is **not absolute**. The request token never
-   cancels it, but Npgsql's command timeout (default 30 s; set by neither data source) cancels a COMMIT that exceeds it,
-   with the failure reported. The outcome was truthful here (not committed). If the cancel arrives just after the COMMIT
-   completed on the server, the result would be the TC-05 ambiguity (inference, not observed).
+4. **Ambiguous outcome, observed (TC-05).** A genuinely applied COMMIT whose acknowledgement is lost is reported as a
+   **failure while the row is committed**: the accepted I5 semantics.
+   - This is a pure transport failure (`EndOfStreamException`, no server error), not a termination before COMMIT
+     completed.
+   - TC-04 (57P01, a FATAL `PostgresException`) is a different family.
+   - **Mitigation is caller idempotency where it exists:** the F04 idempotency store on the tenant plane. Whether it
+     covers an ambiguous commit of the effect transaction is not verified here. **The control-plane (identity) flows
+     are not covered.**
+5. **Command timeout: a Major-class finding (security review M-1).**
+   - **The narrowing:** "a started commit is never abandoned" holds for the **request token** only. The provider's
+     command timeout (Npgsql's default, 30 s, **unless a deployed connection string overrides it**; neither data
+     source pins it or `CancellationTimeout`) still applies to the commit step. On timeout, Npgsql tries to cancel and
+     reports `NpgsqlException(TimeoutException)`.
+   - **Observed (TC-06):** with the COMMIT still executing on the server, the cancel was honoured and nothing
+     committed.
+   - **Inferred, not observed:** with a transport delay, or a response lost after the COMMIT completed, the server
+     ignores the cancel (no statement running). Npgsql then breaks the connector after `CancellationTimeout` and
+     reports a timeout while the COMMIT may have been applied: **a new, connection-loss-free path to the ambiguous
+     outcome**, on both planes. A response that arrives before the timeout is a truthful success. None of these is a
+     false success.
+   - **Effect on the approved design:** this narrows I3 and adds an I5 path. It is not an observability matter.
 
-### 11.4 Classification: **B**
+### 11.4 Classification
 
-A conservative-classification and observability limitation, with no correctness violation. Affirmative evidence:
+**The open question (tenant COMMIT attribution, §9.4): B.** A conservative-classification and observability
+limitation, with no correctness violation. The affirmative evidence, scoped to what was captured:
 - **Transaction correctness:** no false success in TC-02 to TC-06; the database state matches the reported outcome in
-  every case except TC-05's accepted ambiguous case.
-- **Cleanup guarantees:** the original failure is always preserved; cleanup logs only step and type; the contexts and
-  the pool recover.
-- **Data integrity:** the rollback attempts send nothing and change nothing.
-- **Security:** no data beyond SQLSTATE, step and exception type reaches logs or reports.
+  every case except TC-05's accepted ambiguity.
+- **Cleanup guarantees:** the original failure is always preserved, and the pool recovers in all cases.
+- **Data integrity:** the rollback attempts change nothing (observed rows; nothing sent, inferred from TC-00).
+- **Security:** the executor's own events and the diagnostic reports carry only SQLSTATE, step and exception type. The
+  provider exceptions themselves still carry PostgreSQL's message text (detail suppressed by
+  `IncludeErrorDetail=false`), as before.
 
-**The limitations behind B:**
-- the dead `EndedByServer` branch;
-- a misleading 41002 log on failed or ambiguous COMMITs;
-- the command-timeout bound on "never abandoned".
+**Supporting:** EF and provider retries are banned (`PersistenceGuardrailTests`, `TenantModelTests`), and neither
+executor retries.
 
-None needs a tenant production change for correctness. Whether to fix them is a P1-D.2 (or separate) decision.
+**Separately, the command-timeout finding (§11.3 item 5) is Major class.** Under the workflow's merge criteria
+(§6) it may stand only as a limitation the **owner explicitly accepts**, with the account above, pending P1-D.2. Until
+that decision, PR #28 is not presented as mergeable.
 
 ### 11.5 Corrected historical claims (not rewritten in place)
 
 - **P1-D evidence §16.4** ("Deferred-constraint COMMIT failure: the server ended the transaction (`EndedByServer`); no
-  rollback; the provider error is reported"): **not supported.**
-  - `EndedByServer` is not set, and a rollback **is attempted** (refused client-side, event 41002).
+  rollback; the provider error is reported"): **not supported** (TC-02).
+  - `EndedByServer` is not set, and a rollback **is attempted**: refused, event 41002.
   - The provider error is reported, as stated.
-  - The earlier tests (`D_a_failing_commit…`) asserted only "an exception, nothing committed", never the attribution.
-- **"A started commit is never abandoned"** (P1-E evidence §1 code note; P1-D; this work package's I3 and A4.6
-  text): true for the request token only (finding 5). Corrected in this PR where it is in scope:
-  - ADR-015 A4.6;
-  - `IControlPlaneTransaction` and `ControlPlaneTransaction` comments;
-  - the I3 correction note in §2.2.
-- **Outside PR #28 (proposed as a separate documentation change):** errata notes in `docs/evidence/P1-D.md` §16.4 and
-  `docs/evidence/P1-E.md`, and the tenant executor's comments
-  - "on a transaction already ended (behind the executor) Npgsql refuses to execute", and
-  - "the COMMIT itself failed: PostgreSQL already ended the transaction"
-
-  (the latter belongs to code that is never reached).
+  - The earlier tests asserted only "an exception, nothing committed".
+- **§9.4's inference** ("user-scoped: inferred to be attributed") is **not supported** by TC-03: a probe-time 25P02 had
+  `BatchCommand == null` on the tenant path. The control-plane refusal does not depend on it: its filter accepts null.
+- **"A started commit is never abandoned":** true for the request token only (§11.3 item 5).
+  - **Corrected in this PR (in scope):**
+    - ADR-015 A4.6;
+    - the `IControlPlaneTransaction` and `ControlPlaneTransaction` comments;
+    - the `ControlPlaneVerifiedCommitTests` summary;
+    - `BACKEND_ENGINEERING_STANDARDS.md` (a correction note; the standard is normative);
+    - `RAW_SQL_INVENTORY.md` RS-21 and RS-23;
+    - the P1-E row of the P1 plan;
+    - the I3 note in §2.2.
+  - **Outside PR #28 (proposed as a separate documentation change):**
+    - errata in `docs/evidence/P1-D.md` §16.4 (no forward pointer was added there, which is the owner's choice);
+    - errata in `docs/evidence/P1-E.md` (the code note, §1);
+    - errata in `docs/evidence/I01-T01.md` (the cancellation row);
+    - tenant comments: `TenantUnitOfWork.cs` (port XML), `TenantTransactionExtensions.cs`, and
+      `TenantUnitOfWorkImpl.cs` (class XML, the `CommitAsync` comment, the `VerifiedCommitAsync` summary, and the
+      unreachable `EndedByServer` comment).
 
 ### 11.6 Limitations
 
-- **Control plane:** TC-06's timeout behaviour is inferred by code reading (the same `NpgsqlBatch` API and default
-  timeout), not executed on it.
-- **Single run:** one CI run on one Npgsql version (10.0.4) and PostgreSQL 17.8. Attribution behaviour could change
-  with provider upgrades.
-- **Transport failures:** TC-05 covers one transport-failure shape (an RST after discarded bytes), not every transport
-  failure.
+- **Single run:** one CI run on Npgsql 10.0.4 and PostgreSQL 17.8. Attribution could change with provider upgrades.
+- **Control plane:** the timeout and 41001 behaviour is inferred by code reading (the same `NpgsqlBatch` API and
+  rollback path), not executed. Security review RR-2 was not run.
+- **Transport failures:** TC-05 covers one shape (an RST after discarded bytes). The timeout-with-applied-COMMIT path
+  (security review RR-1) was not run. The conclusions avoid depending on it by stating the outcome as possibly
+  ambiguous.
+- **Configuration pinning:** the command and cancellation timeout settings are not pinned in code (RR-3 not run; a
+  P1-D.2 input).
+- **TC-00** runs on the admin connection. It calibrates Npgsql's client-side state machine, which is role-independent.
+
+### 11.7 Raw report lines (run 47370249725, unedited; extracted with `gh run view 47370249725 --log | grep -o 'DIAG-REPORT TC-0[0-9].*'`)
+
+```
+DIAG-REPORT TC-00 batch=PostgresException(severity=ERROR sqlstate=P0001 batchCommand=null) referenceEqualsCommit=False rollback=InvalidOperationException(inner=none) rollback-message-says-completed=True notices=[] rows=0
+DIAG-REPORT TC-01 value=1 error=none EndedByServer=False Committed=True Failed=False rows=1 events=[] notices=[] same-scope=ok(count=1) next-scope=ok(value=7 rows=1)
+DIAG-REPORT TC-02 value=none error=PostgresException(severity=ERROR sqlstate=P0001 batchCommand=null) EndedByServer=False Committed=False Failed=False rows=0 events=[41002:Tenant transaction cleanup failed (rollback, InvalidOperationException); the outcome stands] notices=[] same-scope=ok(count=0) next-scope=ok(value=7 rows=1)
+DIAG-REPORT TC-03 value=none error=InvalidOperationException(inner=PostgresException(severity=ERROR sqlstate=25P02 batchCommand=null)) refusal=confirmed-rollback EndedByServer=False Committed=False Failed=True rows=0 events=[] notices=[] same-scope=ok(count=0) next-scope=ok(value=7 rows=1)
+DIAG-REPORT TC-04 harness=ok terminated=True backend-gone-before-release=True value=none error=PostgresException(severity=FATAL sqlstate=57P01 batchCommand=null) EndedByServer=False Committed=False Failed=False rows=0 events=[41002:Tenant transaction cleanup failed (rollback, ObjectDisposedException); the outcome stands] notices=[] same-scope=ok(count=0) next-scope=ok(value=7 rows=1)
+DIAG-REPORT TC-05 harness=ok committed-on-server-before-reset=1 discarded-server-bytes=106 value=none error=NpgsqlException(inner=EndOfStreamException(inner=none)) EndedByServer=False Committed=False Failed=False rows-after=1 events=[41002:Tenant transaction cleanup failed (rollback, ObjectDisposedException); the outcome stands] next-scope=ok(value=7 rows=1)
+DIAG-REPORT TC-06 harness=ok value=none error=NpgsqlException(inner=TimeoutException(inner=none)) EndedByServer=False Committed=False Failed=False rows-after-release=0 events=[41002:Tenant transaction cleanup failed (rollback, InvalidOperationException); the outcome stands] notices=[] same-scope=ok(count=0) next-scope=ok(value=7 rows=1)
+```
+
+**Reviews of this result:** `code-reviewer` (Opus) found no Blocker or Major (5 Minors, 5 Nits); `security-reviewer`
+found **1 Major** (M-1, the command timeout) and Minors m-1 to m-5. All are addressed in this section and in the in-scope
+corrections, and M-1 is listed for the owner's acceptance.
+- **Code review RR-1 to RR-3** (read-only `git` and `gh`):
+  - PR #28's cumulative diff touches only control-plane, test and documentation files;
+  - the diagnostic commit is not an ancestor of PR #28;
+  - the diagnostic source is identical to what was reviewed;
+  - the run was `workflow_dispatch` on `407e2514`, with 0 SAFETY-VIOLATION lines.
 
 ## 10. Pilot metrics (DEV-OPT-01 §9)
 
@@ -778,7 +844,7 @@ None needs a tenant production change for correctness. Whether to fix them is a 
 | Blockers and Majors found before implementation (architect review) | 0 Blockers, 4 Majors (3 confirmed by verification, 1 accepted; 1 also confirmed by reproduction R1); 3 Minors, 1 Nit |
 | Blockers and Majors found after implementation | 0 in the post-implementation reviews (§7) and 0 in the closeout reviews (code and security on `fdd6caf..024e4ed`; their Minors are fixed in §9 and §9.6); 1 pre-existing latent risk confirmed by reproduction A (not a regression; no known production path) |
 | Authorization → design ready for approval | about 11:03 → 11:35 UTC on 2026-12-04 (wall clock; one architect review round, about 14 min of it, plus R1) |
-| Commits after the first "complete" claim | 3 after the implementation commit `9405070`: review fixes `fdd6caf`, closeout `024e4ed`, closeout review fixes (final head) |
+| Commits after the first "complete" claim | 5 after the implementation commit `9405070`: `fdd6caf`, `024e4ed`, `77b6aad`, `ed4ebf9`, and the final diagnostic-review corrections |
 | Design review rounds before owner approval | 2 (architect: Revise; then a focused confirmation: CONFIRMED) |
-| Diagnostic CI | 1 manual backend run on the diagnostic branch (47370249725; red by design); matrix reviewed twice before it |
+| Diagnostic CI | 1 manual backend run on the diagnostic branch (47370249725; red by design). Matrix review before it: 5 Majors, then ready. Result review: 0 Majors (code), 1 Major (security M-1, command timeout; owner acceptance requested) |
 | CI runs and job minutes | PR runs recorded before the final head: 47354231419 (`fdd6caf`, 6.40 min), 47357465601 (`024e4ed`). The final head's run is recorded in the PR |
