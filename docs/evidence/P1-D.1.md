@@ -255,28 +255,132 @@ Real PostgreSQL, the `docrelay_control` role, an isolated database per class, sy
 
 ## 4. Owner design approval
 
-**Decision requested:**
-- **(1) Recommended: B′,** the minimal pipelined batch. No ADR change, no timing change by design (confirmed by R2
-  during implementation).
-- **(2) Alternatively A,** the separate probe. It needs an ADR-015 A4.6 amendment and owner acceptance of the
-  re-measured timing gap.
-
-**Pending.** Implementation does not start before the approval. To be recorded here: the approval date, the approved
-design commit SHA and the reviewed main baseline (`bdd83a8`).
+- **Decision (owner, 2026-12-04):** design **B′** approved; option A rejected; ADR-015 A4.6 preserved. No separate
+  design-only PR or push.
+- **Condition:** a focused independent architect confirmation of the revised design.
+- **Approved design commit:** `0c782191d1e59614b33179ab3b45721fc122855c`.
+- **Reviewed baseline:** main `bdd83a8ea9ddb8b8697ed8a313c7340edb7a9d4c`.
+- **Architect confirmation** (same `architect-reviewer` instance, Opus, focused):
+  - **CONFIRMED**, no open Blocker or Major. Major-1 to Major-4 are resolved, and B′ adds no new Blocker or Major.
+  - **Minors (non-blocking):**
+    - **(a)** attribute the 25P02 exactly. Adopted in a refined form after a measurement (§5.2).
+    - **(b)** an unguarded cleanup logger could change an outcome. This is an existing weakness of every control-plane
+      cleanup step; fixed for all steps (I4; also an explicit owner requirement).
+    - **(c)** T9, T10 and T18 must not assert "no 41001". Followed.
+    - **(d)** record this decision. Done here.
+- **Resulting state:** the condition is met and the design is unchanged, so the conditional approval applies.
+  Implementation proceeded without another owner round (workflow §3, resuming an approved HIGH design).
 
 ## 5. Implementation evidence
 
-Not started.
+### 5.1 Changes (approved design B′, no material change)
+
+- **`ControlPlaneTransaction.cs`:** `VerifiedCommitAsync`.
+  - It replaces `CommitAsync` with one `NpgsqlBatch { "SELECT 1", "COMMIT" }` run with `CancellationToken.None`.
+  - A 25P02 not attributed to the COMMIT becomes the existing refusal, with the 25P02 as its inner exception.
+  - Every other exception propagates unchanged.
+  - The batch disposal is protected.
+  - Every cleanup log call goes through `LogCleanup`, which swallows a failing logger (Minor-b, I4).
+  - The guard, its refusal, the cancellation check, rollback and cleanup are unchanged.
+- **`IControlPlaneTransaction.cs`:** documentation only.
+- **`RAW_SQL_INVENTORY.md`:** RS-23 (`NpgsqlBatch`, 1 site) and RS-24 (`NpgsqlBatchCommand`, 2 sites).
+- **`BACKEND_ENGINEERING_STANDARDS.md`:** both executors verify the commit.
+- **The P1 plan:** row 2b.
+- **Not changed:** the tenant executor, the guard, the API, the schema, grants, RLS, dependencies, CI and ADR-015.
+
+### 5.2 Provider observation (Minor-a)
+
+The architect suggested attributing the 25P02 by reference to the probe command. Measured on Npgsql 10.0.4 (T1,
+unscoped): the 25P02 arrived with `PostgresException.BatchCommand == null`, so a reference match on the probe never
+fired, and T1 failed.
+
+The approved design's argument does not depend on attribution: only the probe can raise 25P02, because a COMMIT on an
+aborted transaction silently rolls back and PostgreSQL skips it once the probe failed. The refusal therefore excludes
+only an error that Npgsql attributes to the COMMIT command. This is a refinement within B′, not a design change.
+
+### 5.3 Tests (test-first)
+
+The tests were written and run against the **unchanged** executor first.
+- **Red on the baseline, as expected:**
+  - T1, T1s, T3 and T16: a false success;
+  - T13: no refusal existed yet;
+  - the throwing-logger test: the existing unguarded logger changed the outcome.
+- **A test bug, fixed:** T6 first failed on the baseline because the role may not read the whole user row (42501,
+  column grants). It was rewritten to stage the production verification e-mail through `IVerificationEmailQueue` in a
+  user-scoped transaction.
+- **Green after the change:** all 41 tests of `ControlPlaneVerifiedCommitTests`, `ControlPlaneFaultTests` and
+  `ControlPlaneTransactionTests`. Architecture 88/88, including the raw-SQL inventory test.
+
+| Matrix row | Test |
+|---|---|
+| T1, T1s, T2, T3, T6, T8, T9, T10, T15, T16, T18 | `ControlPlaneVerifiedCommitTests`, which replaces `ControlPlaneMidStreamCharacterizationTests` (the `KnownRisk` trait is removed) |
+| T4 (strengthened), T5, T11 (strengthened), T13, I4 throwing logger | `ControlPlaneFaultTests` |
+| T7, T12, T17 | Existing tests, unchanged |
+| T14 | `BackendStandardsTests` (inventory, lifecycle owners) |
+
+**Commit-boundary tests T8–T10:**
+- they use a test-only deferred constraint trigger, created in the class's isolated database by the admin role, which
+  waits on an advisory lock or raises inside COMMIT;
+- the trigger is never created in a product schema, migration or grant.
+
+### 5.4 Negative controls (fresh builds; `ControlPlaneVerifiedCommitTests`, `ControlPlaneFaultTests`, `ControlPlaneTransactionTests`)
+
+| Mutant | Breaks | Result | Killed by |
+|---|---|---|---|
+| N1 | COMMIT-only batch (no probe) | **killed** (6) | T1, T1s, T3, T13, T16, throwing logger |
+| N2 | 25P02 swallowed (success reported) | **killed** (6) | Same |
+| N3 | Refusal without the 25P02 inner | **killed** (6) | Same |
+| N4 | Batch with the request token | **killed** | T8 |
+| N5 | `_commandFailed` refusal removed | **killed** (2) | T4 (strengthened), T5 |
+| N6 | Guard `CommandCanceled` hook removed | **killed** | T5 |
+| N7 | Every batch exception mapped to the refusal | **killed** (3) | T9, T10, T11 |
+| N8 | Unguarded cleanup logger | **killed** | Throwing-logger test |
+| N9 | Pre-commit cancellation check removed | **killed** | T7 |
+
+**9 of 9 killed.** An unprotected batch disposal has no deterministic fault point without a seam, so it is reviewed by
+code (§2.7).
+
+### 5.5 Reproduction requests R2 and R3 (vetted, run)
+
+- **R3** (vetted: one temporary mutant and the original test, locally, both restored). With N5 applied and T4 in its
+  original form (without `Assert.Null(InnerException)`), T4 **passed**: the mutant survived. With the strengthened T4
+  it is killed (N5). This confirms Major-4 and its fix.
+- **R2** (vetted: an existing characterization test, synthetic data, isolated databases, report written to the
+  scratchpad, a temporary baseline worktree at `bdd83a8` removed afterwards).
+  - **Method:** `VerificationTimingCharacterizationTests` with `DOCRELAY_TIMING_REPORT`, baseline and implementation
+    builds alternating, three runs each, the same machine, local PostgreSQL 17. Medians in ms per run:
+
+| Case | Baseline | Implementation |
+|---|---|---|
+| register: new email (issues) | 4.36, 4.16, 4.26 | 4.55, 4.30, 4.24 |
+| register: pending, valid token | 2.21, 2.14, 2.25 | 2.44, 2.30, 2.20 |
+| register: confirmed | 2.16, 2.06, 2.14 | 2.31, 2.22, 2.16 |
+| resend: unknown email | 2.12, 2.06, 2.09 | 2.28, 2.17, 2.12 |
+| resend: pending, eligible (issues) | 3.40, 3.43, 3.38 | 3.63, 3.48, 3.40 |
+| resend: pending, capped | 2.24, 2.17, 2.22 | 2.36, 2.21, 2.17 |
+| resend: confirmed | 2.11, 2.09, 2.12 | 2.29, 2.11, 2.11 |
+
+  - **Issuing minus non-issuing gap per run:**
+    - register: baseline 2.20, 2.10, 2.12; implementation 2.24, 2.08, 2.08;
+    - resend: baseline 1.29, 1.34, 1.26; implementation 1.34, 1.37, 1.29.
+  - **Result:** no measurable widening of the gap locally. Run-to-run drift (up to +0.23 ms on single runs) affects
+    issuing and non-issuing cases alike.
+  - **Limitations:**
+    - local PostgreSQL only: a remote database adds network latency per round trip, which B′ does not increase, but
+      this was not measured;
+    - 15 samples per case;
+    - timing equivalence is not claimed from the round-trip count, only measured locally.
+  - **The gap itself (about 2.1 ms register, about 1.3 ms resend) remains, and I01-T03 stays open.**
 
 ## 6. Pilot metrics (DEV-OPT-01 §9)
 
 | Metric | Value so far |
 |---|---|
-| Owner interactions | 1 (design-phase authorization) |
+| Owner interactions | 2 (design-phase authorization; conditional B′ approval) |
 | Owner rounds with a Blocker or Major | 0 |
 | Blockers and Majors found before implementation (architect review) | 0 Blockers, 4 Majors (3 confirmed by verification, 1 accepted; 1 also confirmed by reproduction R1); 3 Minors, 1 Nit |
-| Blockers and Majors found after implementation | n/a (not implemented) |
+| Blockers and Majors found after implementation | see §7 (independent code and security review) |
 | Authorization → design ready for approval | about 11:03 → 11:35 UTC on 2026-12-04 (wall clock; one architect review round, about 14 min of it, plus R1) |
 | Commits after the first "complete" claim | n/a |
-| Design review rounds before owner approval | 1 (architect: Revise; revised here, not re-reviewed) |
+| Design review rounds before owner approval | 2 (architect: Revise; then a focused confirmation: CONFIRMED) |
 | CI job minutes | 0 (no CI run yet; the design phase is local, and the branch is not pushed) |

@@ -217,10 +217,11 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
   - exception-safe cleanup that never overrides a committed outcome.
 - **A database error aborts the PostgreSQL transaction** (no savepoints in executor-owned transactions), and PostgreSQL
   answers a later COMMIT with a silent rollback. Both executors therefore refuse to commit after any failed or cancelled
-  command (enforced). The tenant executor also verifies the commit itself: a probe pipelined before COMMIT, in the same
-  round trip, fails on an aborted transaction, which covers failures that EF command interception never sees (a reader
-  failing mid-stream). Code that catches a provider exception still returns a rollback outcome, so that the answer is
-  explicit.
+  command (enforced). Both executors also verify the commit itself (the tenant executor since P1-D, the control plane
+  since P1-D.1): a probe pipelined before COMMIT, in the same round trip, fails on an aborted transaction, which covers
+  failures that EF command interception never sees (a reader failing mid-stream, a raw command). Under structured
+  awaiting nothing runs between the probe and the COMMIT. Code that catches a provider exception still returns a
+  rollback outcome, so that the answer is explicit.
 - **Cleanup never changes an outcome:** a committed result or the original exception always stands, and an
   unrecoverable context fails closed.
 - **Commit uses `CancellationToken.None`:** a started commit is never abandoned. Cancellation applies until then. Both
