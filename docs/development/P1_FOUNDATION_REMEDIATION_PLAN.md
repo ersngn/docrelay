@@ -75,7 +75,9 @@ implementation needs a separate HIGH-risk design approval.
 the P1-D.2 design phase only (`docs/evidence/P1-D.2.md`). No P1-D.2 implementation is authorized.
 The owner's consolidated design decisions (OD-1 to OD-11) are recorded there (§4.4), the five design-critical
 experiments ran on the preserved branch `diagnostic/p1-d2-design-hypotheses` (run 47415408153, failed by design),
-and the design waits at the final owner approval gate (§7.8).
+and the owner approved the corrected design on 2026-12-04 at `822bea4` (§8 there), with refinements to the ADR
+wording, the configuration as initial development and test defaults, and three PRs (B+C; A; D with the errata).
+**P1-D.2 implementation is paused** until P1-C is merged and the design's data-source delta has been reviewed.
 
 **Open production-readiness requirements from P1-D and P1-D.1, and I01-T03** (owner decisions; P1-D evidence §19,
 P1-D.1 evidence §12; not implemented, not closed by any step above unless an owner instruction says so):
@@ -112,8 +114,8 @@ reviewable PR per step:
 | 2 | P1-D: one tenant transaction executor | P1-E | **Merged** (PR #26, merge commit `d49521a963e909d7fc8d2c001d7068b35ace42e4`, 2026-12-04; post-merge main CI [47295028957](https://github.com/ersngn/docrelay/actions/runs/47295028957) success; evidence `docs/evidence/P1-D.md`) |
 | 2a | DEV-OPT-01: risk-based development workflow and independent reviewers (not a P1 item; it governs the steps below) | P1-D | **Merged** (PR #27, merge commit `bdd83a8`, 2026-12-04; evidence `docs/evidence/DEV-OPT-01.md`) |
 | 2b | P1-D.1: control-plane verified commit (the first HIGH-risk pilot of DEV-OPT-01) | P1-D, DEV-OPT-01 merged | **Merged** (PR #28, merge commit `e15d0dcf6a94220fc5717c4831706955cea8ed9c`, 2026-12-04; post-merge main CI [47387138285](https://github.com/ersngn/docrelay/actions/runs/47387138285) success; design B′ approved 2026-12-04, design commit `0c78219`; evidence `docs/evidence/P1-D.1.md`). Resolves `KnownRisk-ControlPlaneMidStream`. Merged with one owner-accepted **development-only** limitation (M-1, command timeout) and the open `KnownRisk-ControlPlaneReplacedTransaction`. Production readiness stays blocked by the four P1-D.2 workstreams (see above) |
-| 2c | **P1-D.2 — Transaction Ownership Integrity** (proposed; HIGH risk) | P1-D.1 merged, main CI green, explicit owner authorization | **Design phase authorized (2026-12-04); owner decisions and diagnostics recorded; final design approval pending; implementation not authorized.** The design note is `docs/evidence/P1-D.2.md` (gate: §7.8). Scope and conditions in "P1-D.2 (proposed)" below |
-| 3 | P1-C: one role-verification helper | — | Not started. Its readiness is reconsidered after the P1-D.2 design (owner decision 2026-12-04) |
+| 2c | **P1-D.2 — Transaction Ownership Integrity** (proposed; HIGH risk) | P1-D.1 merged, main CI green, explicit owner authorization | **Design approved by the owner (2026-12-04, `822bea4`, main `e15d0dc`); implementation paused until P1-C is merged and the data-source delta is reviewed.** The design note is `docs/evidence/P1-D.2.md` (decisions: §8). Scope and conditions in "P1-D.2 (proposed)" below |
+| 3 | P1-C: one role-verification helper | — | **Authorized by the owner (2026-12-04) as the next work package, before the P1-D.2 implementation.** Its record is `docs/evidence/P1-C.md` on its own branch |
 | 4 | P1-B: independent catalog expectations for merged schemas | — | Not started |
 | 5 | P1-A.1: freeze the Messaging migration SQL | P1-B | Not started |
 | 6 | P1-A.2: freeze the Workspaces migrations' SQL | P1-B | Not started |

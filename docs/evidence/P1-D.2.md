@@ -4,9 +4,10 @@
   entry).
 - **Authorization (2026-12-04):** investigation, architecture, design documentation, bounded diagnostic experiments
   and independent architectural review only. **Production implementation is not authorized.**
-- **Status:** design phase. The owner's consolidated decisions are recorded (§4.4) and the five design-critical
-  experiments were executed remotely (§6). **Stopped at the final owner design-approval gate (§7.8).** Nothing in
-  `src/` changed, and nothing in `tests/` changed on this branch.
+- **Status:** **design approved by the owner (2026-12-04), with the refinements recorded in §8.** Approved design
+  commit `822bea42e8e79935d50eed8dbe47b8c8a4d1815c`, reviewed against main `e15d0dc`. **Implementation is paused**
+  until P1-C is merged and this design's data-source delta has been reviewed (§8.4). Nothing in `src/` changed, and
+  nothing in `tests/` changed on this branch.
 - **Risk level: HIGH.** It concerns both transaction executors' ownership, commit outcome and timeout behaviour
   (workflow §2).
 - **Branch:** `task/P1-D.2-transaction-ownership-integrity`, created from main
@@ -1276,50 +1277,66 @@ DIAG-REPORT DX-07 harness=ok waited-in-commit=True applied-on-server-before-rese
 
 Nothing in this section is applied. Each item needs the owner's approval.
 
-### 7.1 Proposed ADR wording (OD-5): ADR-015 A4.6, commit invariant
+### 7.1 ADR wording (OD-5): ADR-015 A4.6, commit invariant
 
-It would replace "The intended invariant stands: a started commit is never cancelled or abandoned" and the temporary
-acceptance that follows it.
+**Owner decision (2026-12-04):** request-cancellation independence, bounded failure handling, truthful outcomes and
+no blind retry are accepted, with eight refinements (§8.1). The wording below is the proposal **refined to those
+requirements**. It replaces "The intended invariant stands: a started commit is never cancelled or abandoned" and the
+temporary acceptance that follows it. It is applied to ADR-015 in PR 1, where the owner reviews the final text.
 
 > **Commit invariant (owner amendment, P1-D.2).**
 >
 > 1. **Request-cancellation independence.** Cancellation of the request is honoured until the executor starts the
 >    commit step. From then on the request's cancellation token has no effect on the commit.
-> 2. **Bounded commit step.** The executor sets a commit bound on the commit step. Its wait ends at the latest when
->    that bound, the provider's cancel connection and the provider's cancellation wait have expired, provided the
->    database host name resolves promptly (name resolution has no timeout in the provider). The server also
->    ends a session whose transaction exceeds the transaction limit. The data-source factories pin the connection
->    values and the server-side limits, so a connection string cannot weaken them. A statement inside the work that
->    changes a limit for its own session is excluded at development time, not at runtime.
-> 3. **Truthful outcome.** Every outcome describes the executor's own transaction. The executor reports a commit as:
->    - **committed** only when the server confirmed it;
->    - **not committed** only when the executor never sent the COMMIT, or the server reported an error and the
->      session stayed usable. The second case includes a commit that was still before its commit record when the
->      provider's cancel request at the commit bound ended it;
->    - **ambiguous** in every other case: the bound expired without an answer, the session was lost, or the server
->      ended the session. An ambiguous outcome is reported as a failure that may have been applied. It is never
->      reported or classified as a rollback, or as "not applied".
+> 2. **Bounded commit step: a conditional provider-level bound.** The executor sets a commit bound on the commit
+>    step, and the server ends a session whose transaction exceeds the transaction limit. With the pinned settings,
+>    the provider's wait is **calculated** to end once the commit bound, the provider's cancel connection (one retry
+>    included) and its cancellation wait have expired. That figure follows from the inspected provider version under
+>    stated conditions, among them that the database host name resolves promptly. **It is not an unconditional
+>    wall-clock guarantee.**
+> 3. **Truthful outcome.** Every outcome describes the executor's own transaction. It is decided from the failure
+>    mode the classification supports, the phase the executor was in, and whether transaction ownership held.
+>    - **Committed:** never without the server's confirmation of the executor's own transaction. The confirmation
+>      counts only together with the ownership check of the same commit step.
+>    - **Not committed:** only when sufficient evidence establishes that the original transaction was not applied.
+>      Two situations can provide it, and only while nothing indicates an ownership violation:
+>      - the executor never sent the COMMIT;
+>      - the commit step failed in a supported failure mode: the server reported a non-fatal error and the session
+>        stayed usable.
 >
->    When the executor finds that its transaction was ended or replaced behind it, it reports an ownership
->    violation and says that the effects of the earlier work are unknown.
+>      Neither is unconditional proof of a rollback. If ownership was violated, earlier work may have been committed
+>      although the executor never sent COMMIT, and although the server reported an error on an open connection.
+>    - **Ownership violation:** when the executor finds that its transaction was ended or replaced behind it, it
+>      reports that, and it reports the effects of the earlier work as **unknown**.
+>    - **Ambiguous:** every other case, including every outcome the classification does not recognize or support.
+>      It is reported as a failure that may have been applied. It is never reported or classified as a rollback, or
+>      as "not applied".
 > 4. **No blind retry.** The executor never repeats a commit or a transaction. A caller repeats an operation after an
 >    ambiguous outcome only through a repeat-safe path, as the backend standards define it.
-> 5. **What is not guaranteed.** A transport failure, a bound that expires without an answer, or a process that stops
->    during the commit step leaves the outcome unknown to the caller. No configuration removes this. "Never
->    abandoned" is therefore not part of the invariant.
+> 5. **What is not guaranteed.**
+>    - A transport failure, a bound that expires without an answer, or a process that stops during the commit step
+>      leaves the outcome unknown to the caller. No configuration removes this. "Never abandoned" is not part of the
+>      invariant.
+>    - **The ownership check runs on commit paths only.** A premature COMMIT behind the executor that is followed by
+>      a rollback outcome, an exception or an aborted transaction, and a partial rollback through a savepoint, are
+>      not detected at runtime. This limitation is accepted **for development only**. Its production disposition is
+>      open.
+>    - A session the server ended is not proof that the client reclaimed its connection.
+> 6. **No new public contract.** The outcome classes are internal. No public result type and no API contract is
+>    introduced; callers observe the existing exceptions and HTTP answers.
 >
-> **Evidence:** P1-D.2 evidence §6 (run 47415408153). A commit timeout the server answered left the session intact
-> and nothing committed; a commit timeout whose answer was withheld after an applied COMMIT produced the same
-> exception with a lost session; the server's statement limit did not act on the commit step.
+> **Evidence:** P1-D.2 evidence §6 (run 47415408153, provider-level). A commit timeout the server answered left the
+> session intact and nothing committed; a commit timeout whose answer was withheld after an applied COMMIT produced
+> the same exception with a lost session; the server's statement limit did not act on the commit step.
 >
 > **M-1** stays Major and open until the timeout policy and its tests are merged. This amendment defines what
 > "resolved" will mean; it does not resolve it.
 
 ### 7.2 Recommended timeout and pool configuration (OD-6)
 
-**Status: a recommendation for approval. No value is selected by this note.** The pool numbers in particular depend
-on deployment facts this repository does not hold (the number of API and Worker instances, the server's connection
-limit).
+**Owner decision (2026-12-04): the values below are approved as initial development and test defaults** (§8.2).
+They are not production values. Production values remain subject to the deployment topology, connection budgets,
+reserved connections, rolling-deployment capacity and load verification. The Migrator stays unaffected.
 
 **Timeouts (identical for the three runtime data sources; the Migrator is not affected):**
 
@@ -1357,8 +1374,11 @@ smaller pools. **This is the part that must be re-evaluated with real deployment
 **Two caveats on the commit bound [P]:**
 - `Cc + 2W` exists because the provider retries a failed cancel connection once when GSS encryption is in its
   default "prefer" mode. Pinning that mode to "disable" would reduce the worst case to 27 s and would also close
-  the `PGGSSENCMODE` environment path (the same kind of path as `PGOPTIONS`, F-44). It is a security-relevant
-  connection setting, so it is **offered, not recommended here**: the owner decides.
+  the `PGGSSENCMODE` environment path (the same kind of path as `PGOPTIONS`, F-44). **Owner decision (2026-12-04):
+  the GSS encryption mode is not changed or disabled.** The worst case therefore stays 30 s.
+- **A session the server ended is not proof that the client reclaimed its connection** (owner decision). The
+  server-side limits free the server's locks and snapshot; the client-side pool slot is a separate question
+  (§2.6.4 item 6).
 - Name resolution in the provider's synchronous connect has no timeout (`NpgsqlConnector.cs:1321`). The bound above
   assumes the database host resolves promptly.
 
@@ -1373,7 +1393,8 @@ smaller pools. **This is the part that must be re-evaluated with real deployment
 
 ### 7.3 PR grouping (OD-9) and acceptance criteria
 
-**Evaluation of B+C, then A, then D with the errata: recommended.**
+**Owner decision (2026-12-04): the three-PR grouping is approved** (B+C; then A; then D with the historical errata),
+with the acceptance matrix and the fallback split for PR 1 preserved (§8.3). The evaluation that led to it:
 - **B and C belong together.** B's timeout rows (TB-07, TB-08, TB-16) need the short-timeout seam and the relay that
   C introduces, and C's outcomes are B's classes. Split, the seam would be built twice.
 - **It stays reviewable** if the PR is built in two ordered commit groups, B then C, with CI green on the B group
@@ -1431,24 +1452,22 @@ No other production code calls the executor. The control-role marker was execute
 
 ### 7.7 Is P1-C independent enough to proceed?
 
-**Yes, and it fits best before PR 1.**
+**Owner decision (2026-12-04): P1-C is authorized as the next work package, and P1-D.2 implementation is paused
+until P1-C is merged and this design's data-source delta has been reviewed** (§8.4). The assessment that led to it:
+
+Yes, and it fits best before PR 1.
 - P1-C (one role-verification helper for the three data sources) depends on nothing in the production-readiness
   list and on no part of this design [S].
 - It changes the same three data-source factories that PR 1's timeout part changes. Done first, the shared builder
   exists, and PR 1 pins the settings and the startup options once instead of three times.
 - Done after PR 1, it would have to carry the pinned settings into the shared builder: more rework, same result.
 - It does not wait for M-1, the marker, or any other open item. Serial execution applies either way.
-- It is not started by this note.
+- It is carried out on its own branch and recorded in `docs/evidence/P1-C.md`, not here.
 
-### 7.8 Final owner design-approval gate
+### 7.8 Final owner design-approval gate (decided: see §8)
 
-**Requested:**
-1. approval of the design as corrected in §6.3;
-2. approval of the ADR wording in §7.1;
-3. approval or adjustment of the configuration in §7.2;
-4. confirmation of the PR grouping in §7.3, and whether P1-C goes first (§7.7).
-
-**Blockers for the design approval:** none found.
+The four requests of this gate (the corrected design, the ADR wording, the configuration, the PR grouping and the
+order of P1-C) were decided by the owner on 2026-12-04. The decisions are in §8.
 
 **Open, and staying open:**
 - M-1 (Major): development-only acceptance until PR 1 is merged with its tests;
@@ -1461,4 +1480,76 @@ No other production code calls the executor. The control-role marker was execute
 - the Identity repeat answer of `VerifyEmail` (OD-8): a separate Identity item, not created by this note;
 - the findings outside this package (§4.3).
 
-**Not done:** no production change, no merge, no deployment, no closed gate, no P1-C.
+## 8. Final owner decisions (2026-12-04)
+
+**Approved design:** `822bea42e8e79935d50eed8dbe47b8c8a4d1815c`, reviewed against main `e15d0dc` (workflow §3). The
+diagnostic results of §6 are accepted. The commit that records this section changes wording only, to the
+requirements below; it adds no design.
+
+### 8.1 ADR invariant
+
+Accepted: request-cancellation independence, bounded failure handling, truthful outcomes and no blind retry.
+Refinements required by the owner, and where §7.1 now meets each:
+
+| # | Requirement | In §7.1 |
+|---|---|---|
+| 1 | Never report committed without confirmation of the executor's own transaction | item 3, "Committed" |
+| 2 | Report not committed only when sufficient evidence establishes that the original transaction was not applied | item 3, "Not committed" |
+| 3 | The executor not sending COMMIT is insufficient if transaction ownership has been violated | item 3, "only while nothing indicates an ownership violation", and the sentence after the two situations |
+| 4 | A server error and an open connection are not unconditional proof of rollback; classification must use the supported failure mode, phase and ownership assumptions | item 3, opening sentence and "Neither is unconditional proof" |
+| 5 | Unknown or unsupported outcomes remain ambiguous | item 3, "Ambiguous" |
+| 6 | Ownership violations report unknown earlier effects | item 3, "Ownership violation" |
+| 7 | The calculated commit wait is a conditional provider-level bound, not an unconditional wall-clock guarantee | item 2 |
+| 8 | The development-only non-commit-path limitation and its open production disposition are preserved | item 5 |
+| | No new public result type or API contract | item 6 |
+
+**Consequence for the classification (§2.5.2), to be carried into PR 1 and PR 2 without a new design:** classes 2 to
+5 ("not committed") hold only under the ownership assumption. Where the executor has evidence of an ownership
+violation, class 7 takes precedence and the earlier effects are unknown. Where it has none because the check cannot
+run (paths that do not commit), the claim describes the executor's own transaction only, as §2.4.3 item 3 and §7.6
+already state.
+
+### 8.2 Configuration
+
+Approved **as initial development and test defaults**:
+
+| Setting | Value |
+|---|---|
+| `statement_timeout` | 15 s |
+| `idle_in_transaction_session_timeout` | 30 s |
+| `transaction_timeout` | 60 s |
+| `CommandTimeout` | 20 s |
+| Commit bound | 20 s |
+| `CancellationTimeout` | 2 s |
+| Connection and pool wait `Timeout` | 5 s |
+| Host shutdown timeout | 35 s |
+| API pools | runtime 20, control 10 |
+| Worker pools | runtime 4, control 2, scheduler 4 |
+| `MinPoolSize` | 0 |
+
+- The Migrator stays unaffected.
+- The GSS encryption mode is not changed or disabled.
+- Production values remain subject to the deployment topology, connection budgets, reserved connections,
+  rolling-deployment capacity and load verification.
+- Server-side session termination is not proof of client-side connection reclamation.
+
+### 8.3 Delivery
+
+Approved: three PRs.
+1. **B+C:** outcome classification, logging and the timeout policy.
+2. **A:** transaction ownership.
+3. **D:** retry safety and the historical errata.
+
+The approved acceptance matrix (§2.13, with the changed TC-04) and the fallback split for PR 1 (§7.3) are preserved.
+These decisions are recorded on this design branch. No standalone design PR is opened.
+
+### 8.4 Sequencing
+
+- **P1-D.2 implementation is paused** until P1-C is merged and its relevant design delta is reviewed.
+- **P1-C is authorized** as the next work package (its own branch and evidence file).
+- **After P1-C is merged and main CI is green,** this design is checked against the changed data-source factories.
+  Only that delta is reviewed, not the whole design: §2.6.4 items 1 and 2, §7.2 "Effective settings and override
+  protection", and the rows TC-01, TC-02, TC-12 and TC-13.
+- All open production-readiness requirements and both diagnostic branches are preserved.
+
+**Not done:** no production change, no merge, no deployment, no closed gate, no P1-D.2 implementation, no P1-B.
