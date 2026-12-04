@@ -102,6 +102,17 @@ public sealed class RoleDriftTests(PostgresFixture db)
         await db.RunBootstrapAsync(); // clean again
     }
 
+    /// <summary>
+    /// P1-C (T-5): the role check runs for every new physical connection of a data source; a result is never
+    /// remembered. Serial here because it gives a role a session default for a moment.
+    /// </summary>
+    [Theory]
+    [InlineData("runtime")]
+    [InlineData("control")]
+    [InlineData("scheduler")]
+    public Task A_role_default_set_after_the_first_open_is_refused_on_the_next_physical_connection(string name) =>
+        RoleVerificationTests.AssertEveryPhysicalConnectionIsVerifiedAsync(db, RoleVerificationTests.Named(name));
+
     private async Task AdminAsync(string sql, bool ignoreErrors = false)
     {
         await using var connection = new NpgsqlConnection(db.AdminConnectionString);

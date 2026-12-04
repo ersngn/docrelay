@@ -14,7 +14,8 @@ namespace DocRelay.BuildingBlocks.Infrastructure.Persistence;
 /// <item><c>app.workspace_id</c> has no session default (a role/connection default would survive the
 /// pool reset and turn "no scope" into "some tenant").</item>
 /// </list>
-/// Error details and parameter logging are forced off so tenant data never reaches exceptions or logs.
+/// Error details and parameter logging are forced off so tenant data never reaches exceptions or logs. The settings
+/// and the check itself are applied by the shared <see cref="RoleVerifyingDataSource"/> (P1-C).
 /// The raw data source is internal: modules reach the database only through tenant DbContexts.
 /// </summary>
 public sealed class RuntimeDataSource : IAsyncDisposable, IDisposable
@@ -30,6 +31,12 @@ public sealed class RuntimeDataSource : IAsyncDisposable, IDisposable
         FROM pg_catalog.pg_roles r WHERE r.rolname = session_user
         """;
 
+    private static readonly RoleVerifyingDataSource.Verification Verification = new(
+        DatabaseRoles.Runtime,
+        RoleCheckSql,
+        $"Runtime database credentials must belong to the non-owner role '{DatabaseRoles.Runtime}' without SUPERUSER, " +
+        "BYPASSRLS, role memberships or a preset workspace setting; refusing to open tenant connections (fail closed).");
+
     private RuntimeDataSource(NpgsqlDataSource dataSource) => DataSource = dataSource;
 
     internal NpgsqlDataSource DataSource { get; }
@@ -37,20 +44,7 @@ public sealed class RuntimeDataSource : IAsyncDisposable, IDisposable
     public static RuntimeDataSource Create(string connectionString)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
-
-        var builder = new NpgsqlDataSourceBuilder(connectionString);
-        var settings = builder.ConnectionStringBuilder;
-        // Ambient System.Transactions must not open connections outside the scoped-transaction model.
-        settings.Enlist = false;
-        // Pooled connections are reset (DISCARD ALL) when reused, so no session state crosses tenants.
-        settings.NoResetOnClose = false;
-        // Multiplexing shares physical connections between commands; incompatible with per-transaction scope.
-        settings.Multiplexing = false;
-        // Constraint/error details can contain row values (PII); never surface them.
-        settings.IncludeErrorDetail = false;
-        settings.LogParameters = false;
-        builder.UsePhysicalConnectionInitializer(VerifyRole, VerifyRoleAsync);
-        return new RuntimeDataSource(builder.Build());
+        return new RuntimeDataSource(RoleVerifyingDataSource.Build(connectionString, Verification));
     }
 
     internal static NpgsqlConnectionStringBuilder EffectiveSettings(RuntimeDataSource source) =>
@@ -59,33 +53,4 @@ public sealed class RuntimeDataSource : IAsyncDisposable, IDisposable
     public ValueTask DisposeAsync() => DataSource.DisposeAsync();
 
     public void Dispose() => DataSource.Dispose();
-
-    private static void VerifyRole(NpgsqlConnection connection)
-    {
-        using var command = CreateCheck(connection);
-        ThrowUnlessVerified(command.ExecuteScalar());
-    }
-
-    private static async Task VerifyRoleAsync(NpgsqlConnection connection)
-    {
-        await using var command = CreateCheck(connection);
-        ThrowUnlessVerified(await command.ExecuteScalarAsync().ConfigureAwait(false));
-    }
-
-    private static NpgsqlCommand CreateCheck(NpgsqlConnection connection)
-    {
-        var command = new NpgsqlCommand(RoleCheckSql, connection);
-        command.Parameters.Add(new NpgsqlParameter { Value = DatabaseRoles.Runtime });
-        return command;
-    }
-
-    private static void ThrowUnlessVerified(object? verified)
-    {
-        if (verified is not true)
-        {
-            throw new InvalidOperationException(
-                $"Runtime database credentials must belong to the non-owner role '{DatabaseRoles.Runtime}' without SUPERUSER, " +
-                "BYPASSRLS, role memberships or a preset workspace setting; refusing to open tenant connections (fail closed).");
-        }
-    }
 }

@@ -8,6 +8,7 @@ namespace DocRelay.BuildingBlocks.Infrastructure.Jobs;
 /// The scheduler's own pooled data source (ADR-016 §1). Every physical connection is refused unless it is
 /// exactly <c>docrelay_scheduler</c>: no SUPERUSER / BYPASSRLS / CREATEROLE / CREATEDB, no memberships, owns
 /// nothing, and no preset <c>app.workspace_id</c> / <c>app.user_id</c>. It never shares a pool with the runtime role.
+/// The settings and the check itself are applied by the shared <see cref="RoleVerifyingDataSource"/> (P1-C).
 /// </summary>
 public sealed class SchedulerDataSource : IAsyncDisposable, IDisposable
 {
@@ -23,6 +24,12 @@ public sealed class SchedulerDataSource : IAsyncDisposable, IDisposable
         FROM pg_catalog.pg_roles r WHERE r.rolname = session_user
         """;
 
+    private static readonly RoleVerifyingDataSource.Verification Verification = new(
+        DatabaseRoles.Scheduler,
+        RoleCheckSql,
+        $"Scheduler credentials must belong to the restricted role '{DatabaseRoles.Scheduler}' without elevated attributes, " +
+        "memberships, ownership or preset settings; refusing to open scheduler connections (fail closed).");
+
     private SchedulerDataSource(NpgsqlDataSource dataSource) => DataSource = dataSource;
 
     internal NpgsqlDataSource DataSource { get; }
@@ -30,49 +37,12 @@ public sealed class SchedulerDataSource : IAsyncDisposable, IDisposable
     public static SchedulerDataSource Create(string connectionString)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
-        var builder = new NpgsqlDataSourceBuilder(connectionString);
-        var settings = builder.ConnectionStringBuilder;
-        settings.Enlist = false;
-        settings.NoResetOnClose = false;
-        settings.Multiplexing = false;
-        settings.IncludeErrorDetail = false;
-        settings.LogParameters = false;
-        builder.UsePhysicalConnectionInitializer(Verify, VerifyAsync);
-        return new SchedulerDataSource(builder.Build());
+        return new SchedulerDataSource(RoleVerifyingDataSource.Build(connectionString, Verification));
     }
 
     public ValueTask DisposeAsync() => DataSource.DisposeAsync();
 
     public void Dispose() => DataSource.Dispose();
-
-    private static void Verify(NpgsqlConnection connection)
-    {
-        using var command = Check(connection);
-        ThrowUnlessVerified(command.ExecuteScalar());
-    }
-
-    private static async Task VerifyAsync(NpgsqlConnection connection)
-    {
-        await using var command = Check(connection);
-        ThrowUnlessVerified(await command.ExecuteScalarAsync().ConfigureAwait(false));
-    }
-
-    private static NpgsqlCommand Check(NpgsqlConnection connection)
-    {
-        var command = new NpgsqlCommand(RoleCheckSql, connection);
-        command.Parameters.Add(new NpgsqlParameter { Value = DatabaseRoles.Scheduler });
-        return command;
-    }
-
-    private static void ThrowUnlessVerified(object? verified)
-    {
-        if (verified is not true)
-        {
-            throw new InvalidOperationException(
-                $"Scheduler credentials must belong to the restricted role '{DatabaseRoles.Scheduler}' without elevated attributes, " +
-                "memberships, ownership or preset settings; refusing to open scheduler connections (fail closed).");
-        }
-    }
 }
 
 public sealed class JobRuntimeOptions

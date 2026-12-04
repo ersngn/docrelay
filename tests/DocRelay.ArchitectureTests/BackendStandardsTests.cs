@@ -175,6 +175,46 @@ public sealed partial class BackendStandardsTests
         Assert.DoesNotContain("DocRelay.BuildingBlocks.Infrastructure.Persistence.TenantTransactionExtensions", owners); // P1-D baseline shrank
     }
 
+    // ---- Role-verified data sources (P1-C) ---------------------------------------------------------------------------
+
+    private const string RoleVerifyingBuilderType = "DocRelay.BuildingBlocks.Infrastructure.Persistence.RoleVerifyingDataSource";
+
+    /// <summary>The provider APIs that create a data source or register its physical-connection initializer.</summary>
+    private static bool BuildsDataSource(MethodBase callee) => (callee.DeclaringType?.FullName, callee.Name) switch
+    {
+        ("Npgsql.NpgsqlDataSourceBuilder" or "Npgsql.NpgsqlSlimDataSourceBuilder", ".ctor" or "UsePhysicalConnectionInitializer") => true,
+        ("Npgsql.NpgsqlDataSource", "Create") => callee.IsStatic,
+        _ => false,
+    };
+
+    /// <summary>
+    /// P1-C: one role-verification mechanism. In production code only <c>RoleVerifyingDataSource.Build</c> creates a data
+    /// source (so none can exist without the forced settings and the role check), and only the three role-specific
+    /// factories call it (so each use carries a reviewed role, check statement and refusal). What this cannot see: a
+    /// connection opened from a raw connection string without a data source (the Migrator and design time; reviewed).
+    /// </summary>
+    [Fact]
+    public void Only_the_role_verifying_builder_creates_data_sources_and_only_the_three_factories_use_it()
+    {
+        var sites = Assemblies.SelectMany(IlCalls.CallSites).ToList();
+
+        var builders = sites.Where(static c => BuildsDataSource(c.Callee))
+            .Select(static c => c.Owner)
+            .Distinct().Order(StringComparer.Ordinal).ToList();
+        Assert.Equal([RoleVerifyingBuilderType + ".Build"], builders);
+
+        // Every call site, not only every owner: a second call inside one factory would be another use.
+        var users = sites.Where(static c => c.Callee.DeclaringType?.FullName == RoleVerifyingBuilderType && c.Callee.Name == "Build")
+            .Select(static c => c.Owner)
+            .Order(StringComparer.Ordinal).ToList();
+        Assert.Equal(
+        [
+            "DocRelay.BuildingBlocks.Infrastructure.ControlPlane.ControlPlaneDataSource.Create",
+            "DocRelay.BuildingBlocks.Infrastructure.Jobs.SchedulerDataSource.Create",
+            "DocRelay.BuildingBlocks.Infrastructure.Persistence.RuntimeDataSource.Create",
+        ], users);
+    }
+
     /// <summary>
     /// P1-D targeted review §6: EF can open a native transaction implicitly (a <c>SaveChanges</c> outside any transaction;
     /// F02 keeps that path for its tests). In production every <c>SaveChanges</c> runs inside an executor: the tenant
