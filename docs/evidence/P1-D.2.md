@@ -1634,4 +1634,8 @@ invariants, the approved values or the three-PR grouping. It approves nothing.
 **Reproduction request RR-1 (read-only):** `git log --first-parent e15d0dc..cec159e` shows only the merge of PR #29,
 and its changes under `src/` are the builder and the three factories. §9.1 is confirmed.
 
-*The confirmation result and the owner's decision are recorded below.*
+**Confirmation on `7372d75`: the delta is ready for the owner's approval.** Major-1 and Major-2 are resolved, the
+Minors are addressed, and there is no new Blocker or Major. One remark stands: that the limits overload is "for tests
+only" is a convention, enforced on the production callers by the per-host test.
+
+*The owner's decision is recorded below.*
