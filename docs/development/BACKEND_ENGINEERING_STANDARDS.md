@@ -240,18 +240,21 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
     state the classification does not know. The provider's failure propagates unchanged. Never classify it as a
     rollback or as "not applied", and never add a blind retry.
   - **No rollback call after a failed commit step.** The provider's answer there proves nothing; disposal ends what is
-    still open.
+    still open. The one exception is the aborted-transaction refusal, whose transaction is still open and is rolled
+    back explicitly.
   - **The classification is internal** (`TransactionOutcomeClassifier`). Never introduce a public result type for it,
     and never make behaviour depend on which command of a batch an error is attributed to.
 - **Outcome logging.** Every outcome other than a confirmed commit or rollback is logged once: event 41004 (control
   plane) or 41005 (tenant), with the class, the step, the exception's type name, the SQLSTATE, the severity, the
   session state and the rollback state. Never log an exception object, a server message, SQL text, a parameter or an
   identifier from these paths. A failed rollback is reported by the outcome event; the cleanup events (41001, 41002)
-  are for the steps after the outcome.
+  are for the steps after the outcome. A tenant transaction that ends with work still running on a path that does not
+  commit is reported by event 41003, not by an outcome event.
 - **Forced time limits and pool sizes (`DataSourceLimits`, `HostDatabaseLimits`).**
   - The three restricted data sources force them, whatever the connection string says: the server's statement,
     idle-in-transaction and transaction limits (startup options), the command timeout, the commit bound, the
-    cancellation wait, the connect and pool-wait timeout, and the pool size.
+    cancellation wait, the connect and pool-wait timeout, pooling itself and the pool size. A connection string that
+    names several hosts still gets one pool per host; the pool budget assumes one host.
   - **No host and no configuration supplies a time limit.** A host states only its pool sizes, as code constants.
     Only tests pass other limits, through the internal factory overloads.
   - **Never change a pinned limit inside a transaction** (for example a session-level `SET statement_timeout`).

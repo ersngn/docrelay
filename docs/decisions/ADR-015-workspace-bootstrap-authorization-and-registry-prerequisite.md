@@ -1223,22 +1223,27 @@ PR #23. **Unmerged, and subject to the owner's review; not merge-approved.**
     - **Classification:** an internal classifier decides the outcome from the step, the kind of failure and whether
       the session survived. It needs no attribution of an error to a command of the commit batch. After a failed
       commit step the provider's rollback is not called (its answer proves nothing); disposal ends what is still open.
+      The one exception is the aborted-transaction refusal: there the transaction is still open and is rolled back
+      explicitly.
     - **Logging:** every outcome other than a confirmed commit or rollback is logged once, as event 41004 (control
       plane) or 41005 (tenant), with the class, the step, the exception's type name, the SQLSTATE, the severity, the
       session state and the rollback state. Message text, SQL, parameters and identifiers are never logged. Cleanup
-      events (41001, 41002) remain for the steps after the outcome.
+      events (41001, 41002) remain for the steps after the outcome. A tenant transaction that ends with work still
+      running on a path that does not commit is reported by event 41003, as before, not by an outcome event.
     - **Time limits and pools:** the three restricted data sources force a statement, idle-in-transaction and
       transaction limit on the server (startup options appended after anything the connection string carries), the
-      command timeout, the commit bound, the cancellation wait, the connect and pool-wait timeout, and the pool size
-      their host states. The values are **initial development and test defaults** (`DataSourceLimits`,
+      command timeout, the commit bound, the cancellation wait, the connect and pool-wait timeout, pooling itself and
+      the pool size their host states. A connection string that names several hosts still gets one pool per host;
+      the pool budget assumes one host. The values are **initial development and test defaults** (`DataSourceLimits`,
       `HostDatabaseLimits`); production values remain subject to the deployment topology, connection budgets,
       reserved connections, rolling-deployment capacity and load verification. The Migrator is not affected.
     - **Not yet implemented:** the ownership check of the commit step (the second change). Until then a transaction
       *replaced* behind the executor is still reported as committed (`KnownRisk-ControlPlaneReplacedTransaction`); one
       that was only *ended* is reported as an ownership violation, because its commit batch cannot be constructed.
 
-    **M-1** (the commit step's bound) stays Major and open as a production-readiness item: the policy and its tests
-    exist with development defaults, and its production values and their verification are not decided.
+    **M-1** stays Major and open until the timeout policy and its tests are merged. This amendment defines what
+    "resolved" will mean; it does not resolve it. Closing M-1 after that merge is the owner's decision; the production
+    values of the policy and their verification stay an open production-readiness item either way.
 
     **The `SELECT 1` probe** is a correctness check of the transaction's state, under the structured-awaiting contract
     (P1-D). It is not a "dummy database operation" in the sense of A4.13: it neither pads nor equalizes timing. It runs

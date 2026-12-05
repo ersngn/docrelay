@@ -208,6 +208,48 @@ public sealed class TenantOutcomeTests(PostgresFixture fixture) : IAsyncLifetime
         await AssertRecoveredAsync(x, "after-rejected");
     }
 
+    /// <summary>A logger that throws while the outcome event is logged.</summary>
+    private sealed class ThrowingOutcomeLogs : ILoggerProvider
+    {
+        public ILogger CreateLogger(string categoryName) => new Logger();
+
+        public void Dispose()
+        {
+        }
+
+        private sealed class Logger : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state)
+                where TState : notnull => null;
+
+            public bool IsEnabled(LogLevel logLevel) => true;
+
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            {
+                if (eventId.Id == EventCapture.TenantOutcome)
+                {
+                    throw new InvalidProgramException("synthetic logger failure");
+                }
+            }
+        }
+    }
+
+    /// <summary>A logger that fails on the outcome event never changes the outcome: the caller still gets the provider's
+    /// failure of the rejected commit, nothing is committed, and the executor recovers.</summary>
+    [Fact]
+    public async Task A_throwing_logger_never_replaces_the_failure_of_a_rejected_commit()
+    {
+        await using var throwing = MessagingHarness.Create(db, runtime: csb => csb.MaxPoolSize = 1,
+            configureApi: s => s.AddLogging(b => b.AddProvider(new ThrowingOutcomeLogs())));
+        await using var x = Start(throwing);
+
+        var error = await Record.ExceptionAsync(() => CommitAsync(x, ct => WriteAsync(x.Probe, "commit-fail-throwing-logger", ct)));
+
+        Assert.Equal("P0001", Assert.IsType<PostgresException>(error).SqlState); // not the logger's exception
+        Assert.Equal(0L, await Parents("commit-fail-throwing-logger"));
+        await AssertRecoveredAsync(x, "after-throwing-logger", throwing);
+    }
+
     // ---- TB-04: aborted transactions -----------------------------------------------------------------------------------
 
     [Fact]
@@ -266,6 +308,42 @@ public sealed class TenantOutcomeTests(PostgresFixture fixture) : IAsyncLifetime
         Assert.Equal("confirmed", logged.Fields["Rollback"]);
         Assert.Empty(_logs.Of(EventCapture.TenantCleanup));
         await AssertRecoveredAsync(x, "after-mid-stream");
+    }
+
+    // ---- a transaction ended behind the executor (the structural ownership signal) ------------------------------------
+
+    /// <summary>
+    /// The work ends the executor's transaction behind it with a raw statement on the shared connection and returns a
+    /// commit outcome. The provider refuses to construct the commit batch while the connection is open: an ownership
+    /// violation. The executor did not commit, claims no rollback, and reports the effects of the earlier work as
+    /// unknown, which is the truth: after a raw ROLLBACK the row is gone, after a raw COMMIT it is durable.
+    /// </summary>
+    [Theory]
+    [InlineData("ROLLBACK", 0L)]
+    [InlineData("COMMIT", 1L)]
+    public async Task A_transaction_ended_behind_the_executor_is_an_ownership_violation_with_unknown_effects(string statement, long durable)
+    {
+        await using var x = Start();
+        var name = durable == 1L ? "ended-behind-by-commit" : "ended-behind-by-rollback";
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => CommitAsync(x, async ct =>
+        {
+            await WriteAsync(x.Probe, name, ct);
+#pragma warning disable EF1002 // one of two constant test statements
+            await x.Probe.ExecuteInTenantTransactionAsync(c => x.Probe.Database.ExecuteSqlRawAsync(statement, c), ct); // the wrong work under test
+#pragma warning restore EF1002
+        }));
+
+        Assert.Contains("the effects of the earlier work are unknown", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("rolled", error.Message, StringComparison.OrdinalIgnoreCase);
+        var logged = _logs.SingleOutcome(EventCapture.TenantOutcome, "OwnershipViolation", LogLevel.Critical);
+        Assert.Equal("commit construction", logged.Fields["Phase"]);
+        Assert.Equal("InvalidOperationException", logged.Fields["ErrorType"]);
+        Assert.Equal("open", logged.Fields["Session"]);
+        Assert.Equal("none", logged.Fields["Rollback"]);
+        Assert.Empty(_logs.Of(EventCapture.TenantCleanup));
+        Assert.Equal(durable, await Parents(name));
+        await AssertRecoveredAsync(x, durable == 1L ? "after-ended-by-commit" : "after-ended-by-rollback");
     }
 
     // ---- TB-05: the session ends during a held COMMIT -------------------------------------------------------------------

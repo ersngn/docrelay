@@ -14,7 +14,7 @@ public sealed class DataSourceLimitsTests
 {
     // Every pinned setting, overridden the weakest way a connection string can.
     private const string Overriding =
-        "Host=design-time.invalid;Database=unit;Command Timeout=0;Cancellation Timeout=0;Timeout=0;Minimum Pool Size=7;" +
+        "Host=design-time.invalid;Database=unit;Pooling=false;Command Timeout=0;Cancellation Timeout=0;Timeout=0;Minimum Pool Size=7;" +
         "Maximum Pool Size=77;Options=-c statement_timeout=0 -c idle_in_transaction_session_timeout=0 -c transaction_timeout=0";
 
     private const string PinnedOptions =
@@ -32,6 +32,7 @@ public sealed class DataSourceLimitsTests
         Assert.True(DataSourceLimits.Seconds(expected.CommandTimeout) == settings.CommandTimeout, $"{name}: CommandTimeout {settings.CommandTimeout}");
         Assert.True(DataSourceLimits.Milliseconds(expected.CancellationTimeout) == settings.CancellationTimeout, $"{name}: CancellationTimeout {settings.CancellationTimeout}");
         Assert.True(DataSourceLimits.Seconds(expected.ConnectTimeout) == settings.Timeout, $"{name}: Timeout {settings.Timeout}");
+        Assert.True(settings.Pooling, $"{name}: Pooling"); // without a pool the pool size and the pool wait bound nothing
         Assert.True(settings.MinPoolSize == 0, $"{name}: MinPoolSize {settings.MinPoolSize}");
         Assert.True(expected.MaxPoolSize == settings.MaxPoolSize, $"{name}: MaxPoolSize {settings.MaxPoolSize}");
         // The forced session defaults come last, after anything the connection string carried: the later value wins.
@@ -99,7 +100,7 @@ public sealed class DataSourceLimitsTests
 
         Assert.True(pinned.StatementTimeout < pinned.CommandTimeout);
         Assert.True(pinned.CommitTimeout >= pinned.CommandTimeout);
-        Assert.Equal(TimeSpan.FromSeconds(30), pinned.WorstCaseCommitWait); // max(Cc + W + K, Cc + 2W)
+        Assert.Equal(TimeSpan.FromSeconds(32), pinned.WorstCaseCommitWait); // Cc + 2W + K: commit bound, cancel connection and its retry, cancellation wait
         Assert.True(pinned.WorstCaseCommitWait < HostDatabaseLimits.ShutdownTimeout);
         Assert.True(pinned.WorstCaseCommitWait < lease / 3);
         Assert.True(pinned.IdleInTransactionTimeout > pinned.StatementTimeout);
@@ -107,13 +108,13 @@ public sealed class DataSourceLimitsTests
         Assert.True(pinned.TransactionTimeout < lease);
     }
 
-    /// <summary>The worst case is the larger of the two provider paths, whichever of the cancellation wait and the
-    /// second cancel connection is longer.</summary>
+    /// <summary>The worst case adds up every wait of the provider: the commit bound, both cancel-connection attempts and
+    /// the cancellation wait.</summary>
     [Fact]
-    public void The_worst_case_commit_wait_is_the_longer_provider_path()
+    public void The_worst_case_commit_wait_adds_up_every_provider_wait()
     {
-        Assert.Equal(TimeSpan.FromSeconds(4), Limits(commit: 2, connect: 1, cancellation: 1).WorstCaseCommitWait); // Cc + 2W
-        Assert.Equal(TimeSpan.FromSeconds(6), Limits(commit: 2, connect: 1, cancellation: 3).WorstCaseCommitWait); // Cc + W + K
+        Assert.Equal(TimeSpan.FromSeconds(5), Limits(commit: 2, connect: 1, cancellation: 1).WorstCaseCommitWait);
+        Assert.Equal(TimeSpan.FromSeconds(11), Limits(commit: 2, connect: 3, cancellation: 3).WorstCaseCommitWait);
     }
 
     public static TheoryData<string, Func<object>> Disabling() => new()

@@ -113,6 +113,7 @@ public sealed partial class PersistenceGuardrailTests
         [
             "RoleVerifyingDataSource", "RuntimeDataSource", "ControlPlaneDataSource", "SchedulerDataSource", "DataSourceLimits",
             "HostDatabaseLimits", "statement_timeout", "transaction_timeout", "CommandTimeout",
+            "AddDocRelayPersistence", "AddDocRelayControlPlane", "AddDocRelayJobRuntime", "AddDocRelayMessaging",
         ];
         var migrator = Sources().Where(s => s.Path.StartsWith("src/Hosts/DocRelay.Migrator/", StringComparison.Ordinal)).ToList();
 

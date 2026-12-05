@@ -324,7 +324,7 @@ public sealed class TenantTimeoutPolicyTests(PostgresFixture fixture) : IAsyncLi
     public async Task An_abandoned_command_blocked_on_a_lock_is_ended_by_the_statement_limit_and_its_pool_slot_returns()
     {
         var logs = new EventCapture();
-        await using var h = Harness(logs, TestLimits.With(statement: 2)); // long enough to decide the outcome while it still waits
+        await using var h = Harness(logs, TestLimits.With(statement: 5)); // long enough to decide the outcome while it still waits
         await using var x = Start(h);
         var id = Guid.CreateVersion7();
         await using var held = await HoldRowAsync(id); // held until the end of the test

@@ -16,7 +16,7 @@ namespace DocRelay.BuildingBlocks.Infrastructure.ControlPlane;
 /// registered control-plane context joins (without EF's automatic savepoints, and only if it has nothing staged).</item>
 /// <item><b>Commit:</b> only for a commit outcome: staged EF changes are flushed, cancellation is checked one last time,
 /// then the commit runs with <see cref="CancellationToken.None"/>: the request token never cancels a started commit. The
-/// wait is bounded by the provider's command timeout and cancel handling, not by a wall clock. A commit is refused
+/// wait is bounded by the commit bound and the provider's cancel handling, not by a wall clock. A commit is refused
 /// (rollback, exception) when any command of the transaction failed or was cancelled, even if the work caught the
 /// error: PostgreSQL has aborted the transaction and its COMMIT would silently roll back. The guard sees only EF
 /// commands, so the commit is also <b>verified</b> (P1-D.1): a probe is pipelined before COMMIT in the same round trip;
@@ -26,8 +26,9 @@ namespace DocRelay.BuildingBlocks.Infrastructure.ControlPlane;
 /// whether the session survived. "Not committed" is claimed only where the server reported an error and the session
 /// survived; a lost session or an unanswered commit is ambiguous (the provider's failure propagates, never a rollback
 /// claim) and is never retried here. After a failed commit step the provider's rollback is not called (its answer would
-/// prove nothing); disposal ends whatever is still open. Every outcome other than a confirmed commit or rollback is
-/// logged once as event 41004, with non-sensitive fields only.</item>
+/// prove nothing), except for the aborted-transaction refusal, whose transaction is still open; disposal ends whatever
+/// else is still open. Every outcome other than a confirmed commit or rollback is logged once as event 41004, with
+/// non-sensitive fields only.</item>
 /// <item><b>Rollback:</b> for a rollback outcome, any exception and any cancellation before the commit. A rollback
 /// that fails is reported by the outcome event, not as a cleanup failure.</item>
 /// <item><b>End, whatever the outcome:</b> each context is detached, its change tracker cleared and given a fresh

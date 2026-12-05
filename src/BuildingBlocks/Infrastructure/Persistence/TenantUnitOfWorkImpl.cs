@@ -32,7 +32,8 @@ namespace DocRelay.BuildingBlocks.Infrastructure.Persistence;
 /// (restored afterwards): a failed statement fails the whole transaction. Any enlistment failure disqualifies it.</item>
 /// <item><b>Commit</b> only for a commit outcome and only when safe: refused (rollback, exception) when a command or
 /// SaveChanges of the transaction failed or was cancelled, or a context failed to join; cancellation is checked one last
-/// time; then the commit runs with <see cref="CancellationToken.None"/> (a started commit is never abandoned, P1-E) and is
+/// time; then the commit runs with <see cref="CancellationToken.None"/> (the request token never cancels a started commit,
+/// P1-E; the commit bound and the server's transaction limit still end its wait) and is
 /// <b>verified</b>: a probe pipelined before COMMIT fails on an aborted transaction, which also covers failures EF
 /// interception never sees (a reader failing mid-stream). The commit counts as confirmed the moment the server answered;
 /// later cleanup never changes that.</item>
@@ -41,8 +42,10 @@ namespace DocRelay.BuildingBlocks.Infrastructure.Persistence;
 /// whether the session survived. "Not committed" is claimed only where the server reported an error and the session
 /// survived; a lost session or an unanswered commit is ambiguous (the provider's failure propagates, never a rollback
 /// claim) and is never retried here. After a failed commit step the provider's rollback is not called (its answer would
-/// prove nothing); disposal ends whatever is still open. Every outcome other than a confirmed commit or rollback is
-/// logged once as event 41005, with non-sensitive fields only.</item>
+/// prove nothing), except for the aborted-transaction refusal, whose transaction is still open; disposal ends whatever
+/// else is still open. Every outcome other than a confirmed commit or rollback is logged once as event 41005, with
+/// non-sensitive fields only; a transaction abandoned with work still running on a path that does not commit is
+/// reported by event 41003 instead.</item>
 /// <item><b>Rollback</b> for a rollback outcome, any exception and any refused commit, with
 /// <see cref="CancellationToken.None"/>. A rollback that fails is reported by the outcome event, not as a cleanup
 /// failure.</item>

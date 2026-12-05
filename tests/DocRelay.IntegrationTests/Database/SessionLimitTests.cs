@@ -122,7 +122,9 @@ public sealed class SessionLimitTests(PostgresFixture fixture) : IAsyncLifetime
         var refused = await Record.ExceptionAsync(async () => opened = await source.OpenConnectionAsync(Ct));
         if (opened is null)
         {
-            Assert.NotNull(refused); // fail closed: no connection without the limits
+            // Fail closed: the server itself refused the session at startup; no connection exists without the limits.
+            var server = Errors.Find<PostgresException>(refused);
+            Assert.True(server is { InvariantSeverity: "FATAL" }, $"not refused by the server: {refused?.GetType().Name}");
             return;
         }
 

@@ -93,6 +93,18 @@ branch, PR and manual owner merge):**
 P1-I and P1-J are cross-cutting verification requirements of every package, not packages. The queue is frozen: no P1
 extension or new numbered package is created. The next package starts only on the owner's explicit instruction.
 
+**Production-readiness requirements recorded by P1-D.2 PR 1** (PR #30; `docs/evidence/P1-D.2.md` §10.6). They are
+recorded, not scheduled: no package or task is created for them.
+- **Unawaited database work on the control plane.** A command of the work that is still in flight on another flow
+  when the outcome is decided is forbidden by the programming contract only. The control-plane executor has no
+  runtime protection (the tenant executor has), and a CI run suggests the provider's disposal can hang in that
+  state (cause not confirmed).
+- **Log configuration of the hosts.** EF Core's own failure entries carry the exception object, whose server message
+  can echo a value. The executors' events do not.
+- **Production values of the limits.** The time limits and pool sizes are development defaults. The connection
+  budget, a multi-host topology (one pool per host), a proxy in front of PostgreSQL (the startup options must reach
+  the server) and the pool clearing after a server-side termination need deployment facts.
+
 **Open production-readiness requirements from P1-D and P1-D.1, and I01-T03** (owner decisions; P1-D evidence §19,
 P1-D.1 evidence §12; not implemented, not closed by any step above unless an owner instruction says so):
 - a server-side transaction timeout policy;

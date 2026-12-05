@@ -21,7 +21,7 @@ public sealed class HostDatabaseLimitsTests
     private const string CarriedOptions = "-c statement_timeout=0";
 
     private const string Overriding =
-        "Host=design-time.invalid;Database=unit;Username=unit;Enlist=true;No Reset On Close=true;Multiplexing=true;" +
+        "Host=design-time.invalid;Database=unit;Username=unit;Pooling=false;Enlist=true;No Reset On Close=true;Multiplexing=true;" +
         "Include Error Detail=true;Log Parameters=true;Command Timeout=0;Cancellation Timeout=0;Timeout=0;Minimum Pool Size=7;" +
         "Maximum Pool Size=77;Options=" + CarriedOptions;
 
@@ -49,6 +49,7 @@ public sealed class HostDatabaseLimitsTests
         Assert.True(settings.CommandTimeout == 20, $"{name}: CommandTimeout {settings.CommandTimeout}");
         Assert.True(settings.CancellationTimeout == 2000, $"{name}: CancellationTimeout {settings.CancellationTimeout}");
         Assert.True(settings.Timeout == 5, $"{name}: Timeout {settings.Timeout}");
+        Assert.True(settings.Pooling, $"{name}: Pooling");
         Assert.True(settings.MinPoolSize == 0, $"{name}: MinPoolSize {settings.MinPoolSize}");
         Assert.True(settings.MaxPoolSize == poolSize, $"{name}: MaxPoolSize {settings.MaxPoolSize}");
         Assert.True(

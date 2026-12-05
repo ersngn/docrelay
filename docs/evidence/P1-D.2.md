@@ -1652,7 +1652,7 @@ No API, schema, grant, RLS, dependency or CI change. Not a backlog story: no pro
 | Classifier (new, internal) | `TransactionOutcomeClassifier` decides the class from the step, the kind of failure and whether the session survived. `TransactionOutcomeReport` holds the event's fields |
 | Both executors | the commit step is classified; after a failed commit step the provider's rollback is not called; a failed rollback is reported by the outcome event; outcome events 41004 (control plane) and 41005 (tenant) |
 | Tenant executor | the attribution flag `EndedByServer` is removed; the three refusal messages describe the executor's own transaction only |
-| Shared builder | `RoleVerifyingDataSource.Build(connectionString, verification, limits)` forces the client limits and the pool size and appends the server limits to the startup options |
+| Shared builder | `RoleVerifyingDataSource.Build(connectionString, verification, limits)` forces the client limits, pooling and the pool size, and appends the server limits to the startup options |
 | Limits (new) | `DataSourceLimits` (internal; the pinned values; rejects a value that would switch a bound off) and `HostDatabaseLimits` (public; pool sizes per host, shutdown timeout) |
 | Factories and registrations | each factory has one internal `Create(connectionString, limits)`; the public `Create` and the registration reach the builder through it. The registrations pass the pinned limits with the host's pool size |
 | Commit bound | each executor sets the commit batch's timeout from the limits its data source was built with |
@@ -1668,6 +1668,11 @@ No API, schema, grant, RLS, dependency or CI change. Not a backlog story: no pro
 | 3 | A saturated pool (TC-10) | no outcome event is logged | no transaction began, so there is no transaction outcome; the caller gets the provider's failure after the pool wait |
 | 4 | Control-plane refusal message | unchanged ("it cannot commit") | it already claims nothing about a rollback |
 | 5 | Test pool sizes | harnesses register the size a test wrote into its connection string as the host value | the data source now forces its pool size, so a connection string can no longer set it |
+| 6 | **TB-14's shape** | the approved row is "a command of the work is still running at the commit (unawaited)". The delivered test leaves an unconsumed reader on the same flow instead. The class, the caller's exception and the recovery are the same; a command in flight on a second flow is **not** tested | the original shape used one connection from two flows and is the probable cause of the cancelled CI run (finding F-a). **Needs the owner's acceptance** (§10.9) |
+| 7 | Tenant disqualification without a failed command (an overlap, a nested claim, work still running, a failed enlistment) | logged as the aborted-transaction refusal (Warning), like a failed command | the tenant executor keeps one disqualification flag and one refusal for all of them; "not committed" is true for each. §2.5.2 names contract refusals as class 2 for the control plane's exceptions, which are unchanged |
+| 8 | Worst-case commit wait | the code calculates the conservative sum, commit bound + two cancel-connection attempts + cancellation wait: **32 s** with the pinned values, not the 30 s of §7.2 | §7.2 took the two provider paths as exclusive. If the first cancel attempt times out and the retry gets through, the cancellation wait follows. 32 s is still below the shutdown timeout (35 s) and the lease margin (40 s), and it is what the ADR wording adds up |
+| 9 | Pooling | forced on in the shared builder | found by both reviews: with `Pooling=false` neither the pool size nor the pool wait bounds anything. A multi-host connection string (one pool per host) is recorded, not rejected |
+| 10 | The M-1 sentence of the ADR | the approved sentence of §7.1, followed by one sentence that closing M-1 after the merge is the owner's decision | the owner's instruction that M-1 is not closed by this work |
 
 ### 10.3 Test matrix
 
@@ -1678,7 +1683,7 @@ TB). All database tests run as the real roles on PostgreSQL 17, and read durable
 | Row | Test |
 |---|---|
 | TB-01, TB-15 | `TransactionOutcomeClassifierTests` (unit: 19 commit-failure inputs, the construction and rollback rules, the localized severity) |
-| TB-02, TB-03 | both: `A_commit_the_server_rejects_is_logged_once_as_not_committed_without_a_cleanup_event`; and the provider fact behind it, `After_a_commit_the_server_rejected_the_provider_refuses_a_rollback_on_an_open_connection` |
+| TB-02, TB-03 | both: `A_commit_the_server_rejects_is_logged_once_as_not_committed_without_a_cleanup_event`. Control plane only: the provider fact behind it, `After_a_commit_the_server_rejected_the_provider_refuses_a_rollback_on_an_open_connection`. Tenant: `A_throwing_logger_never_replaces_the_failure_of_a_rejected_commit` |
 | TB-04 | both: `A_swallowed_command_failure_is_refused_before_the_commit_…`, `A_reader_failing_mid_stream_is_refused_by_the_probe_…` |
 | TB-05 | both: `A_session_terminated_during_the_commit_is_ambiguous_never_a_rollback_claim` |
 | TB-06 | both: `A_lost_answer_to_an_applied_commit_is_ambiguous_and_the_row_is_present` (relay) |
@@ -1689,7 +1694,8 @@ TB). All database tests run as the real roles on PostgreSQL 17, and read durable
 | TB-11 | both: `The_executors_events_never_contain_a_parameter_value_or_a_server_message`; unit: `The_report_carries_no_message_text_and_only_well_formed_codes` |
 | TB-12 | both: `A_confirmed_commit_and_a_rollback_outcome_log_no_outcome_event` |
 | TB-13 | both: `A_transport_failure_while_the_commit_is_sent_is_ambiguous_not_a_loss_before_the_commit` (relay) |
-| TB-14 | control plane: `A_command_still_open_at_the_commit_is_the_unknown_class_never_a_success` |
+| TB-14 | control plane: `A_command_still_open_at_the_commit_is_the_unknown_class_never_a_success` (an unconsumed reader: decision 6), and `After_an_unknown_class_failure_the_reused_connection_carries_no_user_and_no_uncommitted_work` (a pool of one) |
+| Ownership signal of this PR (decision 1) | both: `A_transaction_ended_behind_the_executor_is_an_ownership_violation_with_unknown_effects` (a raw ROLLBACK: the write is gone; a raw COMMIT: it is durable) |
 | TB-16 | both: `The_transaction_limit_firing_during_the_commit_is_ambiguous` |
 | TC-01 | unit: `DataSourceLimitsTests`; per host: `HostDatabaseLimitsTests` (the data sources resolved from each host's real registration) |
 | TC-02 | `SessionLimitTests.The_session_limits_are_defaults_that_survive_the_pool_reset` (three roles) |
@@ -1699,8 +1705,8 @@ TB). All database tests run as the real roles on PostgreSQL 17, and read durable
 | TC-06 | both: `A_transaction_that_exceeds_the_transaction_limit_during_the_work_is_ended_before_the_commit` |
 | TC-07 | tenant: `An_abandoned_command_blocked_on_a_lock_is_ended_by_the_statement_limit_and_its_pool_slot_returns` |
 | TC-08 | unchanged and green: the cancellation-during-commit tests of both executors |
-| TC-10 | both: `A_saturated_pool_fails_the_next_transaction_after_the_pool_wait_before_anything_begins` |
-| TC-11 | `HostShutdownTests` (a generic host, the real executor, a held COMMIT); the configured value of both production hosts in `HostDatabaseLimitsTests` |
+| TC-10 | both: `A_saturated_pool_fails_the_next_transaction_after_the_pool_wait_before_anything_begins` (no outcome event: decision 3) |
+| TC-11 | `HostShutdownTests` (a generic host, which is the Worker's host type, with the real executor and a held COMMIT); the configured value of both production hosts in `HostDatabaseLimitsTests`. **The API host's handling of a request in flight at shutdown is not executed** (§10.9) |
 | TC-12 | `PersistenceGuardrailTests.The_migrator_never_uses_the_role_verified_data_sources_or_their_limits` |
 | TC-13 | `SessionLimitTests.Options_in_the_connection_string_cannot_switch_a_limit_off`, `Options_ending_in_a_backslash_never_leave_a_limit_off` (three roles); the refusal half is P1-C's `RoleVerificationTests`, unchanged except for the builder's new argument (§9.4) |
 | TC-14 | both: `A_session_level_change_of_a_limit_by_the_work_does_not_reach_the_next_user_of_the_connection` |
@@ -1709,9 +1715,9 @@ TB). All database tests run as the real roles on PostgreSQL 17, and read durable
 
 | Kind | Result |
 |---|---|
-| Planted defects, run locally (build, then the unit or architecture tests that must catch them) | **33 of 33 caught.** They cover every classification rule and its matrix control (a FATAL error taken as "not committed", a lost session taken as a loss before the commit, every timeout taken as "not committed", the localized severity, an unknown failure taken as "not committed", the report carrying a message), every pin (each client limit, the pool sizes, each of the three session limits, options replaced or placed first), the limit validation, the pinned values and their ordering, P1-C's flag test, and the Migrator guardrail |
+| Planted defects, run locally (build, then the unit or architecture tests that must catch them) | **35 of 35 caught.** They cover every classification rule and its matrix control (a FATAL error taken as "not committed", a lost session taken as a loss before the commit, every timeout taken as "not committed", the localized severity, an unknown failure taken as "not committed", the report carrying a message), every pin (each client limit, pooling, the pool sizes, each of the three session limits, options replaced or placed first), the limit validation, the pinned values and their ordering, P1-C's flag test, and the Migrator guardrail |
 | In the suite, on the real roles | the host stopped with a shutdown timeout below the commit wait gives up before the commit ends; a composition without host limits fails the Worker assertion; a source built with other time limits fails the effective-settings assertion; the commit held three times longer than the statement limit still commits (so the short commit bound, not another limit, ends TB-07's commit) |
-| **Not executed** | a mutation run of the executors themselves on PostgreSQL (for example the rollback restored after a failed commit, or the commit batch left on the default timeout). Local Docker is unavailable, and a remote mutation run needs the owner's authorization. The tests that would catch them run green in CI; the provider fact that the first one rests on is pinned by its own test |
+| **Not executed** | a mutation run of the executors themselves on PostgreSQL: the rollback restored after a failed commit, the commit batch left on the default timeout, the session state ignored, the exception passed to the logger. Local Docker is unavailable, and a remote mutation run needs the owner's authorization (§10.9). By reading, the tests would catch each: a restored rollback, for example, now shows as a second outcome event (not as a cleanup event, as the design's matrix said), which the single-event assertion rejects. That is reasoning, not executed evidence. What the local controls do not show is that the executors feed the classifier correctly |
 
 ### 10.5 Runs
 
@@ -1722,16 +1728,19 @@ TB). All database tests run as the real roles on PostgreSQL 17, and read durable
 | PR CI [47500923519](https://github.com/ersngn/docrelay/actions/runs/47500923519) | `5c6dcd5` (classification group, one test rewritten) | **success**: 1748 tests, 0 failed, 0 skipped; `CI gate` success |
 | PR CI [47501873777](https://github.com/ersngn/docrelay/actions/runs/47501873777) | `a79d4fe` (timeout group added) | **success**: 1806 tests, 0 failed, 0 skipped; `CI gate` success |
 
-Change-aware CI selected the backend scope for each run (no frontend or contract change). The runs of later heads
-(records, review corrections) are listed in §10.8.
+| PR CI [47502566824](https://github.com/ersngn/docrelay/actions/runs/47502566824) | `66911dd` (records and one provider test; the head both reviews read) | **success**: 1807 tests, 0 failed, 0 skipped; `CI gate` success |
+
+Change-aware CI selected the backend scope for each run (no frontend or contract change). The run of the head that
+carries the review corrections is reported in the PR description.
 
 ### 10.6 Findings (classified; no task created)
 
 | # | Finding | Class |
 |---|---|---|
-| F-a | The first CI run of the classification group was cancelled at the job's 20-minute limit with the integration assembly still running; the runner names no test until an assembly ends. The run after one test was rewritten is green. That test left a command of the work in flight on the control-plane connection at the commit, from a second flow. **Probable cause, not confirmed:** the provider's disposal met the in-flight command. The control-plane executor has no runtime protection against an unawaited command (the tenant executor has); the programming contract forbids it | production-readiness requirement (pre-existing; structured awaiting on the control plane is enforced by contract only) |
-| F-b | EF Core's own command-failure log entries carry the exception object, whose server message can echo a value. The executors' events do not (TB-11). EF's logging is not changed here | production-readiness requirement (log configuration of the hosts) |
-| F-c | The Worker's scheduler and control pools are small (4 and 2); a deployment with more concurrent jobs per process needs other sizes | part of the open production values (§8.2) |
+| F-a | The first CI run of the classification group was cancelled at the job's 20-minute limit with the integration assembly still running; the runner names no test until an assembly ends. The run after one test was rewritten is green. That test left a command of the work in flight on the control-plane connection at the commit, from a second flow. **Probable cause, not confirmed by a run:** the provider's disposal met the in-flight command. By reading, the base ran the same disposal after its refused rollback, so the hazard is probably not introduced here; no run on the base shows it. The control-plane executor has no runtime protection against an unawaited command (the tenant executor has); the programming contract forbids it, and no production path does it. With the smaller pools a request stuck this way holds 1 of 10 (API) or 1 of 2 (Worker) control connections | production-readiness requirement; **the owner's acceptance for development is requested** (§10.9) |
+| F-b | EF Core's own command-failure log entries carry the exception object, whose server message can echo a value. The executors' events do not (TB-11, whose assertion covers the executors' log category only). EF's logging is not changed here | production-readiness requirement (log configuration of the hosts, before any real data) |
+| F-c | The Worker's scheduler and control pools are small (4 and 2); a deployment with more concurrent jobs per process needs other sizes. A connection string that names several hosts gets one pool per host | part of the open production values (§8.2) |
+| F-d | The server-side limits are requested through startup options and verified by tests, not at runtime: a proxy that drops the startup options would remove them silently. A session the server ends for a limit breaks its connection, and the provider then clears that pool | part of the open production values (§8.2) |
 
 ### 10.7 Still open after this PR
 
@@ -1739,3 +1748,45 @@ Unchanged, and not closed by this PR: M-1 (Major; production values and their ve
 production-readiness requirements (server-side timeout policy values, abandoned-connection recovery on the client
 side, the pool budget of a real deployment), `KnownRisk-ControlPlaneReplacedTransaction` (PR 2), the non-commit-path
 ownership limitation (OD-11), the historical errata (PR 3), I01-T03.
+
+### 10.8 Independent reviews (head `66911dd`, separate read-only contexts)
+
+**`code-reviewer` (Opus): no Blocker; 2 Major; 8 Minor.** It confirmed the classification of every ending path, no
+false success, one event per outcome, the values and pins, the unchanged Migrator and P1-C's guarantees.
+
+**`security-reviewer`: no Blocker; 2 Major; 5 Minor; one open acceptance condition.** It found no path that reports a
+commit without confirmation or claims a rollback on a lost session, no weakened P1-C guarantee, clean outcome events,
+and no way to switch a bound off through the limits type.
+
+| Finding | Severity | Resolution |
+|---|---|---|
+| `Pooling=false` in a connection string switches the forced pool size and pool wait off (both reviews; confirmed outside the repository: the provider builds an unpooled data source) | Major | **fixed:** pooling is forced on; both override strings carry `Pooling=false`; the effective value is asserted; a planted defect is caught |
+| The ownership-violation path of this PR had no test that pins it; the two tests that reach it accept any exception (code review) | Major | **fixed:** a test per executor asserts one Critical `OwnershipViolation` event at "commit construction", the caller's message, no cleanup event and no rollback claim, for a raw ROLLBACK and a raw COMMIT |
+| TB-14's approved scenario was replaced after it hung, and the account of the hang is unverified (security review) | Major | **owner decision** (§10.9). Recorded: decision 6, finding F-a, the P1 plan's list. A test of the reused connection after an unknown-class failure was added |
+| Negative controls of the executors on PostgreSQL not executed (both reviews; an acceptance condition) | Minor / condition | **owner decision** (§10.9) |
+| Records claimed slightly more than the code: the rollback exception for the aborted-transaction refusal; the 41003 case; two code comments | Minor | fixed in the ADR, the standards and the comments |
+| A pending rollback on a path that does not commit logs 41003, not an outcome event | Minor | recorded in the ADR and the standards; no code change |
+| Tenant disqualification without a failed command is labelled as the aborted-transaction refusal | Minor | decision 7; listed for the owner |
+| Deviations to confirm: TC-10 logs no event; the ADR's M-1 sentence; TC-11 on a generic host only | Minor | decisions 3 and 10 (the approved sentence is restored); TC-11 stated in §10.3 and §10.9 |
+| The raw-SQL inventory rows of the two commit batches and of the role check were stale | Minor | fixed (RS-21, RS-23, RS-25) |
+| Record gaps: a reference to a missing section; the head's CI; "both" for a control-plane test; "pre-existing" without a run | Minor | fixed (§10.3, §10.5, §10.6, this section) |
+| Test weaknesses: the Migrator guardrail is a source-text check; TC-07's timing margin; the backslash case accepted any refusal | Minor | the guardrail also forbids the registration calls; TC-07's limit is 5 s; a refusal must be the server's FATAL |
+| The tenant outcome event with a throwing logger was untested | Minor | fixed: `A_throwing_logger_never_replaces_the_failure_of_a_rejected_commit` |
+| Isolation after an unknown-class failure was not asserted | Minor | fixed: the reused-connection test (a pool of one, same backend, no user setting, nothing durable) |
+| Notes for the production values: options requested but not verified at runtime; pool clearing after a limit termination; the worst-case wait may be 32 s | Minor | F-d; decision 8 (the code now calculates 32 s) |
+
+### 10.9 Decisions requested from the owner
+
+1. **Executor-level negative controls on PostgreSQL (acceptance condition of §7.3).** Either authorize **one isolated
+   remote backend run** on a never-merged branch, as for P1-C, or accept the evidence of §10.4 as it stands. The run
+   would plant the defects both reviews named (the rollback restored after a failed commit; the commit batch left on
+   the default timeout; the session state ignored; the exception passed to the logger; pool reset switched off) and
+   report which test catches each. The same run can carry the original in-flight shape of TB-14 with a time bound,
+   to confirm or refute finding F-a.
+2. **Finding F-a and TB-14's shape (security Major).** Accept as a development-only limitation, with the account
+   above, that a control-plane command left in flight on a second flow at the commit is forbidden by contract only
+   and is not tested; or decide after the run of item 1.
+3. **TC-11.** Accept that the API host's handling of a request in flight at shutdown is not executed (its configured
+   shutdown timeout is asserted from the real composition).
+4. **Decisions 3, 7, 8 and 9 of §10.2** are deviations in detail from the approved text, each in the conservative
+   direction. They stand unless the owner objects.

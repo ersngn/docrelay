@@ -36,6 +36,8 @@ internal static class RoleVerifyingDataSource
         settings.CommandTimeout = DataSourceLimits.Seconds(limits.CommandTimeout);
         settings.CancellationTimeout = DataSourceLimits.Milliseconds(limits.CancellationTimeout);
         settings.Timeout = DataSourceLimits.Seconds(limits.ConnectTimeout);
+        // Pooling stays on: without a pool neither the pool size nor the pool wait would bound anything.
+        settings.Pooling = true;
         settings.MinPoolSize = 0;
         settings.MaxPoolSize = limits.MaxPoolSize;
         // Session defaults of the server, appended last: a value the connection string carries is overridden, and the

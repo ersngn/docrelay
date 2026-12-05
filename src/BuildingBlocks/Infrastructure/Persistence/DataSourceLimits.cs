@@ -57,12 +57,12 @@ internal sealed record DataSourceLimits
     internal int MaxPoolSize { get; }
 
     /// <summary>
-    /// The calculated end of the provider's wait for a commit that is never answered: the commit bound, then the cancel
-    /// connection (retried once) or the cancel connection and the cancellation wait, whichever is longer. A
-    /// provider-level figure under stated conditions, not a wall-clock guarantee.
+    /// The calculated upper end of the provider's wait for a commit that is never answered: the commit bound, the
+    /// provider's cancel connection with its one retry, and the cancellation wait, added up (the conservative sum, also
+    /// when a first cancel attempt times out and the retry gets through). A provider-level figure under stated
+    /// conditions, not a wall-clock guarantee.
     /// </summary>
-    internal TimeSpan WorstCaseCommitWait =>
-        CommitTimeout + (ConnectTimeout + CancellationTimeout > ConnectTimeout + ConnectTimeout ? ConnectTimeout + CancellationTimeout : ConnectTimeout + ConnectTimeout);
+    internal TimeSpan WorstCaseCommitWait => CommitTimeout + ConnectTimeout + ConnectTimeout + CancellationTimeout;
 
     /// <summary>The session defaults in the <c>-c name=value</c> form, in milliseconds.</summary>
     internal string StartupOptions => string.Create(CultureInfo.InvariantCulture,
@@ -118,8 +118,8 @@ public sealed record HostDatabaseLimits
     public static HostDatabaseLimits Worker { get; } = new(runtimePoolSize: 4, controlPoolSize: 2);
 
     /// <summary>
-    /// The host shutdown timeout, above the calculated worst-case wait of a commit in flight, so a graceful shutdown lets
-    /// that commit end or be classified.
+    /// The host shutdown timeout, above the calculated worst-case wait of a commit in flight (32 s with the pinned
+    /// limits), so a graceful shutdown lets that commit end or be classified.
     /// </summary>
     public static TimeSpan ShutdownTimeout { get; } = TimeSpan.FromSeconds(35);
 

@@ -1,11 +1,13 @@
 using DocRelay.BuildingBlocks.Application.Transactions;
 using DocRelay.BuildingBlocks.Infrastructure.ControlPlane;
+using DocRelay.BuildingBlocks.Infrastructure.Persistence;
 using DocRelay.Identity.Infrastructure.Accounts;
 using DocRelay.Identity.Infrastructure.Persistence;
 using DocRelay.IntegrationTests.Database;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 
@@ -56,7 +58,7 @@ public sealed class ControlPlaneOutcomeTests(PostgresFixture fixture) : IAsyncLi
 
     public ValueTask DisposeAsync() => TestCleanup.DisposeAllAsync(_h, db);
 
-    private IdentityHarness Harness(EventCapture logs, TcpRelay? relay = null)
+    private IdentityHarness Harness(EventCapture logs, TcpRelay? relay = null, int? pool = null)
     {
         var settings = new Dictionary<string, string?>();
         if (relay is not null)
@@ -66,7 +68,14 @@ public sealed class ControlPlaneOutcomeTests(PostgresFixture fixture) : IAsyncLi
             settings[$"ConnectionStrings:{ControlPlaneServiceCollectionExtensions.ControlConnectionStringName}"] = routed.ConnectionString;
         }
 
-        return IdentityHarness.Create(db, settings: settings, configure: s => s.AddLogging(b => b.AddProvider(logs)));
+        return IdentityHarness.Create(db, settings: settings, configure: s =>
+        {
+            s.AddLogging(b => b.AddProvider(logs));
+            if (pool is { } size)
+            {
+                s.Replace(ServiceDescriptor.Singleton(_ => ControlPlaneDataSource.Create(db.ControlConnectionString, DataSourceLimits.Pinned(size))));
+            }
+        });
     }
 
     private Task<string> StampAsync() => Admin.ScalarAsync<string>(db, "SELECT concurrency_stamp FROM identity.users");
@@ -301,6 +310,46 @@ public sealed class ControlPlaneOutcomeTests(PostgresFixture fixture) : IAsyncLi
         await AssertRecoveredAsync(x, "after-mid-stream");
     }
 
+    // ---- a transaction ended behind the executor (the structural ownership signal) ------------------------------------
+
+    /// <summary>
+    /// The work ends the executor's transaction behind it with a raw statement on the shared connection and returns a
+    /// commit outcome. The provider refuses to construct the commit batch while the connection is open: an ownership
+    /// violation. The executor did not commit, claims no rollback, and reports the effects of the earlier work as
+    /// unknown, which is the truth: after a raw ROLLBACK the write is gone, after a raw COMMIT it is durable.
+    /// </summary>
+    [Theory]
+    [InlineData("ROLLBACK", false)]
+    [InlineData("COMMIT", true)]
+    public async Task A_transaction_ended_behind_the_executor_is_an_ownership_violation_with_unknown_effects(string statement, bool durable)
+    {
+        await using var x = Start();
+        var before = await StampAsync();
+        var stamp = durable ? "ended-behind-by-commit" : "ended-behind-by-rollback";
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => CommitAsync(x, async ct =>
+        {
+            await WriteStampAsync(x.Context, stamp, ct);
+            await using var raw = x.Context.Database.GetDbConnection().CreateCommand();
+#pragma warning disable CA2100 // one of two constant test statements
+            raw.CommandText = statement;
+#pragma warning restore CA2100
+            await raw.ExecuteNonQueryAsync(ct); // the wrong work under test
+        }));
+
+        Assert.Contains("the effects of the earlier work are unknown", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("rolled", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("it cannot commit", error.Message, StringComparison.Ordinal);
+        var logged = _logs.SingleOutcome(EventCapture.ControlOutcome, "OwnershipViolation", LogLevel.Critical);
+        Assert.Equal("commit construction", logged.Fields["Phase"]);
+        Assert.Equal("InvalidOperationException", logged.Fields["ErrorType"]);
+        Assert.Equal("open", logged.Fields["Session"]);
+        Assert.Equal("none", logged.Fields["Rollback"]);
+        Assert.Empty(_logs.Of(EventCapture.ControlCleanup));
+        Assert.Equal(durable ? stamp : before, await StampAsync());
+        await AssertRecoveredAsync(x, durable ? "after-ended-by-commit" : "after-ended-by-rollback");
+    }
+
     // ---- TB-05: the session ends during a held COMMIT -------------------------------------------------------------------
 
     [Fact]
@@ -474,6 +523,47 @@ public sealed class ControlPlaneOutcomeTests(PostgresFixture fixture) : IAsyncLi
         await using var next = Start();
         Assert.Equal(1, await CommitAsync(next, ct => WriteStampAsync(next.Context, "after-in-progress", ct)).WaitAsync(TimeSpan.FromSeconds(60), Ct));
         Assert.Equal("after-in-progress", await StampAsync());
+    }
+
+    /// <summary>
+    /// After an unknown-class failure the connection goes back to the pool and is reused (a pool of one: the same
+    /// backend). The next transaction, unscoped, sees no user setting of the failed user-scoped one, and its commit makes
+    /// nothing of the failed transaction's work durable.
+    /// </summary>
+    [Fact]
+    public async Task After_an_unknown_class_failure_the_reused_connection_carries_no_user_and_no_uncommitted_work()
+    {
+        var logs = new EventCapture();
+        await using var single = Harness(logs, pool: 1);
+        var before = await StampAsync();
+        var first = 0;
+        NpgsqlDataReader? abandoned = null;
+        await using (var x = Start(single))
+        {
+            var error = await Record.ExceptionAsync(() => x.Transaction.ExecuteAsync(ControlPlaneTransactionOptions.ForUser(_account), async ct =>
+            {
+                first = (await x.Context.Database.SqlQuery<int>($"SELECT pg_backend_pid() AS \"Value\"").ToListAsync(ct)).Single();
+                Assert.Equal(_account.ToString(), await SettingProbe.UserSettingAsync(x.Context, ct));
+                await WriteStampAsync(x.Context, "unknown-then-reused", ct);
+                var connection = (NpgsqlConnection)x.Context.Database.GetDbConnection();
+                var command = new NpgsqlCommand("SELECT g FROM generate_series(1, 100000) g", connection, (NpgsqlTransaction)x.Context.Database.CurrentTransaction!.GetDbTransaction());
+                abandoned = await command.ExecuteReaderAsync(ct); // the wrong work under test: never read, never closed
+                return TransactionOutcome.Commit(1);
+            }, Ct).WaitAsync(TimeSpan.FromSeconds(60), Ct));
+            Assert.IsType<NpgsqlOperationInProgressException>(error);
+            logs.SingleOutcome(EventCapture.ControlOutcome, "Unknown", LogLevel.Error);
+        }
+
+        Assert.NotNull(abandoned);
+        Assert.Equal(before, await StampAsync());
+        await using var next = Start(single);
+        var (pid, user) = await next.Transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped, async ct => TransactionOutcome.Commit((
+            (await next.Context.Database.SqlQuery<int>($"SELECT pg_backend_pid() AS \"Value\"").ToListAsync(ct)).Single(),
+            await SettingProbe.UserSettingAsync(next.Context, ct))), Ct).WaitAsync(TimeSpan.FromSeconds(60), Ct);
+
+        Assert.Equal(first, pid); // the same backend, reused from the pool of one
+        Assert.Equal("", user); // no user setting of the failed transaction
+        Assert.Equal(before, await StampAsync()); // this commit made nothing of the failed transaction durable
     }
 
     // ---- TB-11: no sensitive text in the executor's events --------------------------------------------------------------
