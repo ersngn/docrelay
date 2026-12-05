@@ -213,7 +213,9 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
     awaited before the work returns. Parallel database operations and fire-and-forget database work inside a
     transaction are prohibited. An abandoned reader may keep its connection and an uncommitted server transaction
     (accepted development-stage limitation). A server-side transaction timeout policy, abandoned-connection recovery
-    and a pool exhaustion assessment are production-readiness requirements;
+    and a pool exhaustion assessment are production-readiness requirements. P1-D.2 adds forced server-side limits and
+    pool sizes as initial development and test defaults (below); the three requirements stay open for production
+    (the values, the client-side slot of an abandoned reader, and the connection budget of a real deployment);
   - exception-safe cleanup that never overrides a committed outcome.
 - **A database error aborts the PostgreSQL transaction** (no savepoints in executor-owned transactions), and PostgreSQL
   answers a later COMMIT with a silent rollback. Both executors therefore refuse to commit after any failed or cancelled
@@ -221,23 +223,43 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
   since P1-D.1): a probe pipelined before COMMIT, in the same round trip, fails on an aborted transaction, which covers
   failures that EF command interception never sees (a reader failing mid-stream, a raw command). Under structured
   awaiting nothing runs between the probe and the COMMIT. Code that catches a provider exception still returns a
-  rollback outcome, so that the answer is explicit. The verified commit does not detect a transaction ended or replaced
-  behind the executor (`KnownRisk-ControlPlaneReplacedTransaction`, P1-D.1 evidence §9.1; open, proposed P1-D.2).
+  rollback outcome, so that the answer is explicit. The verified commit does not yet detect a transaction replaced
+  behind the executor (`KnownRisk-ControlPlaneReplacedTransaction`, P1-D.1 evidence §9.1; open until the ownership
+  check of P1-D.2). A transaction that was only ended behind the executor is reported as an ownership violation.
 - **Cleanup never changes an outcome:** a committed result or the original exception always stands, and an
   unrecoverable context fails closed.
 - **Commit uses `CancellationToken.None`:** the request token never cancels a started commit. Cancellation applies until
   then. Both data planes follow this (control plane since PR #23, tenant plane since P1-E).
-  - **Known limitation (Major class; P1-D.1 evidence §11–§12):** `CancellationToken.None` does not disable the
-    provider's command timeout (Npgsql's default, 30 s, unless a connection string overrides it). On timeout Npgsql
-    tries to cancel the COMMIT and reports a failure whose outcome may be ambiguous.
-  - **Rules:**
-    - a timed-out or disconnected COMMIT may already have been applied;
-    - never classify an ambiguous commit as a confirmed rollback, or as "not applied";
-    - never add a blind retry.
-  - **Status (owner decision, 2026-12-04):** accepted temporarily for development only. It is not production risk
-    acceptance. The intended invariant (a started commit is never cancelled or abandoned) stands, and production
-    readiness is blocked until the limitation is resolved (proposed P1-D.2) or reconsidered by an explicit owner
-    decision supported by sufficient evidence.
+- **The commit invariant (ADR-015 A4.6, owner amendment P1-D.2).** The full text is in the ADR; the rules for code are:
+  - **Success only on confirmation:** a transaction is reported as committed only when the server answered its
+    commit.
+  - **"Not committed" only with evidence:** the executor never sent the COMMIT, or the server reported a non-fatal
+    error and the session survived. Never claim more: a message says what the executor did with its own transaction
+    ("the executor did not commit it"), not that all work was rolled back.
+  - **Everything else is ambiguous:** a lost session, a FATAL error, a bound that expired without an answer, and any
+    state the classification does not know. The provider's failure propagates unchanged. Never classify it as a
+    rollback or as "not applied", and never add a blind retry.
+  - **No rollback call after a failed commit step.** The provider's answer there proves nothing; disposal ends what is
+    still open.
+  - **The classification is internal** (`TransactionOutcomeClassifier`). Never introduce a public result type for it,
+    and never make behaviour depend on which command of a batch an error is attributed to.
+- **Outcome logging.** Every outcome other than a confirmed commit or rollback is logged once: event 41004 (control
+  plane) or 41005 (tenant), with the class, the step, the exception's type name, the SQLSTATE, the severity, the
+  session state and the rollback state. Never log an exception object, a server message, SQL text, a parameter or an
+  identifier from these paths. A failed rollback is reported by the outcome event; the cleanup events (41001, 41002)
+  are for the steps after the outcome.
+- **Forced time limits and pool sizes (`DataSourceLimits`, `HostDatabaseLimits`).**
+  - The three restricted data sources force them, whatever the connection string says: the server's statement,
+    idle-in-transaction and transaction limits (startup options), the command timeout, the commit bound, the
+    cancellation wait, the connect and pool-wait timeout, and the pool size.
+  - **No host and no configuration supplies a time limit.** A host states only its pool sizes, as code constants.
+    Only tests pass other limits, through the internal factory overloads.
+  - **Never change a pinned limit inside a transaction** (for example a session-level `SET statement_timeout`).
+  - The statement limit does not act on the commit step; the commit is bounded by the commit bound and the
+    transaction limit.
+  - The values are initial development and test defaults. Production values are an open deployment decision, and the
+    commit step's bound (M-1) stays a Major production-readiness item until they are decided and verified.
+  - The Migrator is not affected.
 - **Deliberate multi-transaction flows** (Identity: an unscoped lookup, then a user-scoped write) are explicit separate
   executor calls, documented on the handler. Never fold them into a universal behavior.
 - **Document the lock order and keep it.** Identity locks the account, then the token.

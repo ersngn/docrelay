@@ -1171,21 +1171,74 @@ PR #23. **Unmerged, and subject to the owner's review; not merge-approved.**
     - **This narrows the approved invariant** that a started commit is never cancelled, and adds a path to the
       ambiguous outcome. It is a Major-class limitation: not downgraded, and not resolved.
 
-    **Owner amendment (2026-12-04, narrowly scoped; P1-D.1 evidence §12):**
-    - **The intended invariant stands:** a started commit is never cancelled or abandoned. Restoring it, or a separate
-      explicit owner decision supported by sufficient evidence, is a production-readiness obligation (proposed P1-D.2,
-      workstream C).
-    - **Accepted temporarily, for development only, to merge P1-D.1:** the implemented guarantee is narrower.
-      `CancellationToken.None` prevents cancellation by the request token, not the provider's command timeout.
-    - **This is not production risk acceptance.** Production readiness stays blocked on it.
-    - **Rules that apply meanwhile:**
-      - a timed-out or disconnected COMMIT may already have been applied;
-      - an ambiguous commit is never classified as a confirmed rollback;
-      - no blind retries are introduced.
-    - **Evidence limits:**
-      - a timeout after an applied COMMIT was not reproduced (it is inferred);
-      - the control-plane timeout scenarios were not executed;
-      - no baseline comparison was run, so this record does not claim that P1-D.1 introduced a timeout regression.
+    **Commit invariant (owner amendment, P1-D.2; approved 2026-12-04, `docs/evidence/P1-D.2.md` §7.1 and §8.1).** It
+    replaces the earlier wording "a started commit is never cancelled or abandoned" and the temporary acceptance that
+    followed it (P1-D.1 evidence §12). It applies to both executors.
+
+    1. **Request-cancellation independence.** Cancellation of the request is honoured until the executor starts the
+       commit step. From then on the request's cancellation token has no effect on the commit.
+    2. **Bounded commit step: a conditional provider-level bound.** The executor sets a commit bound on the commit
+       step, and the server ends a session whose transaction exceeds the transaction limit. With the pinned settings,
+       the provider's wait is **calculated** to end once the commit bound, the provider's cancel connection (one retry
+       included) and its cancellation wait have expired. That figure follows from the inspected provider version under
+       stated conditions, among them that the database host name resolves promptly. **It is not an unconditional
+       wall-clock guarantee.**
+    3. **Truthful outcome.** Every outcome describes the executor's own transaction. It is decided from the failure
+       mode the classification supports, the phase the executor was in, and whether transaction ownership held.
+       - **Committed:** never without the server's confirmation of the executor's own transaction. The confirmation
+         counts only together with the ownership check of the same commit step.
+       - **Not committed:** only when sufficient evidence establishes that the original transaction was not applied.
+         Two situations can provide it, and only while nothing indicates an ownership violation:
+         - the executor never sent the COMMIT;
+         - the commit step failed in a supported failure mode: the server reported a non-fatal error and the session
+           stayed usable.
+
+         Neither is unconditional proof of a rollback. If ownership was violated, earlier work may have been committed
+         although the executor never sent COMMIT, and although the server reported an error on an open connection.
+       - **Ownership violation:** when the executor finds that its transaction was ended or replaced behind it, it
+         reports that, and it reports the effects of the earlier work as **unknown**.
+       - **Ambiguous:** every other case, including every outcome the classification does not recognize or support.
+         It is reported as a failure that may have been applied. It is never reported or classified as a rollback, or
+         as "not applied".
+    4. **No blind retry.** The executor never repeats a commit or a transaction. A caller repeats an operation after an
+       ambiguous outcome only through a repeat-safe path, as the backend standards define it.
+    5. **What is not guaranteed.**
+       - A transport failure, a bound that expires without an answer, or a process that stops during the commit step
+         leaves the outcome unknown to the caller. No configuration removes this. "Never abandoned" is not part of the
+         invariant.
+       - **The ownership check runs on commit paths only.** A premature COMMIT behind the executor that is followed by
+         a rollback outcome, an exception or an aborted transaction, and a partial rollback through a savepoint, are
+         not detected at runtime. This limitation is accepted **for development only**. Its production disposition is
+         open.
+       - A session the server ended is not proof that the client reclaimed its connection.
+    6. **No new public contract.** The outcome classes are internal. No public result type and no API contract is
+       introduced; callers observe the existing exceptions and HTTP answers.
+
+    **Evidence:** P1-D.2 evidence §6 (run 47415408153, provider-level) and the tests of §10. A commit timeout the
+    server answered left the session intact and nothing committed; a commit timeout whose answer was withheld after an
+    applied COMMIT produced the same exception with a lost session; the server's statement limit did not act on the
+    commit step.
+
+    **How it is implemented (P1-D.2, first of three changes).**
+    - **Classification:** an internal classifier decides the outcome from the step, the kind of failure and whether
+      the session survived. It needs no attribution of an error to a command of the commit batch. After a failed
+      commit step the provider's rollback is not called (its answer proves nothing); disposal ends what is still open.
+    - **Logging:** every outcome other than a confirmed commit or rollback is logged once, as event 41004 (control
+      plane) or 41005 (tenant), with the class, the step, the exception's type name, the SQLSTATE, the severity, the
+      session state and the rollback state. Message text, SQL, parameters and identifiers are never logged. Cleanup
+      events (41001, 41002) remain for the steps after the outcome.
+    - **Time limits and pools:** the three restricted data sources force a statement, idle-in-transaction and
+      transaction limit on the server (startup options appended after anything the connection string carries), the
+      command timeout, the commit bound, the cancellation wait, the connect and pool-wait timeout, and the pool size
+      their host states. The values are **initial development and test defaults** (`DataSourceLimits`,
+      `HostDatabaseLimits`); production values remain subject to the deployment topology, connection budgets,
+      reserved connections, rolling-deployment capacity and load verification. The Migrator is not affected.
+    - **Not yet implemented:** the ownership check of the commit step (the second change). Until then a transaction
+      *replaced* behind the executor is still reported as committed (`KnownRisk-ControlPlaneReplacedTransaction`); one
+      that was only *ended* is reported as an ownership violation, because its commit batch cannot be constructed.
+
+    **M-1** (the commit step's bound) stays Major and open as a production-readiness item: the policy and its tests
+    exist with development defaults, and its production values and their verification are not decided.
 
     **The `SELECT 1` probe** is a correctness check of the transaction's state, under the structured-awaiting contract
     (P1-D). It is not a "dummy database operation" in the sense of A4.13: it neither pads nor equalizes timing. It runs

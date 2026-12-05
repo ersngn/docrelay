@@ -214,6 +214,33 @@ public sealed class ControlPlaneOutcomeTests(PostgresFixture fixture) : IAsyncLi
         await AssertRecoveredAsync(x, "after-rejected");
     }
 
+    /// <summary>
+    /// The provider fact behind "no rollback call after a failed commit step" (TB-02, TB-03), as the real role: after a
+    /// COMMIT the server rejected, the session is intact, and the provider refuses a rollback of that transaction on the
+    /// client side. It refuses a transaction ended behind the executor the same way, so the call would prove nothing; if
+    /// the executor still made it, a second outcome event would appear and the test above would fail.
+    /// </summary>
+    [Fact]
+    public async Task After_a_commit_the_server_rejected_the_provider_refuses_a_rollback_on_an_open_connection()
+    {
+        await using var source = ControlPlaneDataSource.Create(db.ControlConnectionString);
+        await using var connection = await source.DataSource.OpenConnectionAsync(Ct);
+        await using var transaction = await connection.BeginTransactionAsync(Ct);
+        await using (var write = new NpgsqlCommand("UPDATE identity.users SET concurrency_stamp = 'commit-fail-provider' WHERE id = $1", connection, transaction))
+        {
+            write.Parameters.Add(new NpgsqlParameter { Value = _account });
+            Assert.Equal(1, await write.ExecuteNonQueryAsync(Ct));
+        }
+
+        await using var commit = new NpgsqlBatch(connection, transaction) { BatchCommands = { new NpgsqlBatchCommand("SELECT 1"), new NpgsqlBatchCommand("COMMIT") } };
+        var rejected = await Assert.ThrowsAsync<PostgresException>(() => commit.ExecuteNonQueryAsync(Ct));
+
+        Assert.Equal("P0001", rejected.SqlState);
+        Assert.Equal(System.Data.ConnectionState.Open, connection.FullState); // the session survived
+        await Assert.ThrowsAsync<InvalidOperationException>(() => transaction.RollbackAsync(Ct)); // refused before any I/O
+        Assert.Equal(System.Data.ConnectionState.Open, connection.FullState);
+    }
+
     // ---- TB-04: aborted transactions -----------------------------------------------------------------------------------
 
     [Fact]
