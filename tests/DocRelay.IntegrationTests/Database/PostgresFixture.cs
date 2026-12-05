@@ -117,6 +117,7 @@ public sealed class PostgresFixture : IAsyncLifetime, IDatabaseEndpoints
             .Build();
 
         var collection = new ServiceCollection();
+        collection.AddSingleton(TestPools.From(builder)); // the pool size a test asks for (the data source forces its own)
         collection.AddDocRelayPersistence(configuration);
         collection.AddTenantDbContext<ProbeDbContext>(ProbeDbContext.SchemaName);
         services?.Invoke(collection);

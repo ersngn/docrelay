@@ -1,6 +1,7 @@
 using DocRelay.BuildingBlocks.Infrastructure.Cqrs;
 using DocRelay.BuildingBlocks.Infrastructure.Jobs;
 using DocRelay.BuildingBlocks.Infrastructure.Modules;
+using DocRelay.BuildingBlocks.Infrastructure.Persistence;
 
 namespace DocRelay.Worker;
 
@@ -34,6 +35,9 @@ public static class WorkerHost
             module.AddServices(builder.Services, builder.Configuration);
         }
 
+        // Pool sizes of this host, and a shutdown timeout above the worst-case wait of a commit in flight (P1-D.2).
+        builder.Services.AddSingleton(HostDatabaseLimits.Worker);
+        builder.Services.Configure<HostOptions>(static o => o.ShutdownTimeout = HostDatabaseLimits.ShutdownTimeout);
         builder.Services.AddDocRelayCqrs();
         builder.Services.AddDocRelayMessaging(builder.Configuration, durableIdempotency: false);
         builder.Services.AddDocRelayJobRuntime(builder.Configuration);

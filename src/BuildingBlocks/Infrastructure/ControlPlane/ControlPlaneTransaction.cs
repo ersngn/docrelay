@@ -178,7 +178,11 @@ public sealed partial class ControlPlaneTransaction(
         NpgsqlBatch batch;
         try
         {
-            batch = new NpgsqlBatch(connection, _transaction) { BatchCommands = { new NpgsqlBatchCommand(CommitProbeSql), new NpgsqlBatchCommand(CommitSql) } };
+            batch = new NpgsqlBatch(connection, _transaction)
+            {
+                BatchCommands = { new NpgsqlBatchCommand(CommitProbeSql), new NpgsqlBatchCommand(CommitSql) },
+                Timeout = DataSourceLimits.Seconds(dataSource.Limits.CommitTimeout), // the commit bound
+            };
         }
         catch (Exception ex) when (IsCleanupFailure(ex))
         {

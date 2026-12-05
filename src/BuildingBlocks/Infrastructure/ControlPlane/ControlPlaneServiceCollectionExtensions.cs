@@ -20,9 +20,11 @@ public static class ControlPlaneServiceCollectionExtensions
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configuration);
-        services.TryAddSingleton(_ => ControlPlaneDataSource.Create(
+        // The pinned limits with the pool size the host states (the API sizes when a composition states none).
+        services.TryAddSingleton(sp => ControlPlaneDataSource.Create(
             configuration.GetConnectionString(ControlConnectionStringName)
-            ?? throw new InvalidOperationException($"ConnectionStrings:{ControlConnectionStringName} is not configured.")));
+            ?? throw new InvalidOperationException($"ConnectionStrings:{ControlConnectionStringName} is not configured."),
+            DataSourceLimits.Pinned((sp.GetService<HostDatabaseLimits>() ?? HostDatabaseLimits.Api).ControlPoolSize)));
         services.TryAddScoped<ControlPlaneTransaction>();
         services.TryAddScoped<IControlPlaneTransaction>(static sp => sp.GetRequiredService<ControlPlaneTransaction>());
         return services;

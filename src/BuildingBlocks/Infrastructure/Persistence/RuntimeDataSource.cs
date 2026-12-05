@@ -37,14 +37,25 @@ public sealed class RuntimeDataSource : IAsyncDisposable, IDisposable
         $"Runtime database credentials must belong to the non-owner role '{DatabaseRoles.Runtime}' without SUPERUSER, " +
         "BYPASSRLS, role memberships or a preset workspace setting; refusing to open tenant connections (fail closed).");
 
-    private RuntimeDataSource(NpgsqlDataSource dataSource) => DataSource = dataSource;
+    private RuntimeDataSource(NpgsqlDataSource dataSource, DataSourceLimits limits)
+    {
+        DataSource = dataSource;
+        Limits = limits;
+    }
 
     internal NpgsqlDataSource DataSource { get; }
 
-    public static RuntimeDataSource Create(string connectionString)
+    /// <summary>The limits this data source was built with; the executor takes the commit bound from them.</summary>
+    internal DataSourceLimits Limits { get; }
+
+    public static RuntimeDataSource Create(string connectionString) =>
+        Create(connectionString, DataSourceLimits.Pinned(HostDatabaseLimits.Api.RuntimePoolSize));
+
+    /// <summary>The registration passes the pinned limits with its host's pool size; only tests pass other limits.</summary>
+    internal static RuntimeDataSource Create(string connectionString, DataSourceLimits limits)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
-        return new RuntimeDataSource(RoleVerifyingDataSource.Build(connectionString, Verification));
+        return new RuntimeDataSource(RoleVerifyingDataSource.Build(connectionString, Verification, limits), limits);
     }
 
     internal static NpgsqlConnectionStringBuilder EffectiveSettings(RuntimeDataSource source) =>

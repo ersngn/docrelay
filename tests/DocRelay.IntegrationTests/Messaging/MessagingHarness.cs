@@ -247,6 +247,7 @@ internal sealed class MessagingHarness : IAsyncDisposable
         ServiceProvider Build(bool worker)
         {
             var services = new ServiceCollection();
+            services.AddSingleton(TestPools.From(runtimeCsb)); // the pool size a test asks for (the data source forces its own)
             services.AddSingleton(faults);
             services.AddSingleton<TimeProvider>(clock);
             services.AddSingleton(options);

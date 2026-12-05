@@ -30,14 +30,25 @@ public sealed class SchedulerDataSource : IAsyncDisposable, IDisposable
         $"Scheduler credentials must belong to the restricted role '{DatabaseRoles.Scheduler}' without elevated attributes, " +
         "memberships, ownership or preset settings; refusing to open scheduler connections (fail closed).");
 
-    private SchedulerDataSource(NpgsqlDataSource dataSource) => DataSource = dataSource;
+    private SchedulerDataSource(NpgsqlDataSource dataSource, DataSourceLimits limits)
+    {
+        DataSource = dataSource;
+        Limits = limits;
+    }
 
     internal NpgsqlDataSource DataSource { get; }
 
-    public static SchedulerDataSource Create(string connectionString)
+    /// <summary>The limits this data source was built with.</summary>
+    internal DataSourceLimits Limits { get; }
+
+    public static SchedulerDataSource Create(string connectionString) =>
+        Create(connectionString, DataSourceLimits.Pinned(HostDatabaseLimits.SchedulerPoolSize));
+
+    /// <summary>Only tests pass other limits than the pinned ones.</summary>
+    internal static SchedulerDataSource Create(string connectionString, DataSourceLimits limits)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
-        return new SchedulerDataSource(RoleVerifyingDataSource.Build(connectionString, Verification));
+        return new SchedulerDataSource(RoleVerifyingDataSource.Build(connectionString, Verification, limits), limits);
     }
 
     public ValueTask DisposeAsync() => DataSource.DisposeAsync();

@@ -280,8 +280,7 @@ public sealed class IdentityDatabaseSecurityTests(PostgresFixture fixture) : IAs
     public async Task The_user_setting_is_transaction_local_and_never_reaches_the_next_pooled_use()
     {
         // One physical connection: the second transaction necessarily reuses the first one's connection.
-        var single = new NpgsqlConnectionStringBuilder(db.ControlConnectionString) { MaxPoolSize = 1 }.ConnectionString;
-        await using var source = ControlPlaneDataSource.Create(single);
+        await using var source = ControlPlaneDataSource.Create(db.ControlConnectionString, DataSourceLimits.Pinned(maxPoolSize: 1));
         await using var context = SettingProbe.CreateContext();
         await using var transaction = new ControlPlaneTransaction(source, [new SettingProbe(context)], NullLogger<ControlPlaneTransaction>.Instance);
 

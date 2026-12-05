@@ -464,6 +464,8 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
             batch = new NpgsqlBatch(connection, transaction.Transaction)
             {
                 BatchCommands = { new NpgsqlBatchCommand(CommitProbeSql), new NpgsqlBatchCommand(CommitSql) },
+                Timeout = DataSourceLimits.Seconds( // the commit bound
+                    (_dataSource ?? throw new InvalidOperationException("No runtime data source.")).Limits.CommitTimeout),
             };
         }
         catch (Exception ex) when (IsCleanupFailure(ex))

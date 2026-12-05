@@ -2,6 +2,7 @@ using DocRelay.BuildingBlocks.Endpoints;
 using DocRelay.BuildingBlocks.Endpoints.Modules;
 using DocRelay.BuildingBlocks.Infrastructure.Cqrs;
 using DocRelay.BuildingBlocks.Infrastructure.Jobs;
+using DocRelay.BuildingBlocks.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 
 namespace DocRelay.Api;
@@ -21,6 +22,9 @@ public static class ApiHost
             module.AddServices(builder.Services, builder.Configuration);
         }
 
+        // Pool sizes of this host, and a shutdown timeout above the worst-case wait of a commit in flight (P1-D.2).
+        builder.Services.AddSingleton(HostDatabaseLimits.Api);
+        builder.Services.Configure<HostOptions>(static o => o.ShutdownTimeout = HostDatabaseLimits.ShutdownTimeout);
         builder.Services.AddDocRelayCqrs();
         // Outbox, messaging context and the durable PostgreSQL idempotency store (ADR-014 F04 amendment A3: switched on
         // after U1-U19 and the transactional store contract suite passed on PostgreSQL). Idempotent writes still fail

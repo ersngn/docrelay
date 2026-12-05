@@ -102,6 +102,26 @@ public sealed partial class PersistenceGuardrailTests
         Assert.Equal(["src/BuildingBlocks/Infrastructure/ControlPlane/ControlPlaneTransaction.cs"], offenders);
     }
 
+    /// <summary>
+    /// P1-D.2 (TC-12): the Migrator never builds a role-verified data source and never names their limits, so no forced
+    /// time limit applies to a migration. It opens its connections from its own connection string, as configured.
+    /// </summary>
+    [Fact]
+    public void The_migrator_never_uses_the_role_verified_data_sources_or_their_limits()
+    {
+        string[] forbidden =
+        [
+            "RoleVerifyingDataSource", "RuntimeDataSource", "ControlPlaneDataSource", "SchedulerDataSource", "DataSourceLimits",
+            "HostDatabaseLimits", "statement_timeout", "transaction_timeout", "CommandTimeout",
+        ];
+        var migrator = Sources().Where(s => s.Path.StartsWith("src/Hosts/DocRelay.Migrator/", StringComparison.Ordinal)).ToList();
+
+        Assert.NotEmpty(migrator); // otherwise the check would prove nothing
+        Assert.Empty(migrator.Where(s => forbidden.Any(f => s.Text.Contains(f, StringComparison.Ordinal))).Select(s => s.Path));
+        // The negative control of the check itself: the hosts that do use them are found by the same search.
+        Assert.Contains(Sources(), s => s.Path == "src/Hosts/DocRelay.Worker/WorkerHost.cs" && forbidden.Any(f => s.Text.Contains(f, StringComparison.Ordinal)));
+    }
+
     private IEnumerable<(string Path, string Text)> Sources() =>
         SourceFiles().Select(f => (Path.GetRelativePath(_root, f).Replace('\\', '/'), File.ReadAllText(f)));
 
