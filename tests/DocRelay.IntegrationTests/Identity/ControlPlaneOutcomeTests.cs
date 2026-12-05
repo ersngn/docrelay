@@ -92,7 +92,7 @@ public sealed class ControlPlaneOutcomeTests(PostgresFixture fixture) : IAsyncLi
         {
             await work(ct);
             return TransactionOutcome.Commit(1);
-        }, Ct);
+        }, Ct).WaitAsync(TimeSpan.FromSeconds(90), Ct); // a hang fails this test by name instead of stalling the run
 
     /// <summary>The same scope runs a new transaction, and a new scope commits: the executor and the pool recovered.</summary>
     private async Task AssertRecoveredAsync(Run x, string stamp, IdentityHarness? harness = null)
@@ -413,31 +413,39 @@ public sealed class ControlPlaneOutcomeTests(PostgresFixture fixture) : IAsyncLi
         await AssertRecoveredAsync(x, "after-lost-swallowed-work");
     }
 
-    // ---- TB-14: a command of the work still runs at the commit ----------------------------------------------------------
+    // ---- TB-14: a command of the work is still open at the commit ----------------------------------------------------------
 
+    /// <summary>
+    /// The work leaves a command of its own unfinished on the shared connection (a reader it never consumed or closed, the
+    /// deterministic form of a command it did not await). The provider refuses the commit batch while that command is in
+    /// progress. No rule describes this state, so it is the unknown class: never a success, and no "not committed" claim
+    /// in the log beyond what the caller sees.
+    /// </summary>
     [Fact]
-    public async Task A_command_still_running_at_the_commit_is_the_unknown_class_never_a_success()
+    public async Task A_command_still_open_at_the_commit_is_the_unknown_class_never_a_success()
     {
         await using var x = Start();
         var before = await StampAsync();
-        Task<int>? unawaited = null;
+        NpgsqlDataReader? abandoned = null;
 
         var error = await Record.ExceptionAsync(() => CommitAsync(x, async ct =>
         {
             await WriteStampAsync(x.Context, "lost-in-progress", ct);
             var connection = (NpgsqlConnection)x.Context.Database.GetDbConnection();
-            var command = new NpgsqlCommand("SELECT pg_sleep(3)", connection, (NpgsqlTransaction)x.Context.Database.CurrentTransaction!.GetDbTransaction());
-            unawaited = command.ExecuteNonQueryAsync(CancellationToken.None); // the wrong work under test: never awaited
-        }));
+            var command = new NpgsqlCommand("SELECT g FROM generate_series(1, 100000) g", connection, (NpgsqlTransaction)x.Context.Database.CurrentTransaction!.GetDbTransaction());
+            abandoned = await command.ExecuteReaderAsync(ct); // the wrong work under test: never read, never closed
+        }).WaitAsync(TimeSpan.FromSeconds(60), Ct));
 
         Assert.IsType<NpgsqlOperationInProgressException>(error); // the provider's refusal, unchanged
         var logged = _logs.SingleOutcome(EventCapture.ControlOutcome, "Unknown", LogLevel.Error);
         Assert.Equal("commit execution", logged.Fields["Phase"]);
+        Assert.Equal("NpgsqlOperationInProgressException", logged.Fields["ErrorType"]);
         Assert.Equal("open", logged.Fields["Session"]);
-        await Record.ExceptionAsync(() => unawaited!.WaitAsync(TimeSpan.FromSeconds(30), Ct)); // let the abandoned command end
+        Assert.Equal("none", logged.Fields["Rollback"]);
+        Assert.NotNull(abandoned);
         Assert.Equal(before, await StampAsync());
         await using var next = Start();
-        Assert.Equal(1, await CommitAsync(next, ct => WriteStampAsync(next.Context, "after-in-progress", ct)));
+        Assert.Equal(1, await CommitAsync(next, ct => WriteStampAsync(next.Context, "after-in-progress", ct)).WaitAsync(TimeSpan.FromSeconds(60), Ct));
         Assert.Equal("after-in-progress", await StampAsync());
     }
 

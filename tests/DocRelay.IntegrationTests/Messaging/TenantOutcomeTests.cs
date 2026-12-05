@@ -86,7 +86,7 @@ public sealed class TenantOutcomeTests(PostgresFixture fixture) : IAsyncLifetime
     {
         await work(ct);
         return TransactionOutcome.Commit(1);
-    }, Ct);
+    }, Ct).WaitAsync(TimeSpan.FromSeconds(90), Ct); // a hang fails this test by name instead of stalling the run
 
     /// <summary>The same scope runs a new transaction, and a new scope commits on the single pooled connection.</summary>
     private async Task AssertRecoveredAsync(Run x, string name, MessagingHarness? harness = null)
