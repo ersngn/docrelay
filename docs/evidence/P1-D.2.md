@@ -1730,14 +1730,16 @@ TB). All database tests run as the real roles on PostgreSQL 17, and read durable
 
 | PR CI [47502566824](https://github.com/ersngn/docrelay/actions/runs/47502566824) | `66911dd` (records and one provider test; the head both reviews read) | **success**: 1807 tests, 0 failed, 0 skipped; `CI gate` success |
 
-Change-aware CI selected the backend scope for each run (no frontend or contract change). The run of the head that
-carries the review corrections is reported in the PR description.
+| PR CI [47505595374](https://github.com/ersngn/docrelay/actions/runs/47505595374) | `b1ab6a0` (the review corrections; **the last head that changes code or tests**) | **success**: 1813 tests, 0 failed, 0 skipped; `CI gate` success |
+
+Change-aware CI selected the backend scope for each run (no frontend or contract change). The commit that records the
+confirmation results below changes only this file; its own run is in the PR description.
 
 ### 10.6 Findings (classified; no task created)
 
 | # | Finding | Class |
 |---|---|---|
-| F-a | The first CI run of the classification group was cancelled at the job's 20-minute limit with the integration assembly still running; the runner names no test until an assembly ends. The run after one test was rewritten is green. That test left a command of the work in flight on the control-plane connection at the commit, from a second flow. **Probable cause, not confirmed by a run:** the provider's disposal met the in-flight command. By reading, the base ran the same disposal after its refused rollback, so the hazard is probably not introduced here; no run on the base shows it. The control-plane executor has no runtime protection against an unawaited command (the tenant executor has); the programming contract forbids it, and no production path does it. With the smaller pools a request stuck this way holds 1 of 10 (API) or 1 of 2 (Worker) control connections | production-readiness requirement; **the owner's acceptance for development is requested** (§10.9) |
+| F-a | The first CI run of the classification group was cancelled at the job's 20-minute limit with the integration assembly still running; the runner names no test until an assembly ends. The run after one test was rewritten is green. That test left a command of the work in flight on the control-plane connection at the commit, from a second flow. **Probable cause, not confirmed by a run:** the provider's disposal met the in-flight command. By reading, the base ran the same disposal after its refused rollback, so the hazard is probably not introduced here; no run on the base shows it. **The hold may be without limit:** the run was cancelled at 20 minutes, so the bounded-wait invariant (I-19) is not shown for this scenario. The control-plane executor has no runtime protection against an unawaited command. The tenant executor protects against unawaited EF commands and joined operations; by reading, a raw command in flight on the tenant connection would meet the same disposal. The programming contract forbids all of it, and no production path does it. With the smaller pools a request stuck this way holds 1 of 10 (API) or 1 of 2 (Worker) control connections | production-readiness requirement; **the owner's acceptance for development is requested** (§10.9) |
 | F-b | EF Core's own command-failure log entries carry the exception object, whose server message can echo a value. The executors' events do not (TB-11, whose assertion covers the executors' log category only). EF's logging is not changed here | production-readiness requirement (log configuration of the hosts, before any real data) |
 | F-c | The Worker's scheduler and control pools are small (4 and 2); a deployment with more concurrent jobs per process needs other sizes. A connection string that names several hosts gets one pool per host | part of the open production values (§8.2) |
 | F-d | The server-side limits are requested through startup options and verified by tests, not at runtime: a proxy that drops the startup options would remove them silently. A session the server ends for a limit breaks its connection, and the provider then clears that pool | part of the open production values (§8.2) |
@@ -1760,8 +1762,8 @@ and no way to switch a bound off through the limits type.
 
 | Finding | Severity | Resolution |
 |---|---|---|
-| `Pooling=false` in a connection string switches the forced pool size and pool wait off (both reviews; confirmed outside the repository: the provider builds an unpooled data source) | Major | **fixed:** pooling is forced on; both override strings carry `Pooling=false`; the effective value is asserted; a planted defect is caught |
-| The ownership-violation path of this PR had no test that pins it; the two tests that reach it accept any exception (code review) | Major | **fixed:** a test per executor asserts one Critical `OwnershipViolation` event at "commit construction", the caller's message, no cleanup event and no rollback claim, for a raw ROLLBACK and a raw COMMIT |
+| `Pooling=false` in a connection string switches the forced pool size and pool wait off (both reviews; confirmed outside the repository: the provider builds an unpooled data source) | Major | **fixed, confirmed by both reviewers:** pooling is forced on; both override strings carry `Pooling=false`; the effective value is asserted; a planted defect is caught |
+| The ownership-violation path of this PR had no test that pins it; the two tests that reach it accept any exception (code review) | Major | **fixed, confirmed by the reviewer and by CI on `b1ab6a0`** (the provider refuses the batch at construction, as the tests assert)**:** a test per executor asserts one Critical `OwnershipViolation` event at "commit construction", the caller's message, no cleanup event and no rollback claim, for a raw ROLLBACK and a raw COMMIT |
 | TB-14's approved scenario was replaced after it hung, and the account of the hang is unverified (security review) | Major | **owner decision** (§10.9). Recorded: decision 6, finding F-a, the P1 plan's list. A test of the reused connection after an unknown-class failure was added |
 | Negative controls of the executors on PostgreSQL not executed (both reviews; an acceptance condition) | Minor / condition | **owner decision** (§10.9) |
 | Records claimed slightly more than the code: the rollback exception for the aborted-transaction refusal; the 41003 case; two code comments | Minor | fixed in the ADR, the standards and the comments |
@@ -1775,6 +1777,15 @@ and no way to switch a bound off through the limits type.
 | Isolation after an unknown-class failure was not asserted | Minor | fixed: the reused-connection test (a pool of one, same backend, no user setting, nothing durable) |
 | Notes for the production values: options requested but not verified at runtime; pool clearing after a limit termination; the worst-case wait may be 32 s | Minor | F-d; decision 8 (the code now calculates 32 s) |
 
+**Confirmation round on `b1ab6a0` (both reviewers, the delta only).**
+- `code-reviewer`: both of its Majors resolved; no new Blocker or Major; no open Blocker or Major from the code
+  review, with CI green on `b1ab6a0` (it is).
+- `security-reviewer`: the pooling Major resolved; nothing in the delta weakens a guarantee; no new Blocker or Major.
+  **Its Major on TB-14's shape and finding F-a stays open, correctly put to the owner.** The executor-level negative
+  controls stay an open acceptance condition, also with the owner. It asked for two additions to F-a's account (the
+  hold may be without limit; the tenant executor's protection covers EF commands only), which §10.6 now carries, and
+  for explicit confirmation of the decisions of §10.2 instead of silence.
+
 ### 10.9 Decisions requested from the owner
 
 1. **Executor-level negative controls on PostgreSQL (acceptance condition of §7.3).** Either authorize **one isolated
@@ -1783,10 +1794,11 @@ and no way to switch a bound off through the limits type.
    the default timeout; the session state ignored; the exception passed to the logger; pool reset switched off) and
    report which test catches each. The same run can carry the original in-flight shape of TB-14 with a time bound,
    to confirm or refute finding F-a.
-2. **Finding F-a and TB-14's shape (security Major).** Accept as a development-only limitation, with the account
-   above, that a control-plane command left in flight on a second flow at the commit is forbidden by contract only
-   and is not tested; or decide after the run of item 1.
+2. **Finding F-a and TB-14's shape (security Major, open).** Accept as a development-only limitation, with the
+   account of §10.6, that a control-plane command left in flight on a second flow at the commit is forbidden by
+   contract only, is not tested, and may hold its request and connection without limit; or decide after the run of
+   item 1.
 3. **TC-11.** Accept that the API host's handling of a request in flight at shutdown is not executed (its configured
    shutdown timeout is asserted from the real composition).
-4. **Decisions 3, 7, 8 and 9 of §10.2** are deviations in detail from the approved text, each in the conservative
-   direction. They stand unless the owner objects.
+4. **Decisions 3 and 6 to 10 of §10.2** deviate in detail from the approved text, each in the conservative
+   direction. Explicit confirmation is requested; silence is not treated as approval.
