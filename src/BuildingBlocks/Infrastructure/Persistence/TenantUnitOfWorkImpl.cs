@@ -35,10 +35,17 @@ namespace DocRelay.BuildingBlocks.Infrastructure.Persistence;
 /// time; then the commit runs with <see cref="CancellationToken.None"/> (a started commit is never abandoned, P1-E) and is
 /// <b>verified</b>: a probe pipelined before COMMIT fails on an aborted transaction, which also covers failures EF
 /// interception never sees (a reader failing mid-stream). The commit counts as confirmed the moment the server answered;
-/// later cleanup never changes that. A failing or ambiguous commit is reported (the provider's error, without claiming a
-/// rollback), never as success, and never retried.</item>
+/// later cleanup never changes that.</item>
+/// <item><b>Outcome (P1-D.2, ADR-015 A4.6):</b> success is reported only when the server confirmed the commit. A failed
+/// commit step is classified by <see cref="TransactionOutcomeClassifier"/> from the step, the kind of failure and
+/// whether the session survived. "Not committed" is claimed only where the server reported an error and the session
+/// survived; a lost session or an unanswered commit is ambiguous (the provider's failure propagates, never a rollback
+/// claim) and is never retried here. After a failed commit step the provider's rollback is not called (its answer would
+/// prove nothing); disposal ends whatever is still open. Every outcome other than a confirmed commit or rollback is
+/// logged once as event 41005, with non-sensitive fields only.</item>
 /// <item><b>Rollback</b> for a rollback outcome, any exception and any refused commit, with
-/// <see cref="CancellationToken.None"/>.</item>
+/// <see cref="CancellationToken.None"/>. A rollback that fails is reported by the outcome event, not as a cleanup
+/// failure.</item>
 /// <item><b>End, whatever the outcome:</b> the generation stops counting first (its scope markers and failure reports
 /// become stale); each context is reset (change tracker cleared, transaction detached, savepoint setting restored, a
 /// fresh unopened connection of its own); then the transaction and the connection are disposed. Each step is protected:
@@ -53,19 +60,24 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
     private const string CommitProbeSql = "SELECT 1";
     private const string CommitSql = "COMMIT";
 
-    // Outcomes of a refused commit: each says only what is known (P1-D resource lifecycle review §6).
+    // Outcomes of a refused commit: each says only what is known, and only about the executor's own transaction.
     private const string Disqualified =
         "The tenant transaction was aborted and its commit refused (a command or SaveChanges failed or was cancelled, a " +
         "context could not join, or an operation of it overlapped or was still running when the outcome was decided)";
 
-    private const string AbortedMessage = Disqualified + "; it was rolled back, not committed (fail closed).";
+    private const string AbortedMessage = Disqualified + "; the executor rolled this transaction back and did not commit it (fail closed).";
 
-    private const string RollbackPendingMessage = Disqualified + "; it was not committed. Its rollback is pending: an operation " +
-        "of it still uses the connection, and the transaction stays open, uncommitted, until that operation's command or " +
-        "reader ends; only then is the connection released for the provider to roll the transaction back (fail closed).";
+    private const string RollbackPendingMessage = Disqualified + "; the executor did not commit it. Its rollback is pending: an " +
+        "operation of it still uses the connection, and the transaction stays open, uncommitted by the executor, until that " +
+        "operation's command or reader ends; only then is the connection released for the provider to roll the transaction " +
+        "back (fail closed).";
 
-    private const string RollbackUnconfirmedMessage = Disqualified + "; it was not committed. Its rollback could not be " +
-        "confirmed; the executor never sends COMMIT for it, so it can never commit (fail closed).";
+    private const string RollbackUnconfirmedMessage = Disqualified + "; the executor did not commit it and never sends " +
+        "COMMIT for it. Its rollback could not be confirmed (fail closed).";
+
+    private const string OwnershipMessage =
+        "This tenant transaction was ended or replaced behind the executor, which did not commit it; the effects of the " +
+        "earlier work are unknown (fail closed).";
 
     internal const string FinishingMessage =
         "The tenant transaction's outcome is being decided: no new command or operation may start in it any more (fail closed).";
@@ -84,7 +96,6 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
     /// <summary>Names of the cleanup steps (the <c>Step</c> field of event 41002).</summary>
     internal static class Points
     {
-        public const string Rollback = "rollback";
         public const string BatchDispose = "commit batch dispose";
         public const string ClearTracker = "change tracker";
         public const string Detach = "detach";
@@ -393,67 +404,109 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
     {
         if (transaction.Failed)
         {
-            throw Refused(await RollbackAsync(transaction).ConfigureAwait(false), inner: null);
+            throw await RefuseAsync(transaction, TransactionOutcomeReport.Phases.BeforeCommit, cause: null).ConfigureAwait(false);
         }
 
-        try
+        if (cancellationToken.IsCancellationRequested)
         {
-            // P1-E: cancellation applies until the commit starts; a started commit is never abandoned.
-            cancellationToken.ThrowIfCancellationRequested();
-            await VerifiedCommitAsync(transaction).ConfigureAwait(false);
-        }
-        catch (PostgresException error) when (!transaction.Committed && error.SqlState == PostgresErrorCodes.InFailedSqlTransaction)
-        {
-            transaction.MarkFailed(); // the probe found the transaction aborted: PostgreSQL skipped the COMMIT
-            throw Refused(await RollbackAsync(transaction).ConfigureAwait(false), error);
-        }
-        catch when (!transaction.Committed)
-        {
+            // P1-E: cancellation applies until the commit starts; a started commit is never cancelled by the request token.
             await RollbackAsync(transaction).ConfigureAwait(false);
-            throw;
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        await VerifiedCommitAsync(transaction).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The refusal of a disqualified or aborted transaction: rolled back explicitly, reported once with the rollback's
+    /// state. Only a confirmed rollback is reported as one.
+    /// </summary>
+    private async Task<InvalidOperationException> RefuseAsync(TenantTransaction transaction, string phase, Exception? cause)
+    {
+        var (state, failure) = await TryRollbackAsync(transaction).ConfigureAwait(false);
+        switch (state)
+        {
+            case RollbackState.Confirmed:
+                Report(transaction, TransactionOutcomeClass.AbortedRefusal, phase, cause, TransactionOutcomeReport.Rollbacks.Confirmed);
+                return new InvalidOperationException(AbortedMessage, cause);
+            case RollbackState.Pending:
+                Report(transaction, TransactionOutcomeClass.AbortedRefusal, phase, cause, TransactionOutcomeReport.Rollbacks.Pending);
+                return new InvalidOperationException(RollbackPendingMessage, cause);
+            default:
+                Report(transaction, TransactionOutcomeClassifier.RollbackFailed(failure!, TransactionOutcomeClassifier.IsOpen(transaction.Connection)),
+                    phase, failure, TransactionOutcomeReport.Rollbacks.Unconfirmed);
+                return new InvalidOperationException(RollbackUnconfirmedMessage, cause);
         }
     }
 
-    // Only a confirmed rollback is reported as one.
-    private static InvalidOperationException Refused(RollbackState rollback, Exception? inner) => rollback switch
-    {
-        RollbackState.Confirmed => new InvalidOperationException(AbortedMessage, inner),
-        RollbackState.Pending => new InvalidOperationException(RollbackPendingMessage, inner),
-        _ => new InvalidOperationException(RollbackUnconfirmedMessage, inner),
-    };
-
     /// <summary>
-    /// COMMIT in one round trip with a probe pipelined before it. On an aborted transaction the probe fails (25P02) and
-    /// PostgreSQL skips the COMMIT; on a transaction already ended (behind the executor) Npgsql refuses to execute. The
-    /// commit itself is never cancelled. It is confirmed the moment the batch returns; disposing the batch is cleanup.
+    /// COMMIT in one round trip with a probe pipelined before it. The request token never cancels it; it is confirmed the
+    /// moment the batch returns, and disposing the batch is cleanup. Whatever fails here is classified without attributing
+    /// the error to a command of the batch (the provider leaves that attribution empty by default):
+    /// <list type="bullet">
+    /// <item>the probe failing with 25P02 on a surviving session: PostgreSQL aborted the transaction earlier and has
+    /// discarded the COMMIT. Refused, with an explicit rollback (the transaction is still open);</item>
+    /// <item>any other server error, or the provider's timeout, on a surviving session: not committed;</item>
+    /// <item>a lost session, or a FATAL or PANIC error: unknown. The provider's failure propagates unchanged;</item>
+    /// <item>a batch the provider refuses to construct while the connection is open: the transaction was ended behind
+    /// the executor (an ownership violation; the effects of the earlier work are unknown).</item>
+    /// </list>
+    /// After any of these except the first, the provider's rollback is not called: on a transaction the server already
+    /// ended it throws the same refusal as for one ended behind the executor, so it proves nothing. Disposal rolls back
+    /// whatever is still open.
     /// </summary>
     private async Task VerifiedCommitAsync(TenantTransaction transaction)
     {
-        var batch = new NpgsqlBatch(transaction.Connection, transaction.Transaction)
-        {
-            BatchCommands = { new NpgsqlBatchCommand(CommitProbeSql), new NpgsqlBatchCommand(CommitSql) },
-        };
+        var connection = transaction.Connection;
+        NpgsqlBatch batch;
         try
         {
-            await batch.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
-            transaction.Committed = true;
+            batch = new NpgsqlBatch(connection, transaction.Transaction)
+            {
+                BatchCommands = { new NpgsqlBatchCommand(CommitProbeSql), new NpgsqlBatchCommand(CommitSql) },
+            };
         }
-        catch (PostgresException error) when (ReferenceEquals(error.BatchCommand, batch.BatchCommands[1]))
+        catch (Exception ex) when (IsCleanupFailure(ex))
         {
-            transaction.EndedByServer = true; // the COMMIT itself failed: PostgreSQL already ended the transaction
+            var refused = TransactionOutcomeClassifier.CommitNotConstructed(TransactionOutcomeClassifier.IsOpen(connection));
+            Report(transaction, refused, TransactionOutcomeReport.Phases.CommitConstruction, ex);
+            if (refused == TransactionOutcomeClass.OwnershipViolation)
+            {
+                throw new InvalidOperationException(OwnershipMessage, ex);
+            }
+
             throw;
         }
-        finally
+
+        var openBefore = TransactionOutcomeClassifier.IsOpen(connection);
+        try
         {
-            await ProtectedAsync(Points.BatchDispose, () => batch.DisposeAsync().AsTask()).ConfigureAwait(false);
+            try
+            {
+                await batch.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                transaction.Committed = true;
+            }
+            finally
+            {
+                await ProtectedAsync(Points.BatchDispose, () => batch.DisposeAsync().AsTask()).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (!transaction.Committed && IsCleanupFailure(ex))
+        {
+            var failed = TransactionOutcomeClassifier.CommitFailed(openBefore, ex, TransactionOutcomeClassifier.IsOpen(connection));
+            if (failed == TransactionOutcomeClass.AbortedRefusal)
+            {
+                transaction.MarkFailed(); // the probe found the transaction aborted: PostgreSQL discarded the COMMIT
+                throw await RefuseAsync(transaction, TransactionOutcomeReport.Phases.CommitExecution, ex).ConfigureAwait(false);
+            }
+
+            Report(transaction, failed, TransactionOutcomeReport.Phases.CommitExecution, ex);
+            throw;
         }
     }
 
     private enum RollbackState
     {
-        /// <summary>Committed, or ended by the server: nothing to roll back.</summary>
-        NotNeeded,
-
         Confirmed,
 
         /// <summary>A command or reader of another flow still uses the connection: it is not touched (Npgsql connections
@@ -463,21 +516,54 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
         Unconfirmed,
     }
 
-    private async Task<RollbackState> RollbackAsync(TenantTransaction transaction)
+    /// <summary>
+    /// The rollback of a rollback outcome, an exception or a cancellation before the commit. It is part of deciding the
+    /// outcome, so a failure is reported by the outcome event (the commit was never requested, so nothing was committed by
+    /// the executor), never as a cleanup failure, and never rethrown over the original outcome.
+    /// </summary>
+    private async Task RollbackAsync(TenantTransaction transaction)
     {
-        if (transaction.EndedByServer || transaction.Committed)
+        var (state, failure) = await TryRollbackAsync(transaction).ConfigureAwait(false);
+        if (state == RollbackState.Unconfirmed)
         {
-            return RollbackState.NotNeeded;
+            Report(transaction, TransactionOutcomeClassifier.RollbackFailed(failure!, TransactionOutcomeClassifier.IsOpen(transaction.Connection)),
+                TransactionOutcomeReport.Phases.BeforeCommit, failure, TransactionOutcomeReport.Rollbacks.Unconfirmed);
         }
+    }
 
+    private static async Task<(RollbackState State, Exception? Failure)> TryRollbackAsync(TenantTransaction transaction)
+    {
         if (transaction.Marker.Busy)
         {
-            return RollbackState.Pending;
+            return (RollbackState.Pending, null);
         }
 
-        return await ProtectedAsync(Points.Rollback, () => transaction.Transaction.RollbackAsync(CancellationToken.None)).ConfigureAwait(false)
-            ? RollbackState.Confirmed
-            : RollbackState.Unconfirmed;
+        try
+        {
+            await transaction.Transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            return (RollbackState.Confirmed, null);
+        }
+        catch (Exception ex) when (IsCleanupFailure(ex))
+        {
+            return (RollbackState.Unconfirmed, ex);
+        }
+    }
+
+    /// <summary>
+    /// Logs the outcome event: the listed non-sensitive fields only, never the exception object or its message. A
+    /// failing logger never changes the outcome.
+    /// </summary>
+    private void Report(TenantTransaction transaction, TransactionOutcomeClass outcome, string phase, Exception? error, string rollback = TransactionOutcomeReport.None)
+    {
+        var report = TransactionOutcomeReport.Create(outcome, phase, error, TransactionOutcomeClassifier.IsOpen(transaction.Connection), rollback);
+        try
+        {
+            LogOutcome(_logger, report.Level, report.Outcome, report.Phase, report.ErrorType, report.SqlState, report.Severity, report.Session, report.Rollback);
+        }
+        catch (Exception logFailure) when (IsCleanupFailure(logFailure))
+        {
+            // There is nowhere left to report it; the outcome stands.
+        }
     }
 
     private async Task EndAsync(TenantTransaction transaction)
@@ -616,6 +702,10 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
 
     [LoggerMessage(EventId = 41002, Level = LogLevel.Error, Message = "Tenant transaction cleanup failed ({Step}, {ErrorType}); the outcome stands")]
     private static partial void LogCleanupFailure(ILogger logger, string step, string errorType);
+
+    [LoggerMessage(EventId = 41005, Message = "Tenant transaction outcome: {Outcome} (step: {Phase}; error: {ErrorType}; SQLSTATE: {SqlState}; severity: {Severity}; session: {Session}; rollback: {Rollback})")]
+    private static partial void LogOutcome(
+        ILogger logger, LogLevel level, TransactionOutcomeClass outcome, string phase, string errorType, string sqlState, string severity, string session, string rollback);
 }
 
 /// <summary>Locates the scope's tenant executor from a context (EF's application service provider).</summary>

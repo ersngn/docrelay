@@ -442,7 +442,7 @@ public sealed class TenantTransactionFaultTests(PostgresFixture fixture) : IAsyn
     // ---- P1-D resource lifecycle: work still running when the outcome is decided ----------------------------------------
 
     private const string Pending = "rollback is pending";
-    private const string Confirmed = "rolled back, not committed";
+    private const string Confirmed = "rolled this transaction back and did not commit it";
 
     private async Task WaitForActiveAsync(string marker)
     {

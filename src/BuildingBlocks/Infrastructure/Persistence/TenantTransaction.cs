@@ -47,9 +47,6 @@ internal sealed class TenantTransaction(NpgsqlConnection connection, NpgsqlTrans
     /// <summary>Set the moment the server confirmed the COMMIT; nothing after it can turn the commit into a failure.</summary>
     public bool Committed { get; set; }
 
-    /// <summary>Set when the server already ended the transaction (its COMMIT failed): there is nothing to roll back.</summary>
-    public bool EndedByServer { get; set; }
-
     /// <summary>Set when the outcome was decided while an operation, a SaveChanges or a command of this transaction was
     /// still running (an unawaited child): its contexts can never be reset safely.</summary>
     public bool WorkStillRunning { get; set; }

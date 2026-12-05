@@ -4,11 +4,9 @@
   entry).
 - **Authorization (2026-12-04):** investigation, architecture, design documentation, bounded diagnostic experiments
   and independent architectural review only. **Production implementation is not authorized.**
-- **Status:** **design approved by the owner (2026-12-04), with the refinements recorded in §8.** Approved design
-  commit `822bea42e8e79935d50eed8dbe47b8c8a4d1815c`, reviewed against main `e15d0dc`. P1-C has since merged (main
-  `cec159e`); **the data-source delta it causes is §9 and awaits the owner's approval.** Implementation is stage 1 of
-  the owner's fixed P1 queue and starts after that approval. Nothing in `src/` or `tests/` is changed by this work
-  package yet.
+- **Status:** **design approved by the owner (2026-12-04), with the refinements recorded in §8; the data-source delta
+  after P1-C (§9) approved on 2026-12-05.** PR 1 (outcome classification, logging and timeout policy) is being
+  implemented on this branch; its record is §10.
 - **Risk level: HIGH.** It concerns both transaction executors' ownership, commit outcome and timeout behaviour
   (workflow §2).
 - **Branch:** `task/P1-D.2-transaction-ownership-integrity`, created from main
@@ -1638,4 +1636,5 @@ and its changes under `src/` are the builder and the three factories. §9.1 is c
 Minors are addressed, and there is no new Blocker or Major. One remark stands: that the limits overload is "for tests
 only" is a convention, enforced on the production callers by the per-host test.
 
-*The owner's decision is recorded below.*
+**Owner decision (2026-12-05): the delta is approved at `a94dde3bd8d55111018f288ddc9ad47229aee5e3`.** PR 1 proceeds
+with the approved scope, invariants, configuration values and test matrix; no further design investigation.
