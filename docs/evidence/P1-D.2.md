@@ -1577,32 +1577,61 @@ PR grouping (§8.3), the test matrix and its IDs (§2.13), and every open produc
 
 | Design statement | As approved | After P1-C |
 |---|---|---|
-| "Pin the client-side settings in the three data-source factories" (§2.6.4 item 1, §7.2) | three places | **once, in the shared builder**, next to the five flags. Each factory passes its own limits |
-| "The factory appends its settings after any options the connection string carries" (§2.6.4 item 2) | three places | once, in the shared builder. The role check and its refusals are untouched |
-| Pool sizes per host and role (§8.2) | the values, not the route | each host states its pool sizes in one small options value (API: runtime 20, control 10; Worker: runtime 4, control 2, scheduler 4). The three registrations read it and default to the API values; a test per host asserts the effective sizes |
-| "Tests reach short values through an internal factory overload" (§7.2) | one overload per factory | an internal `Create(connectionString, limits)` on each factory, to which the public `Create(connectionString)` delegates. The builder still has exactly three call sites, so P1-C's architecture test holds unchanged |
-| The commit bound is "the commit batch's own timeout" (§7.2) | set by the executor | each data-source wrapper carries the limits it was built with (internal), and the executor sets the batch timeout from them. A test that builds a source with short limits therefore also shortens the commit bound |
-| The role check's own timeout (P1-C left it to this work) | the provider default | the role check runs under the pinned command timeout and the server's statement limit like every statement. A check that exceeds them fails, and the connection is refused (P1-C's fail-closed test covers a failing check) |
+| "Pin the client-side settings in the three data-source factories" (§2.6.4 item 1, §7.2) | three places | **once, in the shared builder**, next to the five flags. `Build` takes one more argument: `Build(connectionString, verification, limits)`. No second `Build` overload and no helper that creates a data source is added |
+| "The factory appends its settings after any options the connection string carries" (§2.6.4 item 2) | three places | once, in the shared builder, in the `-c name=value` form. The role check and its refusals are untouched |
+| The timeouts (§8.2) | forced by each factory | **constants of the limits type, not an input of any host.** Production code never supplies them. The limits type rejects a value that would switch a bound off (zero, negative, or a duration that rounds to zero seconds), so a short test value can never silently remove a bound |
+| Pool sizes per host and role (§8.2) | the values, not the route | **code constants per host, not configuration.** Each host states its sizes in one small options value: API runtime 20 and control 10; Worker runtime 4 and control 2. The scheduler source exists only in the Worker and is always 4. The runtime and control registrations read the value and fall back to the API sizes when a host states none; the test below covers both hosts, so a Worker that forgets its sizes fails it |
+| "Tests reach short values through an internal factory overload" (§7.2) | one overload per factory | each factory has one internal `Create` overload that takes the pool size and, for tests only, the limits. The public `Create(connectionString)` and the registrations reach the builder through it. The builder keeps exactly three call sites, so P1-C's architecture test holds unchanged |
+| The commit bound is "the commit batch's own timeout" (§7.2) | set by the executor | each data-source wrapper carries the limits it was built with (internal). Both executors already hold the wrapper, so they set the batch timeout from it without a new member of their own. A test that builds a source with short limits therefore also shortens the commit bound |
+| The role check's own timeout (P1-C left it to this work) | the provider default | the role check runs under the pinned command timeout and the server's statement limit like every statement. A check that exceeds them fails, and the connection is refused |
+
+**What PR 1's timeout part touches, in addition to the list of §7.3:** `RoleVerifyingDataSource.cs`, the three
+registrations, and the pool-size options value.
 
 ### 9.4 Effect on the test matrix
 
-No row is added or removed.
+No row of §2.13 is added or removed.
 
 | Row | Effect |
 |---|---|
-| TC-01 (effective settings of all three sources) | extends P1-C's `RoleVerifiedDataSourceTests`, which already asserts the five flags for all three, with the pinned settings and the pool sizes per host |
+| TC-01 (effective settings of all three sources) | two parts. **Unit:** new test methods next to P1-C's flag test, which is left as it is (its recorded mutant kills stay valid), for the pinned settings and the rejected limit values. **Per host:** the data sources are resolved from each host's real service registration (API and Worker, no database) and every effective setting is asserted: the five flags, the three client timeouts, the startup options and that host's pool sizes. Negative controls: a registration that passes other timeouts; the Worker without its sizes |
 | TC-02 (server-side values as the real roles, also after a pool return) | unchanged |
 | TC-12 (the Migrator carries no forced timeout) | unchanged: the Migrator does not use the builder |
-| TC-13 (override attempts; role and scope refusals kept) | the refusal half already exists as P1-C's credential and preset matrices and must stay green unchanged; TC-13 adds the override half |
+| TC-13 (override attempts; role and scope refusals kept) | the refusal half already exists as P1-C's credential and preset matrices and must stay green unchanged. TC-13 adds the override half, including connection-string options that end in a backslash: the open must be refused, or the pinned value must still hold |
+
+**One P1-C test changes, mechanically.** P1-C's fail-closed test passes `Build` as a method group with two parameters.
+With the third argument it passes a lambda that supplies the pinned limits. Its statements, assertions and in-suite
+negative control are unchanged; nothing is weakened. No other P1-C test changes.
 
 ### 9.5 Constraints P1-C adds for this implementation
 
-- No new caller of the shared builder and no other way to create a data source (P1-C's architecture test).
+- `Build` keeps exactly one owner and three callers: no overload that delegates to another, no helper that creates a
+  data source, no new caller (P1-C's architecture test).
 - The substring `OpenConnection` stays out of any file that names `RuntimeDataSource` or `ControlPlaneDataSource`
   (the source-text guardrails).
 - The check statements and refusal messages stay byte-identical (P1-C's fingerprint and message tests).
+- A test that builds a source with short limits also shortens the bound of the role check at open. Such tests keep
+  their limits long enough for the check, so a timed-out check cannot be mistaken for the outcome under test. A check
+  that times out on the client still refuses the connection, as a provider timeout rather than a server error.
 - No inventory change follows from the delta: startup options are connection settings, not SQL statements.
 
 ### 9.6 Review and approval of the delta
 
-*The focused `architect-reviewer` result and the owner's decision are recorded below.*
+**`architect-reviewer`, focused on §9 (design branch `eb123b0`, main `cec159e`): revise, then see below.** It judged
+the direction sound (the settings applied once, in the shared builder) and found no change to risk, scope, the
+invariants, the approved values or the three-PR grouping. It approves nothing.
+
+| # | Severity | Finding | Resolution |
+|---|---|---|---|
+| Major-1 | Major | A limits argument on `Build` breaks P1-C's fail-closed test, which passes `Build` as a two-parameter method group; the obvious workarounds would break P1-C's architecture test | §9.3 names the exact shape; §9.4 lists the one mechanical test change; §9.5 forbids the workarounds |
+| Major-2 | Major | The production route for pool sizes went through the overload meant for tests, and no test pinned the timeouts on the route the hosts use | §9.3: timeouts are constants that no host supplies, and only pool sizes are a host input; §9.4: the per-host test asserts every effective setting |
+| Minor-1 | Minor | The pool-size value was underspecified (constants or configuration; the scheduler's default; a Worker that forgets its sizes) | §9.3 |
+| Minor-2 | Minor | A limit of zero, or one that rounds to zero, switches a bound off | §9.3: rejected at construction |
+| Minor-3 | Minor | Keep P1-C's flag test untouched; put the per-host check at host level | §9.4 |
+| Minor-4 | Minor | Options ending in a backslash could swallow the first appended setting unless the `-c name=value` form is used | §9.3 fixes the form; §9.4 adds the case to TC-13. The behaviour itself is checked in PR 1's CI, not here |
+| Minor-5 | Minor | Short test limits also shorten the role check | §9.5 |
+
+**Reproduction request RR-1 (read-only):** `git log --first-parent e15d0dc..cec159e` shows only the merge of PR #29,
+and its changes under `src/` are the builder and the three factories. §9.1 is confirmed.
+
+*The confirmation result and the owner's decision are recorded below.*
