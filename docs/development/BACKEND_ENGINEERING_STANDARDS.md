@@ -232,8 +232,8 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
     letter case for the plain forms; SQL comments and dollar-quoted bodies removed first); the only transaction
     control in SQL text is the executors' own COMMIT. The screen does not see SQL composed at run time, so the rule
     holds by review as well.
-  - **Never** read, write or copy the ownership token setting outside `TransactionOwnership` and its three users
-    (a guardrail test pins the files). The check finds a transaction ended or replaced by mistake; it is not a
+  - **Never** read, write or copy the ownership token setting outside `TransactionOwnership` and the executor code
+    that uses it (a guardrail test pins the five files). The check finds a transaction ended or replaced by mistake; it is not a
     defence against code that copies the token on purpose.
   - The check runs on commit paths only. A premature COMMIT followed by a rollback outcome, an exception or an
     aborted transaction, and a savepoint rollback, are not detected at runtime (accepted for development; the

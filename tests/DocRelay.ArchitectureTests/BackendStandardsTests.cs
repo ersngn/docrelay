@@ -232,8 +232,9 @@ public sealed partial class BackendStandardsTests
     /// only transaction control in SQL text is the executors' own COMMIT. Function bodies of schema definitions (dollar
     /// quoted) and SQL comments are not statements of a request; they are removed before the text is screened.
     /// <para>What the screen cannot see: SQL text that is composed at run time, SQL in an embedded resource (the frozen
-    /// migration scripts, which only the Migrator runs), and a lower-case statement with options that the shapes above
-    /// do not list. It is a guard against the ordinary mistake, not a proof.</para>
+    /// migration scripts, which only the Migrator runs), a lower-case statement with options that the shapes above do
+    /// not list, and whatever follows a comment marker that stands inside a SQL string literal (the rest of that text
+    /// is taken for a comment). It is a guard against the ordinary mistake, not a proof.</para>
     /// </summary>
     [Fact]
     public void No_production_sql_text_controls_a_transaction_or_resets_a_session()

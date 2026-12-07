@@ -58,6 +58,10 @@ public sealed partial class ControlPlaneTransaction(
         "This control-plane transaction was ended or replaced behind the executor, which did not commit it; the effects " +
         "of the earlier work are unknown (fail closed).";
 
+    private const string NoTokenMessage =
+        "This control-plane transaction stored no ownership token, so its commit cannot be verified; it is rolled back " +
+        "(fail closed).";
+
     private const string RollbackOnlyMessage =
         "A rollback-only control-plane transaction returned a commit outcome; it is rolled back (fail closed).";
 
@@ -191,7 +195,7 @@ public sealed partial class ControlPlaneTransaction(
     {
         // Every transaction that may commit stored its token when it began. Without one the commit is refused and rolled
         // back by the caller's failure path, never sent unverified.
-        var token = _ownershipToken ?? throw new InvalidOperationException(RollbackOnlyMessage);
+        var token = _ownershipToken ?? throw new InvalidOperationException(NoTokenMessage);
         _settled = true;
         var connection = _connection!;
         NpgsqlBatch batch;

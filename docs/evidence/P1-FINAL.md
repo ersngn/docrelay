@@ -47,8 +47,10 @@ use `TenantSql` at all; its remaining unit test checks the identifier validation
 
 **Controls added after the final review** (cases 27 to 30 of the same test): a module schema with another owner, a
 schema privilege held by PUBLIC, a missing reviewed schema grant, and the remaining parts of a role (login,
-inheritance, a role-level setting, a membership). Every part of every rule now has a control. They run inside one
-transaction that is rolled back, so no other test sees the changed roles.
+inheritance, a role-level setting, a membership). Every kind of rule now has a control, and the schema-access and
+role rules have one per part; the two directions of each comparison ("unexpected" and "missing") share one piece of
+code and are not each planted for every kind. The controls run inside one transaction that is rolled back, so no
+other test sees the changed roles.
 
 ## 2. P1-A: frozen migration SQL (A.1 Messaging, A.2 Workspaces, A.3 the remaining modules)
 
@@ -105,11 +107,17 @@ schema byte for byte.
 
   Both dumps were printed in full by the runs, the hashes were recomputed from the printed text, and the two texts
   are equal: 13 schemas, 22 tables, 12 policies, 96 `GRANT` and `REVOKE` statements. The runs are on the never-merged
-  branch `diagnostic/p1-a-schema-dump`; each fails on purpose in the one report test (1,876 other tests passed).
+  branch `diagnostic/p1-a-schema-dump`; each fails on purpose in the one report test (in each run the other 1,876
+  tests passed).
 - **The fingerprint describes every value.** Until the review it left out values of some simple types without a
   trace (a `smallint` default of the messaging migration). It now includes them and fails on a type it does not
-  know. Only the messaging line changed. The completed function was run on `76df7fe` (before freezing) and on the
-  head: all 15 values are equal, so the new line is pinned from the pre-freeze state as the others were.
+  know, also inside a list. Only the messaging line changed. The completed function was run on `76df7fe` (before
+  freezing) and on the head: all 15 values are equal, so the new line is pinned from the pre-freeze state as the
+  others were. **This comparison was made locally, not in CI** (the test needs no database): the completed test file
+  was copied into a throwaway worktree at `76df7fe`, the test printed the 15 values it computes there, and they are
+  the 15 values pinned at the head. To repeat it: check out `76df7fe`, replace
+  `tests/DocRelay.ArchitectureTests/MigrationHistoryTests.cs` with the head's file and run that test class; it passes
+  only if every value is equal.
 - **Left as it was:** one statement of the messaging migration's down path was already an inline literal, not a
   helper call, so it was never mutable; it stays inline and is covered by the fingerprint. A later migration can
   still build SQL in a method of its own class; once merged, its fingerprint pins the result.

@@ -1918,6 +1918,13 @@ first, then the same disposal):
 
 Later heads of the consolidated branch are recorded in `docs/evidence/P1-FINAL.md` (§7).
 
+### 11.6 Still open after P1-D.2
+
+Unchanged and not closed: M-1 (Major; production values of the limits and their verification), the P1-D
+production-readiness requirements, the non-commit-path ownership limitation (accepted for development; its
+production disposition is open), unawaited database work on the control plane (contract only), the hosts' log
+configuration, I01-T03. `KnownRisk-ControlPlaneReplacedTransaction` is closed for commit paths.
+
 ### 11.7 Changes after the final consolidated review
 
 The three independent reviews of the whole branch (architecture, code, security; `docs/evidence/P1-FINAL.md` §8) found
@@ -1925,8 +1932,8 @@ no Blocker and no Major in this package. What changed because of them:
 
 | Finding | Change |
 |---|---|
-| A tenant context whose interceptor does not know the executor would join without the token and commit with the plain probe (security; not reachable in the production composition) | **Fail closed:** a transaction a context joined without the token is refused before the commit (`TenantUnitOfWork.CommitAsync`); the plain probe stays only for a transaction no context joined. Test: `A_context_that_joined_without_the_ownership_token_cannot_commit` |
-| The control-plane commit fell back to the plain probe if the token were ever missing (code review; unreachable today) | **Fail closed:** a commit without a token is refused; the control plane has no plain probe any more |
+| A tenant context whose interceptor does not know the executor would join without the token and commit with the plain probe (security; not reachable in the production composition) | **Fail closed, at the join:** a context that would join without the token is refused before its work runs, and the transaction is disqualified (`TenantUnitOfWork.EnlistAsync`); the plain probe stays only for a transaction no context joined. The first form of this fix checked at the commit; the security confirmation showed an ordering it missed (the mis-wired context joins first, replaces the transaction, and a correctly wired context then stores the token in the replacement), so the check moved to the join. Test: `A_context_that_would_join_without_the_ownership_token_is_refused_and_the_transaction_cannot_commit`, which includes that ordering |
+| The control-plane commit fell back to the plain probe if the token were ever missing (code review; unreachable today) | **Fail closed:** a commit without a token is refused with a message of its own; the control plane has no plain probe any more |
 | The token flag was set after the scope command's admission ended (architecture note) | set inside the admission, on both paths |
 | The exception path after a premature commit was not pinned (architecture) | `An_exception_after_a_premature_commit_keeps_the_exception_and_reports_the_violation` on both executors; `A_rollback_only_transaction_committed_behind_the_executor_is_an_ownership_violation` |
 | The SQL-text screen missed lower case, leading comments, the `set_config` form of a limit change and any text containing `$$`; nothing pinned who names the token setting (architecture, security) | the screen removes comments and dollar-quoted bodies first, recognizes the plain statements in any letter case and limit changes in every form; a guardrail pins the five files that use `TransactionOwnership`. What the screen still cannot see is stated in ADR-015 A4.6 and the standards |
@@ -1938,10 +1945,3 @@ items 3 and 4 of §10.9 (TC-11 not executed; decisions 3 and 6 to 10 of §10.2);
 Recorded without a change: SQLSTATE 22012 raised by something else inside COMMIT (a deferred trigger) would be
 reported as an ownership violation. That is the conservative direction (nothing is reported as committed), and the
 product schema has no such trigger.
-
-### 11.6 Still open after P1-D.2
-
-Unchanged and not closed: M-1 (Major; production values of the limits and their verification), the P1-D
-production-readiness requirements, the non-commit-path ownership limitation (accepted for development; its
-production disposition is open), unawaited database work on the control plane (contract only), the hosts' log
-configuration, I01-T03. `KnownRisk-ControlPlaneReplacedTransaction` is closed for commit paths.

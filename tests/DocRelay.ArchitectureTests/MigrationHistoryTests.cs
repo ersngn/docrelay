@@ -103,7 +103,7 @@ public sealed class MigrationHistoryTests
                 case null:
                     break;
                 case string or bool or int or long or decimal or Enum or Type:
-                    text.Append(property.Name).Append('=').Append(Convert.ToString(current, System.Globalization.CultureInfo.InvariantCulture)).Append(';');
+                    text.Append(property.Name).Append('=').Append(Simple(current, value, property)).Append(';');
                     break;
                 case MigrationOperation nested:
                     text.Append(property.Name).Append('=');
@@ -120,7 +120,7 @@ public sealed class MigrationHistoryTests
                         }
                         else
                         {
-                            text.Append(Convert.ToString(item, System.Globalization.CultureInfo.InvariantCulture));
+                            text.Append(item is null ? "" : Simple(item, value, property));
                         }
 
                         text.Append(',');
@@ -128,20 +128,30 @@ public sealed class MigrationHistoryTests
 
                     text.Append("];");
                     break;
-                case short or byte or sbyte or ushort or uint or ulong or float or double or char or Guid:
-                    text.Append(property.Name).Append('=').Append(Convert.ToString(current, System.Globalization.CultureInfo.InvariantCulture)).Append(';');
-                    break;
-                case DateTime or DateTimeOffset or DateOnly or TimeOnly or TimeSpan:
-                    text.Append(property.Name).Append('=').Append(((IFormattable)current).ToString("O", System.Globalization.CultureInfo.InvariantCulture)).Append(';');
-                    break;
                 default:
-                    // A value of a type this description does not know would be left out of the fingerprint without a
-                    // trace. Describe the type above before pinning a migration that carries it.
-                    Assert.Fail($"{value.GetType().Name}.{property.Name} carries a {current.GetType().FullName}, which the fingerprint does not describe.");
+                    text.Append(property.Name).Append('=').Append(Simple(current, value, property)).Append(';');
                     break;
             }
         }
 
         text.Append('}');
+    }
+
+    /// <summary>
+    /// A simple value as text. A value of a type this description does not know would be left out of the fingerprint
+    /// without a trace, so it fails instead: describe the type here before pinning a migration that carries it.
+    /// </summary>
+    private static string Simple(object current, object owner, PropertyInfo property)
+    {
+        switch (current)
+        {
+            case string or bool or int or long or decimal or Enum or Type or short or byte or sbyte or ushort or uint or ulong or float or double or char or Guid:
+                return Convert.ToString(current, System.Globalization.CultureInfo.InvariantCulture)!;
+            case DateTime or DateTimeOffset or DateOnly or TimeOnly or TimeSpan:
+                return ((IFormattable)current).ToString("O", System.Globalization.CultureInfo.InvariantCulture);
+            default:
+                Assert.Fail($"{owner.GetType().Name}.{property.Name} carries a {current.GetType().FullName}, which the fingerprint does not describe.");
+                return "";
+        }
     }
 }
