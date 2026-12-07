@@ -17,9 +17,12 @@ internal static class ProbeSchema
 
     public static async Task CreateAsync(string migratorConnectionString)
     {
-        var sql = string.Join('\n',
-            TenantSql.CreateModuleSchema(Schema),
-            """
+        // Test-owned DDL (P1-B): written out here, never rendered by a production SQL helper, so a change of a helper
+        // cannot silently change the schema the tenant tests run against.
+        const string sql = """
+            CREATE SCHEMA IF NOT EXISTS tenancy_probe;
+            REVOKE ALL ON SCHEMA tenancy_probe FROM PUBLIC;
+            GRANT USAGE ON SCHEMA tenancy_probe TO docrelay_app;
             CREATE TABLE tenancy_probe.workspaces (
               id uuid NOT NULL PRIMARY KEY CHECK (id <> '00000000-0000-0000-0000-000000000000'),
               name text NOT NULL);
@@ -35,13 +38,25 @@ internal static class ProbeSchema
               label text NOT NULL,
               UNIQUE (workspace_id, id),
               FOREIGN KEY (workspace_id, parent_id) REFERENCES tenancy_probe.parents (workspace_id, id));
-            """,
-            TenantSql.EnableRegistryRowLevelSecurity(Schema, "workspaces"),
-            TenantSql.GrantRuntimeAccess(Schema, "workspaces", RuntimePrivileges.Select | RuntimePrivileges.Insert),
-            TenantSql.EnableTenantRowLevelSecurity(Schema, "parents"),
-            TenantSql.GrantRuntimeAccess(Schema, "parents", RuntimePrivileges.ReadWrite),
-            TenantSql.EnableTenantRowLevelSecurity(Schema, "children"),
-            TenantSql.GrantRuntimeAccess(Schema, "children", RuntimePrivileges.ReadWrite));
+            ALTER TABLE tenancy_probe.workspaces ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE tenancy_probe.workspaces FORCE ROW LEVEL SECURITY;
+            CREATE POLICY tenant_scope ON tenancy_probe.workspaces
+              USING (id = NULLIF(current_setting('app.workspace_id', true), '')::uuid)
+              WITH CHECK (id = NULLIF(current_setting('app.workspace_id', true), '')::uuid);
+            GRANT SELECT, INSERT ON TABLE tenancy_probe.workspaces TO docrelay_app;
+            ALTER TABLE tenancy_probe.parents ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE tenancy_probe.parents FORCE ROW LEVEL SECURITY;
+            CREATE POLICY tenant_scope ON tenancy_probe.parents
+              USING (workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid)
+              WITH CHECK (workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid);
+            GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE tenancy_probe.parents TO docrelay_app;
+            ALTER TABLE tenancy_probe.children ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE tenancy_probe.children FORCE ROW LEVEL SECURITY;
+            CREATE POLICY tenant_scope ON tenancy_probe.children
+              USING (workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid)
+              WITH CHECK (workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid);
+            GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE tenancy_probe.children TO docrelay_app;
+            """;
 
         await using var connection = new NpgsqlConnection(migratorConnectionString);
         await connection.OpenAsync();

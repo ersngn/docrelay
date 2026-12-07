@@ -48,7 +48,7 @@ public sealed class WorkspaceRegistryTests(PostgresFixture db) : IAsyncLifetime
         await using var reader = await command.ExecuteReaderAsync(Ct);
 
         Assert.True(await reader.ReadAsync(Ct));
-        Assert.Equal(TenantSql.PolicyName, reader.GetString(0));
+        Assert.Equal(TenantCatalogExpectation.PolicyName, reader.GetString(0));
         Assert.Equal("PERMISSIVE", reader.GetString(1));
         Assert.Equal("ALL", reader.GetString(2));
         Assert.Equal([DatabaseRoles.Runtime], reader.GetFieldValue<string[]>(3));
@@ -114,7 +114,7 @@ public sealed class WorkspaceRegistryTests(PostgresFixture db) : IAsyncLifetime
         await using var connection = new NpgsqlConnection(db.RuntimeConnectionString);
         await connection.OpenAsync(Ct);
         await using var transaction = await connection.BeginTransactionAsync(Ct);
-        await SetAsync(connection, transaction, TenantSql.WorkspaceSetting, _wa.ToString());
+        await SetAsync(connection, transaction, TenantCatalogExpectation.WorkspaceSetting, _wa.ToString());
 #pragma warning disable CA2100 // test-only constant SQL; values are bind parameters
         await using var command = new NpgsqlCommand(sql, connection, transaction);
 #pragma warning restore CA2100
@@ -146,7 +146,7 @@ public sealed class WorkspaceRegistryTests(PostgresFixture db) : IAsyncLifetime
         await using var connection = new NpgsqlConnection(db.MigratorConnectionString);
         await connection.OpenAsync(Ct);
         await using var transaction = await connection.BeginTransactionAsync(Ct);
-        await SetAsync(connection, transaction, TenantSql.WorkspaceSetting, _wa.ToString());
+        await SetAsync(connection, transaction, TenantCatalogExpectation.WorkspaceSetting, _wa.ToString());
 
         await using (var count = new NpgsqlCommand("SELECT count(*) FROM workspace.workspaces", connection, transaction))
         {
@@ -309,7 +309,7 @@ public sealed class WorkspaceRegistryTests(PostgresFixture db) : IAsyncLifetime
         await ExecAsync(connection, transaction, string.Join('\n',
             "CREATE SCHEMA w00_fk_probe;",
             "CREATE TABLE w00_fk_probe.items (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, UNIQUE (workspace_id, id));",
-            TenantSql.AddWorkspaceRegistryForeignKey("w00_fk_probe", "items")));
+            TenantCatalogExpectation.RegistryForeignKeyDdl("w00_fk_probe", "items")));
 
         await ExecAsync(connection, transaction, "SAVEPOINT known;");
         await ExecAsync(connection, transaction, "INSERT INTO w00_fk_probe.items VALUES ($1, $2);", Guid.CreateVersion7(), _wa);
@@ -356,7 +356,7 @@ public sealed class WorkspaceRegistryTests(PostgresFixture db) : IAsyncLifetime
         await using var transaction = await connection.BeginTransactionAsync(Ct);
         if (setting is not null)
         {
-            await SetAsync(connection, transaction, TenantSql.WorkspaceSetting, setting);
+            await SetAsync(connection, transaction, TenantCatalogExpectation.WorkspaceSetting, setting);
         }
 
         await using var command = new NpgsqlCommand("SELECT id FROM workspace.workspaces WHERE id = ANY ($1)", connection, transaction);
