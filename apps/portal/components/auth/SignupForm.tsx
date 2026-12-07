@@ -5,7 +5,6 @@ import { Button } from "@docrelay/ui/button";
 import { Link } from "@docrelay/ui/link";
 import { TextField } from "@docrelay/ui/text-field";
 import { zodResolver } from "@hookform/resolvers/zod";
-import NextLink from "next/link";
 import { useRef, useState, type FormEvent } from "react";
 import { useForm } from "react-hook-form";
 
@@ -95,7 +94,7 @@ export function SignupForm({
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-col gap-2">
-        <h1 className="type-page">{copy.signup.title}</h1>
+        <h1 className="type-page [overflow-wrap:anywhere]">{copy.signup.title}</h1>
         <p className="type-body text-dr-muted">{copy.signup.subtitle}</p>
       </div>
       <form noValidate onSubmit={submit} className="flex flex-col gap-5">
@@ -123,10 +122,7 @@ export function SignupForm({
         </Button>
       </form>
       <p className="type-body text-dr-muted">
-        {copy.signup.haveAccount}{" "}
-        <Link asChild>
-          <NextLink href={signInHref}>{copy.signup.signIn}</NextLink>
-        </Link>
+        {copy.signup.haveAccount} <Link href={signInHref}>{copy.signup.signIn}</Link>
       </p>
     </div>
   );

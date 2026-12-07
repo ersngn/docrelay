@@ -139,7 +139,7 @@ export function AccountCompletionForm({
   if (link.status === "reading") {
     return (
       <div className="flex flex-col gap-5">
-        <h1 className="type-page">{copy.completion.title}</h1>
+        <h1 className="type-page [overflow-wrap:anywhere]">{copy.completion.title}</h1>
         <LoadingState label={copy.completion.title} />
       </div>
     );
@@ -152,7 +152,7 @@ export function AccountCompletionForm({
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-col gap-2">
-        <h1 className="type-page">{copy.completion.title}</h1>
+        <h1 className="type-page [overflow-wrap:anywhere]">{copy.completion.title}</h1>
         <p className="type-body text-dr-muted">{copy.completion.subtitle}</p>
       </div>
       <form noValidate onSubmit={submit} className="flex flex-col gap-5">
@@ -246,12 +246,12 @@ function NewLinkRequest({ api, locale, copy, rejected }: { api: IdentityApi; loc
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-col gap-2">
-        {rejected ? <StateHeading>{title}</StateHeading> : <h1 className="type-page">{title}</h1>}
+        {rejected ? <StateHeading>{title}</StateHeading> : <h1 className="type-page [overflow-wrap:anywhere]">{title}</h1>}
         <p className="type-body text-dr-muted">{rejected ? copy.link.invalidBody : copy.link.missingBody}</p>
       </div>
       {sentTo === null ? (
         <form noValidate onSubmit={submit} className="flex flex-col gap-5">
-          <h2 className="type-section">{copy.link.resendTitle}</h2>
+          <h2 className="type-section [overflow-wrap:anywhere]">{copy.link.resendTitle}</h2>
           {failure && (
             <Banner tone="error" title={copy.formError.title}>
               {failureText(failure, copy.formError)}

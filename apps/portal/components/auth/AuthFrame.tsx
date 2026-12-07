@@ -22,7 +22,7 @@ export function AuthFrame({ locale, children }: { locale: Locale; children: Reac
   return (
     <div className="flex min-h-dvh flex-col bg-dr-surface text-dr-text desktop:flex-row">
       <SkipLink href="#main-content">{common[locale].skip}</SkipLink>
-      <div
+      <header
         data-theme="dark"
         className="flex shrink-0 flex-col gap-7 bg-[var(--dr-brand-navy)] px-4 py-3 text-dr-text tablet:px-6 desktop:w-[35rem] desktop:p-12"
       >
@@ -48,7 +48,7 @@ export function AuthFrame({ locale, children }: { locale: Locale; children: Reac
           </div>
           <p className="whitespace-pre-wrap text-[0.8125rem]/[1.125rem] font-medium text-dr-muted">{copy.footer}</p>
         </div>
-      </div>
+      </header>
       <div className="flex min-w-0 flex-1 flex-col px-4 pb-12 pt-4 tablet:px-6 desktop:pt-16">
         <div className="mx-auto flex w-full max-w-[30rem] flex-col">
           <div className="-ms-3 flex min-h-11 items-center">
