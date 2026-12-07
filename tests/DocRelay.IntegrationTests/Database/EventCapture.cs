@@ -66,9 +66,16 @@ internal sealed class EventCapture : ILoggerProvider
 
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
         {
-            var fields = state is IEnumerable<KeyValuePair<string, object?>> pairs
-                ? pairs.ToDictionary(static p => p.Key, static p => Convert.ToString(p.Value, System.Globalization.CultureInfo.InvariantCulture) ?? "")
-                : [];
+            // A logger must never throw into the code under test: a state that repeats a key keeps its last value.
+            var fields = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (state is IEnumerable<KeyValuePair<string, object?>> pairs)
+            {
+                foreach (var (key, value) in pairs)
+                {
+                    fields[key] = Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? "";
+                }
+            }
+
             events.Enqueue(new CapturedEvent(category, eventId.Id, logLevel, formatter(state, exception), exception, fields));
         }
     }

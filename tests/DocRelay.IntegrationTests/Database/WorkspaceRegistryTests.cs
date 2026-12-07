@@ -58,7 +58,7 @@ public sealed class WorkspaceRegistryTests(PostgresFixture db) : IAsyncLifetime
         await reader.DisposeAsync();
 
         // Exact expression: PostgreSQL's deparse of the canonical registry expression, taken from the F02
-        // probe registry, which is built from the same TenantSql text (so "… OR true" would fail).
+        // probe registry, whose policy is written by the tests themselves (so "… OR true" would fail).
         await using var canonical = new NpgsqlCommand(
             "SELECT qual FROM pg_policies WHERE schemaname = $1 AND tablename = 'workspaces' AND policyname = 'tenant_scope'", connection);
         canonical.Parameters.Add(new NpgsqlParameter { Value = ProbeSchema.Schema });

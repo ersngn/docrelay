@@ -25,7 +25,8 @@ internal sealed class ThrowingLogs(int? eventId = null) : ILoggerProvider
         {
             if (eventId is null || eventId == id.Id)
             {
-                throw new InvalidOperationException("synthetic logger failure");
+                // Not an InvalidOperationException: the executors throw that type themselves.
+                throw new InvalidProgramException("synthetic logger failure");
             }
         }
     }

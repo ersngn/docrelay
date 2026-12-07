@@ -129,7 +129,18 @@ public sealed class CatalogInvariantTests(PostgresFixture db)
             // 25. (P1-B) an unreviewed role gains access to a module schema
             "GRANT USAGE ON SCHEMA contacts TO docrelay_scheduler;",
             // 26. (P1-B) a product role gains an attribute
-            "ALTER ROLE docrelay_app CREATEDB;"),
+            "ALTER ROLE docrelay_app CREATEDB;",
+            // 27. (P1-B) a module schema changes its owner
+            "ALTER SCHEMA audit OWNER TO docrelay_app;",
+            // 28. (P1-B) PUBLIC gains access to a module schema
+            "GRANT USAGE ON SCHEMA billing TO PUBLIC;",
+            // 29. (P1-B) a reviewed schema grant is missing
+            "REVOKE USAGE ON SCHEMA reporting FROM docrelay_app;",
+            // 30. (P1-B) the other parts of a role: login, inheritance, a role-level setting, a membership
+            "ALTER ROLE docrelay_scheduler NOLOGIN;",
+            "ALTER ROLE docrelay_control INHERIT;",
+            "ALTER ROLE docrelay_mailer SET statement_timeout = '1s';",
+            "GRANT pg_monitor TO docrelay_migrator;"),
             connection, transaction))
         {
             await setup.ExecuteNonQueryAsync(Ct);
@@ -174,6 +185,14 @@ public sealed class CatalogInvariantTests(PostgresFixture db)
         ExpectReviewed("messaging", "unexpected or altered column privilege", "outbox_messages|payload|docrelay_app|UPDATE");
         ExpectReviewed("database", "unexpected or altered schema access", "contacts|docrelay_scheduler|USAGE");
         ExpectReviewed("cluster", "unexpected or altered role", "docrelay_app|super=false|bypassrls=false|createrole=false|createdb=true");
+        ExpectReviewed("database", "unexpected or altered schema access", "audit|owner|docrelay_app");
+        ExpectReviewed("database", "reviewed schema access missing or altered", "audit|owner|docrelay_migrator");
+        ExpectReviewed("database", "unexpected or altered schema access", "billing|public|USAGE");
+        ExpectReviewed("database", "reviewed schema access missing or altered", "reporting|docrelay_app|USAGE");
+        ExpectReviewed("cluster", "unexpected or altered role", "docrelay_scheduler|super=false|bypassrls=false|createrole=false|createdb=false|login=false|");
+        ExpectReviewed("cluster", "unexpected or altered role", "docrelay_control|super=false|bypassrls=false|createrole=false|createdb=false|login=true|inherit=true|");
+        ExpectReviewed("cluster", "unexpected or altered role", "docrelay_mailer|super=false|bypassrls=false|createrole=false|createdb=false|login=true|inherit=false|config=statement_timeout=1s|");
+        ExpectReviewed("cluster", "unexpected or altered role", "|config=|memberof=pg_monitor");
         Expect("parent_ok", "role docrelay_probe_reach holds TRUNCATE");
         Assert.Equal([$"{bad}.parent_ok: role docrelay_probe_reach holds TRUNCATE"],
             violations.Where(v => v.StartsWith($"{bad}.parent_ok:", StringComparison.Ordinal)));

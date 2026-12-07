@@ -20,8 +20,8 @@
 | The negative controls built their "good" tables with `TenantSql` | test-owned DDL |
 | Only Identity had a full structure expectation | `messaging` and `workspace` have one too: columns, constraints, indexes, policies, table and column privileges. Every application schema has its reviewed owner and access; the five product roles have their reviewed attributes |
 
-No test expectation is read from, or rendered by, the production SQL helpers any more. The three remaining uses of
-`TenantSql` in the integration tests are tests of that helper's own argument checks.
+No test expectation is read from, or rendered by, production SQL any more. After P1-A the integration tests do not
+use `TenantSql` at all; its remaining unit test checks the identifier validation that production code still uses.
 
 ### 1.2 Where the expectations come from
 
@@ -44,6 +44,11 @@ No test expectation is read from, or rendered by, the production SQL helpers any
 | The migrated database satisfies every expectation | `CatalogInvariantTests.Migrated_database_satisfies_all_tenant_invariants` |
 | A fresh install and a roll-back-and-reapply satisfy them | `WorkspaceRegistryMigrationTests`, `IdentityMigrationRoundTripTests` (both call the same invariants on a database built from nothing) |
 | Each rule detects a violation (negative controls, on PostgreSQL) | `CatalogInvariantTests.Each_invariant_detects_a_matching_violation`: the 19 earlier cases unchanged, plus a changed column default, a dropped constraint, an unreviewed index, a weakened policy expression, an unreviewed table privilege and column privilege, an unreviewed schema grant, and a role that gains an attribute |
+
+**Controls added after the final review** (cases 27 to 30 of the same test): a module schema with another owner, a
+schema privilege held by PUBLIC, a missing reviewed schema grant, and the remaining parts of a role (login,
+inheritance, a role-level setting, a membership). Every part of every rule now has a control. They run inside one
+transaction that is rolled back, so no other test sees the changed roles.
 
 ## 2. P1-A: frozen migration SQL (A.1 Messaging, A.2 Workspaces, A.3 the remaining modules)
 
@@ -68,13 +73,16 @@ No test expectation is read from, or rendered by, the production SQL helpers any
 
 | Path | Proof |
 |---|---|
-| **The SQL a migration runs** | `MigrationHistoryTests.Every_merged_migration_runs_exactly_the_operations_it_ran_when_it_was_merged`: a fingerprint per migration of every statement's text, byte for byte and in order, and of the shape of every other operation. The fingerprints were committed **before** the change (`76df7fe`; no migration or helper file differed from main `cec159e`) and are unchanged after it |
+| **The SQL a migration runs** | `MigrationHistoryTests.Every_merged_migration_runs_exactly_the_operations_it_ran_when_it_was_merged`: a fingerprint per migration of every statement's text, byte for byte and in order, and of every value of every other operation. The fingerprints were committed **before** the change (`76df7fe`; no migration or helper file differed from main `cec159e`) and are unchanged after it (one line was pinned again when the description was completed; §2.4) |
+| **The resulting schema, byte for byte** | `pg_dump --schema-only` of a freshly migrated database, before and after the change: identical (§2.4) |
 | **Fresh install** | PostgreSQL, in PR CI: the test database is built from nothing by the frozen scripts, and `CatalogInvariantTests.Migrated_database_satisfies_all_tenant_invariants` compares it with the test-owned expectations of P1-B (captured before the change): structure, policies, grants, schema access, role attributes |
 | **Roll back and reapply** | `WorkspaceRegistryMigrationTests` rolls the messaging and registry migrations back and reapplies them on a new database, then checks the same expectations; `IdentityMigrationRoundTripTests` does the same for Identity |
 | **Upgrade from an earlier build** | a database migrated by main records each migration under its id, and no id changed (`Every_merged_migration_keeps_its_id`; no designer or snapshot file differs from main), so the new build runs nothing there. `MigrationTests.Migrations_are_idempotent_and_leave_nothing_pending` shows the second run is empty |
 
 An upgrade of a database created by main's own binaries is not executed as such: both builds cannot run in one
-test. It is covered by the two facts above (the same ids; byte-identical SQL).
+test. It is covered by the facts above: a database migrated by main already records all 15 ids, the new build has
+the same 15 ids and no other, so it runs nothing there, and what it would run on an empty database produces the same
+schema byte for byte.
 
 ### 2.3 Negative controls
 
@@ -83,6 +91,28 @@ test. It is covered by the two facts above (the same ids; byte-identical SQL).
 | One byte of a frozen script changed | the manifest test (unit) and the fingerprint test (the loader refuses the script) |
 | Two statements of the messaging migration swapped | the fingerprint test |
 | A migration calling a SQL helper | not plantable any more (the helpers are gone); the architecture test still scans every migration for calls into DocRelay code other than the script loader |
+| A default value of a merged migration changed (`(short)1` to `(short)2`) | the fingerprint test, since §2.4 (it passed before: the security review's finding) |
+
+### 2.4 Added after the final review
+
+- **The plan's own criterion, executed:** `pg_dump --schema-only` of a database migrated from nothing, the test-owned
+  probe schema left out and pg_dump's two random `\restrict` lines removed.
+
+  | Run | Commit | Migrations | SHA-256 of the dump | Size |
+  |---|---|---|---|---|
+  | [47788389742](https://github.com/ersngn/docrelay/actions/runs/47788389742) | `5c6faea` (on `ef3ce9e`; every migration file equals main `cec159e`) | rendered by the helpers | `3590d75e0a4ee792405c9e8ddb0aab08f401277e73e6999bdac6de4878463556` | 51,432 bytes, 1,641 lines |
+  | [47789618756](https://github.com/ersngn/docrelay/actions/runs/47789618756) | `2b4727c` (`8633dca` plus the report test) | frozen scripts | the same | the same |
+
+  Both dumps were printed in full by the runs, the hashes were recomputed from the printed text, and the two texts
+  are equal: 13 schemas, 22 tables, 12 policies, 96 `GRANT` and `REVOKE` statements. The runs are on the never-merged
+  branch `diagnostic/p1-a-schema-dump`; each fails on purpose in the one report test (1,876 other tests passed).
+- **The fingerprint describes every value.** Until the review it left out values of some simple types without a
+  trace (a `smallint` default of the messaging migration). It now includes them and fails on a type it does not
+  know. Only the messaging line changed. The completed function was run on `76df7fe` (before freezing) and on the
+  head: all 15 values are equal, so the new line is pinned from the pre-freeze state as the others were.
+- **Left as it was:** one statement of the messaging migration's down path was already an inline literal, not a
+  helper call, so it was never mutable; it stays inline and is covered by the fingerprint. A later migration can
+  still build SQL in a method of its own class; once merged, its fingerprint pins the result.
 
 ## 3. P1-H: shared transaction and generated-SQL test infrastructure
 
@@ -105,6 +135,9 @@ Test-only, plus one table in the standards. No production code changes.
   directive for this package excludes that.
 - **Verification:** the refactored tests are the verification; they run unchanged in what they assert. PR CI is
   recorded in §7.
+- **After the final review:** the shared log capture can no longer throw inside the code under test (a state that
+  repeats a key keeps its last value; `EventCaptureTests`), and the shared throwing logger throws a type the
+  executors never throw themselves, as the control-plane one did before.
 
 ## 4. P1-F: two raw statements became EF Core updates (RS-13, RS-15)
 
@@ -169,8 +202,8 @@ Executed locally, without a database: the statement assertions of the new test, 
 | An ungranted column is written | caught |
 | The tenant filter is ignored | caught |
 
-Not executed: negative controls of the idempotency receipt statement and of the behaviour assertions on PostgreSQL
-(they need the database, which runs only in CI).
+The local controls cannot be repeated from the repository (the throwaway test is not committed). The same controls,
+the receipt statement's and the behaviour assertions' were then executed on PostgreSQL: §7.3.
 
 ## 5. P1-G: analyzer and `.editorconfig` hardening
 
@@ -182,7 +215,7 @@ their default thresholds: **98 distinct warnings**.
 | Scope | Recommended rule set | CA1502 (complexity above 25) | CA1506 (class coupling) |
 |---|---|---|---|
 | Production code (`src/`) | 24 | 0 | 1 (the API composition root: 41 types against a limit of 40) |
-| Tests and spikes (`tests/`) | 35 (17 of them in the three spike projects) | 4 (all in spike projects) | 34 (integration test classes) |
+| Tests and spikes (`tests/`) | 35 (16 of them in the two spike projects) | 4 (3 of them in a spike project) | 34 (integration test classes) |
 
 A trial of the .NET naming conventions as build rules (IDE1006) found **0** violations in production code.
 
@@ -195,12 +228,12 @@ A trial of the .NET naming conventions as build rules (IDE1006) found **0** viol
   `_camelCase`; parameters and locals are camelCase. No `CodeMetricsConfig.txt`: the default thresholds already hold.
 - **Tests and spikes keep the default rule set** (`tests/Directory.Build.props`). Their findings are style-level (static-able members, concrete
   types, constant arrays, token forwarding in test helpers) and test classes are coupled to many types by nature;
-  changing 69 test sites would be churn without a production benefit. Recorded, no task created.
+  changing 73 test sites would be churn without a production benefit. Recorded, no task created.
 - The rule set is the repository default and the test projects opt back, because an architecture test forbids build
   files nested under `src/` (`No_hidden_build_imports_can_inject_dependencies`); that test is unchanged.
 - No package, no formatting run, no file renamed.
 
-### 5.3 The 25 production findings
+### 5.3 The 25 production findings (24 of the recommended set and the one CA1506)
 
 | Rule | Sites | Disposition |
 |---|---|---|
@@ -214,6 +247,11 @@ A trial of the .NET naming conventions as build rules (IDE1006) found **0** viol
 | CA1861 | 5 | **Rule off for migration files:** EF Core generates them and merged ones are frozen |
 
 No public type, member, persisted identifier or database object was renamed.
+
+Both reviews noted that three exceptions are wider than the sites that caused them (CA1716 for all production code,
+CA1720 for the two `Jobs` folders, CA1861 for every migration file). They are kept, each for the reason given: the
+first is a property of the code base (one language), the second of that area's vocabulary, the third of generated
+code.
 
 ### 5.4 Verification
 

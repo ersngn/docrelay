@@ -10,8 +10,11 @@ namespace DocRelay.ArchitectureTests;
 /// <summary>
 /// Merged migrations are immutable history (P1-A, audit H7). Every migration's operations are pinned by a fingerprint
 /// taken from the merged main before its SQL was frozen into scripts: the SQL text of every statement, byte for byte and
-/// in order, and the shape of every other operation. A migration that would run anything else than it ran when it was
-/// merged fails here, without a database.
+/// in order, and every value of every other operation (provider annotations excepted). A migration that would run
+/// anything else than it ran when it was merged fails here, without a database.
+/// <para>The messaging migration's line was pinned again once, before this test was merged, when the description
+/// began to include values of every simple type (a <c>smallint</c> default was left out before). The new value is the
+/// same on the commit before the SQL was frozen and after it (P1-FINAL evidence).</para>
 /// </summary>
 public sealed class MigrationHistoryTests
 {
@@ -22,7 +25,7 @@ public sealed class MigrationHistoryTests
         ["DocRelay.Audit.Infrastructure.Persistence.Migrations.InitialSchema"] = "d1baa539594c53724a8d86d055264f5e955c8d1a6eeee9b234f4be272d56252d",
         ["DocRelay.Automation.Infrastructure.Persistence.Migrations.InitialSchema"] = "c5b562263580646393348ea0bf30117270cb4b1f276bddde670ad92f0c506249",
         ["DocRelay.Billing.Infrastructure.Persistence.Migrations.InitialSchema"] = "98334eaa782f217fc8cbd6876421cc0896965c9096da3d4ede85ea4cfc34f1ec",
-        ["DocRelay.BuildingBlocks.Infrastructure.Messaging.Migrations.MessagingSchema"] = "aa258db95bb8fec7075e7aa97c865c502e59ff92801cbfcf38c2a29825059a79",
+        ["DocRelay.BuildingBlocks.Infrastructure.Messaging.Migrations.MessagingSchema"] = "d7d05182081c9601e500104821581b8b5df3a2843ecbba02778129bf0fc56e68",
         ["DocRelay.Collections.Infrastructure.Persistence.Migrations.InitialSchema"] = "55db8a401df673ae84e480f808f33528f9e9a3091cb29afa16826cd11d8b8c77",
         ["DocRelay.Contacts.Infrastructure.Persistence.Migrations.InitialSchema"] = "6e3df8ecd60b2a04d7e34a4cd071f9a1af85836f7fc0986dbc9d36046ee3a2d5",
         ["DocRelay.Documents.Infrastructure.Persistence.Migrations.InitialSchema"] = "88e9083c5d7f50e2733c792a56996b67bac08fe077b42301f3e10c6a4c9b6f53",
@@ -83,7 +86,10 @@ public sealed class MigrationHistoryTests
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())));
     }
 
-    /// <summary>The type and every simple property of an operation, nested operations included, in a stable order.</summary>
+    /// <summary>
+    /// The type and every value of an operation, nested operations and lists included, in a stable order. Provider
+    /// annotations are reached through an indexer and methods, not through properties, and are not part of it.
+    /// </summary>
     private static void Describe(object value, StringBuilder text, int depth)
     {
         Assert.True(depth < 6, "unexpected nesting in a migration operation");
@@ -122,8 +128,17 @@ public sealed class MigrationHistoryTests
 
                     text.Append("];");
                     break;
+                case short or byte or sbyte or ushort or uint or ulong or float or double or char or Guid:
+                    text.Append(property.Name).Append('=').Append(Convert.ToString(current, System.Globalization.CultureInfo.InvariantCulture)).Append(';');
+                    break;
+                case DateTime or DateTimeOffset or DateOnly or TimeOnly or TimeSpan:
+                    text.Append(property.Name).Append('=').Append(((IFormattable)current).ToString("O", System.Globalization.CultureInfo.InvariantCulture)).Append(';');
+                    break;
                 default:
-                    break; // annotations and provider objects: not part of what a migration runs
+                    // A value of a type this description does not know would be left out of the fingerprint without a
+                    // trace. Describe the type above before pinning a migration that carries it.
+                    Assert.Fail($"{value.GetType().Name}.{property.Name} carries a {current.GetType().FullName}, which the fingerprint does not describe.");
+                    break;
             }
         }
 

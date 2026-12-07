@@ -171,6 +171,8 @@ internal static class MessagingCatalogExpectation
         "dispatch_queue|status|docrelay_scheduler|UPDATE",
         "dispatch_queue|workspace_hint_id|docrelay_app|INSERT",
         "dispatch_queue|workspace_hint_id|docrelay_scheduler|SELECT",
+        // The reservation upsert rewrites an expired reservation (request_hash, expires_at, created_at, and the two receipt
+        // columns); the receipt itself writes resource_id and status_code.
         "idempotency_requests|created_at|docrelay_app|UPDATE",
         "idempotency_requests|expires_at|docrelay_app|UPDATE",
         "idempotency_requests|request_hash|docrelay_app|UPDATE",

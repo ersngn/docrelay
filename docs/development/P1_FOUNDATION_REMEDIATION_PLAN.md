@@ -104,6 +104,16 @@ the queue is unchanged. The directive does not change the development workflow f
 merge: PR #36 carries everything, PR #30 (the first part of P1-D.2) stays open as its record, and the owner merges
 manually. Consolidated evidence for P1-B, P1-A, P1-H, P1-F and P1-G: `docs/evidence/P1-FINAL.md`.
 
+**Awaiting the owner's confirmation at the final acceptance** (recorded where each arose; silence is not approval):
+- P1-D.2: the API host's handling of a request in flight at shutdown is not executed (TC-11); decisions 3 and 6 to 10
+  of the first part deviate in detail from the approved text, each in the conservative direction (evidence §10.9);
+  an ownership violation found while the work's exception propagates is logged, and the caller keeps its exception;
+  TA-01 and TA-09 are shown by construction, not counted on the wire; TD-01's own negative control is not executed
+  (evidence §11.4, §11.7).
+- P1-H: "one place that clears the change tracker and connection" is not done (it would refactor both executors).
+- P1-G: tests and spikes keep the default analyzer rule set; three analyzer exceptions are wider than the sites that
+  caused them (`docs/evidence/P1-FINAL.md` §5).
+
 **Production-readiness requirements recorded by P1-D.2 PR 1** (PR #30; `docs/evidence/P1-D.2.md` §10.6). They are
 recorded, not scheduled: no package or task is created for them.
 - **Unawaited database work on the control plane.** A command of the work that is still in flight on another flow
