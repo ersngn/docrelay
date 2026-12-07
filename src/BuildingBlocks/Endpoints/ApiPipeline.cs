@@ -30,7 +30,9 @@ public static class ApiPipeline
     /// <summary>Configuration of trusted reverse proxies (<c>KnownProxies</c>: exact IP addresses).</summary>
     public const string ForwardedHeadersSection = "Api:ForwardedHeaders";
 
+#pragma warning disable CA1506 // the API's composition root: registering every part of the pipeline is its job
     public static IServiceCollection AddDocRelayApi(this IServiceCollection services, IConfiguration configuration)
+#pragma warning restore CA1506
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configuration);

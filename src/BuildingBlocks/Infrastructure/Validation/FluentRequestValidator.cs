@@ -24,7 +24,9 @@ public sealed class FluentRequestValidator<TRequest>(IValidator<TRequest> valida
     /// FluentValidation built-in validator names → stable field codes. A rule may also set an explicit
     /// stable code with <c>WithErrorCode(FieldErrorCodes.X)</c>.
     /// </summary>
+#pragma warning disable CA1000 // the mapping belongs to this validator and is part of its public surface
     public static string MapCode(string? errorCode) => errorCode switch
+#pragma warning restore CA1000
     {
         _ when errorCode is not null && FieldErrorCodes.All.Contains(errorCode) => errorCode,
         "NotEmptyValidator" or "NotNullValidator" => FieldErrorCodes.Required,

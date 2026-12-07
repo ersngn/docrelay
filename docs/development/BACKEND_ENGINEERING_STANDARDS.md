@@ -397,7 +397,7 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
 | Immutable migration scripts | `MigrationScriptTests` |
 | Tenant and control-plane setting writers, no pooling, no retries | `PersistenceGuardrailTests` |
 | Catalog security contract | `CatalogInvariantTests`, `IdentityCatalogInvariantTests` |
-| Analyzers | the existing `Directory.Build.props` and `.editorconfig` (warnings as errors). Stricter analysis is P1-G, to avoid repository-wide churn in this PR |
+| Analyzers | warnings are errors everywhere. Production code (`src/`) builds with the recommended analyzer rule set (`Directory.Build.props`), the code-metrics rules CA1502 and CA1506 at their default thresholds, and the .NET naming conventions (IDE1006); the scoped exceptions, each with its reason, are in `.editorconfig` (P1-G). Tests and spikes keep the default rule set (`tests/Directory.Build.props`). A suppression in code is a `#pragma` with the reason on the same line |
 
 ## 19. Technical debt management
 
@@ -417,4 +417,5 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
     `Only_the_transaction_executors_control_transaction_lifecycles` pins the remaining owners;
   - ~~two EF-expressible raw UPDATEs (RS-13, RS-15)~~: resolved by P1-F (both are `ExecuteUpdateAsync` calls; the
     generated SQL is asserted as the real role by `MessagingGeneratedSqlTests`);
-  - the analyzer baseline.
+  - ~~the analyzer baseline~~: resolved for production code by P1-G (see the Analyzers row above); tests and spikes
+    keep the default rule set (35 findings of the recommended set, recorded in `docs/evidence/P1-FINAL.md` §5).

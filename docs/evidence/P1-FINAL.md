@@ -171,3 +171,53 @@ Executed locally, without a database: the statement assertions of the new test, 
 
 Not executed: negative controls of the idempotency receipt statement and of the behaviour assertions on PostgreSQL
 (they need the database, which runs only in CI).
+
+## 5. P1-G: analyzer and `.editorconfig` hardening
+
+### 5.1 Evaluation (before any change)
+
+One full rebuild of the solution (72 projects) with `AnalysisMode=Recommended` and with CA1502 and CA1506 enabled at
+their default thresholds: **98 distinct warnings**.
+
+| Scope | Recommended rule set | CA1502 (complexity above 25) | CA1506 (class coupling) |
+|---|---|---|---|
+| Production code (`src/`) | 24 | 0 | 1 (the API composition root: 41 types against a limit of 40) |
+| Tests and spikes (`tests/`) | 35 (17 of them in the three spike projects) | 4 (all in spike projects) | 34 (integration test classes) |
+
+A trial of the .NET naming conventions as build rules (IDE1006) found **0** violations in production code.
+
+### 5.2 Decision
+
+- **Production code builds with the recommended rule set** (the repository default in `Directory.Build.props`; a new
+  project gets it without asking), CA1502 and CA1506 at the
+  default thresholds, and the naming conventions as build errors: interfaces start with `I`; types, members,
+  constants and static read-only fields are PascalCase; `async` methods end with `Async`; private fields are
+  `_camelCase`; parameters and locals are camelCase. No `CodeMetricsConfig.txt`: the default thresholds already hold.
+- **Tests and spikes keep the default rule set** (`tests/Directory.Build.props`). Their findings are style-level (static-able members, concrete
+  types, constant arrays, token forwarding in test helpers) and test classes are coupled to many types by nature;
+  changing 69 test sites would be churn without a production benefit. Recorded, no task created.
+- The rule set is the repository default and the test projects opt back, because an architecture test forbids build
+  files nested under `src/` (`No_hidden_build_imports_can_inject_dependencies`); that test is unchanged.
+- No package, no formatting run, no file renamed.
+
+### 5.3 The 25 production findings
+
+| Rule | Sites | Disposition |
+|---|---|---|
+| CA1822 | 1 | **Fixed:** `TenantUnitOfWork.EnlistAsync` is static |
+| CA1068 | 1 | **Fixed:** `DispatchQueueClient.AffectsOneAsync` takes the cancellation token last (private method) |
+| CA1000 | 3 | **Suppressed at the member, with the reason:** the factories of `Result<T>` and `FluentRequestValidator<T>.MapCode` are public surface; moving them is an API change |
+| CA1506 | 1 | **Suppressed at the member, with the reason:** `AddDocRelayApi` is the API's composition root |
+| CA1711 | 4 | **Scoped option:** the suffixes `Delegate`, `EventHandler` and `Queue` are allowed (`RequestHandlerDelegate`, `IIntegrationEventHandler`, the verification e-mail queue); every other suffix is still checked |
+| CA1716 | 3 | **Rule off for production code:** C# is the only consumer, so keywords of other .NET languages (`Error`, `next`) are not reserved |
+| CA1720 | 7 | **Rule off for the two `Jobs` folders:** "pointer" is the dispatch queue's term (ADR-016), not a type name |
+| CA1861 | 5 | **Rule off for migration files:** EF Core generates them and merged ones are frozen |
+
+No public type, member, persisted identifier or database object was renamed.
+
+### 5.4 Verification
+
+- Full Release rebuild with the new configuration: 0 warnings, 0 errors.
+- **Negative control:** a planted file with one violation per naming rule and two recommended-set findings failed
+  the normal build with 9 errors (IDE1006 ×6, CA1715, CA1822, CA1829); removed afterwards.
+- The migration fingerprints are unchanged (no migration file was edited).
