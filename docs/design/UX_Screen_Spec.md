@@ -115,7 +115,7 @@ Route: /login  •  Rol: İşletme kullanıcısı  •  PRD: FR-001,005
 
 Route: /signup  •  Rol: Yeni Owner  •  PRD: FR-001,002,063
 
-**Bileşen ve alanlar** — Yalnız e-posta (ADR-015 Amendment A2, e-posta-önce kayıt). Ad ve parola bu adımda **istenmez**; doğrulama sonrasında AUTH-03'te belirlenir. Dil formda sorulmaz: `locale`, F05 dil algılama ve yerelleştirilmiş rota altyapısından (ilk ziyarette Accept-Language, etkin `/tr`·`/en` rotası, açık kullanıcı tercihi; desteklenmeyen dilde `en`) otomatik doldurulur; form dışındaki mevcut dil seçici korunur. Şartlar/gizlilik/pazarlama onayı tasarımı I01-T02 önerisinde (hesap tamamlama adımı), yasal onay alınmadan uygulanmaz; varsa davet bağlamı.
+**Bileşen ve alanlar** — Yalnız e-posta (ADR-015 Amendment A2, e-posta-önce kayıt). Ad ve parola bu adımda **istenmez**; doğrulama sonrasında AUTH-03'te belirlenir. Dil formda sorulmaz: `locale`, F05 dil algılama ve yerelleştirilmiş rota altyapısından (ilk ziyarette Accept-Language, etkin `/tr`·`/en` rotası, açık kullanıcı tercihi; desteklenmeyen dilde `en`) otomatik doldurulur; form dışındaki mevcut dil seçici korunur. Gizlilik Bildirimi bağlantısı e-posta gönderilmeden önce görünür (bilgilendirme; onay kutusu değildir). Şartların kabulü ve isteğe bağlı pazarlama onayı AUTH-03'te alınır (ADR-015 Amendment A5): sahip 2026-12-07'de varsayılan olarak kapalı, sentetik test sürümleriyle çalışan mekanizmayı yasal incelemeden önce onayladı; yasal metinler ve kararlar yayın kapısı olarak açıktır. Belgeler yapılandırılmadan kayıt formu gösterilmez ("kayıt henüz açık değil"). Varsa davet bağlamı.
 
 **Aksiyon ve akış** — Kayıt → doğrulama e-postası → AUTH-03 (hesap tamamlama); mevcut üyelik daveti varsa yetkili kabul akışına yönlenir.
 
@@ -129,7 +129,7 @@ Route: /signup  •  Rol: Yeni Owner  •  PRD: FR-001,002,063
 
 Route: /verify-email, /forgot-password, /reset-password  •  Rol: Hesap sahibi  •  PRD: FR-001,005
 
-**Bileşen ve alanlar** — E-posta doğrulama ve hesap tamamlama: doğrulama sayfası tokenı URL'den alır (GET yan etkisizdir), kullanıcı **ad ve parola** belirler ve POST ile gönderir (VerifyEmailRequest); yeniden gönder; parola sıfırlama e-postası, yeni parola ve doğrulama; MFA challenge (varsa).
+**Bileşen ve alanlar** — E-posta doğrulama ve hesap tamamlama: doğrulama bağlantısı `/{locale}/verify-email#token=…` biçimindedir (I01-T02 sahip kararı; token parça tanımlayıcıdadır, sunucuya, kayıtlara veya Referer başlığına ulaşmaz); sayfa tokenı okur, adres çubuğundan siler ve yalnızca bellekte tutar (GET yan etkisizdir). Kullanıcı **ad ve parola** belirler, şartları gösterilen sürümüyle kabul eder (zorunlu, işaretsiz başlar), isteğe bağlı ve ayrı pazarlama onayı verebilir, Gizlilik Bildirimi'ne bağlantı görür ve POST ile gönderir (VerifyEmailRequest; ADR-015 Amendment A5); yeniden gönder; parola sıfırlama e-postası, yeni parola ve doğrulama; MFA challenge (varsa).
 
 **Aksiyon ve akış** — Geçerli token + ad + parola → hesap etkinleşir (oturum açılmaz) → giriş (I02)/onboarding; yeniden gönder bekleme süresi; geçersiz/süresi dolmuş/kullanılmış token için yeni bağlantı talep et; geçersiz parola tokenı tüketmez.
 

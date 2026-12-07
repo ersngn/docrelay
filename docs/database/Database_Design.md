@@ -179,6 +179,24 @@ Identity framework token/MFA
 
 **References:** `user_id>identity.users.id`
 
+#### `identity.consent_records` — G
+
+Hesap tamamlamada verilen şart kabulü ve isteğe bağlı pazarlama onayının değiştirilemez kanıtı (ADR-015 Amendment A5)
+
+| Column | Type / NULL / default | Description |
+|---|---|---|
+| `id` | `uuid` | PK, UUIDv7 (CHECK) |
+| `user_id` | `uuid` | FK `identity.users`, ON DELETE RESTRICT |
+| `document` | `varchar(48)` | `terms` / `marketing` (CHECK) |
+| `version` | `varchar(40)` | Sunucunun karşılaştırdığı yayımlanmış sürüm; biçim CHECK |
+| `decision` | `varchar(48)` | terms → `accepted`; marketing → `granted` / `withdrawn` (CHECK) |
+| `locale` | `varchar(10)` | `tr` / `en`; sayfanın gösterildiği dil (istemcinin beyanı) |
+| `recorded_at` | `timestamptz` = `clock_timestamp()` | Sunucu zamanı; uygulama yazamaz |
+
+**References:** `user_id>identity.users.id`
+
+**Rule:** Yalnız ekleme: `docrelay_control` altı sütunu INSERT edebilir (`recorded_at` hariç); SELECT, UPDATE, DELETE yok; başka uygulama rolü yok. RLS yok (global Identity tablosu). Satırlar etkinleştirme işleminde, etkinleştirmeyle birlikte yazılır. Saklama süresi ve hukuki dayanak yasal incelemeye bağlıdır.
+
 #### `identity.sessions` — G
 
 Business/admin cookie session ticket store; ayrı audience

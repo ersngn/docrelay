@@ -41,6 +41,24 @@ CREATE TABLE identity.platform_admins (
   UNIQUE(user_id,role_code)
 );
 
+-- ADR-015 Amendment A5 (I01-T02): append-only consent evidence. The Identity migration ConsentRecords is the source;
+-- its grant script allows docrelay_control INSERT on the six columns other than recorded_at, and nothing else.
+CREATE TABLE identity.consent_records (
+  id uuid NOT NULL,
+  user_id uuid NOT NULL,
+  document varchar(48) NOT NULL,
+  version varchar(40) NOT NULL,
+  decision varchar(48) NOT NULL,
+  locale varchar(10) NOT NULL,
+  recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY (id),
+  CHECK (COALESCE(uuid_extract_version(id), 0) = 7),
+  CHECK (document IN ('terms','marketing')),
+  CHECK ((document = 'terms' AND decision = 'accepted') OR (document = 'marketing' AND decision IN ('granted','withdrawn'))),
+  CHECK (version ~ '^[A-Za-z0-9._-]{1,40}$'),
+  CHECK (locale IN ('tr','en'))
+);
+
 CREATE TABLE workspace.workspaces (
   id uuid NOT NULL,
   name varchar(160) NOT NULL,

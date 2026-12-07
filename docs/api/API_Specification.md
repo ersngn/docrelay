@@ -149,8 +149,8 @@ Routes relative to `/api/v1`. W = `/workspaces/{workspaceId}` is not used in thi
 - Phase: MVP; Screen: AUTH-03; Success: 204; Request: VerifyEmailRequest; Response: none.
 - Auth: public; permission: `anonymous` (Public / bootstrap only); CQRS: `VerifyEmailCommand`; Validator: `VerifyEmailCommandValidator`.
 - Filters: none; If-Match: no; Idempotency-Key: False; step-up: False; Location: none.
-- Rule: One-purpose expiring token; do not consume on GET. Activation (ADR-015 Amendment A2): the mailbox owner sets the initial `displayName` and `password`; token consumption, profile, password and confirmation commit together; invalid/expired/replayed token → 400 VALIDATION_FAILED (`token`, INVALID); no sign-in.
-- Tables (not direct CRUD contract): identity.users.
+- Rule: One-purpose expiring token; do not consume on GET. Activation (ADR-015 Amendment A2): the mailbox owner sets the initial `displayName` and `password`; token consumption, profile, password and confirmation commit together; invalid/expired/replayed token → 400 VALIDATION_FAILED (`token`, INVALID); no sign-in. Consent (ADR-015 Amendment A5): `acceptTerms` (true), `termsVersion` and `locale` are required, `marketingConsent` with `marketingConsentVersion` optional; versions are compared with the published ones before any token work (400 on a mismatch, nothing consumed); no published terms version → 503; the records are written in the activation's transaction.
+- Tables (not direct CRUD contract): identity.users, identity.consent_records.
 - Errors: VALIDATION_FAILED, CSRF_INVALID, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
 
 #### ResendVerification — POST `/auth/email/resend`

@@ -369,10 +369,11 @@ jobs:
       - name: Start PostgreSQL and create the roles (per-run passwords in a password file)
         run: |
           set -euo pipefail
-          secret() { local value; value="$(openssl rand -hex 24)"; echo "::add-mask::$value"; printf '%s' "$value"; }
+          # The mask command must go to the step's own output, never into a command substitution.
           umask 077
           passfile="$RUNNER_TEMP/e2e.pgpass"
-          admin="$(secret)"
+          admin="$(openssl rand -hex 24)"
+          echo "::add-mask::$admin"
           : > "$passfile"
           printf 'POSTGRES_USER=docrelay_admin\nPOSTGRES_DB=docrelay\nPOSTGRES_PASSWORD=%s\n' "$admin" > "$RUNNER_TEMP/e2e-postgres.env"
           printf '127.0.0.1:5432:docrelay:docrelay_admin:%s\n' "$admin" >> "$passfile"
@@ -384,7 +385,8 @@ jobs:
           done
           settings=""
           for role in migrator app scheduler control mailer; do
-            value="$(secret)"
+            value="$(openssl rand -hex 24)"
+            echo "::add-mask::$value"
             settings+="SET docrelay.${role}_password = '${value}';"$'\n'
             printf '127.0.0.1:5432:docrelay:docrelay_%s:%s\n' "$role" "$value" >> "$passfile"
           done

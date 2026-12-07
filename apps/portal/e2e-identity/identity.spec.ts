@@ -40,11 +40,11 @@ async function register(page: Page, email: string, locale: Locale = "en") {
   return page.getByRole("status").first().innerText();
 }
 
-async function complete(page: Page, token: string, locale: Locale = "en", { marketing = false, password = PASSPHRASE } = {}) {
+async function complete(page: Page, token: string, locale: Locale = "en", { marketing = false, passphrase = PASSPHRASE } = {}) {
   const copy = auth[locale].completion;
   await page.goto(`/${locale}/verify-email#token=${token}`);
   await page.getByRole("textbox", { name: copy.displayNameLabel }).fill("Synthetic Owner");
-  await page.getByRole("textbox", { name: copy.passwordLabel, exact: true }).fill(password);
+  await page.getByRole("textbox", { name: copy.passwordLabel, exact: true }).fill(passphrase);
   await page.getByRole("checkbox", { name: new RegExp(copy.termsLink) }).check();
   if (marketing) await page.getByRole("checkbox", { name: copy.marketingLabel }).check();
   await page.getByRole("button", { name: copy.submit }).click();
@@ -148,7 +148,7 @@ test("a password the rules refuse is stopped in the browser, and the link still 
   page.on("request", (request) => {
     if (request.url().endsWith("/api/v1/auth/email/verify")) verifyCalls.push(request.method());
   });
-  await complete(page, token, "en", { password: "too short" });
+  await complete(page, token, "en", { passphrase: "too short" });
   await expect(page.getByText(auth.en.fieldError.passwordTooShort)).toBeVisible();
   expect(verifyCalls).toEqual([]);
   expect(account(email)).toMatchObject({ confirmed: false });
