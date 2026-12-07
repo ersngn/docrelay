@@ -46,7 +46,7 @@ public sealed partial class ControlPlaneTransaction(
 {
     // The statement a transaction sends when it begins also stores its ownership token (no extra round trip for a
     // user-scoped transaction; one for an unscoped transaction that may commit; none for a rollback-only one).
-    private const string SetUserAndOwnerSql =
+    internal const string SetUserAndOwnerSql =
         "SELECT set_config('app.user_id', $1, true), set_config('" + TransactionOwnership.Setting + "', $2, true)";
 
     private const string CommitProbeSql = "SELECT 1";

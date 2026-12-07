@@ -33,7 +33,7 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
     private const string SetScopeSql = "SELECT set_config('" + TenantSql.WorkspaceSetting + "', $1, true)";
 
     // The first scope statement of an executor-owned transaction also stores its ownership token (no extra round trip).
-    private const string SetScopeAndOwnerSql =
+    internal const string SetScopeAndOwnerSql =
         "SELECT set_config('" + TenantSql.WorkspaceSetting + "', $1, true), set_config('" + TransactionOwnership.Setting + "', $2, true)";
 
     private static readonly object NativeMarker = new();

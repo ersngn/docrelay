@@ -98,6 +98,21 @@ public sealed class TransactionOutcomeClassifierTests
         Assert.Equal(TransactionOutcomeClass.Unknown, TransactionOutcomeClassifier.RollbackFailed(new ObjectDisposedException("transaction"), sessionOpen: true, commitStarted: false));
     }
 
+    /// <summary>
+    /// Every statement that stores the ownership token stores it for the transaction only (the third argument of
+    /// <c>set_config</c>): a token that outlived a COMMIT would let a replacement transaction pass the probe.
+    /// </summary>
+    [Theory]
+    [InlineData(TransactionOwnership.EstablishSql, "set_config('app.transaction_owner', $1, true)")]
+    [InlineData(TenantScopeInterceptor.SetScopeAndOwnerSql, "set_config('app.transaction_owner', $2, true)")]
+    [InlineData(DocRelay.BuildingBlocks.Infrastructure.ControlPlane.ControlPlaneTransaction.SetUserAndOwnerSql, "set_config('app.transaction_owner', $2, true)")]
+    public void The_ownership_token_is_always_stored_transaction_locally(string statement, string expected)
+    {
+        Assert.Contains(expected, statement, StringComparison.Ordinal);
+        Assert.DoesNotContain("false", statement, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(";", statement, StringComparison.Ordinal); // one statement: no round trip of its own
+    }
+
     /// <summary>TB-15: the severity is read from the field that is never localized. A FATAL error whose displayed severity
     /// is translated still counts as a lost session, and a translated ERROR is still a server rejection.</summary>
     [Fact]

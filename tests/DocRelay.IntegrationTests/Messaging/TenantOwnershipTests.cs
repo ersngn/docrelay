@@ -166,8 +166,16 @@ public sealed class TenantOwnershipTests(PostgresFixture fixture) : IAsyncLifeti
             await command.ExecuteNonQueryAsync(Ct);
         }
 
-        await using var unassigned = new NpgsqlCommand("SELECT pg_current_xact_id_if_assigned() IS NULL", connection, transaction);
-        Assert.True((bool)(await unassigned.ExecuteScalarAsync(Ct))!);
+        await using (var unassigned = new NpgsqlCommand("SELECT pg_current_xact_id_if_assigned() IS NULL", connection, transaction))
+        {
+            Assert.True((bool)(await unassigned.ExecuteScalarAsync(Ct))!);
+        }
+
+        // The token ends with its transaction, on the same connection and without any pool reset: a replacement
+        // transaction begun after a premature COMMIT can never inherit it.
+        await transaction.CommitAsync(Ct);
+        await using var after = new NpgsqlCommand("SELECT coalesce(current_setting('app.transaction_owner', true), '')", connection);
+        Assert.Equal("", (string)(await after.ExecuteScalarAsync(Ct))!);
     }
 
     /// <summary>TA-24: an EF-native transaction outside the executor is scoped as before and carries no token.</summary>
