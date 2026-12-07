@@ -135,12 +135,15 @@ class RepositoryExceptionTests(unittest.TestCase):
         manifests = sorted(folder.glob('*.json'))
         for path in manifests:
             value = compat.load_manifest(path)
-            self.assertLessEqual(len(value['allowedErrors']), 2, path.name)
-        self.assertEqual(['CR-I01-05.json'], [p.name for p in manifests])
+            self.assertLessEqual(len(value['allowedErrors']), 3, path.name)
+        # Exactly the owner-approved exceptions, each with exactly its approved findings. CR-I01-05 (PR #23) ended
+        # with its merge and was removed by the next contract change; CR-I01-08 is ADR-015 Amendment A5 (PR #37).
+        self.assertEqual(['CR-I01-08.json'], [p.name for p in manifests])
         self.assertEqual(
-            ['POST /auth/email/verify added the new required request property `displayName`',
-             'POST /auth/email/verify added the new required request property `password`'],
-            compat.load_manifest(folder / 'CR-I01-05.json')['allowedErrors'])
+            ['POST /auth/email/verify added the new required request property `acceptTerms`',
+             'POST /auth/email/verify added the new required request property `locale`',
+             'POST /auth/email/verify added the new required request property `termsVersion`'],
+            compat.load_manifest(folder / 'CR-I01-08.json')['allowedErrors'])
 
 
 if __name__ == '__main__':

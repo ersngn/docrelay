@@ -99,7 +99,7 @@ export interface paths {
         put?: never;
         /**
          * Verify Email
-         * @description One-purpose expiring token; do not consume on GET. Email-first activation (ADR-015 A2) - the mailbox owner sets the initial display name and password; the token, profile, password and confirmation commit together; no sign-in.
+         * @description One-purpose expiring token; do not consume on GET. Email-first activation (ADR-015 A2) - the mailbox owner sets the initial display name and password; the token, profile, password and confirmation commit together; no sign-in. The request also carries the terms acceptance in the displayed version and language and, optionally, marketing consent (ADR-015 A5); a version other than the published one is VALIDATION_FAILED and consumes nothing, and activation is SERVICE_UNAVAILABLE while no terms version is published.
          */
         post: operations["verifyEmail"];
         delete?: never;
@@ -3204,6 +3204,19 @@ export interface components {
             token: string;
             displayName: string;
             password: string;
+            /** @description Must be true (ADR-015 A5). Acceptance of the terms in the version below; never implied. */
+            acceptTerms: boolean;
+            /** @description The terms version the client displayed. It must equal the server's published version. */
+            termsVersion: string;
+            /**
+             * @description The language the account-completion page was shown in. Recorded with the acceptance; never defaulted.
+             * @enum {string}
+             */
+            locale: "tr" | "en";
+            /** @description Optional and independent of activation. Refused while no marketing-consent version is published. */
+            marketingConsent?: boolean;
+            /** @description Required when marketingConsent is true; the marketing-consent version the client displayed. */
+            marketingConsentVersion?: string;
         };
         PasswordReset: {
             token: string;

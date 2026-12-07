@@ -1,0 +1,18 @@
+{
+  "id": "CR-I01-08",
+  "story": "I01-T02",
+  "pullRequest": 37,
+  "approvedBy": "owner (I01-T02 consolidated decision request, consent design: \"Approve terms and marketing\")",
+  "approvedOn": "2026-12-07",
+  "reason": "Pre-release breaking change of the account-completion request (ADR-015 Amendment A5): VerifyEmail now requires the terms acceptance, the displayed terms version and the page language. No client of this operation has been released; the portal's first client ships in the same pull request.",
+  "baseRef": "31b35944a08ac3defaa910db16973d916f49c401",
+  "baseSpecSha256": "f5a16811bbd33e2dcff282d691c2c1ab33b081fbcd894936e6bc8695d09f99de",
+  "candidateSpecSha256": "1675fc4ddf2f3887394faaf5d18b4347f29a9d9c45fb003aa9c940e3ff8ea104",
+  "allowedErrors": [
+    "POST /auth/email/verify added the new required request property `acceptTerms`",
+    "POST /auth/email/verify added the new required request property `locale`",
+    "POST /auth/email/verify added the new required request property `termsVersion`"
+  ],
+  "knownWarnings": [],
+  "lifecycle": "Applies only while the base spec equals main at baseRef and the candidate spec equals the reviewed PR #37 content. Any further change to docs/api/openapi.yaml in the PR, or any change to it on main, makes it inapplicable (the check then fails until re-approved). After PR #37 merges the base differs, so it can never apply again; remove this file in the next change to the API contract."
+}
