@@ -2,7 +2,7 @@ using System.Collections.Concurrent;
 using System.Data.Common;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 
-namespace DocRelay.IntegrationTests.Identity;
+namespace DocRelay.IntegrationTests.Database;
 
 /// <summary>Records the exact SQL text of every command an EF context sends (test only; never parameter values).</summary>
 internal sealed class CommandCapture : DbCommandInterceptor

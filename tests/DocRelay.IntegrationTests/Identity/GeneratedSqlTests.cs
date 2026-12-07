@@ -5,6 +5,8 @@ using DocRelay.IntegrationTests.Database;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
+using static DocRelay.IntegrationTests.Database.GeneratedSql;
+
 namespace DocRelay.IntegrationTests.Identity;
 
 /// <summary>
@@ -112,16 +114,9 @@ public sealed partial class GeneratedSqlTests(PostgresFixture fixture) : IAsyncL
         return [.. _capture.Commands];
     }
 
-    private static string Single(IEnumerable<string> commands, string prefix)
-    {
-        var statements = commands.SelectMany(static c => c.Split(";\n", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            .Where(s => s.StartsWith(prefix, StringComparison.Ordinal)).ToList();
-        return Assert.Single(statements);
-    }
-
     /// <summary>The ordered statements of a flow after its unscoped lookups (plain SELECTs without a lock are omitted).</summary>
     private static string[] Shape(IEnumerable<string> commands) =>
-        commands.SelectMany(static c => c.Split(";\n", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        GeneratedSql.Statements(commands)
             .Select(static s => s switch
             {
                 _ when s.Contains("clock_timestamp()", StringComparison.Ordinal) => "CLOCK",
@@ -136,14 +131,6 @@ public sealed partial class GeneratedSqlTests(PostgresFixture fixture) : IAsyncL
     [GeneratedRegex(@"FROM identity\.(\w+)", RegexOptions.CultureInvariant)]
     private static partial Regex LockedTable();
 
-    private static string[] InsertColumns(string insert) =>
-        InsertList().Match(insert).Groups[1].Value.Split(',', StringSplitOptions.TrimEntries);
-
-    private static string[] SetColumns(string update) =>
-        SetClause().Matches(update).Select(static m => m.Groups[1].Value).ToArray();
-
-    private static string[] Sorted(IEnumerable<string> values) => [.. values.Order(StringComparer.Ordinal)];
-
     private static async Task RecordAsync(IEnumerable<(string Flow, List<string> Commands)> flows)
     {
         if (Environment.GetEnvironmentVariable("DOCRELAY_SQL_EVIDENCE") is not { Length: > 0 } path)
@@ -154,10 +141,4 @@ public sealed partial class GeneratedSqlTests(PostgresFixture fixture) : IAsyncL
         var lines = flows.SelectMany(static f => new[] { $"## {f.Flow}" }.Concat(f.Commands.Select(static c => c.Trim() + "\n")));
         await File.WriteAllLinesAsync(path, lines, TestContext.Current.CancellationToken);
     }
-
-    [GeneratedRegex(@"^INSERT INTO identity\.\w+ \(([^)]*)\)", RegexOptions.CultureInvariant)]
-    private static partial Regex InsertList();
-
-    [GeneratedRegex(@"(?:SET|,)\s+(?:\w+\.)?(\w+) = ", RegexOptions.CultureInvariant)]
-    private static partial Regex SetClause();
 }

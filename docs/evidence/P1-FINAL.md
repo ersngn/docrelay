@@ -83,3 +83,25 @@ test. It is covered by the two facts above (the same ids; byte-identical SQL).
 | One byte of a frozen script changed | the manifest test (unit) and the fingerprint test (the loader refuses the script) |
 | Two statements of the messaging migration swapped | the fingerprint test |
 | A migration calling a SQL helper | not plantable any more (the helpers are gone); the architecture test still scans every migration for calls into DocRelay code other than the script loader |
+
+## 3. P1-H: shared transaction and generated-SQL test infrastructure
+
+Test-only, plus one table in the standards. No production code changes.
+
+| Duplicated before | One shared helper now (`tests/DocRelay.IntegrationTests/Database`) |
+|---|---|
+| `CommandCapture` and `SavepointCapture` lived with the Identity tests | `CommandCapture.cs`, for every module |
+| Generated-SQL assertions (one statement by prefix, INSERT and SET column lists) were private to the Identity test | `GeneratedSql` |
+| Three log captures (`CapturingLoggerProvider`, a private `EventLog`, `EventCapture`) | `EventCapture` (structured events, and `Lines` for whole-log text searches) |
+| Three throwing loggers | `ThrowingLogs` (every event, or one event id) |
+| Four copies of "hold a COMMIT inside the test trigger" | `CommitHold`; the four test classes keep a one-line wrapper with their lock and role |
+| Two copies of "find the provider's failure in the exception chain" | `ExceptionChain.Find<T>` |
+
+- **Files are named after their type:** the earlier mixed files were split (`CommitHold.cs`, `TestLimits.cs`,
+  `ExceptionChain.cs`, `EventCapture.cs`, `ThrowingLogs.cs`).
+- **The two executors are documented side by side** in the backend standards §10.
+- **Not done, on purpose:** the plan's "one place that clears the change tracker and connection". The two executors'
+  reset steps differ in what they restore and report, and merging them would be an executor refactoring; the owner's
+  directive for this package excludes that.
+- **Verification:** the refactored tests are the verification; they run unchanged in what they assert. PR CI is
+  recorded in §7.

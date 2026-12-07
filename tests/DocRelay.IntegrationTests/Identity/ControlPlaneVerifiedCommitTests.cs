@@ -303,45 +303,14 @@ public sealed class ControlPlaneVerifiedCommitTests(PostgresFixture fixture) : I
 
     // ---- the commit step itself (I3, I5) -----------------------------------------------------------------------------
 
-    /// <summary>Holds the advisory lock, starts the operation, waits until its backend (docrelay_control) is inside COMMIT,
-    /// runs <paramref name="atCommit"/>, then releases the lock.</summary>
-    private async Task<Task<T>> DuringCommitAsync<T>(Func<Task<T>> operation, Func<NpgsqlConnection, Task> atCommit)
-    {
-        await using var admin = new NpgsqlConnection(db.AdminConnectionString);
-        await admin.OpenAsync(Ct);
-        await using (var take = new NpgsqlCommand($"SELECT pg_advisory_lock({CommitLock})", admin))
+    /// <summary>Runs <paramref name="atCommit"/> while the operation's COMMIT is held inside the test trigger, then gives the
+    /// server a moment to act on it before the COMMIT is released.</summary>
+    private Task<Task<T>> DuringCommitAsync<T>(Func<Task<T>> operation, Func<NpgsqlConnection, Task> atCommit) =>
+        CommitHold.RunAsync(db.AdminConnectionString, CommitLock, "docrelay_control", operation, async (_, admin) =>
         {
-            await take.ExecuteNonQueryAsync(Ct);
-        }
-
-        var running = Task.Run(operation, CancellationToken.None);
-        var deadline = DateTime.UtcNow.AddSeconds(30);
-        while (true)
-        {
-            await using var q = new NpgsqlCommand("""
-                SELECT count(*) > 0 FROM pg_stat_activity a JOIN pg_locks l ON l.pid = a.pid
-                WHERE l.locktype = 'advisory' AND NOT l.granted AND a.datname = current_database()
-                  AND a.usename = 'docrelay_control' AND a.query ILIKE '%COMMIT%'
-                """, admin);
-            if ((bool)(await q.ExecuteScalarAsync(Ct))!)
-            {
-                break;
-            }
-
-            Assert.True(DateTime.UtcNow < deadline, "the control-plane backend never waited inside COMMIT");
-            Assert.False(running.IsCompleted, "the operation ended before reaching COMMIT");
-            await Task.Delay(20, Ct);
-        }
-
-        await atCommit(admin);
-        await Task.Delay(300, Ct);
-        await using (var release = new NpgsqlCommand($"SELECT pg_advisory_unlock({CommitLock})", admin))
-        {
-            await release.ExecuteNonQueryAsync(Ct);
-        }
-
-        return running;
-    }
+            await atCommit(admin);
+            await Task.Delay(300, Ct);
+        }, Ct);
 
     /// <summary>T8: cancelling the request token while COMMIT runs never abandons the started commit.</summary>
     [Fact]

@@ -112,18 +112,6 @@ public sealed class ControlPlaneOutcomeTests(PostgresFixture fixture) : IAsyncLi
         Assert.Equal(stamp, await StampAsync());
     }
 
-    /// <summary>The provider's failure, also when EF's execution strategy wrapped a transient one.</summary>
-    private static void AssertProviderFailure(Exception? error)
-    {
-        var current = error;
-        while (current is not null and not NpgsqlException)
-        {
-            current = current.InnerException;
-        }
-
-        Assert.True(current is NpgsqlException, $"not a provider failure: {error?.GetType().Name}");
-    }
-
     private static void AssertNoRollbackClaim(Exception? error)
     {
         Assert.NotNull(error);
@@ -131,44 +119,9 @@ public sealed class ControlPlaneOutcomeTests(PostgresFixture fixture) : IAsyncLi
         Assert.DoesNotContain("it cannot commit", error.Message, StringComparison.Ordinal);
     }
 
-    /// <summary>Holds the advisory lock, starts the operation, waits until its backend is inside COMMIT, runs
-    /// <paramref name="atCommit"/>, then releases the lock.</summary>
-    private async Task<Task<T>> DuringCommitAsync<T>(Func<Task<T>> operation, Func<NpgsqlConnection, Task> atCommit)
-    {
-        await using var admin = new NpgsqlConnection(db.AdminConnectionString);
-        await admin.OpenAsync(Ct);
-        await using (var take = new NpgsqlCommand($"SELECT pg_advisory_lock({CommitLock})", admin))
-        {
-            await take.ExecuteNonQueryAsync(Ct);
-        }
-
-        var running = Task.Run(operation, CancellationToken.None);
-        var deadline = DateTime.UtcNow.AddSeconds(30);
-        while (true)
-        {
-            await using var q = new NpgsqlCommand("""
-                SELECT count(*) > 0 FROM pg_stat_activity a JOIN pg_locks l ON l.pid = a.pid
-                WHERE l.locktype = 'advisory' AND NOT l.granted AND a.datname = current_database()
-                  AND a.usename = 'docrelay_control' AND a.query ILIKE '%COMMIT%'
-                """, admin);
-            if ((bool)(await q.ExecuteScalarAsync(Ct))!)
-            {
-                break;
-            }
-
-            Assert.True(DateTime.UtcNow < deadline, "the control-plane backend never waited inside COMMIT");
-            Assert.False(running.IsCompleted, "the operation ended before reaching COMMIT");
-            await Task.Delay(20, Ct);
-        }
-
-        await atCommit(admin);
-        await using (var release = new NpgsqlCommand($"SELECT pg_advisory_unlock({CommitLock})", admin))
-        {
-            await release.ExecuteNonQueryAsync(Ct);
-        }
-
-        return running;
-    }
+    /// <summary>Runs <paramref name="atCommit"/> while the operation's COMMIT is held inside the test trigger.</summary>
+    private Task<Task<T>> DuringCommitAsync<T>(Func<Task<T>> operation, Func<NpgsqlConnection, Task> atCommit) =>
+        CommitHold.RunAsync(db.AdminConnectionString, CommitLock, "docrelay_control", operation, (_, admin) => atCommit(admin), Ct);
 
     private async Task WaitForStampAsync(string stamp)
     {
@@ -451,7 +404,7 @@ public sealed class ControlPlaneOutcomeTests(PostgresFixture fixture) : IAsyncLi
             await WriteStampAsync(x.Context, "never", ct); // the next command fails
         }));
 
-        AssertProviderFailure(error); // the failure of that command
+        Assert.NotNull(ExceptionChain.Find<NpgsqlException>(error)); // the provider's failure of that command
         var logged = _logs.SingleOutcome(EventCapture.ControlOutcome, "ConnectionLossBeforeCommit", LogLevel.Warning);
         Assert.Equal("before commit", logged.Fields["Phase"]);
         Assert.Equal("lost", logged.Fields["Session"]);

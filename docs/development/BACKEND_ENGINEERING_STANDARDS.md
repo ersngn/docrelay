@@ -282,6 +282,22 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
   - The values are initial development and test defaults. Production values are an open deployment decision, and the
     commit step's bound (M-1) stays a Major production-readiness item until they are decided and verified.
   - The Migrator is not affected.
+- **The two executors side by side.** They are two classes on purpose (different roles, scopes and context models);
+  what they share is the outcome rule set, not a base class.
+
+  | | Tenant plane (`TenantUnitOfWork`) | Control plane (`ControlPlaneTransaction`) |
+  |---|---|---|
+  | Database role | `docrelay_app` | `docrelay_control` |
+  | Scope | `app.workspace_id`, set by the scope interceptor on every adoption | `app.user_id`, set once at begin (`ForUser`); none when unscoped |
+  | Contexts | join lazily; one joined operation at a time (leases) | every registered context is enlisted at begin |
+  | Ownership token | stored by the first scope statement | stored by the begin statement; none for `UnscopedRollbackOnly` |
+  | Unawaited work at the outcome | detected: the transaction is disqualified, contexts become unusable, event 41003 | forbidden by contract only |
+  | Commit | probe and `COMMIT` in one batch, with the commit bound | the same |
+  | Outcome classification | `TransactionOutcomeClassifier` | the same |
+  | Outcome event | 41005 | 41004 |
+  | Cleanup event | 41002 | 41001 |
+  | After every outcome | change tracker cleared, transaction detached, a fresh connection object per context | the same |
+
 - **Deliberate multi-transaction flows** (Identity: an unscoped lookup, then a user-scoped write) are explicit separate
   executor calls, documented on the handler. Never fold them into a universal behavior.
 - **Document the lock order and keep it.** Identity locks the account, then the token.

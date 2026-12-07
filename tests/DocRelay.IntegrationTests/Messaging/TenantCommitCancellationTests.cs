@@ -146,36 +146,18 @@ public sealed class TenantCommitCancellationTests(PostgresFixture fixture) : IAs
         });
 
     /// <summary>
-    /// Holds the commit lock, starts <paramref name="operation"/>, waits until its backend executes COMMIT (blocked in
-    /// the deferred trigger), runs <paramref name="atCommit"/> (it returns whether a server-side effect should be awaited),
-    /// waits up to 2 s for the waiting COMMIT to end, then releases the lock.
+    /// Runs <paramref name="atCommit"/> while the operation's COMMIT is held inside the test trigger, then waits up to 2 s
+    /// for the waiting COMMIT to end (a server-side effect of <paramref name="atCommit"/>) before the lock is released.
     /// </summary>
-    private async Task<Task<T>> DuringCommitAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationToken token, Func<NpgsqlConnection, Task<bool>> atCommit)
-    {
-        await using var admin = new NpgsqlConnection(db.AdminConnectionString);
-        await admin.OpenAsync(Ct);
-        await using (var take = new NpgsqlCommand($"SELECT pg_advisory_lock({CommitLock})", admin))
+    private Task<Task<T>> DuringCommitAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationToken token, Func<NpgsqlConnection, Task<bool>> atCommit) =>
+        CommitHold.RunAsync(db.AdminConnectionString, CommitLock, "docrelay_app", () => operation(token), async (_, admin) =>
         {
-            await take.ExecuteNonQueryAsync(Ct);
-        }
-
-        var running = operation(token);
-        Assert.True(await WaitAsync(admin, "COMMIT waits in the deferred trigger", """
-            SELECT count(*) > 0 FROM pg_stat_activity a JOIN pg_locks l ON l.pid = a.pid
-            WHERE l.locktype = 'advisory' AND NOT l.granted AND a.query = 'COMMIT' AND a.datname = current_database()
-            """, TimeSpan.FromSeconds(30)));
-        await atCommit(admin);
-        await WaitAsync(admin, "the waiting COMMIT ended", """
-            SELECT NOT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_database d ON d.oid = l.database
-                               WHERE l.locktype = 'advisory' AND NOT l.granted AND d.datname = current_database())
-            """, TimeSpan.FromSeconds(2));
-        await using (var release = new NpgsqlCommand($"SELECT pg_advisory_unlock({CommitLock})", admin))
-        {
-            await release.ExecuteNonQueryAsync(Ct);
-        }
-
-        return running;
-    }
+            await atCommit(admin);
+            await WaitAsync(admin, "the waiting COMMIT ended", """
+                SELECT NOT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_database d ON d.oid = l.database
+                                   WHERE l.locktype = 'advisory' AND NOT l.granted AND d.datname = current_database())
+                """, TimeSpan.FromSeconds(2));
+        }, Ct);
 
     private static async Task<bool> WaitAsync(NpgsqlConnection admin, string what, string sql, TimeSpan timeout)
     {
