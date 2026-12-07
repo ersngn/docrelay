@@ -404,6 +404,78 @@ public sealed class TenantOutcomeTests(PostgresFixture fixture) : IAsyncLifetime
         await AssertRecoveredAsync(x, "after-ack-lost", relayed);
     }
 
+    // ---- TD-01, TD-02, TD-03: repeating an operation after an ambiguous outcome ----------------------------------------
+
+    private Task<long> CompletedReceipts() =>
+        _h.AdminScalarAsync("SELECT count(*) FROM messaging.idempotency_requests WHERE workspace_id = $1 AND status_code IS NOT NULL", _wa);
+
+    /// <summary>
+    /// TD-01 and TD-02: the answer to an applied COMMIT is lost, so the caller of an idempotent command sees a failure.
+    /// Repeating it with the same key and payload replays the committed result (the receipt was committed in the same
+    /// transaction as the effect); the same key with another payload is a conflict. One effect, one receipt.
+    /// </summary>
+    [Fact]
+    public async Task After_a_lost_answer_the_same_key_replays_the_committed_result_and_another_payload_conflicts()
+    {
+        const string name = "commit-wait-repeat-safe";
+        const string key = "k-p1d2-td01-0000001";
+        await using var relay = new TcpRelay(db.RuntimeConnectionString);
+        var logs = new EventCapture();
+        await using var relayed = Harness(logs, relay);
+
+        var running = await DuringCommitAsync(() => relayed.CreateParentAsync(_wa, name, key), _ =>
+        {
+            relay.WithholdServerToClient(); // the client never receives the COMMIT's answer
+            return Task.CompletedTask;
+        });
+        await WaitForParentAsync(name); // the server applied the COMMIT
+        relay.ResetWithheldClients();
+
+        var first = await Record.ExceptionAsync(() => running.WaitAsync(TimeSpan.FromSeconds(30), Ct));
+        Assert.NotNull(first); // a failure for work that was applied
+        logs.SingleOutcome(EventCapture.TenantOutcome, "AmbiguousCommit", LogLevel.Error);
+        var committed = await _h.AdminGuidAsync("SELECT id FROM tenancy_probe.parents WHERE name = $1", name);
+
+        var replayed = await _h.CreateParentAsync(_wa, name, key);
+        Assert.True(replayed.IsSuccess);
+        Assert.Equal(committed, replayed.Value); // the committed resource, not a second one
+
+        var conflicting = await _h.CreateParentAsync(_wa, "another-payload", key);
+        Assert.False(conflicting.IsSuccess);
+        Assert.Equal(BuildingBlocks.Application.Results.ErrorCodes.IdempotencyConflict, conflicting.Error.Code);
+
+        Assert.Equal(1L, await Parents(name));
+        Assert.Equal(0L, await Parents("another-payload"));
+        Assert.Equal(1L, await CompletedReceipts());
+    }
+
+    /// <summary>
+    /// TD-03, the in-flight variant: a duplicate that arrives while the first commit is still in flight is answered with
+    /// "operation in progress" (its reservation waits on the first, then gives up); it never runs the effect a second
+    /// time. The first then commits.
+    /// </summary>
+    [Fact]
+    public async Task A_duplicate_arriving_while_the_first_commit_is_in_flight_never_runs_the_effect_twice()
+    {
+        const string name = "commit-wait-duplicate";
+        const string key = "k-p1d2-td03-0000001";
+        await using var other = MessagingHarness.Create(db);
+        BuildingBlocks.Application.Results.Result<Guid>? duplicate = null;
+
+        var running = await DuringCommitAsync(() => _h.CreateParentAsync(_wa, name, key), async _ =>
+        {
+            duplicate = await other.CreateParentAsync(_wa, name, key).WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        });
+
+        var first = await running.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        Assert.True(first.IsSuccess);
+        Assert.NotNull(duplicate);
+        Assert.False(duplicate.Value.IsSuccess);
+        Assert.Equal(BuildingBlocks.Application.Results.ErrorCodes.OperationInProgress, duplicate.Value.Error.Code);
+        Assert.Equal(1L, await Parents(name));
+        Assert.Equal(1L, await CompletedReceipts());
+    }
+
     // ---- TB-13: the transport fails while the commit batch is written ---------------------------------------------------
 
     [Fact]
