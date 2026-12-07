@@ -351,15 +351,35 @@ test("terms that changed while the page was open are reported; showing the curre
   await expect(page.getByRole("heading", { level: 1, name: auth.en.completion.title })).toBeVisible();
   const addresses: string[] = [];
   page.on("framenavigated", (frame) => addresses.push(frame.url()));
+  const requests: { url: string; headers: Record<string, string>; body: string }[] = [];
+  page.on("request", (request) => requests.push({ url: request.url(), headers: request.headers(), body: request.postData() ?? "" }));
+  // The page's refresh (an RSC request) is held, to see the form while the current version is being fetched.
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/en/verify-email*", async (route) => {
+    if (route.request().headers()["rsc"] === "1") await held;
+    await route.continue();
+  });
 
   await page.getByRole("button", { name: auth.en.formError.showCurrentTerms }).click();
   const terms = page.getByRole("checkbox", { name: new RegExp(auth.en.completion.termsLink) });
+  const submit = page.getByRole("button", { name: auth.en.completion.submit });
   await expect(terms).not.toBeChecked(); // the previous acceptance no longer applies
-  await expect(terms).toBeFocused();
+  await expect(terms).toBeDisabled(); // nothing can be accepted before the current version is shown
+  await expect(submit).toBeDisabled();
   await expect(page.getByRole("main").getByRole("alert")).toHaveCount(0);
+  release();
+  await expect(terms).toBeEnabled();
+  await expect(terms).toBeFocused();
   await page.waitForLoadState("networkidle");
   expect(await page.evaluate(() => location.href + JSON.stringify(history.state))).not.toContain(TOKEN);
   expect(addresses.join(" ")).not.toContain(TOKEN);
+  expect(requests.some((r) => r.headers["rsc"] === "1"), "the page's server part was rendered again").toBe(true);
+  // The token only ever leaves the browser in the body of an activation request.
+  for (const r of requests) {
+    expect(r.url + JSON.stringify(r.headers)).not.toContain(TOKEN);
+    if (r.body.includes(TOKEN)) expect(r.url).toContain("/api/v1/auth/email/verify");
+  }
 
   await terms.check();
   await page.getByRole("button", { name: auth.en.completion.submit }).click();

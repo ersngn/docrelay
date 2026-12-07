@@ -9,7 +9,7 @@ import { TextField } from "@docrelay/ui/text-field";
 import { zodResolver } from "@hookform/resolvers/zod";
 import NextLink from "next/link";
 import { useRouter } from "next/navigation";
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, useTransition, type FormEvent } from "react";
 import { Controller, useForm } from "react-hook-form";
 
 import { failureText, fieldErrorKey, isRejectedLink, isStaleConsent } from "../../lib/auth/failureText.ts";
@@ -54,6 +54,9 @@ export function AccountCompletionForm({
 }) {
   const { link, discard } = useVerificationLink();
   const router = useRouter();
+  // While the current documents are fetched, nothing can be accepted or sent: an acceptance belongs to the version shown.
+  const [isShowingCurrentTerms, startShowingCurrentTerms] = useTransition();
+  const focusTermsWhenShown = useRef(false);
   const [api] = useState(() => createIdentityApi());
   const [activated, setActivated] = useState(false);
   const [linkRejected, setLinkRejected] = useState(false);
@@ -117,15 +120,22 @@ export function AccountCompletionForm({
 
   /**
    * Shows the documents published now: the page's server part is rendered again (it reads the configuration per
-   * request) while the link stays in memory, never in the address. The previous acceptance no longer applies.
+   * request) while the link stays in memory, never in the address. The previous acceptance no longer applies; the
+   * boxes are enabled, and the Terms box receives focus, only once the current version is shown.
    */
   function showCurrentTerms() {
     setMessage(null);
     form.resetField("acceptTerms");
     form.resetField("marketingConsent");
-    form.setFocus("acceptTerms");
-    router.refresh();
+    focusTermsWhenShown.current = true;
+    startShowingCurrentTerms(() => router.refresh());
   }
+
+  useEffect(() => {
+    if (isShowingCurrentTerms || !focusTermsWhenShown.current) return;
+    focusTermsWhenShown.current = false;
+    form.setFocus("acceptTerms");
+  }, [isShowingCurrentTerms, form]);
 
   /** One request at a time: the link's token is never sent twice by a repeated submit. */
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -208,6 +218,7 @@ export function AccountCompletionForm({
             <div ref={(row) => field.ref(row && { focus: () => row.querySelector<HTMLElement>('[role="checkbox"]')?.focus() })}>
               <Checkbox
                 required
+                disabled={isShowingCurrentTerms}
                 checked={field.value}
                 onCheckedChange={(checked) => field.onChange(checked === true)}
                 error={errorText("acceptTerms")}
@@ -222,14 +233,20 @@ export function AccountCompletionForm({
             control={form.control}
             name="marketingConsent"
             render={({ field }) => (
-              <Checkbox checked={field.value} onCheckedChange={(checked) => field.onChange(checked === true)} label={copy.completion.marketingLabel} hint={copy.completion.marketingHint} />
+              <Checkbox
+                disabled={isShowingCurrentTerms}
+                checked={field.value}
+                onCheckedChange={(checked) => field.onChange(checked === true)}
+                label={copy.completion.marketingLabel}
+                hint={copy.completion.marketingHint}
+              />
             )}
           />
         )}
         <p className="type-body text-dr-muted">
           <DocumentSentence sentence={copy.completion.privacy} linkText={copy.completion.privacyLink} href={documents.privacyNoticeUrl} newTabLabel={newTabLabel} />
         </p>
-        <Button type="submit" loading={form.formState.isSubmitting} className="w-full">
+        <Button type="submit" loading={form.formState.isSubmitting} disabled={isShowingCurrentTerms} className="w-full">
           {copy.completion.submit}
         </Button>
       </form>

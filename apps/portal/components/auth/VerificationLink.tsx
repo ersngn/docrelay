@@ -43,8 +43,9 @@ export function VerificationLink({ children, closed = false }: { children: React
   const firstReading = useRef<{ token: string | null } | null>(null);
 
   useEffect(() => {
-    // The address is only known in the browser, after hydration.
-    firstReading.current ??= { token: closed ? null : readLinkToken(window.location.hash) };
+    // The address is only known in the browser, after hydration. A page that is (or became) closed keeps no link.
+    if (closed) firstReading.current = { token: null };
+    else firstReading.current ??= { token: readLinkToken(window.location.hash) };
     const { token } = firstReading.current;
     setLink(token === null ? { status: "missing" } : { status: "present", token });
     // After this commit's effects: the router patches history in an effect that runs after this one.
