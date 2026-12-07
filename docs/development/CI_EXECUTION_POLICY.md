@@ -27,7 +27,7 @@ saves runner time by **not running irrelevant scopes**. It never reduces the tes
 | `hygiene` (repository hygiene and backlog scripts) | always on | every run except visual-candidate rendering |
 | `contract` (OpenAPI breaking-change check) | `contract` | the contract is selected |
 | `backend` (.NET build, unit, architecture, integration; D01 offline browser regression) | `backend` | the backend is selected |
-| `frontend`, `marketing-e2e`, `portal-e2e`, `ui-components` | `frontend` | the frontend is selected (`ui-components` also for candidates) |
+| `frontend`, `marketing-e2e`, `portal-e2e`, `identity-e2e`, `ui-components` | `frontend` | the frontend is selected (`ui-components` also for candidates) |
 | `gate` (`CI gate`) | — | always, after every other job; check name per §4 and §6 |
 
 **Always-on repository checks** (`hygiene`), on every change including documentation:

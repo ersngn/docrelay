@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    I01-T02 end-to-end fixtures (test-only). The portal's browser tests against the real API call this console tool to
+    read a verification link the way the email relay will (I01-T04), to issue an already expired link, and to read the
+    resulting account state. It connects with the database administrator of a throwaway CI database and is never part
+    of a host: no src/ project references it, and it exposes nothing over the network. Synthetic data only.
+  -->
+  <PropertyGroup>
+    <IsTestProject>false</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Not an xUnit project: drop the implicit using that tests/Directory.Build.props adds for test projects. -->
+    <Using Remove="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Modules\Identity\DocRelay.Identity.Infrastructure\DocRelay.Identity.Infrastructure.csproj" />
+  </ItemGroup>
+
+</Project>

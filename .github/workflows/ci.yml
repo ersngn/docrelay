@@ -317,6 +317,106 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  identity-e2e:
+    # I01-T02: registration and account completion through the production portal build against the real Identity API
+    # and PostgreSQL. Everything is local to the job: a throwaway database container, the repository's role bootstrap,
+    # the Migrator and the API on loopback. Passwords are generated per run and reach the processes only through a
+    # PostgreSQL password file; the verification-token key is generated per run and masked. Verification links are
+    # read with the test-only fixtures tool (tests/DocRelay.PortalE2E.Fixtures); no email is sent. Synthetic data only.
+    name: Portal end-to-end with the Identity API (PostgreSQL, Playwright Chromium)
+    needs: classify
+    if: needs.classify.outputs.frontend == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      DOCRELAY_API_ORIGIN: http://127.0.0.1:5080
+      ASPNETCORE_URLS: http://127.0.0.1:5080
+      Api__Csrf__AllowedOrigins__0: http://127.0.0.1:3202
+      # The browser plays the TLS edge in these tests (X-Forwarded-Proto), and the portal forwards it from loopback.
+      Api__ForwardedHeaders__KnownProxies__0: 127.0.0.1
+      Identity__Consent__TermsVersion: synthetic-terms-1
+      Identity__Consent__MarketingVersion: synthetic-marketing-1
+      Identity__EmailVerification__ResendCooldown: "00:00:01"
+      Identity__VerificationTokens__ActiveKeyVersion: "1"
+      ConnectionStrings__DocRelayMigrator: Host=127.0.0.1;Port=5432;Database=docrelay;Username=docrelay_migrator
+      ConnectionStrings__DocRelayControl: Host=127.0.0.1;Port=5432;Database=docrelay;Username=docrelay_control
+      ConnectionStrings__DocRelayRuntime: Host=127.0.0.1;Port=5432;Database=docrelay;Username=docrelay_app
+      ConnectionStrings__DocRelayE2EAdmin: Host=127.0.0.1;Port=5432;Database=docrelay;Username=docrelay_admin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1 (version from packageManager)
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      # CI=true makes every restore a locked restore (Directory.Build.props); warnings are errors.
+      - name: Build the API, the Migrator and the fixtures tool
+        run: |
+          for project in src/Hosts/DocRelay.Api src/Hosts/DocRelay.Migrator tests/DocRelay.PortalE2E.Fixtures; do
+            dotnet build "$project" -c Release
+          done
+      - name: Install (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+      - name: Install Chromium and system dependencies (Playwright version from the lockfile)
+        run: pnpm --filter @docrelay/portal exec playwright install --with-deps chromium
+      - name: Build portal (production)
+        run: pnpm --filter @docrelay/portal build
+      - name: Start PostgreSQL and create the roles (per-run passwords in a password file)
+        run: |
+          set -euo pipefail
+          secret() { local value; value="$(openssl rand -hex 24)"; echo "::add-mask::$value"; printf '%s' "$value"; }
+          umask 077
+          passfile="$RUNNER_TEMP/e2e.pgpass"
+          admin="$(secret)"
+          : > "$passfile"
+          printf 'POSTGRES_USER=docrelay_admin\nPOSTGRES_DB=docrelay\nPOSTGRES_PASSWORD=%s\n' "$admin" > "$RUNNER_TEMP/e2e-postgres.env"
+          printf '127.0.0.1:5432:docrelay:docrelay_admin:%s\n' "$admin" >> "$passfile"
+          docker run -d --name e2e-postgres --env-file "$RUNNER_TEMP/e2e-postgres.env" -p 127.0.0.1:5432:5432 postgres:17.8-alpine
+          rm "$RUNNER_TEMP/e2e-postgres.env"
+          for attempt in $(seq 1 60); do
+            docker exec e2e-postgres pg_isready -h 127.0.0.1 -U docrelay_admin -d docrelay && break
+            sleep 1
+          done
+          settings=""
+          for role in migrator app scheduler control mailer; do
+            value="$(secret)"
+            settings+="SET docrelay.${role}_password = '${value}';"$'\n'
+            printf '127.0.0.1:5432:docrelay:docrelay_%s:%s\n' "$role" "$value" >> "$passfile"
+          done
+          { printf '%s' "$settings"; cat infra/db/bootstrap-roles.sql; } \
+            | docker exec -i e2e-postgres psql -q -v ON_ERROR_STOP=1 -U docrelay_admin -d docrelay -f -
+          echo "PGPASSFILE=$passfile" >> "$GITHUB_ENV"
+          key="$(openssl rand -base64 32)"
+          echo "::add-mask::$key"
+          echo "Identity__VerificationTokens__Keys__1=$key" >> "$GITHUB_ENV"
+          mkdir "$RUNNER_TEMP/e2e-outbound-keys"
+          echo "Identity__OutboundProtection__KeyDirectory=$RUNNER_TEMP/e2e-outbound-keys" >> "$GITHUB_ENV"
+      - name: Apply the migrations (Migrator)
+        run: dotnet run --project src/Hosts/DocRelay.Migrator -c Release --no-build
+      - name: Start the API
+        run: |
+          set -euo pipefail
+          nohup dotnet run --project src/Hosts/DocRelay.Api -c Release --no-build > "$RUNNER_TEMP/api.log" 2>&1 &
+          for attempt in $(seq 1 60); do
+            curl -fsS http://127.0.0.1:5080/health/live > /dev/null && exit 0
+            sleep 1
+          done
+          echo "The API did not become live." >&2
+          tail -n 50 "$RUNNER_TEMP/api.log" >&2
+          exit 1
+      - name: Playwright registration and account completion against the API
+        env:
+          DOCRELAY_E2E_FIXTURES: ${{ github.workspace }}/tests/DocRelay.PortalE2E.Fixtures/bin/Release/net10.0/DocRelay.PortalE2E.Fixtures.dll
+        run: pnpm --filter @docrelay/portal test:e2e:identity
+      - name: API log on failure (synthetic data; the API never logs tokens, passwords or addresses)
+        if: failure()
+        run: tail -n 200 "$RUNNER_TEMP/api.log"
+
   ui-components:
     # @docrelay/ui component tooling: Storybook build, story tests with axe and keyboard play
     # functions (every event), a fast baseline-manifest preflight, and the Playwright visual matrix
@@ -427,7 +527,7 @@ jobs:
   #  - 'Visual candidates (not merge evidence)': candidate rendering.
   gate:
     name: ${{ github.event_name != 'workflow_dispatch' && 'CI gate' || (inputs.visual_mode == 'candidates' && 'Visual candidates (not merge evidence)' || format('CI gate (manual {0})', inputs.scope || 'auto')) }}
-    needs: [classify, hygiene, contract, backend, frontend, marketing-e2e, portal-e2e, ui-components]
+    needs: [classify, hygiene, contract, backend, frontend, marketing-e2e, portal-e2e, identity-e2e, ui-components]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

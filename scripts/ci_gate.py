@@ -31,6 +31,7 @@ REQUIREMENTS: dict[str, str | None] = {
     "frontend": "frontend",
     "marketing-e2e": "frontend",
     "portal-e2e": "frontend",
+    "identity-e2e": "frontend",
     "ui-components": "frontend",
 }
 SCOPE_FLAGS = ("backend", "frontend", "contract")

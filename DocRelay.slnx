@@ -106,6 +106,7 @@
   <Folder Name="/tests/">
     <Project Path="tests/DocRelay.ArchitectureTests/DocRelay.ArchitectureTests.csproj" />
     <Project Path="tests/DocRelay.IntegrationTests/DocRelay.IntegrationTests.csproj" />
+    <Project Path="tests/DocRelay.PortalE2E.Fixtures/DocRelay.PortalE2E.Fixtures.csproj" />
     <Project Path="tests/DocRelay.Spikes.StorageScanner/DocRelay.Spikes.StorageScanner.csproj" />
     <Project Path="tests/DocRelay.Spikes.StorageRemote/DocRelay.Spikes.StorageRemote.csproj" />
     <Project Path="tests/DocRelay.UnitTests/DocRelay.UnitTests.csproj" />

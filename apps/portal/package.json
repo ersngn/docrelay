@@ -10,7 +10,8 @@
     "lint": "eslint .",
     "typecheck": "next typegen && tsc --noEmit",
     "test": "node --test \"test/*.test.mjs\" \"test/*.test.ts\"",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:e2e:identity": "playwright test -c playwright.identity.config.ts"
   },
   "dependencies": {
     "@docrelay/api-types": "workspace:*",

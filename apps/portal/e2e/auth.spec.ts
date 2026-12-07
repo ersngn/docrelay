@@ -245,16 +245,16 @@ test("the form refuses missing or short values in place and sends nothing; the f
 test("the password visibility toggle changes only the input type and reports its state", async ({ page }) => {
   await identityApi(page);
   await open(page, `/en/verify-email#token=${TOKEN}`);
-  const password = page.getByRole("textbox", { name: auth.en.completion.passwordLabel, exact: true });
+  const passwordField = page.getByRole("textbox", { name: auth.en.completion.passwordLabel, exact: true });
   const toggle = page.getByRole("button", { name: auth.en.completion.showPassword });
-  await password.fill(PASSPHRASE);
-  await expect(password).toHaveAttribute("type", "password");
+  await passwordField.fill(PASSPHRASE);
+  await expect(passwordField).toHaveAttribute("type", "password");
   await expect(toggle).toHaveAttribute("aria-pressed", "false");
   await toggle.click();
-  await expect(password).toHaveAttribute("type", "text");
+  await expect(passwordField).toHaveAttribute("type", "text");
   await expect(page.getByRole("button", { name: auth.en.completion.hidePassword })).toHaveAttribute("aria-pressed", "true");
-  await expect(password).toHaveValue(PASSPHRASE);
-  await expect(password).toHaveAttribute("autocomplete", "new-password");
+  await expect(passwordField).toHaveValue(PASSPHRASE);
+  await expect(passwordField).toHaveAttribute("autocomplete", "new-password");
 });
 
 test("a rejected password keeps the link: the field says what to change and the next attempt uses the same token", async ({ page }) => {
@@ -262,10 +262,10 @@ test("a rejected password keeps the link: the field says what to change and the 
   await open(page, `/en/verify-email#token=${TOKEN}`);
   await fillCompletion(page);
   await page.getByRole("button", { name: auth.en.completion.submit }).click();
-  const password = page.getByRole("textbox", { name: auth.en.completion.passwordLabel, exact: true });
-  await expect(password).toBeFocused();
+  const passwordField = page.getByRole("textbox", { name: auth.en.completion.passwordLabel, exact: true });
+  await expect(passwordField).toBeFocused();
   await expect(page.getByText(auth.en.fieldError.passwordRejected)).toBeVisible();
-  await password.fill(`${PASSPHRASE} two`);
+  await passwordField.fill(`${PASSPHRASE} two`);
   await page.getByRole("button", { name: auth.en.completion.submit }).click();
   await expect(page.getByRole("heading", { name: auth.en.activated.title })).toBeVisible();
   expect(api.mutations().map((m) => (m.body as { token: string }).token)).toEqual([TOKEN, TOKEN]);
