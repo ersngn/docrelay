@@ -469,13 +469,11 @@ public sealed partial class BackendStandardsTests
     // ---- Migrations ---------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// Merged migrations that still render SQL through mutable C# helpers (audit H7; P1 work package A). They are
-    /// immutable history: never edited here, frozen by P1 with byte-equivalence proof.
+    /// Merged migrations that still render SQL through mutable C# helpers (audit H7). Empty since P1-A froze the SQL of the
+    /// twelve initial schemas, the messaging schema and the workspace registry into hash-pinned scripts; it stays empty: a
+    /// new migration ships its SQL as scripts.
     /// </summary>
-    private static readonly HashSet<string> MigrationHelperBaseline = new(
-        DependencyRules.Modules.Where(static m => m != "Workspaces")
-            .Select(static m => $"DocRelay.{m}.Infrastructure.Persistence.Migrations.InitialSchema"),
-        StringComparer.Ordinal);
+    private static readonly HashSet<string> MigrationHelperBaseline = new(StringComparer.Ordinal);
 
     [Fact]
     public void Migrations_call_no_mutable_sql_helpers()
@@ -497,7 +495,8 @@ public sealed partial class BackendStandardsTests
             .ToList();
 
         Assert.True(violations.Count == 0, "migrations calling mutable helpers:\n" + string.Join("\n", violations));
-        Assert.All(MigrationHelperBaseline, name => Assert.Contains(migrations, m => m.FullName == name)); // no stale baseline entries
+        Assert.Empty(MigrationHelperBaseline); // P1-A: the baseline shrank to nothing
+        Assert.Equal(15, migrations.Count(m => calls.Any(c => c.OwnerType == m && c.Callee.Name == "Load"))); // every merged migration loads scripts
         Assert.Contains(calls, static c => c.OwnerType.Name == "IdentityAccounts" && c.Callee.Name == "Load"); // scan sees the scripts
     }
 

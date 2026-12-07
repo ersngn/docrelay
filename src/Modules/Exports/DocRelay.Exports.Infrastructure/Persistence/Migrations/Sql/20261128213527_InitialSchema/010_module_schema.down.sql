@@ -1,0 +1,1 @@
+REVOKE USAGE ON SCHEMA "exports" FROM "docrelay_app";

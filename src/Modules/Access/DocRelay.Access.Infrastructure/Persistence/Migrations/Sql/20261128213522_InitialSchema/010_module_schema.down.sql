@@ -1,0 +1,1 @@
+REVOKE USAGE ON SCHEMA "access" FROM "docrelay_app";

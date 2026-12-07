@@ -2,8 +2,8 @@ namespace DocRelay.IntegrationTests.Database;
 
 /// <summary>
 /// The reviewed catalog contract of the <c>workspace</c> schema (ADR-015 §1 and §3: the product workspace registry),
-/// owned by the tests and independent of the code under test: it is not built from <c>TenantSql</c>, a migration or
-/// its scripts (P1-B). It was captured once from PostgreSQL 17 after migrating main <c>cec159e</c> and reviewed against
+/// owned by the tests and independent of the code under test: it is not built from a migration, its scripts or any
+/// production SQL helper (P1-B). It was captured once from PostgreSQL 17 after migrating main <c>cec159e</c> and reviewed against
 /// ADR-015: the registry row is visible to the runtime role only, through a policy on its own id, and the runtime role
 /// may only read it. A deliberate schema or privilege change edits this file in the same reviewed change as the new
 /// migration.

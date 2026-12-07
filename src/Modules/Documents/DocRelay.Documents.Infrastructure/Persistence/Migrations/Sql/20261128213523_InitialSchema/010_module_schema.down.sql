@@ -1,0 +1,1 @@
+REVOKE USAGE ON SCHEMA "documents" FROM "docrelay_app";

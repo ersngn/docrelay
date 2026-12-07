@@ -1,0 +1,3 @@
+CREATE SCHEMA IF NOT EXISTS "access";
+REVOKE ALL ON SCHEMA "access" FROM PUBLIC;
+GRANT USAGE ON SCHEMA "access" TO "docrelay_app";

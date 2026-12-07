@@ -1,0 +1,1 @@
+REVOKE USAGE ON SCHEMA "automation" FROM "docrelay_app";

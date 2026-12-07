@@ -1,0 +1,1 @@
+REVOKE USAGE ON SCHEMA "templates" FROM "docrelay_app";

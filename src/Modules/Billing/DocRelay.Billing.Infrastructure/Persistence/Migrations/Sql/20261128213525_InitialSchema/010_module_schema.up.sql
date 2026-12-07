@@ -1,0 +1,3 @@
+CREATE SCHEMA IF NOT EXISTS "billing";
+REVOKE ALL ON SCHEMA "billing" FROM PUBLIC;
+GRANT USAGE ON SCHEMA "billing" TO "docrelay_app";
