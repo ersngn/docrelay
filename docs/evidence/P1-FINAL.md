@@ -47,9 +47,10 @@ use `TenantSql` at all; its remaining unit test checks the identifier validation
 
 **Controls added after the final review** (cases 27 to 30 of the same test): a module schema with another owner, a
 schema privilege held by PUBLIC, a missing reviewed schema grant, and the remaining parts of a role (login,
-inheritance, a role-level setting, a membership). Every kind of rule now has a control, and the schema-access and
-role rules have one per part; the two directions of each comparison ("unexpected" and "missing") share one piece of
-code and are not each planted for every kind. The controls run inside one transaction that is rolled back, so no
+inheritance, a role-level setting, a membership). Every kind of rule now has a control. The schema-access rule has
+one per part; of a role's attributes, superuser, bypassrls and createrole have none of their own (they are compared
+in the same line as the five that have). The two directions of each comparison ("unexpected" and "missing") share
+one piece of code and are not each planted for every kind. The controls run inside one transaction that is rolled back, so no
 other test sees the changed roles.
 
 ## 2. P1-A: frozen migration SQL (A.1 Messaging, A.2 Workspaces, A.3 the remaining modules)
@@ -292,12 +293,14 @@ code.
 | [47784720576](https://github.com/ersngn/docrelay/actions/runs/47784720576) | `2509ba9` | P1-H | success |
 | [47786617176](https://github.com/ersngn/docrelay/actions/runs/47786617176) | `b244a57` | P1-F | success |
 | [47788761568](https://github.com/ersngn/docrelay/actions/runs/47788761568) | `8633dca` | P1-G and the reconciled plan (the head the reviewers read) | success: 1,876 tests, 0 failed, 0 skipped |
-| [47795089470](https://github.com/ersngn/docrelay/actions/runs/47795089470) | `b15da86` | the changes after the reviews (**the last code change**) | **success: 1,900 tests, 0 failed, 0 skipped; `CI gate` success** |
+| [47795089470](https://github.com/ersngn/docrelay/actions/runs/47795089470) | `b15da86` | the changes after the reviews | success: 1,900 tests, 0 failed, 0 skipped; `CI gate` success |
+| [47796383129](https://github.com/ersngn/docrelay/actions/runs/47796383129) | `2550167` | records only | success; `CI gate` success |
+| [47799523851](https://github.com/ersngn/docrelay/actions/runs/47799523851) | `fc436bd` | the changes after the confirmation reviews (**the last code change**) | **success: 1,900 tests, 0 failed, 0 skipped; `CI gate` success** |
 
 The run of `48a6367` alone was cancelled by the next push and is covered by the run of `8633dca`. The commit that
-adds this table changes documentation only; its run is named in the pull request.
+completes this table changes documentation only; its run is named in the pull request.
 
-Local, on `b15da86`: Release build with 0 warnings; 292 unit tests, 132 architecture tests and the script tests pass;
+Local, on `fc436bd`: Release build with 0 warnings; 292 unit tests, 132 architecture tests and the script tests pass;
 repository hygiene passes. Integration tests do not run locally (no Docker); every PostgreSQL result here is from CI.
 
 ### 7.2 Diagnostic runs (manual, never-merged branches; each fails on purpose in its one report test)
@@ -306,9 +309,10 @@ repository hygiene passes. Integration tests do not run locally (no Docker); eve
 |---|---|---|---|
 | [47788389742](https://github.com/ersngn/docrelay/actions/runs/47788389742) | `diagnostic/p1-a-schema-dump` `5c6faea` | the schema dump before freezing | §2.4 |
 | [47789618756](https://github.com/ersngn/docrelay/actions/runs/47789618756) | `diagnostic/p1-a-schema-dump` `2b4727c` | the schema dump after freezing | §2.4: identical |
-| [47795333404](https://github.com/ersngn/docrelay/actions/runs/47795333404) | `mutation/p1-final-controls` `4a9a0bb` (`b15da86` plus a defect switch) | negative controls on PostgreSQL | §7.3 |
+| [47795333404](https://github.com/ersngn/docrelay/actions/runs/47795333404) | `mutation/p1-final-controls` `4a9a0bb` (`b15da86` plus a defect switch) | negative controls on PostgreSQL, with the first form of the token check (at the commit) | the same 14 of 14 as §7.3 |
+| [47799610970](https://github.com/ersngn/docrelay/actions/runs/47799610970) | `mutation/p1-final-controls` `84612c0` (`fc436bd` plus the defect switch) | the same controls on the final code (the token check at the join) | §7.3 |
 
-### 7.3 Negative controls on PostgreSQL (run 47795333404)
+### 7.3 Negative controls on PostgreSQL (run 47799610970, on the final code)
 
 One planted defect at a time; the named test runs as the real role and must fail. The eight tests used pass without
 a defect in the same run (harness controls). **14 of 14 planted cases were caught.**
@@ -324,10 +328,11 @@ a defect in the same run (harness controls). **14 of 14 planted cases were caugh
 | The job statement ignores the tenant filter | job statement (generated SQL) | the `WHERE` clause lost `workspace_id` |
 | The receipt does not write the status code | receipt statement | only `resource_id` is set |
 | The receipt writes an ungranted column | receipt statement | `42501: permission denied for table idempotency_requests` |
-| A context that joined without the token may commit | `A_context_that_joined_without_the_ownership_token_cannot_commit` | the value came back: the commit was not refused |
+| A context may join without the token | `A_context_that_would_join_without_the_ownership_token_is_refused_and_the_transaction_cannot_commit` | the join did not fail |
 | A refused rollback is not reported | the exception-path test on each executor; the rollback-only test | no ownership-violation event |
 
-The run's other 1,900 tests passed. The switch and the report test exist only on that branch.
+The run's other 1,900 tests passed. The switch and the report test exist only on that branch. The earlier run
+47795333404 gave the same result for the code of `b15da86`, where the token check still stood at the commit.
 
 ## 8. Independent reviews of the whole branch
 
@@ -342,7 +347,7 @@ part (`1222ada`) and the sources of truth, without the implementer's conclusions
 
 | Finding (reviews) | Disposition |
 |---|---|
-| A joined tenant context without the token would commit with the plain probe; the control plane would do the same if its token were ever missing (security, code) | **Fixed, fail closed** (`3600a30`; `docs/evidence/P1-D.2.md` §11.7) |
+| A joined tenant context without the token would commit with the plain probe; the control plane would do the same if its token were ever missing (security, code) | **Fixed, fail closed** (`3600a30`; the tenant check moved to the join in `fc436bd`; `docs/evidence/P1-D.2.md` §11.7) |
 | The exception path after a premature commit was untested and departs from the approved text (architecture) | **Tests added**; the departure is listed for the owner |
 | The SQL-text screen's blind spots; no guard on the token setting (architecture, security, code) | **Fixed** (`3600a30`); the remaining limits are stated in ADR-015 A4.6 and the standards |
 | The migration fingerprint left out values of some types (security, architecture) | **Fixed** (`b15da86`; §2.4) |
@@ -355,3 +360,16 @@ part (`1222ada`) and the sources of truth, without the implementer's conclusions
 | SQLSTATE 22012 from another source inside COMMIT would be reported as an ownership violation (code, security) | **Recorded**: conservative, nothing is reported as committed |
 | The idempotency update grants looked wider than the code needs (code) | **Not a defect:** the reservation upsert writes those columns; a comment in the expectation says so |
 | A hard-coded migration count in an architecture test (code, architecture) | **Changed** to a lower bound with its reason |
+
+**Confirmation pass** (the code and security reviewers, on the changes made because of their findings):
+
+| Review | Head | Verdict | What it still named | Disposition |
+|---|---|---|---|---|
+| Code | `2550167` | **Confirmed:** no open Blocker or Major, no new defect | the comparison of the completed fingerprints cites no run; the control plane's new refusal reused a misleading message | the comparison is local and its steps are written down (§2.4); the refusal has a message of its own (`fc436bd`) |
+| Security | `2550167` | **Confirmed:** no open Blocker or Major, no new defect | one ordering the commit-time token check missed (a mis-wired context joins first and replaces the transaction; a correctly wired one then stores the token); a comment marker inside a SQL string literal blinds the screen; list items of the fingerprint; wording | the check moved to the join, as the reviewer proposed (`fc436bd`); the screen's limit is stated; list items are described like any value; wording corrected |
+| Security | `fc436bd` | **Confirmed:** that ordering is closed, no new defect | the records had to cite runs for the final code | this section and §7 |
+
+One note of the code review stays as recorded: two ownership tests prove less than their text suggests on their own
+(the pooled-backend check after a transaction, and a check of the token statements' text); the transaction-local
+property itself is proven by the replaced-transaction tests. The architecture review was not repeated; its findings
+are dispositioned in the table above.

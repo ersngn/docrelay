@@ -1913,8 +1913,9 @@ first, then the same disposal):
 | Where | Head | Result |
 |---|---|---|
 | PR CI [47772559080](https://github.com/ersngn/docrelay/actions/runs/47772559080) | `364bd8d` (ownership and repeat-safety tests) | **success**: 1872 tests, 0 failed, 0 skipped; `CI gate` success |
-| PR CI [47795089470](https://github.com/ersngn/docrelay/actions/runs/47795089470) | `b15da86` (with the changes of §11.7) | **success**: 1,900 tests, 0 failed, 0 skipped; `CI gate` success |
-| Manual [47795333404](https://github.com/ersngn/docrelay/actions/runs/47795333404) | `mutation/p1-final-controls` `4a9a0bb` (never merged) | the planted defects of §11.7's checks are caught: a joined context without the token allowed to commit; a refused rollback not reported, on both executors (`docs/evidence/P1-FINAL.md` §7.3) |
+| PR CI [47795089470](https://github.com/ersngn/docrelay/actions/runs/47795089470) | `b15da86` (the changes of §11.7 in their first form: the token check at the commit) | success: 1,900 tests, 0 failed, 0 skipped; `CI gate` success |
+| PR CI [47799523851](https://github.com/ersngn/docrelay/actions/runs/47799523851) | `fc436bd` (the final form: the token check at the join) | **success**: 1,900 tests, 0 failed, 0 skipped; `CI gate` success |
+| Manual [47799610970](https://github.com/ersngn/docrelay/actions/runs/47799610970) | `mutation/p1-final-controls` `84612c0` (`fc436bd` plus a defect switch; never merged) | the planted defects of §11.7's checks are caught on the final code: a context allowed to join without the token; a refused rollback not reported, on both executors (`docs/evidence/P1-FINAL.md` §7.3). Run 47795333404 gave the same for the first form |
 
 Later heads of the consolidated branch are recorded in `docs/evidence/P1-FINAL.md` (§7).
 
