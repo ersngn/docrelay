@@ -42,11 +42,21 @@ internal static class RoleVerifyingDataSource
         settings.MaxPoolSize = limits.MaxPoolSize;
         // Session defaults of the server, appended last: a value the connection string carries is overridden, and the
         // environment's default options are never consulted.
-        settings.Options = string.IsNullOrWhiteSpace(settings.Options) ? limits.StartupOptions : $"{settings.Options} {limits.StartupOptions}";
+        var inInitializer = Mutation.Is("limits-in-initializer");
+        if (Mutation.Is("options-first"))
+        {
+            settings.Options = $"{limits.StartupOptions} {settings.Options}";
+        }
+        else if (!inInitializer)
+        {
+            settings.Options = string.IsNullOrWhiteSpace(settings.Options) ? limits.StartupOptions : $"{settings.Options} {limits.StartupOptions}";
+        }
+
+        var set = $"SET statement_timeout = {DataSourceLimits.Milliseconds(limits.StatementTimeout)}; SET idle_in_transaction_session_timeout = {DataSourceLimits.Milliseconds(limits.IdleInTransactionTimeout)}; SET transaction_timeout = {DataSourceLimits.Milliseconds(limits.TransactionTimeout)}";
         // Ambient System.Transactions must not open connections outside the scoped-transaction model.
         settings.Enlist = false;
         // Pooled connections are reset (DISCARD ALL) when reused, so no session state crosses tenants or requests.
-        settings.NoResetOnClose = false;
+        settings.NoResetOnClose = Mutation.Is("no-reset-on-close");
         // Multiplexing shares physical connections between commands; incompatible with per-transaction scope.
         settings.Multiplexing = false;
         // Constraint/error details can contain row values (PII); never surface them.
@@ -55,11 +65,27 @@ internal static class RoleVerifyingDataSource
         builder.UsePhysicalConnectionInitializer(
             connection =>
             {
+                if (inInitializer)
+                {
+#pragma warning disable CA2100
+                    using var limit = new NpgsqlCommand(set, connection);
+#pragma warning restore CA2100
+                    limit.ExecuteNonQuery();
+                }
+
                 using var command = CreateCheck(connection, verification);
                 ThrowUnlessVerified(command.ExecuteScalar(), verification);
             },
             async connection =>
             {
+                if (inInitializer)
+                {
+#pragma warning disable CA2100
+                    await using var limit = new NpgsqlCommand(set, connection);
+#pragma warning restore CA2100
+                    await limit.ExecuteNonQueryAsync().ConfigureAwait(false);
+                }
+
                 await using var command = CreateCheck(connection, verification);
                 ThrowUnlessVerified(await command.ExecuteScalarAsync().ConfigureAwait(false), verification);
             });

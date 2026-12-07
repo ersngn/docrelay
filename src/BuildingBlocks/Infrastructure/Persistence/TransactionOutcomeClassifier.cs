@@ -64,6 +64,11 @@ internal static class TransactionOutcomeClassifier
         }
 
         var server = error as PostgresException;
+        if (Mutation.Is("session-state-ignored"))
+        {
+            sessionOpen = true;
+        }
+
         if (!sessionOpen || IsSessionEnding(server))
         {
             return TransactionOutcomeClass.AmbiguousCommit;

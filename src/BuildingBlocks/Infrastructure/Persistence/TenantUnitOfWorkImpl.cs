@@ -467,8 +467,7 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
             batch = new NpgsqlBatch(connection, transaction.Transaction)
             {
                 BatchCommands = { new NpgsqlBatchCommand(CommitProbeSql), new NpgsqlBatchCommand(CommitSql) },
-                Timeout = DataSourceLimits.Seconds( // the commit bound
-                    (_dataSource ?? throw new InvalidOperationException("No runtime data source.")).Limits.CommitTimeout),
+                Timeout = DataSourceLimits.Seconds(Mutation.Is("commit-bound-ignored") ? _dataSource!.Limits.CommandTimeout : _dataSource!.Limits.CommitTimeout),
             };
         }
         catch (Exception ex) when (IsCleanupFailure(ex))
@@ -503,6 +502,11 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
             {
                 transaction.MarkFailed(); // the probe found the transaction aborted: PostgreSQL discarded the COMMIT
                 throw await RefuseAsync(transaction, TransactionOutcomeReport.Phases.CommitExecution, ex).ConfigureAwait(false);
+            }
+
+            if (Mutation.Is("rollback-after-failed-commit"))
+            {
+                await RollbackAsync(transaction).ConfigureAwait(false);
             }
 
             Report(transaction, failed, TransactionOutcomeReport.Phases.CommitExecution, ex);
@@ -563,6 +567,14 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
         var report = TransactionOutcomeReport.Create(outcome, phase, error, TransactionOutcomeClassifier.IsOpen(transaction.Connection), rollback);
         try
         {
+            if (Mutation.Is("exception-logged"))
+            {
+#pragma warning disable CA1848, CA2254
+                _logger.LogError(new EventId(41005), error, "Tenant transaction outcome: " + error?.Message);
+#pragma warning restore CA1848, CA2254
+                return;
+            }
+
             LogOutcome(_logger, report.Level, report.Outcome, report.Phase, report.ErrorType, report.SqlState, report.Severity, report.Session, report.Rollback);
         }
         catch (Exception logFailure) when (IsCleanupFailure(logFailure))

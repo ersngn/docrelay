@@ -174,7 +174,7 @@ public sealed partial class ControlPlaneTransaction(
     /// </summary>
     private async Task VerifiedCommitAsync()
     {
-        _settled = true;
+        _settled = !Mutation.Is("rollback-after-failed-commit");
         var connection = _connection!;
         NpgsqlBatch batch;
         try
@@ -182,7 +182,7 @@ public sealed partial class ControlPlaneTransaction(
             batch = new NpgsqlBatch(connection, _transaction)
             {
                 BatchCommands = { new NpgsqlBatchCommand(CommitProbeSql), new NpgsqlBatchCommand(CommitSql) },
-                Timeout = DataSourceLimits.Seconds(dataSource.Limits.CommitTimeout), // the commit bound
+                Timeout = DataSourceLimits.Seconds(Mutation.Is("commit-bound-ignored") ? dataSource.Limits.CommandTimeout : dataSource.Limits.CommitTimeout),
             };
         }
         catch (Exception ex) when (IsCleanupFailure(ex))
@@ -395,6 +395,14 @@ public sealed partial class ControlPlaneTransaction(
         var report = TransactionOutcomeReport.Create(outcome, phase, error, SessionOpen, rollback);
         try
         {
+            if (Mutation.Is("exception-logged"))
+            {
+#pragma warning disable CA1848, CA2254
+                logger.LogError(new EventId(41004), error, "Control-plane transaction outcome: " + error?.Message);
+#pragma warning restore CA1848, CA2254
+                return;
+            }
+
             LogOutcome(logger, report.Level, report.Outcome, report.Phase, report.ErrorType, report.SqlState, report.Severity, report.Session, report.Rollback);
         }
         catch (Exception logFailure) when (IsCleanupFailure(logFailure))
