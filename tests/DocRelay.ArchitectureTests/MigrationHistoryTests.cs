@@ -49,6 +49,24 @@ public sealed class MigrationHistoryTests
             "migration fingerprints differ:\n" + string.Join("\n", actual.OrderBy(static e => e.Key, StringComparer.Ordinal).Select(static e => $"        [\"{e.Key}\"] = \"{e.Value}\",")));
     }
 
+    /// <summary>
+    /// The upgrade path: a database migrated by an earlier build records each migration under its id, so a migration
+    /// that keeps its id is never run again there. Freezing the SQL must not change an id.
+    /// </summary>
+    [Fact]
+    public void Every_merged_migration_keeps_its_id()
+    {
+        var ids = Migrations.Select(static t => t.GetCustomAttribute<MigrationAttribute>()!.Id).Order(StringComparer.Ordinal).ToList();
+
+        Assert.Equal(
+        [
+            "20261128213516_InitialSchema", "20261128213517_InitialSchema", "20261128213518_InitialSchema", "20261128213520_InitialSchema",
+            "20261128213521_InitialSchema", "20261128213522_InitialSchema", "20261128213523_InitialSchema", "20261128213524_InitialSchema",
+            "20261128213525_InitialSchema", "20261128213527_InitialSchema", "20261128213528_InitialSchema", "20261128213529_InitialSchema",
+            "20261129121732_WorkspaceRegistry", "20261129190027_MessagingSchema", "20261202201055_IdentityAccounts",
+        ], ids);
+    }
+
     private static string Fingerprint(Migration migration)
     {
         var text = new StringBuilder();

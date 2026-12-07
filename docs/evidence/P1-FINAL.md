@@ -44,3 +44,42 @@ No test expectation is read from, or rendered by, the production SQL helpers any
 | The migrated database satisfies every expectation | `CatalogInvariantTests.Migrated_database_satisfies_all_tenant_invariants` |
 | A fresh install and a roll-back-and-reapply satisfy them | `WorkspaceRegistryMigrationTests`, `IdentityMigrationRoundTripTests` (both call the same invariants on a database built from nothing) |
 | Each rule detects a violation (negative controls, on PostgreSQL) | `CatalogInvariantTests.Each_invariant_detects_a_matching_violation`: the 19 earlier cases unchanged, plus a changed column default, a dropped constraint, an unreviewed index, a weakened policy expression, an unreviewed table privilege and column privilege, an unreviewed schema grant, and a role that gains an attribute |
+
+## 2. P1-A: frozen migration SQL (A.1 Messaging, A.2 Workspaces, A.3 the remaining modules)
+
+### 2.1 What changed
+
+| Group | Migrations | Statements frozen |
+|---|---|---|
+| A.1 | `MessagingSchema` | 17 (the schema, row-level security, grants and registry foreign key of the four tenant tables, the dispatch queue with its policies and grants, the schema's down statement) |
+| A.2 | `Workspaces.InitialSchema`, `WorkspaceRegistry` | 4 |
+| A.3 | `InitialSchema` of the other eleven modules | 22 |
+
+- Each statement a merged migration rendered through a C# helper is now a versioned script next to the migration,
+  embedded in the module's assembly and loaded with a pinned SHA-256 (`MigrationScripts`, as Identity's account
+  migration already did). 43 scripts; the immutable manifest lists 49.
+- **Retired, because nothing calls them any more:** `TenantMigrationBuilderExtensions`, `MessagingSql` and the
+  DDL-rendering methods of `TenantSql` (with the unit tests of those methods). `TenantSql` keeps the fixed names and
+  the identifier validation that production code uses.
+- The helper baseline of the architecture test is empty: no merged migration calls a SQL helper, and a new one
+  cannot.
+
+### 2.2 Equivalence
+
+| Path | Proof |
+|---|---|
+| **The SQL a migration runs** | `MigrationHistoryTests.Every_merged_migration_runs_exactly_the_operations_it_ran_when_it_was_merged`: a fingerprint per migration of every statement's text, byte for byte and in order, and of the shape of every other operation. The fingerprints were committed **before** the change (`76df7fe`; no migration or helper file differed from main `cec159e`) and are unchanged after it |
+| **Fresh install** | PostgreSQL, in PR CI: the test database is built from nothing by the frozen scripts, and `CatalogInvariantTests.Migrated_database_satisfies_all_tenant_invariants` compares it with the test-owned expectations of P1-B (captured before the change): structure, policies, grants, schema access, role attributes |
+| **Roll back and reapply** | `WorkspaceRegistryMigrationTests` rolls the messaging and registry migrations back and reapplies them on a new database, then checks the same expectations; `IdentityMigrationRoundTripTests` does the same for Identity |
+| **Upgrade from an earlier build** | a database migrated by main records each migration under its id, and no id changed (`Every_merged_migration_keeps_its_id`; no designer or snapshot file differs from main), so the new build runs nothing there. `MigrationTests.Migrations_are_idempotent_and_leave_nothing_pending` shows the second run is empty |
+
+An upgrade of a database created by main's own binaries is not executed as such: both builds cannot run in one
+test. It is covered by the two facts above (the same ids; byte-identical SQL).
+
+### 2.3 Negative controls
+
+| Planted change | Caught by |
+|---|---|
+| One byte of a frozen script changed | the manifest test (unit) and the fingerprint test (the loader refuses the script) |
+| Two statements of the messaging migration swapped | the fingerprint test |
+| A migration calling a SQL helper | not plantable any more (the helpers are gone); the architecture test still scans every migration for calls into DocRelay code other than the script loader |
