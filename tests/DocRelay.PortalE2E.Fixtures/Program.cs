@@ -69,8 +69,9 @@ async Task<int> ExpiredTokenAsync()
         return Fail("no pending account exists for this address");
     }
 
-    // The database is the time authority (ADR-015 A2.4): the token expired an hour ago by its clock.
-    var now = await ScalarAsync<DateTimeOffset>("SELECT clock_timestamp()");
+    // The database is the time authority (ADR-015 A2.4): the token expired an hour ago by its clock. Npgsql reads a
+    // timestamptz as a UTC DateTime.
+    var now = new DateTimeOffset(await ScalarAsync<DateTime>("SELECT clock_timestamp()"));
     var keyOptions = new VerificationTokenKeyOptions { ActiveKeyVersion = configuration.GetValue<int>($"{VerificationTokenKeyOptions.SectionName}:ActiveKeyVersion") };
     foreach (var key in configuration.GetSection($"{VerificationTokenKeyOptions.SectionName}:Keys").GetChildren())
     {

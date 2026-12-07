@@ -289,6 +289,25 @@ for (const locale of LOCALES) {
   });
 }
 
+test("a link opened again in the same tab starts a fresh form with the new token", async ({ page }) => {
+  const second = "kX9-synthetic-second-token-8Rn3";
+  const api = await identityApi(page, { "email/verify": [activated, activated] });
+  await open(page, `/en/verify-email#token=${TOKEN}`);
+  await fillCompletion(page);
+  await page.getByRole("button", { name: auth.en.completion.submit }).click();
+  await expect(page.getByRole("heading", { level: 1, name: auth.en.activated.title })).toBeVisible();
+
+  // The address is now /en/verify-email, so this only changes the fragment: the page does not reload.
+  await page.goto(`/en/verify-email#token=${second}`);
+  await expect(page.getByRole("heading", { level: 1, name: auth.en.completion.title })).toBeVisible();
+  expect(await page.evaluate(() => location.hash)).toBe("");
+  await expect(page.getByRole("textbox", { name: auth.en.completion.displayNameLabel })).toHaveValue("");
+  await fillCompletion(page);
+  await page.getByRole("button", { name: auth.en.completion.submit }).click();
+  await expect(page.getByRole("heading", { level: 1, name: auth.en.activated.title })).toBeVisible();
+  expect(api.mutations().map((m) => (m.body as { token: string }).token)).toEqual([TOKEN, second]);
+});
+
 test("a page opened without a link explains where to find it and offers a new one", async ({ page }) => {
   const api = await identityApi(page);
   await open(page, "/en/verify-email");
