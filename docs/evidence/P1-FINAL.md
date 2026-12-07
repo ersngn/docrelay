@@ -373,3 +373,16 @@ One note of the code review stays as recorded: two ownership tests prove less th
 (the pooled-backend check after a transaction, and a check of the token statements' text); the transaction-local
 property itself is proven by the replaced-transaction tests. The architecture review was not repeated; its findings
 are dispositioned in the table above.
+
+## 9. Merge and acceptance
+
+- **Owner acceptance (2026-12-07):** the consolidated implementation was accepted at
+  `d9fe54aa6e8f51423f329cd65c8bb0af9b83e125`, "including all explicitly documented implementation deviations and
+  verification limitations, for continued MVP development". It is **not production approval**.
+- **Merge:** the owner merged PR #36 manually; merge commit `31b35944a08ac3defaa910db16973d916f49c401` (parents `cec159e` and `d9fe54a`).
+- **Post-merge main CI:** run [47810011310](https://github.com/ersngn/docrelay/actions/runs/47810011310) succeeded:
+  1,900 tests, 0 failed, 0 skipped; `CI gate` success.
+- **Still open:** every production-readiness requirement listed in `P1_FOUNDATION_REMEDIATION_PLAN.md` (M-1, the
+  production values of the limits, the commit-path-only ownership check, unawaited control-plane work, the hosts' log
+  configuration, the P1-D requirements, I01-T03).
+- Recorded in the I01-T02 pull request, as the owner asked; no P1 code changed with it.

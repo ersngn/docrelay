@@ -5,8 +5,9 @@
 - **Authorization of the design phase (2026-12-04; historical):** investigation, architecture, design documentation,
   bounded diagnostic experiments and independent architectural review only. Production implementation was not
   authorized then; the owner authorized it later (§8, §9.6 and the directive of 2026-12-07).
-- **Status:** **implemented in full** on the consolidated branch `task/P1-final-foundation-remediation` (PR #36),
-  under the owner's final P1 directive of 2026-12-07. Not merged. §10 is the record of the first part (outcome
+- **Status:** **implemented in full and merged** (PR #36, merge commit `31b35944a08ac3defaa910db16973d916f49c401`,
+  2026-12-07; owner acceptance and post-merge CI: `docs/evidence/P1-FINAL.md` §9). Accepted for continued MVP
+  development, not for production. §10 is the record of the first part (outcome
   classification, logging, timeout policy; PR #30), §11 of the rest (ownership, repeat safety, errata, the negative
   controls on PostgreSQL and the in-flight check).
 - **Risk level: HIGH.** It concerns both transaction executors' ownership, commit outcome and timeout behaviour
@@ -1942,6 +1943,9 @@ no Blocker and no Major in this package. What changed because of them:
 
 **For the owner to confirm (nothing here is treated as approved by silence):** decision 2 and decision 4 of §11.4;
 items 3 and 4 of §10.9 (TC-11 not executed; decisions 3 and 6 to 10 of §10.2); TD-01's own control not executed.
+
+**Owner decision (2026-12-07):** accepted with the consolidated implementation, as documented deviations and
+verification limitations, for continued MVP development. This is not production approval, and §11.6 is unchanged.
 
 Recorded without a change: SQLSTATE 22012 raised by something else inside COMMIT (a deferred trigger) would be
 reported as an ownership violation. That is the conservative direction (nothing is reported as committed), and the

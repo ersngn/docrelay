@@ -43,7 +43,8 @@ export function parseApiOrigin(value: string | undefined): string | null {
   } catch {
     return null;
   }
-  const isOriginOnly = url.pathname === "/" && url.search === "" && url.hash === "" && url.username === "" && url.password === "";
+  // Exactly an origin: no path, query, fragment or credentials.
+  const isOriginOnly = url.href === `${url.origin}/`;
   return (url.protocol === "http:" || url.protocol === "https:") && isOriginOnly ? url.origin : null;
 }
 
