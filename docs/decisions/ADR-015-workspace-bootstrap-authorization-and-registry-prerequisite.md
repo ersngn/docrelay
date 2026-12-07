@@ -1409,12 +1409,13 @@ environment publishes a version before the legal approval.
   published terms version) and `locale` (`tr` or `en`, the language the page was shown in; never defaulted).
 - **Optional:** `marketingConsent` and, when it is `true`, `marketingConsentVersion` (equal to the published
   marketing-consent version).
-- **Errors:** shape errors are 400 `VALIDATION_FAILED` from the validator. A version other than the published one is
-  400 with the field `termsVersion` or `marketingConsentVersion` (`INVALID`); marketing consent while none is
-  published is 400 `marketingConsent` (`INVALID`). With no published terms version, activation is 503
-  `SERVICE_UNAVAILABLE`.
+- **Errors:** shape errors are 400 `VALIDATION_FAILED` from the validator. An acceptance that is absent, null or
+  false is 400 `acceptTerms` (`REQUIRED`), answered by the validator and checked again by the use case. A version other
+  than the published one is 400 with the field `termsVersion` or `marketingConsentVersion` (`INVALID`); marketing
+  consent while none is published is 400 `marketingConsent` (`INVALID`). With no published terms version, activation
+  is 503 `SERVICE_UNAVAILABLE`.
 - **Order:** the use case reads one snapshot of the published versions, then: readiness (including "a terms version
-  is published"), the version comparisons, and only then the token. A consent error therefore depends only on the
+  is published"), the acceptance, the version comparisons, and only then the token. A consent error therefore depends only on the
   request and the configuration, never on the token or the account, and never consumes the token.
 - **Compatibility:** a pre-release breaking change (three new required properties). The scoped exception CR-I01-08
   lists exactly those three findings at the pinned specification hashes; CR-I01-05 is removed (its lifecycle ended).
@@ -1447,8 +1448,13 @@ environment publishes a version before the legal approval.
   **I-4:** granting or declining marketing consent never changes the outcome of activation. **I-5:** no application
   role can change or remove a record. **I-6:** a consent error reveals nothing about the token or the account.
 - **Enforced by tests:** `ConsentAtActivationTests` (PostgreSQL, real role), the Identity catalog expectation with
-  negative controls, `GeneratedSqlTests` (statement order), unit tests of the request shape and configuration, and the
-  architecture test `Only_the_activation_use_case_writes_consent_records`.
+  negative controls, `GeneratedSqlTests` (statement order), unit tests of the request shape and configuration, the
+  start-up validation test and the architecture test `Only_the_activation_use_case_writes_consent_records`. Planted
+  defects for I-1 to I-4 and I-6 and for the single writer were run on the never-merge branch
+  `mutation/i01-t02-consent` (evidence I01-T02 §10).
+- **Version drift:** a refused version (or marketing consent while none is published) is marked by the warning event
+  42001 (`ConsentDriftLog`), which names the document kind only, never a version, token or address. Repeated events
+  mean that the portal and the API publish different versions, which stops every activation.
 
 **A5.4 Configuration (default closed).** `Identity:Consent:TermsVersion` and `Identity:Consent:MarketingVersion` on
 the API; the portal shows the forms only when its own terms version and the TR/EN document addresses are configured.
