@@ -17,7 +17,9 @@ internal static class TransactionOwnership
     internal const string EstablishSql = "SELECT set_config('" + Setting + "', $1, true)";
 
     /// <summary>Division by zero unless the setting still holds the token. It allocates no transaction id.</summary>
-    internal const string ProbeSql = "SELECT 1 / (current_setting('" + Setting + "', true) IS NOT DISTINCT FROM $1)::int";
+    internal static string ProbeSql => Mutation.Is("probe-allocates-xid")
+        ? "SELECT (txid_current() * 0)::int + 1 / (current_setting('" + Setting + "', true) IS NOT DISTINCT FROM $1)::int"
+        : "SELECT 1 / (current_setting('" + Setting + "', true) IS NOT DISTINCT FROM $1)::int";
 
     /// <summary>The SQLSTATE the failing probe raises.</summary>
     internal const string ViolationSqlState = PostgresErrorCodes.DivisionByZero;

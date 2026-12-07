@@ -106,7 +106,7 @@ internal static class TransactionOutcomeClassifier
             return TransactionOutcomeClass.ConnectionLossBeforeCommit;
         }
 
-        return !commitStarted && error.GetType() == typeof(InvalidOperationException)
+        return !commitStarted && error.GetType() == typeof(InvalidOperationException) && !Mutation.Is("refused-rollback-ignored")
             ? TransactionOutcomeClass.OwnershipViolation
             : TransactionOutcomeClass.Unknown;
     }

@@ -464,10 +464,10 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
     {
         var owner = OwnerOf(transaction);
         var admitted = Admit(owner);
-        var establishesOwnership = owner is { IsOwnershipEstablished: false };
+        var establishesOwnership = owner is { IsOwnershipEstablished: false } || (owner is not null && Mutation.Is("token-on-every-adoption"));
         try
         {
-            using var command = CreateScopeCommand(connection, transaction, RequireScope(), establishesOwnership ? owner!.OwnershipToken : null);
+            using var command = CreateScopeCommand(connection, transaction, RequireScope(), establishesOwnership ? owner!.OwnershipToken : owner is null && Mutation.Is("token-for-native") ? "0123456789abcdef0123456789abcdef" : null);
             command.ExecuteNonQuery();
         }
         catch
@@ -501,10 +501,10 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
     {
         var owner = OwnerOf(transaction);
         var admitted = Admit(owner);
-        var establishesOwnership = owner is { IsOwnershipEstablished: false };
+        var establishesOwnership = owner is { IsOwnershipEstablished: false } || (owner is not null && Mutation.Is("token-on-every-adoption"));
         try
         {
-            var command = CreateScopeCommand(connection, transaction, RequireScope(), establishesOwnership ? owner!.OwnershipToken : null);
+            var command = CreateScopeCommand(connection, transaction, RequireScope(), establishesOwnership ? owner!.OwnershipToken : owner is null && Mutation.Is("token-for-native") ? "0123456789abcdef0123456789abcdef" : null);
             await using (command.ConfigureAwait(false))
             {
                 await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
@@ -561,7 +561,7 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
         var command = connection.CreateCommand();
         command.Transaction = transaction;
 #pragma warning disable CA2100 // one of two constant statements; the workspace id and the token are bind parameters
-        command.CommandText = ownershipToken is null ? SetScopeSql : SetScopeAndOwnerSql;
+        command.CommandText = ownershipToken is null ? SetScopeSql : Mutation.Is("session-level-token") ? SetScopeAndOwnerSql.Replace("$2, true", "$2, false", StringComparison.Ordinal) : SetScopeAndOwnerSql;
 #pragma warning restore CA2100
         AddParameter(command, workspaceId.ToString("D"));
         if (ownershipToken is not null)

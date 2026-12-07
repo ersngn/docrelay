@@ -132,7 +132,7 @@ public sealed partial class ControlPlaneTransaction(
             var outcome = await work(cancellationToken).ConfigureAwait(false);
             if (outcome.Commits)
             {
-                if (!options.CanCommit)
+                if (!options.CanCommit && !Mutation.Is("rollback-only-may-commit"))
                 {
                     throw new InvalidOperationException(RollbackOnlyMessage);
                 }
@@ -192,7 +192,7 @@ public sealed partial class ControlPlaneTransaction(
     {
         _settled = true;
         var connection = _connection!;
-        var ownershipProbed = _ownershipToken is not null;
+        var ownershipProbed = _ownershipToken is not null && !Mutation.Is("plain-probe");
         NpgsqlBatch batch;
         try
         {
@@ -286,7 +286,13 @@ public sealed partial class ControlPlaneTransaction(
 
         var token = TransactionOwnership.NewToken();
 #pragma warning disable CA2100 // one of two constant statements; the user id and the token are bind parameters
-        await using var begin = new NpgsqlCommand(options.UserId is null ? TransactionOwnership.EstablishSql : SetUserAndOwnerSql, _connection, _transaction);
+        var beginSql = options.UserId is null ? TransactionOwnership.EstablishSql : SetUserAndOwnerSql;
+        if (Mutation.Is("session-level-token"))
+        {
+            beginSql = options.UserId is null ? beginSql.Replace("$1, true", "$1, false", StringComparison.Ordinal) : beginSql.Replace("$2, true", "$2, false", StringComparison.Ordinal);
+        }
+
+        await using var begin = new NpgsqlCommand(beginSql, _connection, _transaction);
 #pragma warning restore CA2100
         if (options.UserId is { } id)
         {

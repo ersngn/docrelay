@@ -466,7 +466,7 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
     private async Task VerifiedCommitAsync(TenantTransaction transaction)
     {
         var connection = transaction.Connection;
-        var ownershipProbed = transaction.IsOwnershipEstablished;
+        var ownershipProbed = (transaction.IsOwnershipEstablished && !Mutation.Is("plain-probe")) || Mutation.Is("probe-always");
         NpgsqlBatch batch;
         try
         {
