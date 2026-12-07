@@ -52,6 +52,11 @@ const en = {
     hidePassword: "Hide password",
     privacy: "How we handle your personal data is described in the {link}.",
     privacyLink: "Privacy Notice",
+    termsLabel: "I accept the {link}",
+    termsLink: "Terms of Service",
+    termsVersion: "Version {version}",
+    marketingLabel: "Send me product updates by email",
+    marketingHint: "Optional. Your account doesn't depend on it.",
     submit: "Activate account",
   },
   link: {
@@ -84,6 +89,7 @@ const en = {
     passwordTooShort: "Use at least 12 characters.",
     passwordTooLong: "Use 128 characters or fewer.",
     passwordRejected: "Choose a different password.",
+    termsRequired: "Accept the Terms of Service to continue.",
     invalid: "Check this field and try again.",
   },
   formError: {
@@ -96,6 +102,7 @@ const en = {
     sessionExpired: "This page was open for too long. Try again.",
     unexpected: "Something went wrong on our side. Try again.",
     activationUnconfirmed: "We couldn't confirm that your account was activated. Try again. If the link is then reported as used, your account is already active.",
+    termsChanged: "The terms were updated while this page was open. Reload the page to read the current version.",
   },
 };
 
@@ -141,6 +148,11 @@ const tr: AuthMessages = {
     hidePassword: "Parolayı gizle",
     privacy: "Kişisel verilerinizi nasıl işlediğimiz {link} metninde açıklanır.",
     privacyLink: "Gizlilik Bildirimi",
+    termsLabel: "{link} belgesini kabul ediyorum",
+    termsLink: "Kullanım Şartları",
+    termsVersion: "Sürüm {version}",
+    marketingLabel: "Ürün güncellemelerini e-postayla almak istiyorum",
+    marketingHint: "İsteğe bağlı. Hesabınız buna bağlı değildir.",
     submit: "Hesabı etkinleştir",
   },
   link: {
@@ -173,6 +185,7 @@ const tr: AuthMessages = {
     passwordTooShort: "En az 12 karakter kullanın.",
     passwordTooLong: "En fazla 128 karakter kullanın.",
     passwordRejected: "Farklı bir parola seçin.",
+    termsRequired: "Devam etmek için Kullanım Şartları'nı kabul edin.",
     invalid: "Bu alanı kontrol edip tekrar deneyin.",
   },
   formError: {
@@ -185,6 +198,7 @@ const tr: AuthMessages = {
     sessionExpired: "Bu sayfa uzun süredir açıktı. Tekrar deneyin.",
     unexpected: "Beklenmeyen bir sorun oluştu. Tekrar deneyin.",
     activationUnconfirmed: "Hesabınızın etkinleştirildiğini doğrulayamadık. Tekrar deneyin. Bağlantının kullanılmış olduğu bildirilirse hesabınız zaten etkindir.",
+    termsChanged: "Bu sayfa açıkken şartlar güncellendi. Güncel sürümü okumak için sayfayı yeniden yükleyin.",
   },
 };
 
