@@ -48,7 +48,23 @@ public sealed class TransactionOutcomeClassifierTests
     public void A_failed_commit_step_is_classified_by_its_rule(string rule, Exception error, bool openBefore, bool openAfter, int expected)
     {
         _ = rule;
-        Assert.Equal((TransactionOutcomeClass)expected, TransactionOutcomeClassifier.CommitFailed(openBefore, error, openAfter));
+        Assert.Equal((TransactionOutcomeClass)expected, TransactionOutcomeClassifier.CommitFailed(openBefore, error, openAfter, ownershipProbed: false));
+    }
+
+    /// <summary>The ownership probe's SQLSTATE is an ownership violation only when the batch carried that probe and the
+    /// session survived; an aborted transaction is still the refusal, and without the probe the same SQLSTATE is an
+    /// ordinary server rejection.</summary>
+    [Fact]
+    public void The_ownership_probes_error_is_an_ownership_violation_only_when_the_probe_was_sent()
+    {
+        var probe = Server(PostgresErrorCodes.DivisionByZero);
+
+        Assert.Equal(TransactionOutcomeClass.OwnershipViolation, TransactionOutcomeClassifier.CommitFailed(true, probe, sessionOpen: true, ownershipProbed: true));
+        Assert.Equal(TransactionOutcomeClass.ServerRejectedCommit, TransactionOutcomeClassifier.CommitFailed(true, probe, sessionOpen: true, ownershipProbed: false));
+        Assert.Equal(TransactionOutcomeClass.AmbiguousCommit, TransactionOutcomeClassifier.CommitFailed(true, probe, sessionOpen: false, ownershipProbed: true));
+        Assert.Equal(TransactionOutcomeClass.AbortedRefusal,
+            TransactionOutcomeClassifier.CommitFailed(true, Server(PostgresErrorCodes.InFailedSqlTransaction), sessionOpen: true, ownershipProbed: true));
+        Assert.Equal(TransactionOutcomeClass.ServerRejectedCommit, TransactionOutcomeClassifier.CommitFailed(true, Server("P0001"), sessionOpen: true, ownershipProbed: true));
     }
 
     /// <summary>TB-01: a commit batch the provider refused to construct is an ownership violation while the connection is
@@ -60,17 +76,26 @@ public sealed class TransactionOutcomeClassifierTests
         Assert.Equal(TransactionOutcomeClass.ConnectionLossBeforeCommit, TransactionOutcomeClassifier.CommitNotConstructed(sessionOpen: false));
     }
 
-    /// <summary>TB-01: a failed rollback is a lost connection when the session is gone, and the unknown class otherwise
-    /// (never a confirmed rollback).</summary>
+    /// <summary>A failed rollback is a lost connection when the session is gone. On an open connection, the provider
+    /// refusing it client-side means the transaction was ended behind the executor, but only while no commit batch was
+    /// started; every other failure is the unknown class. It is never a confirmed rollback.</summary>
     [Fact]
-    public void A_failed_rollback_is_a_lost_connection_or_unknown_never_a_confirmed_rollback()
+    public void A_failed_rollback_is_classified_by_the_session_the_refusal_and_whether_a_commit_was_started()
     {
-        Assert.Equal(TransactionOutcomeClass.ConnectionLossBeforeCommit, TransactionOutcomeClassifier.RollbackFailed(Transport(), sessionOpen: false));
+        var refused = new InvalidOperationException("This NpgsqlTransaction has completed");
+
+        Assert.Equal(TransactionOutcomeClass.ConnectionLossBeforeCommit, TransactionOutcomeClassifier.RollbackFailed(Transport(), sessionOpen: false, commitStarted: false));
+        Assert.Equal(TransactionOutcomeClass.ConnectionLossBeforeCommit, TransactionOutcomeClassifier.RollbackFailed(refused, sessionOpen: false, commitStarted: false));
         Assert.Equal(TransactionOutcomeClass.ConnectionLossBeforeCommit,
-            TransactionOutcomeClassifier.RollbackFailed(Server(PostgresErrorCodes.AdminShutdown, "FATAL", "FATAL"), sessionOpen: true));
+            TransactionOutcomeClassifier.RollbackFailed(Server(PostgresErrorCodes.AdminShutdown, "FATAL", "FATAL"), sessionOpen: true, commitStarted: false));
+        Assert.Equal(TransactionOutcomeClass.OwnershipViolation, TransactionOutcomeClassifier.RollbackFailed(refused, sessionOpen: true, commitStarted: false));
+        // After a commit batch ran, the same refusal also follows a COMMIT the server rejected: it proves nothing.
+        Assert.Equal(TransactionOutcomeClass.Unknown, TransactionOutcomeClassifier.RollbackFailed(refused, sessionOpen: true, commitStarted: true));
+        // Only the provider's own client-side refusal counts, not a provider exception on an open connection.
+        Assert.Equal(TransactionOutcomeClass.Unknown, TransactionOutcomeClassifier.RollbackFailed(ProviderTimeout(), sessionOpen: true, commitStarted: false));
         Assert.Equal(TransactionOutcomeClass.Unknown,
-            TransactionOutcomeClassifier.RollbackFailed(new InvalidOperationException("This NpgsqlTransaction has completed"), sessionOpen: true));
-        Assert.Equal(TransactionOutcomeClass.Unknown, TransactionOutcomeClassifier.RollbackFailed(ProviderTimeout(), sessionOpen: true));
+            TransactionOutcomeClassifier.RollbackFailed(new NpgsqlOperationInProgressException(new NpgsqlCommand("SELECT 1")), sessionOpen: true, commitStarted: false));
+        Assert.Equal(TransactionOutcomeClass.Unknown, TransactionOutcomeClassifier.RollbackFailed(new ObjectDisposedException("transaction"), sessionOpen: true, commitStarted: false));
     }
 
     /// <summary>TB-15: the severity is read from the field that is never localized. A FATAL error whose displayed severity
@@ -79,11 +104,11 @@ public sealed class TransactionOutcomeClassifierTests
     public void A_localized_severity_never_changes_the_class()
     {
         var fatal = Server(PostgresErrorCodes.AdminShutdown, invariantSeverity: "FATAL", severity: "ÖLÜMCÜL");
-        Assert.Equal(TransactionOutcomeClass.AmbiguousCommit, TransactionOutcomeClassifier.CommitFailed(true, fatal, sessionOpen: true));
+        Assert.Equal(TransactionOutcomeClass.AmbiguousCommit, TransactionOutcomeClassifier.CommitFailed(true, fatal, sessionOpen: true, ownershipProbed: false));
         Assert.Equal("FATAL", TransactionOutcomeReport.Create(TransactionOutcomeClass.AmbiguousCommit, "p", fatal, sessionOpen: true).Severity);
 
         var error = Server("P0001", invariantSeverity: "ERROR", severity: "HATA");
-        Assert.Equal(TransactionOutcomeClass.ServerRejectedCommit, TransactionOutcomeClassifier.CommitFailed(true, error, sessionOpen: true));
+        Assert.Equal(TransactionOutcomeClass.ServerRejectedCommit, TransactionOutcomeClassifier.CommitFailed(true, error, sessionOpen: true, ownershipProbed: false));
         Assert.Equal("ERROR", TransactionOutcomeReport.Create(TransactionOutcomeClass.ServerRejectedCommit, "p", error, sessionOpen: true).Severity);
     }
 

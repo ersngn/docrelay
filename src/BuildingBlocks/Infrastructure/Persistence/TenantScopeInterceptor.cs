@@ -32,6 +32,10 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
 {
     private const string SetScopeSql = "SELECT set_config('" + TenantSql.WorkspaceSetting + "', $1, true)";
 
+    // The first scope statement of an executor-owned transaction also stores its ownership token (no extra round trip).
+    private const string SetScopeAndOwnerSql =
+        "SELECT set_config('" + TenantSql.WorkspaceSetting + "', $1, true), set_config('" + TransactionOwnership.Setting + "', $2, true)";
+
     private static readonly object NativeMarker = new();
 
     private readonly IWorkspaceScope _workspaceScope = workspaceScope ?? throw new ArgumentNullException(nameof(workspaceScope));
@@ -460,9 +464,10 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
     {
         var owner = OwnerOf(transaction);
         var admitted = Admit(owner);
+        var establishesOwnership = owner is { IsOwnershipEstablished: false };
         try
         {
-            using var command = CreateScopeCommand(connection, transaction, RequireScope());
+            using var command = CreateScopeCommand(connection, transaction, RequireScope(), establishesOwnership ? owner!.OwnershipToken : null);
             command.ExecuteNonQuery();
         }
         catch
@@ -484,6 +489,11 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
             admitted?.EndCommand();
         }
 
+        if (establishesOwnership)
+        {
+            owner!.IsOwnershipEstablished = true; // only after the statement succeeded
+        }
+
         _scopedTransactions.AddOrUpdate(transaction, (object?)owner?.Marker ?? NativeMarker);
     }
 
@@ -491,9 +501,10 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
     {
         var owner = OwnerOf(transaction);
         var admitted = Admit(owner);
+        var establishesOwnership = owner is { IsOwnershipEstablished: false };
         try
         {
-            var command = CreateScopeCommand(connection, transaction, RequireScope());
+            var command = CreateScopeCommand(connection, transaction, RequireScope(), establishesOwnership ? owner!.OwnershipToken : null);
             await using (command.ConfigureAwait(false))
             {
                 await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
@@ -515,6 +526,11 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
         finally
         {
             admitted?.EndCommand();
+        }
+
+        if (establishesOwnership)
+        {
+            owner!.IsOwnershipEstablished = true; // only after the statement succeeded
         }
 
         _scopedTransactions.AddOrUpdate(transaction, (object?)owner?.Marker ?? NativeMarker);
@@ -540,16 +556,26 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
 
     private void Unmark(DbTransaction transaction) => _scopedTransactions.Remove(transaction);
 
-    private static DbCommand CreateScopeCommand(DbConnection connection, DbTransaction transaction, Guid workspaceId)
+    private static DbCommand CreateScopeCommand(DbConnection connection, DbTransaction transaction, Guid workspaceId, string? ownershipToken)
     {
         var command = connection.CreateCommand();
         command.Transaction = transaction;
-#pragma warning disable CA2100 // constant SQL; the workspace id is a bind parameter
-        command.CommandText = SetScopeSql;
+#pragma warning disable CA2100 // one of two constant statements; the workspace id and the token are bind parameters
+        command.CommandText = ownershipToken is null ? SetScopeSql : SetScopeAndOwnerSql;
 #pragma warning restore CA2100
-        var parameter = command.CreateParameter();
-        parameter.Value = workspaceId.ToString("D");
-        command.Parameters.Add(parameter);
+        AddParameter(command, workspaceId.ToString("D"));
+        if (ownershipToken is not null)
+        {
+            AddParameter(command, ownershipToken);
+        }
+
         return command;
+    }
+
+    private static void AddParameter(DbCommand command, string value)
+    {
+        var parameter = command.CreateParameter();
+        parameter.Value = value;
+        command.Parameters.Add(parameter);
     }
 }

@@ -271,22 +271,19 @@ public sealed class ControlPlaneVerifiedCommitTests(PostgresFixture fixture) : I
     }
 
     /// <summary>
-    /// T18b, a <b>characterization of a pre-existing latent risk</b> (not a desired behaviour; security review Nit-2,
-    /// P1-D.1 evidence §7): work that ends the executor's transaction behind it and begins a new one on the shared
-    /// connection (raw ROLLBACK, then raw BEGIN) makes the executor commit that new, empty transaction and report success,
-    /// while the work's writes were rolled back. Identical on the baseline executor before P1-D.1 (measured). No known
-    /// production path does this; it is excluded only by development-time controls (the IL-checked raw-SQL inventory pins
-    /// raw-SQL call sites, not their SQL text; the lifecycle-owner test pins transaction API calls), not at runtime. A
-    /// correction (runtime transaction ownership) is the proposed P1-D.2, for a separate owner decision.
+    /// T18b, formerly the characterization <c>KnownRisk-ControlPlaneReplacedTransaction</c>: work that ends the executor's
+    /// transaction behind it and begins a new one on the shared connection (raw ROLLBACK, then raw BEGIN) used to make
+    /// the executor commit that new, empty transaction and report success. Since P1-D.2 the commit probe finds that the
+    /// transaction is not the executor's own and the commit is refused (ADR-015 A4.6). The full set of ownership tests
+    /// is <c>ControlPlaneOwnershipTests</c>.
     /// </summary>
     [Fact]
-    [Trait("Category", "KnownRisk-ControlPlaneReplacedTransaction")]
-    public async Task Known_risk_a_transaction_replaced_behind_the_executor_is_reported_as_committed()
+    public async Task A_transaction_replaced_behind_the_executor_is_never_reported_as_committed()
     {
         await using var x = Start();
         var before = await StampAsync();
 
-        var reported = await x.Transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped, async ct =>
+        var error = await Record.ExceptionAsync(() => x.Transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped, async ct =>
         {
             await WriteStampAsync(x.Context, "lost-replaced", ct);
             var connection = x.Context.Database.GetDbConnection();
@@ -298,10 +295,10 @@ public sealed class ControlPlaneVerifiedCommitTests(PostgresFixture fixture) : I
             }
 
             return TransactionOutcome.Commit(1);
-        }, Ct);
+        }, Ct));
 
-        Assert.Equal(1, reported); // reported as committed (the value returned) …
-        Assert.Equal(before, await StampAsync()); // … but the work's write was rolled back behind the executor
+        Assert.Contains("the effects of the earlier work are unknown", Assert.IsType<InvalidOperationException>(error).Message, StringComparison.Ordinal);
+        Assert.Equal(before, await StampAsync());
     }
 
     // ---- the commit step itself (I3, I5) -----------------------------------------------------------------------------

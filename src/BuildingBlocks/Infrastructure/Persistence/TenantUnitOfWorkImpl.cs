@@ -235,9 +235,10 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
             {
                 await CommitAsync(transaction, cancellationToken).ConfigureAwait(false);
             }
-            else
+            else if (await RollbackAsync(transaction).ConfigureAwait(false) == TransactionOutcomeClass.OwnershipViolation)
             {
-                await RollbackAsync(transaction).ConfigureAwait(false);
+                // The rollback the work asked for could not happen: its transaction was already ended behind the executor.
+                throw new InvalidOperationException(OwnershipMessage);
             }
 
             return outcome.Value;
@@ -436,9 +437,11 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
                 Report(transaction, TransactionOutcomeClass.AbortedRefusal, phase, cause, TransactionOutcomeReport.Rollbacks.Pending);
                 return new InvalidOperationException(RollbackPendingMessage, cause);
             default:
-                Report(transaction, TransactionOutcomeClassifier.RollbackFailed(failure!, TransactionOutcomeClassifier.IsOpen(transaction.Connection)),
-                    phase, failure, TransactionOutcomeReport.Rollbacks.Unconfirmed);
-                return new InvalidOperationException(RollbackUnconfirmedMessage, cause);
+                var outcome = TransactionOutcomeClassifier.RollbackFailed(
+                    failure!, TransactionOutcomeClassifier.IsOpen(transaction.Connection), commitStarted: phase == TransactionOutcomeReport.Phases.CommitExecution);
+                Report(transaction, outcome, phase, failure, TransactionOutcomeReport.Rollbacks.Unconfirmed);
+                return new InvalidOperationException(
+                    outcome == TransactionOutcomeClass.OwnershipViolation ? OwnershipMessage : RollbackUnconfirmedMessage, cause ?? failure);
         }
     }
 
@@ -451,8 +454,10 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
     /// discarded the COMMIT. Refused, with an explicit rollback (the transaction is still open);</item>
     /// <item>any other server error, or the provider's timeout, on a surviving session: not committed;</item>
     /// <item>a lost session, or a FATAL or PANIC error: unknown. The provider's failure propagates unchanged;</item>
-    /// <item>a batch the provider refuses to construct while the connection is open: the transaction was ended behind
-    /// the executor (an ownership violation; the effects of the earlier work are unknown).</item>
+    /// <item>the ownership probe failing, or a batch the provider refuses to construct while the connection is open: the
+    /// transaction was ended or replaced behind the executor (an ownership violation; the effects of the earlier work
+    /// are unknown). A transaction no context adopted sent no statement and carries no token: it commits with the plain
+    /// probe.</item>
     /// </list>
     /// After any of these except the first, the provider's rollback is not called: on a transaction the server already
     /// ended it throws the same refusal as for one ended behind the executor, so it proves nothing. Disposal rolls back
@@ -461,12 +466,19 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
     private async Task VerifiedCommitAsync(TenantTransaction transaction)
     {
         var connection = transaction.Connection;
+        var ownershipProbed = transaction.IsOwnershipEstablished;
         NpgsqlBatch batch;
         try
         {
+            var probe = new NpgsqlBatchCommand(ownershipProbed ? TransactionOwnership.ProbeSql : CommitProbeSql);
+            if (ownershipProbed)
+            {
+                probe.Parameters.Add(new NpgsqlParameter { Value = transaction.OwnershipToken });
+            }
+
             batch = new NpgsqlBatch(connection, transaction.Transaction)
             {
-                BatchCommands = { new NpgsqlBatchCommand(CommitProbeSql), new NpgsqlBatchCommand(CommitSql) },
+                BatchCommands = { probe, new NpgsqlBatchCommand(CommitSql) },
                 Timeout = DataSourceLimits.Seconds( // the commit bound
                     (_dataSource ?? throw new InvalidOperationException("No runtime data source.")).Limits.CommitTimeout),
             };
@@ -498,7 +510,7 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
         }
         catch (Exception ex) when (!transaction.Committed && IsCleanupFailure(ex))
         {
-            var failed = TransactionOutcomeClassifier.CommitFailed(openBefore, ex, TransactionOutcomeClassifier.IsOpen(connection));
+            var failed = TransactionOutcomeClassifier.CommitFailed(openBefore, ex, TransactionOutcomeClassifier.IsOpen(connection), ownershipProbed);
             if (failed == TransactionOutcomeClass.AbortedRefusal)
             {
                 transaction.MarkFailed(); // the probe found the transaction aborted: PostgreSQL discarded the COMMIT
@@ -506,6 +518,11 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
             }
 
             Report(transaction, failed, TransactionOutcomeReport.Phases.CommitExecution, ex);
+            if (failed == TransactionOutcomeClass.OwnershipViolation)
+            {
+                throw new InvalidOperationException(OwnershipMessage, ex);
+            }
+
             throw;
         }
     }
@@ -524,16 +541,20 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
     /// <summary>
     /// The rollback of a rollback outcome, an exception or a cancellation before the commit. It is part of deciding the
     /// outcome, so a failure is reported by the outcome event (the commit was never requested, so nothing was committed by
-    /// the executor), never as a cleanup failure, and never rethrown over the original outcome.
+    /// the executor), never as a cleanup failure, and never rethrown over an exception of the work. The class is returned
+    /// so that a rollback outcome is not answered with its value when the rollback showed an ownership violation.
     /// </summary>
-    private async Task RollbackAsync(TenantTransaction transaction)
+    private async Task<TransactionOutcomeClass> RollbackAsync(TenantTransaction transaction)
     {
         var (state, failure) = await TryRollbackAsync(transaction).ConfigureAwait(false);
-        if (state == RollbackState.Unconfirmed)
+        if (state != RollbackState.Unconfirmed)
         {
-            Report(transaction, TransactionOutcomeClassifier.RollbackFailed(failure!, TransactionOutcomeClassifier.IsOpen(transaction.Connection)),
-                TransactionOutcomeReport.Phases.BeforeCommit, failure, TransactionOutcomeReport.Rollbacks.Unconfirmed);
+            return TransactionOutcomeClass.ConfirmedRollback; // or pending, which event 41003 reports
         }
+
+        var outcome = TransactionOutcomeClassifier.RollbackFailed(failure!, TransactionOutcomeClassifier.IsOpen(transaction.Connection), commitStarted: false);
+        Report(transaction, outcome, TransactionOutcomeReport.Phases.BeforeCommit, failure, TransactionOutcomeReport.Rollbacks.Unconfirmed);
+        return outcome;
     }
 
     private static async Task<(RollbackState State, Exception? Failure)> TryRollbackAsync(TenantTransaction transaction)

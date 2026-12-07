@@ -44,7 +44,11 @@ public sealed partial class ControlPlaneTransaction(
     ControlPlaneDataSource dataSource, IEnumerable<IControlPlaneContext> contexts, ILogger<ControlPlaneTransaction> logger)
     : IControlPlaneTransaction, IAsyncDisposable
 {
-    private const string SetUserSql = "SELECT set_config('app.user_id', $1, true)";
+    // The statement a transaction sends when it begins also stores its ownership token (no extra round trip for a
+    // user-scoped transaction; one for an unscoped transaction that may commit; none for a rollback-only one).
+    private const string SetUserAndOwnerSql =
+        "SELECT set_config('app.user_id', $1, true), set_config('" + TransactionOwnership.Setting + "', $2, true)";
+
     private const string CommitProbeSql = "SELECT 1";
     private const string CommitSql = "COMMIT";
 
@@ -55,12 +59,16 @@ public sealed partial class ControlPlaneTransaction(
         "This control-plane transaction was ended or replaced behind the executor, which did not commit it; the effects " +
         "of the earlier work are unknown (fail closed).";
 
+    private const string RollbackOnlyMessage =
+        "A rollback-only control-plane transaction returned a commit outcome; it is rolled back (fail closed).";
+
     private int _active;
     private bool _commandFailed;
     private bool _settled; // the outcome was decided (rolled back, or the commit step began): no rollback call afterwards
     private NpgsqlConnection? _connection;
     private NpgsqlTransaction? _transaction;
     private Guid? _scopeUser;
+    private string? _ownershipToken; // set once the begin statement stored it on the server
 
     internal DbTransaction? Current => _transaction;
 
@@ -95,7 +103,7 @@ public sealed partial class ControlPlaneTransaction(
                 _scopeUser = user;
             }
 
-            return await RunAsync(options.UserId, work, cancellationToken).ConfigureAwait(false);
+            return await RunAsync(options, work, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -109,12 +117,13 @@ public sealed partial class ControlPlaneTransaction(
         await DisposeTransactionAsync().ConfigureAwait(false);
     }
 
-    private async Task<T> RunAsync<T>(Guid? userId, Func<CancellationToken, Task<TransactionOutcome<T>>> work, CancellationToken cancellationToken)
+    private async Task<T> RunAsync<T>(
+        ControlPlaneTransactionOptions options, Func<CancellationToken, Task<TransactionOutcome<T>>> work, CancellationToken cancellationToken)
     {
         var enlisted = contexts.Select(static c => c.Context).ToList();
         try
         {
-            await BeginAsync(userId, cancellationToken).ConfigureAwait(false);
+            await BeginAsync(options, cancellationToken).ConfigureAwait(false);
             foreach (var context in enlisted)
             {
                 await EnlistAsync(context, cancellationToken).ConfigureAwait(false);
@@ -123,6 +132,11 @@ public sealed partial class ControlPlaneTransaction(
             var outcome = await work(cancellationToken).ConfigureAwait(false);
             if (outcome.Commits)
             {
+                if (!options.CanCommit)
+                {
+                    throw new InvalidOperationException(RollbackOnlyMessage);
+                }
+
                 foreach (var context in enlisted.Where(static c => c.ChangeTracker.HasChanges()))
                 {
                     await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
@@ -137,9 +151,10 @@ public sealed partial class ControlPlaneTransaction(
                 cancellationToken.ThrowIfCancellationRequested();
                 await VerifiedCommitAsync().ConfigureAwait(false); // the request token never cancels a started commit
             }
-            else
+            else if (await RollbackAsync().ConfigureAwait(false) == TransactionOutcomeClass.OwnershipViolation)
             {
-                await RollbackAsync().ConfigureAwait(false);
+                // The rollback the work asked for could not happen: its transaction was already ended behind the executor.
+                throw new InvalidOperationException(OwnershipMessage);
             }
 
             return outcome.Value;
@@ -164,8 +179,9 @@ public sealed partial class ControlPlaneTransaction(
     /// discarded the COMMIT. Refused like a failed command, with an explicit rollback (the transaction is still open);</item>
     /// <item>any other server error, or the provider's timeout, on a surviving session: not committed;</item>
     /// <item>a lost session, or a FATAL or PANIC error: unknown. The provider's failure propagates unchanged;</item>
-    /// <item>a batch the provider refuses to construct while the connection is open: the transaction was ended behind
-    /// the executor (an ownership violation; the effects of the earlier work are unknown).</item>
+    /// <item>the ownership probe failing, or a batch the provider refuses to construct while the connection is open: the
+    /// transaction was ended or replaced behind the executor (an ownership violation; the effects of the earlier work
+    /// are unknown).</item>
     /// </list>
     /// After any of these except the first, the provider's rollback is not called: on a transaction the server already
     /// ended it throws the same refusal as for one ended behind the executor, so it proves nothing. Disposal rolls back
@@ -176,12 +192,19 @@ public sealed partial class ControlPlaneTransaction(
     {
         _settled = true;
         var connection = _connection!;
+        var ownershipProbed = _ownershipToken is not null;
         NpgsqlBatch batch;
         try
         {
+            var probe = new NpgsqlBatchCommand(ownershipProbed ? TransactionOwnership.ProbeSql : CommitProbeSql);
+            if (ownershipProbed)
+            {
+                probe.Parameters.Add(new NpgsqlParameter { Value = _ownershipToken });
+            }
+
             batch = new NpgsqlBatch(connection, _transaction)
             {
-                BatchCommands = { new NpgsqlBatchCommand(CommitProbeSql), new NpgsqlBatchCommand(CommitSql) },
+                BatchCommands = { probe, new NpgsqlBatchCommand(CommitSql) },
                 Timeout = DataSourceLimits.Seconds(dataSource.Limits.CommitTimeout), // the commit bound
             };
         }
@@ -218,7 +241,7 @@ public sealed partial class ControlPlaneTransaction(
         }
         catch (Exception ex) when (IsCleanupFailure(ex))
         {
-            var failed = TransactionOutcomeClassifier.CommitFailed(openBefore, ex, TransactionOutcomeClassifier.IsOpen(connection));
+            var failed = TransactionOutcomeClassifier.CommitFailed(openBefore, ex, TransactionOutcomeClassifier.IsOpen(connection), ownershipProbed);
             if (failed == TransactionOutcomeClass.AbortedRefusal)
             {
                 _settled = false; // the aborted transaction is still open: it is rolled back explicitly
@@ -226,6 +249,11 @@ public sealed partial class ControlPlaneTransaction(
             }
 
             Report(failed, TransactionOutcomeReport.Phases.CommitExecution, ex);
+            if (failed == TransactionOutcomeClass.OwnershipViolation)
+            {
+                throw new InvalidOperationException(OwnershipMessage, ex);
+            }
+
             throw;
         }
     }
@@ -233,30 +261,41 @@ public sealed partial class ControlPlaneTransaction(
     /// <summary>The refusal of an aborted transaction: rolled back explicitly, reported once with the rollback's state.</summary>
     private async Task<InvalidOperationException> RefuseAsync(string phase, Exception? cause)
     {
-        if (await TryRollbackAsync().ConfigureAwait(false) is { } failure)
-        {
-            Report(TransactionOutcomeClassifier.RollbackFailed(failure, SessionOpen), phase, failure, TransactionOutcomeReport.Rollbacks.Unconfirmed);
-        }
-        else
+        if (await TryRollbackAsync().ConfigureAwait(false) is not { } failure)
         {
             Report(TransactionOutcomeClass.AbortedRefusal, phase, cause, TransactionOutcomeReport.Rollbacks.Confirmed);
+            return new InvalidOperationException(AbortedMessage, cause);
         }
 
-        return new InvalidOperationException(AbortedMessage, cause);
+        var outcome = TransactionOutcomeClassifier.RollbackFailed(failure, SessionOpen, commitStarted: phase == TransactionOutcomeReport.Phases.CommitExecution);
+        Report(outcome, phase, failure, TransactionOutcomeReport.Rollbacks.Unconfirmed);
+        return new InvalidOperationException(outcome == TransactionOutcomeClass.OwnershipViolation ? OwnershipMessage : AbortedMessage, cause ?? failure);
     }
 
-    private async Task BeginAsync(Guid? userId, CancellationToken cancellationToken)
+    private async Task BeginAsync(ControlPlaneTransactionOptions options, CancellationToken cancellationToken)
     {
         _commandFailed = false;
         _settled = false;
+        _ownershipToken = null;
         _connection = await dataSource.DataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         _transaction = await _connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        if (userId is { } id)
+        if (!options.CanCommit)
         {
-            await using var set = new NpgsqlCommand(SetUserSql, _connection, _transaction);
-            set.Parameters.Add(new NpgsqlParameter { Value = id.ToString("D") });
-            await set.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            return; // rollback-only: no user, no token, no statement
         }
+
+        var token = TransactionOwnership.NewToken();
+#pragma warning disable CA2100 // one of two constant statements; the user id and the token are bind parameters
+        await using var begin = new NpgsqlCommand(options.UserId is null ? TransactionOwnership.EstablishSql : SetUserAndOwnerSql, _connection, _transaction);
+#pragma warning restore CA2100
+        if (options.UserId is { } id)
+        {
+            begin.Parameters.Add(new NpgsqlParameter { Value = id.ToString("D") });
+        }
+
+        begin.Parameters.Add(new NpgsqlParameter { Value = token });
+        await begin.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        _ownershipToken = token;
     }
 
     private async Task EnlistAsync(DbContext context, CancellationToken cancellationToken)
@@ -283,15 +322,19 @@ public sealed partial class ControlPlaneTransaction(
     /// The rollback of a rollback outcome, an exception or a cancellation before the commit. It runs at most once and
     /// never after the outcome was decided. It is part of deciding the outcome, so a failure is reported by the outcome
     /// event (the commit was never requested, so nothing was committed by the executor), never as a cleanup failure, and
-    /// never rethrown over the original outcome.
+    /// never rethrown over an exception of the work. The class is returned so that a rollback outcome is not answered
+    /// with its value when the rollback showed an ownership violation.
     /// </summary>
-    private async Task RollbackAsync()
+    private async Task<TransactionOutcomeClass> RollbackAsync()
     {
-        if (await TryRollbackAsync().ConfigureAwait(false) is { } failure)
+        if (await TryRollbackAsync().ConfigureAwait(false) is not { } failure)
         {
-            Report(TransactionOutcomeClassifier.RollbackFailed(failure, SessionOpen), TransactionOutcomeReport.Phases.BeforeCommit, failure,
-                TransactionOutcomeReport.Rollbacks.Unconfirmed);
+            return TransactionOutcomeClass.ConfirmedRollback;
         }
+
+        var outcome = TransactionOutcomeClassifier.RollbackFailed(failure, SessionOpen, commitStarted: false);
+        Report(outcome, TransactionOutcomeReport.Phases.BeforeCommit, failure, TransactionOutcomeReport.Rollbacks.Unconfirmed);
+        return outcome;
     }
 
     /// <summary>Returns the failure of the rollback, or null when it succeeded or there was nothing left to roll back.</summary>

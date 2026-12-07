@@ -140,7 +140,10 @@ public sealed partial class BackendStandardsTests
     {
         "System.Data.Common.DbTransaction" or "Npgsql.NpgsqlTransaction" or "System.Data.IDbTransaction"
             or "Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction" or "Microsoft.EntityFrameworkCore.Storage.RelationalTransaction" =>
-            callee.Name is "Commit" or "CommitAsync" or "Rollback" or "RollbackAsync",
+            callee.Name is "Commit" or "CommitAsync" or "Rollback" or "RollbackAsync"
+                // Savepoints (P1-D.2): a partial rollback behind the executor is not detected at runtime.
+                or "Save" or "SaveAsync" or "Release" or "ReleaseAsync" or "CreateSavepoint" or "CreateSavepointAsync"
+                or "RollbackToSavepoint" or "RollbackToSavepointAsync" or "ReleaseSavepoint" or "ReleaseSavepointAsync",
         "System.Data.Common.DbConnection" or "Npgsql.NpgsqlConnection" or "System.Data.IDbConnection" =>
             callee.Name is "BeginTransaction" or "BeginTransactionAsync" or "BeginDbTransaction" or "BeginDbTransactionAsync" or "EnlistTransaction",
         "Microsoft.EntityFrameworkCore.Infrastructure.DatabaseFacade" =>
@@ -174,6 +177,70 @@ public sealed partial class BackendStandardsTests
         ], owners);
         Assert.DoesNotContain("DocRelay.BuildingBlocks.Infrastructure.Persistence.TenantTransactionExtensions", owners); // P1-D baseline shrank
     }
+
+    // ---- Transaction control in SQL text (P1-D.2) ---------------------------------------------------------------------
+
+    /// <summary>Statements that end, replace or partially roll back a transaction, reset the session, or change a forced
+    /// limit, at the start of a SQL text or after a semicolon. SQL keywords are upper case in this code base.</summary>
+    private static readonly System.Text.RegularExpressions.Regex TransactionControl = new(
+        @"(?:^|;)\s*(?:BEGIN|START\s+TRANSACTION|COMMIT|END|ROLLBACK|ABORT|SAVEPOINT|RELEASE|PREPARE\s+TRANSACTION|RESET\s+ALL|DISCARD|SET\s+ROLE|"
+        + @"SET\s+SESSION\s+AUTHORIZATION|SET\s+(?:SESSION\s+|LOCAL\s+)?(?:statement_timeout|idle_in_transaction_session_timeout|transaction_timeout))\b",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>Where transaction control in SQL text is expected: the two executors' own COMMIT.</summary>
+    private static readonly string[] OwnCommit =
+    [
+        "DocRelay.BuildingBlocks.Infrastructure.ControlPlane.ControlPlaneTransaction",
+        "DocRelay.BuildingBlocks.Infrastructure.Persistence.TenantUnitOfWork",
+    ];
+
+    private static bool IsTransactionControl(string text) => TransactionControl.IsMatch(text);
+
+    /// <summary>
+    /// P1-D.2 (ADR-015 A4.6): the ownership check runs on commit paths only, so SQL that ends or replaces a transaction,
+    /// creates a savepoint, resets the session or changes a forced limit must not exist in production code at all. The
+    /// only transaction control in SQL text is the executors' own COMMIT. Function bodies of schema definitions (dollar
+    /// quoted) are not statements of a request and are not screened.
+    /// </summary>
+    [Fact]
+    public void No_production_sql_text_controls_a_transaction_or_resets_a_session()
+    {
+        var offenders = Assemblies.SelectMany(IlCalls.StringLiterals)
+            .Where(static l => !l.Text.Contains("$$", StringComparison.Ordinal) && IsTransactionControl(l.Text))
+            .Where(static l => !(l.Text == "COMMIT" && OwnCommit.Contains(l.OwnerType.FullName)))
+            .Select(static l => $"{l.Owner}: {l.Text.ReplaceLineEndings(" ")[..Math.Min(60, l.Text.Length)]}")
+            .Distinct().Order(StringComparer.Ordinal).ToList();
+
+        Assert.Empty(offenders);
+        // The executors' COMMIT is found by the same search, so the search itself works.
+        Assert.Equal(OwnCommit, Assemblies.SelectMany(IlCalls.StringLiterals).Where(static l => l.Text == "COMMIT")
+            .Select(static l => l.OwnerType.FullName!).Distinct().Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>The screen recognizes each kind of statement it exists for, and leaves ordinary SQL and prose alone.</summary>
+    [Theory]
+    [InlineData("ROLLBACK", true)]
+    [InlineData("SELECT 1; COMMIT", true)]
+    [InlineData("  BEGIN", true)]
+    [InlineData("START TRANSACTION ISOLATION LEVEL SERIALIZABLE", true)]
+    [InlineData("SAVEPOINT s1", true)]
+    [InlineData("ROLLBACK TO SAVEPOINT s1", true)]
+    [InlineData("RELEASE SAVEPOINT s1", true)]
+    [InlineData("PREPARE TRANSACTION 'x'", true)]
+    [InlineData("COMMIT AND CHAIN", true)]
+    [InlineData("RESET ALL", true)]
+    [InlineData("DISCARD ALL", true)]
+    [InlineData("SET ROLE docrelay_migrator", true)]
+    [InlineData("SET SESSION AUTHORIZATION DEFAULT", true)]
+    [InlineData("SET statement_timeout = 0", true)]
+    [InlineData("SET LOCAL transaction_timeout = 0", true)]
+    [InlineData("SELECT set_config('app.user_id', $1, true)", false)]
+    [InlineData("UPDATE jobs SET status = 'committed' WHERE id = $1", false)]
+    [InlineData("SET LOCAL lock_timeout = '5s'", false)]
+    [InlineData("Commit refused: the transaction was aborted.", false)]
+    [InlineData("SELECT 1", false)]
+    public void The_transaction_control_screen_recognizes_its_statements(string text, bool expected) =>
+        Assert.Equal(expected, IsTransactionControl(text));
 
     // ---- Role-verified data sources (P1-C) ---------------------------------------------------------------------------
 

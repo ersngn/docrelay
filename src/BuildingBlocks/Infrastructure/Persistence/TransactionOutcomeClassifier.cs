@@ -55,8 +55,10 @@ internal static class TransactionOutcomeClassifier
     /// immediately before the execute call. "Not committed" is claimed only when the server reported an error (or
     /// answered the provider's cancel) <b>and</b> the session survived: the batch is one pipeline ended by one Sync, so the
     /// server then discarded or failed the COMMIT. A lost session, or a FATAL or PANIC error, proves nothing.
+    /// <paramref name="ownershipProbed"/> says that the batch carried the ownership probe; its SQLSTATE then means the
+    /// transaction was ended or replaced behind the executor.
     /// </summary>
-    internal static TransactionOutcomeClass CommitFailed(bool openBeforeExecution, Exception error, bool sessionOpen)
+    internal static TransactionOutcomeClass CommitFailed(bool openBeforeExecution, Exception error, bool sessionOpen, bool ownershipProbed)
     {
         if (!openBeforeExecution)
         {
@@ -76,6 +78,11 @@ internal static class TransactionOutcomeClassifier
                 return TransactionOutcomeClass.AbortedRefusal;
             }
 
+            if (ownershipProbed && server.SqlState == TransactionOwnership.ViolationSqlState)
+            {
+                return TransactionOutcomeClass.OwnershipViolation;
+            }
+
             return server.InvariantSeverity == "ERROR" ? TransactionOutcomeClass.ServerRejectedCommit : TransactionOutcomeClass.Unknown;
         }
 
@@ -86,13 +93,23 @@ internal static class TransactionOutcomeClassifier
     }
 
     /// <summary>
-    /// The executor's explicit rollback failed. The commit was never requested, or was refused, so "not committed" holds
-    /// either way; what is unknown is whether the provider is in a state the rules describe.
+    /// The executor's explicit rollback failed. With the session lost, the commit was never requested or was refused, so
+    /// nothing was committed by the executor. On an open connection, the provider refusing the rollback itself (an
+    /// <see cref="InvalidOperationException"/>, before any I/O) means the transaction is no longer active: it was ended
+    /// behind the executor. That holds only while no commit batch was started for it; afterwards the same refusal also
+    /// follows a COMMIT the server rejected, so it proves nothing and stays unknown.
     /// </summary>
-    internal static TransactionOutcomeClass RollbackFailed(Exception error, bool sessionOpen) =>
-        !sessionOpen || IsSessionEnding(error as PostgresException)
-            ? TransactionOutcomeClass.ConnectionLossBeforeCommit
+    internal static TransactionOutcomeClass RollbackFailed(Exception error, bool sessionOpen, bool commitStarted)
+    {
+        if (!sessionOpen || IsSessionEnding(error as PostgresException))
+        {
+            return TransactionOutcomeClass.ConnectionLossBeforeCommit;
+        }
+
+        return !commitStarted && error.GetType() == typeof(InvalidOperationException)
+            ? TransactionOutcomeClass.OwnershipViolation
             : TransactionOutcomeClass.Unknown;
+    }
 
     /// <summary>The level of the outcome event. Classes 1, 2 and 8 have no outcome event.</summary>
     internal static LogLevel Level(TransactionOutcomeClass outcome) => outcome switch
