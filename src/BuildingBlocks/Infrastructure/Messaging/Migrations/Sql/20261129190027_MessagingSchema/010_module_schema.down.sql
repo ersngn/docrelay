@@ -1,0 +1,1 @@
+REVOKE USAGE ON SCHEMA "messaging" FROM "docrelay_app";

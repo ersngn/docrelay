@@ -1,0 +1,1 @@
+GRANT SELECT, INSERT, UPDATE (status, published_at, available_at) ON TABLE "messaging"."outbox_messages" TO "docrelay_app";

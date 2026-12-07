@@ -1,0 +1,1 @@
+ALTER TABLE "messaging"."jobs" ADD CONSTRAINT "fk_jobs_workspace" FOREIGN KEY ("workspace_id") REFERENCES "workspace"."workspaces" ("id") ON DELETE RESTRICT;

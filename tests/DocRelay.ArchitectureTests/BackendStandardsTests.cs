@@ -474,11 +474,7 @@ public sealed partial class BackendStandardsTests
     /// </summary>
     private static readonly HashSet<string> MigrationHelperBaseline = new(
         DependencyRules.Modules.Select(static m => $"DocRelay.{m}.Infrastructure.Persistence.Migrations.InitialSchema")
-            .Concat(
-            [
-                "DocRelay.BuildingBlocks.Infrastructure.Messaging.Migrations.MessagingSchema",
-                "DocRelay.Workspaces.Infrastructure.Persistence.Migrations.WorkspaceRegistry",
-            ]),
+            .Concat(["DocRelay.Workspaces.Infrastructure.Persistence.Migrations.WorkspaceRegistry"]),
         StringComparer.Ordinal);
 
     [Fact]

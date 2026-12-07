@@ -19,3 +19,8 @@ dotnet_diagnostic.CA1707.severity = none
 
 [*.md]
 trim_trailing_whitespace = false
+
+# Frozen migration SQL (P1-A): every byte is pinned by a SHA-256 in its migration. Never reformat these files.
+[src/**/Migrations/Sql/**/*.sql]
+insert_final_newline = unset
+trim_trailing_whitespace = false

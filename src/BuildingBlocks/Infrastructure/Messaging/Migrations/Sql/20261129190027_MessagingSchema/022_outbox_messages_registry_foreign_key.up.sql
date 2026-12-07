@@ -1,0 +1,1 @@
+ALTER TABLE "messaging"."outbox_messages" ADD CONSTRAINT "fk_outbox_messages_workspace" FOREIGN KEY ("workspace_id") REFERENCES "workspace"."workspaces" ("id") ON DELETE RESTRICT;
