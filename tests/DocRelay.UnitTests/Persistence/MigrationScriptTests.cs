@@ -46,6 +46,10 @@ public sealed class MigrationScriptTests
         ["Messaging/Migrations/20261129190027_MessagingSchema/060_dispatch_queue.up.sql"] = "6d3da0afdf60540f61876bf80f4612c13256db14138b773790db64eee6401a9b",
         ["Messaging/Migrations/20261129190027_MessagingSchema/061_dispatch_queue_policies.up.sql"] = "878a9adf690d2e4a4cae1c3e45fd7dea18aa9b81701ca392d93e4d554e110412",
         ["Messaging/Migrations/20261129190027_MessagingSchema/062_dispatch_queue_grants.up.sql"] = "56b56b191788879c1eea062f801551340755bc3655a4779e102dc495c9eb01e2",
+        ["Workspaces/Migrations/20261128213517_InitialSchema/010_module_schema.down.sql"] = "9198ad0b90889167c82ed3ec4940fb7fea8931cab15fe916aae9d47320ac96dc",
+        ["Workspaces/Migrations/20261128213517_InitialSchema/010_module_schema.up.sql"] = "d49853eb70d954849227a12287ea9b502a1aac097ef407fd64d6b597989de62d",
+        ["Workspaces/Migrations/20261129121732_WorkspaceRegistry/010_registry_row_level_security.up.sql"] = "b9056e31709c3ecec9352b94031dda4395170b6857867f232d48fc4cd0e9491d",
+        ["Workspaces/Migrations/20261129121732_WorkspaceRegistry/011_registry_runtime_grants.up.sql"] = "d031fd2453ea4ff2c4475320788ca09b7755a8564a1b8e633e7dc41963043d63",
     };
 
     [Fact]

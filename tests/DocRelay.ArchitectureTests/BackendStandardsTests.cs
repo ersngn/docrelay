@@ -473,8 +473,8 @@ public sealed partial class BackendStandardsTests
     /// immutable history: never edited here, frozen by P1 with byte-equivalence proof.
     /// </summary>
     private static readonly HashSet<string> MigrationHelperBaseline = new(
-        DependencyRules.Modules.Select(static m => $"DocRelay.{m}.Infrastructure.Persistence.Migrations.InitialSchema")
-            .Concat(["DocRelay.Workspaces.Infrastructure.Persistence.Migrations.WorkspaceRegistry"]),
+        DependencyRules.Modules.Where(static m => m != "Workspaces")
+            .Select(static m => $"DocRelay.{m}.Infrastructure.Persistence.Migrations.InitialSchema"),
         StringComparer.Ordinal);
 
     [Fact]

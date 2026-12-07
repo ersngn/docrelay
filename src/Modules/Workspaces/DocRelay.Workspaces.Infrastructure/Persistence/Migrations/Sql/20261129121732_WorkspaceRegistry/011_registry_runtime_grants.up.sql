@@ -1,0 +1,1 @@
+GRANT SELECT ON TABLE "workspace"."workspaces" TO "docrelay_app";

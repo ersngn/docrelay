@@ -15,6 +15,11 @@ namespace DocRelay.Workspaces.Infrastructure.Persistence.Migrations;
 /// </summary>
 public partial class WorkspaceRegistry : Migration
 {
+    private const string Id = "20261129121732_WorkspaceRegistry";
+
+    private static string Script(string name, string sha256) =>
+        MigrationScripts.Load(typeof(WorkspaceRegistry).Assembly, $"Workspaces/Migrations/{Id}/{name}", sha256);
+
     protected override void Up(MigrationBuilder migrationBuilder)
     {
         ArgumentNullException.ThrowIfNull(migrationBuilder);
@@ -48,8 +53,8 @@ public partial class WorkspaceRegistry : Migration
                 table.CheckConstraint(WorkspacesDbContext.VersionCheck, "version > 0");
             });
 
-        migrationBuilder.AddRuntimeOnlyRegistryTableSecurity(
-            WorkspacesDbContext.SchemaName, WorkspacesDbContext.RegistryTableName, RuntimePrivileges.Select);
+        migrationBuilder.Sql(Script("010_registry_row_level_security.up.sql", "b9056e31709c3ecec9352b94031dda4395170b6857867f232d48fc4cd0e9491d"));
+        migrationBuilder.Sql(Script("011_registry_runtime_grants.up.sql", "d031fd2453ea4ff2c4475320788ca09b7755a8564a1b8e633e7dc41963043d63"));
     }
 
     /// <summary>Dropping the table also drops its policy and grant. The schema stays (InitialSchema owns it).</summary>

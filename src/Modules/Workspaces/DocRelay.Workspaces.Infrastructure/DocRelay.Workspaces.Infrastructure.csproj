@@ -5,4 +5,13 @@
     <ProjectReference Include="../../../BuildingBlocks/Infrastructure/DocRelay.BuildingBlocks.Infrastructure.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Frozen migration SQL (P1-A). Explicit per migration (no recursive globbing): the logical name is fixed and
+         OS-independent, Workspaces/Migrations/{migration id}/{script}. -->
+    <EmbeddedResource Include="Persistence/Migrations/Sql/20261128213517_InitialSchema/*.sql"
+                      LogicalName="Workspaces/Migrations/20261128213517_InitialSchema/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Persistence/Migrations/Sql/20261129121732_WorkspaceRegistry/*.sql"
+                      LogicalName="Workspaces/Migrations/20261129121732_WorkspaceRegistry/%(Filename)%(Extension)" />
+  </ItemGroup>
+
 </Project>
