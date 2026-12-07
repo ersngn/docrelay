@@ -259,3 +259,91 @@ code.
 - **Negative control:** a planted file with one violation per naming rule and two recommended-set findings failed
   the normal build with 9 errors (IDE1006 ×6, CA1715, CA1822, CA1829); removed afterwards.
 - The migration fingerprints are unchanged (no migration file was edited).
+
+## 6. Acceptance criteria of the whole package (plan, "Acceptance criteria")
+
+| Criterion | Result |
+|---|---|
+| No applied migration changes its effect; `pg_dump --schema-only` is byte-identical for a fresh install | **Met, executed:** the two dumps are equal (§2.4) |
+| … and for the upgrade from the pre-P1 main | **Met by argument, not by a dump:** a database migrated by main records all 15 migration ids; the ids are pinned and unchanged, so the new build runs nothing there (`Every_merged_migration_keeps_its_id`; the second run of the migrator is empty, `MigrationTests`). An upgrade with main's own binaries was not executed |
+| No catalog test derives its expectation from production SQL or a helper | **Met** (§1); the helpers no longer exist |
+| Every rule has a negative control | **Met** on PostgreSQL: cases 1 to 30 of `Each_invariant_detects_a_matching_violation` |
+| The baselines shrink to what is still justified | `MigrationHelperBaseline` is empty. The inventory lost RS-13 and RS-15; its remaining Baseline rows are settings, a row lock, an atomic upsert, `SKIP LOCKED`, the unmapped pointer insert (RS-10, deferred in the plan) and the migrator's catalog check. **Unchanged:** `HandlerBaseline` still lists the three job-runtime handlers of the building block; no item of the plan covers them |
+| One tenant executor and one role-verification helper; commits never use the request token | Met by the merged P1-D, P1-C and P1-E; unchanged here |
+| All applicable checks pass, `CI gate` green | §7 |
+| No grant, RLS or contract change | **Met:** the schema dump is identical; no file under `docs/api`, no package or lock file, no workflow file and nothing of the Migrator differs from main |
+
+## 7. Runs
+
+### 7.1 Pull request runs (automatic, change-aware; the backend scope is selected, no frontend or contract file changed)
+
+| Run | Head | Adds | Result |
+|---|---|---|---|
+| [47781412988](https://github.com/ersngn/docrelay/actions/runs/47781412988) | `ef3ce9e` | P1-B | success |
+| [47783420410](https://github.com/ersngn/docrelay/actions/runs/47783420410) | `c2c8b2f` | P1-A.1 to A.3 | success |
+| [47784720576](https://github.com/ersngn/docrelay/actions/runs/47784720576) | `2509ba9` | P1-H | success |
+| [47786617176](https://github.com/ersngn/docrelay/actions/runs/47786617176) | `b244a57` | P1-F | success |
+| [47788761568](https://github.com/ersngn/docrelay/actions/runs/47788761568) | `8633dca` | P1-G and the reconciled plan (the head the reviewers read) | success: 1,876 tests, 0 failed, 0 skipped |
+| [47795089470](https://github.com/ersngn/docrelay/actions/runs/47795089470) | `b15da86` | the changes after the reviews (**the last code change**) | **success: 1,900 tests, 0 failed, 0 skipped; `CI gate` success** |
+
+The run of `48a6367` alone was cancelled by the next push and is covered by the run of `8633dca`. The commit that
+adds this table changes documentation only; its run is named in the pull request.
+
+Local, on `b15da86`: Release build with 0 warnings; 292 unit tests, 132 architecture tests and the script tests pass;
+repository hygiene passes. Integration tests do not run locally (no Docker); every PostgreSQL result here is from CI.
+
+### 7.2 Diagnostic runs (manual, never-merged branches; each fails on purpose in its one report test)
+
+| Run | Branch and commit | Purpose | Result |
+|---|---|---|---|
+| [47788389742](https://github.com/ersngn/docrelay/actions/runs/47788389742) | `diagnostic/p1-a-schema-dump` `5c6faea` | the schema dump before freezing | §2.4 |
+| [47789618756](https://github.com/ersngn/docrelay/actions/runs/47789618756) | `diagnostic/p1-a-schema-dump` `2b4727c` | the schema dump after freezing | §2.4: identical |
+| [47795333404](https://github.com/ersngn/docrelay/actions/runs/47795333404) | `mutation/p1-final-controls` `4a9a0bb` (`b15da86` plus a defect switch) | negative controls on PostgreSQL | §7.3 |
+
+### 7.3 Negative controls on PostgreSQL (run 47795333404)
+
+One planted defect at a time; the named test runs as the real role and must fail. The eight tests used pass without
+a defect in the same run (harness controls). **14 of 14 planted cases were caught.**
+
+| Planted defect | Test | Why it failed |
+|---|---|---|
+| The fence is set to the attempt | job statement (generated SQL) | `GREATEST(j.attempt_fence, …)` is gone |
+| | job statement (behaviour) | the fence went back from 5 to 3 |
+| The version is not advanced | job statement (generated SQL) | the statement no longer sets `version` |
+| | job statement (behaviour) | the version stayed 1 |
+| | F04 `Q28_first_claim_starts_from_the_documented_defaults` | the version stayed 1 |
+| The job statement writes an ungranted column | job statement (both tests) | `42501: permission denied for table jobs` |
+| The job statement ignores the tenant filter | job statement (generated SQL) | the `WHERE` clause lost `workspace_id` |
+| The receipt does not write the status code | receipt statement | only `resource_id` is set |
+| The receipt writes an ungranted column | receipt statement | `42501: permission denied for table idempotency_requests` |
+| A context that joined without the token may commit | `A_context_that_joined_without_the_ownership_token_cannot_commit` | the value came back: the commit was not refused |
+| A refused rollback is not reported | the exception-path test on each executor; the rollback-only test | no ownership-violation event |
+
+The run's other 1,900 tests passed. The switch and the report test exist only on that branch.
+
+## 8. Independent reviews of the whole branch
+
+Three reviewers in separate read-only contexts, each given the head `8633dca`, the diffs after the already reviewed
+part (`1222ada`) and the sources of truth, without the implementer's conclusions.
+
+| Review | Verdict | Blocker | Major | Minor | Note |
+|---|---|---|---|---|---|
+| Architecture (conformance with the approved design, ADR-015 A4.6 and the standards) | **Conforms with minors** | 0 | 0 | 9 | 5 |
+| Code | **Approve with minors** | 0 | 0 | 10 | 4 |
+| Security | **Approve with minors** | 0 | 0 | 6 | 3 |
+
+| Finding (reviews) | Disposition |
+|---|---|
+| A joined tenant context without the token would commit with the plain probe; the control plane would do the same if its token were ever missing (security, code) | **Fixed, fail closed** (`3600a30`; `docs/evidence/P1-D.2.md` §11.7) |
+| The exception path after a premature commit was untested and departs from the approved text (architecture) | **Tests added**; the departure is listed for the owner |
+| The SQL-text screen's blind spots; no guard on the token setting (architecture, security, code) | **Fixed** (`3600a30`); the remaining limits are stated in ADR-015 A4.6 and the standards |
+| The migration fingerprint left out values of some types (security, architecture) | **Fixed** (`b15da86`; §2.4) |
+| Negative controls missing for parts of the schema-access and role rules (code) | **Added** (`b15da86`; §1.3) |
+| The shared log capture could throw inside the code under test; the shared throwing logger used the executors' own exception type (code, security) | **Fixed** (`b15da86`; §3) |
+| No PostgreSQL run recorded after `364bd8d`; a reference to a missing section; inconsistent counts; stale inventory rows, ADR wording, evidence header, port documentation, a test comment (all three) | **Corrected**; the runs are in §7 |
+| The P1-F controls could not be repeated from the repository, and the receipt statement had none (security) | **Executed on PostgreSQL** (§7.3) |
+| TA-01 and TA-09 are shown by construction, not counted; TC-11, TD-01's control and earlier decisions await confirmation (architecture) | **Listed for the owner** in the plan ("Awaiting the owner's confirmation") |
+| Analyzer exceptions wider than their sites (architecture, code) | **Kept, with the reasons** (§5.3) |
+| SQLSTATE 22012 from another source inside COMMIT would be reported as an ownership violation (code, security) | **Recorded**: conservative, nothing is reported as committed |
+| The idempotency update grants looked wider than the code needs (code) | **Not a defect:** the reservation upsert writes those columns; a comment in the expectation says so |
+| A hard-coded migration count in an architecture test (code, architecture) | **Changed** to a lower bound with its reason |
