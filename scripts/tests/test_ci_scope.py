@@ -198,7 +198,6 @@ DOCUMENT_POINTERS = {
     # Generated resources name their generator; the drift check (always-on hygiene) compares them with the catalog.
     ("src/BuildingBlocks/Endpoints/Resources/ProblemMessages.resx", "scripts/generate_problem_resources.py"),
     ("src/BuildingBlocks/Endpoints/Resources/ProblemMessages.tr.resx", "scripts/generate_problem_resources.py"),
-    ("src/BuildingBlocks/Infrastructure/Persistence/TenantSql.cs", "docs/database/schema.reference.sql"),
     ("tests/DocRelay.ArchitectureTests/BackendStandardsTests.cs", "docs/development/BACKEND_ENGINEERING_STANDARDS.md"),
     ("tests/DocRelay.IntegrationTests/Messaging/DatabaseAlignedClock.cs", "docs/evidence/D01-TEST-INFRASTRUCTURE-RELIABILITY.md"),
     ("tests/DocRelay.IntegrationTests/Messaging/DatabaseClockAlignmentTests.cs", "docs/evidence/D01-TEST-INFRASTRUCTURE-RELIABILITY.md"),

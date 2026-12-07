@@ -1,0 +1,1 @@
+REVOKE USAGE ON SCHEMA "audit" FROM "docrelay_app";

@@ -1,45 +1,6 @@
-using DocRelay.BuildingBlocks.Infrastructure.Persistence;
 using Npgsql;
 
 namespace DocRelay.IntegrationTests.Database;
-
-/// <summary>Short limits for timeout tests (P1-D.2): the pinned values, with the ones a test shortens.</summary>
-internal static class TestLimits
-{
-    public static DataSourceLimits With(
-        double? statement = null, double? idle = null, double? transaction = null, int? command = null, int? commit = null,
-        double? cancellation = null, int? connect = null, int pool = 1)
-    {
-        var pinned = DataSourceLimits.Pinned(pool);
-        return new DataSourceLimits(
-            statement is { } s ? TimeSpan.FromSeconds(s) : pinned.StatementTimeout,
-            idle is { } i ? TimeSpan.FromSeconds(i) : pinned.IdleInTransactionTimeout,
-            transaction is { } x ? TimeSpan.FromSeconds(x) : pinned.TransactionTimeout,
-            command is { } c ? TimeSpan.FromSeconds(c) : pinned.CommandTimeout,
-            commit is { } cc ? TimeSpan.FromSeconds(cc) : pinned.CommitTimeout,
-            cancellation is { } k ? TimeSpan.FromSeconds(k) : pinned.CancellationTimeout,
-            connect is { } w ? TimeSpan.FromSeconds(w) : pinned.ConnectTimeout,
-            pool);
-    }
-}
-
-internal static class Errors
-{
-    /// <summary>The first exception of this type in the chain (EF wraps provider failures in several ways), or null.</summary>
-    public static T? Find<T>(Exception? error)
-        where T : Exception
-    {
-        for (var current = error; current is not null; current = current.InnerException)
-        {
-            if (current is T found)
-            {
-                return found;
-            }
-        }
-
-        return null;
-    }
-}
 
 /// <summary>Holds a COMMIT inside a test-only deferred trigger that waits on an advisory lock (never a sleep).</summary>
 internal static class CommitHold

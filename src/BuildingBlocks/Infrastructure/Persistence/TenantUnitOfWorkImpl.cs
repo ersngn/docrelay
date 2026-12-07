@@ -351,7 +351,7 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
         return transaction;
     }
 
-    private async Task EnlistAsync(TenantTransaction transaction, TenantDbContext context, CancellationToken cancellationToken)
+    private static async Task EnlistAsync(TenantTransaction transaction, TenantDbContext context, CancellationToken cancellationToken)
     {
         try
         {

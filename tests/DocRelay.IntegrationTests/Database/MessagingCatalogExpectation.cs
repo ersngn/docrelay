@@ -2,8 +2,8 @@ namespace DocRelay.IntegrationTests.Database;
 
 /// <summary>
 /// The reviewed catalog contract of the <c>messaging</c> schema (ADR-014 F04, ADR-016 §6), owned by the tests and
-/// independent of the code under test: it is not built from <c>MessagingSql</c>, <c>TenantSql</c>, a migration or its
-/// scripts (P1-B). It was captured once from PostgreSQL 17 after migrating main <c>cec159e</c> (no migration differed
+/// independent of the code under test: it is not built from a migration, its scripts or any production SQL
+/// helper (P1-B). It was captured once from PostgreSQL 17 after migrating main <c>cec159e</c> (no migration differed
 /// from main on the capturing commit; P1-FINAL evidence) and reviewed against ADR-016 §6: the global dispatch queue has
 /// no tenant policy, the runtime role may only enqueue, the scheduler reads and leases through column grants, and the
 /// four tenant tables carry the canonical tenant policy. A deliberate schema or privilege change edits this file in the

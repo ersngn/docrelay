@@ -1,0 +1,1 @@
+ALTER TABLE "messaging"."idempotency_requests" ADD CONSTRAINT "fk_idempotency_requests_workspace" FOREIGN KEY ("workspace_id") REFERENCES "workspace"."workspaces" ("id") ON DELETE RESTRICT;

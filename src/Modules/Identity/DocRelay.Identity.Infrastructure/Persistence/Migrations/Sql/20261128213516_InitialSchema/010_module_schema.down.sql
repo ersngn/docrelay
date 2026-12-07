@@ -1,0 +1,1 @@
+REVOKE USAGE ON SCHEMA "identity" FROM "docrelay_app";

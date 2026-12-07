@@ -1,0 +1,3 @@
+CREATE SCHEMA IF NOT EXISTS "contacts";
+REVOKE ALL ON SCHEMA "contacts" FROM PUBLIC;
+GRANT USAGE ON SCHEMA "contacts" TO "docrelay_app";

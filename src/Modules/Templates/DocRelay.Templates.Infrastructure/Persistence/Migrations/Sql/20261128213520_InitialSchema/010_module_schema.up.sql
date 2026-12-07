@@ -1,0 +1,3 @@
+CREATE SCHEMA IF NOT EXISTS "templates";
+REVOKE ALL ON SCHEMA "templates" FROM PUBLIC;
+GRANT USAGE ON SCHEMA "templates" TO "docrelay_app";

@@ -32,7 +32,7 @@ public sealed class TenantTransactionFaultTests(PostgresFixture fixture) : IAsyn
 
     private IsolatedDatabase db = null!;
     private readonly Guid _wa = Guid.CreateVersion7();
-    private readonly EventLog _logs = new();
+    private readonly EventCapture _logs = new();
     private readonly Faults _faults = new();
     private MessagingHarness _h = null!;
 
@@ -172,7 +172,7 @@ public sealed class TenantTransactionFaultTests(PostgresFixture fixture) : IAsyn
 
     private List<string> CleanupLogs(params string[] steps)
     {
-        var lines = _logs.Lines.Where(l => l.EventId == CleanupEventId).ToList();
+        var lines = _logs.Of(CleanupEventId).ToList();
         Assert.All(lines, l =>
         {
             Assert.DoesNotContain("user@example.test", l.Message, StringComparison.Ordinal); // no exception detail
@@ -251,7 +251,7 @@ public sealed class TenantTransactionFaultTests(PostgresFixture fixture) : IAsyn
     [Fact]
     public async Task A_failing_logger_during_cleanup_never_changes_a_confirmed_commit()
     {
-        await using var throwing = Harness(new ThrowingLogs());
+        await using var throwing = Harness(new ThrowingLogs(CleanupEventId));
         await using var x = Start(throwing);
 
         Assert.Equal(42, await CommitThenArmAsync(x, "commit-logger-fails", () => _faults.Database = true));
@@ -348,7 +348,7 @@ public sealed class TenantTransactionFaultTests(PostgresFixture fixture) : IAsyn
         }, Ct));
 
         Assert.Equal(0L, await Parents("join-after-abort"));
-        Assert.DoesNotContain(_logs.Lines, l => l.EventId == CleanupEventId);
+        Assert.Empty(_logs.Of(CleanupEventId));
     }
 
     // ---------- enlistment ----------
@@ -367,7 +367,7 @@ public sealed class TenantTransactionFaultTests(PostgresFixture fixture) : IAsyn
         }, Ct));
 
         Assert.Equal(0L, await Parents("partial-enlist"));
-        Assert.DoesNotContain(_logs.Lines, l => l.EventId == CleanupEventId); // it was reset without a failure …
+        Assert.Empty(_logs.Of(CleanupEventId)); // it was reset without a failure …
         _faults.Disarm();
         Assert.Equal(1, await x.Executor.ExecuteAsync(async ct => // … and joins the next transaction normally
             TransactionOutcome.Commit(await x.Faulty.ExecuteInTenantTransactionAsync(c => x.Faulty.Database.SqlQuery<int>($"SELECT 1 AS \"Value\"").SingleAsync(c), ct)), Ct));
@@ -388,55 +388,6 @@ public sealed class TenantTransactionFaultTests(PostgresFixture fixture) : IAsyn
         CleanupLogs(TenantUnitOfWork.Points.Detach);
         await AssertUnusableAsync(x);
         await AssertExecutorAndOtherContextsRecoveredAsync(x, "after-partial-enlist");
-    }
-
-    /// <summary>Captures structured log events (id, rendered message, exception object).</summary>
-    private sealed class EventLog : ILoggerProvider
-    {
-        public ConcurrentQueue<(int EventId, string Message, Exception? Exception)> Lines { get; } = new();
-
-        public ILogger CreateLogger(string categoryName) => new Logger(Lines);
-
-        public void Dispose()
-        {
-        }
-
-        private sealed class Logger(ConcurrentQueue<(int, string, Exception?)> lines) : ILogger
-        {
-            public IDisposable? BeginScope<TState>(TState state)
-                where TState : notnull => null;
-
-            public bool IsEnabled(LogLevel logLevel) => true;
-
-            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
-                lines.Enqueue((eventId.Id, formatter(state, exception), exception));
-        }
-    }
-
-    /// <summary>A logger that throws while logging the executor's cleanup event.</summary>
-    private sealed class ThrowingLogs : ILoggerProvider
-    {
-        public ILogger CreateLogger(string categoryName) => new Logger();
-
-        public void Dispose()
-        {
-        }
-
-        private sealed class Logger : ILogger
-        {
-            public IDisposable? BeginScope<TState>(TState state)
-                where TState : notnull => null;
-
-            public bool IsEnabled(LogLevel logLevel) => true;
-
-            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
-            {
-                if (eventId.Id == CleanupEventId)
-                {
-                    throw new InvalidOperationException("synthetic logger failure");
-                }
-            }
-        }
     }
 
     // ---- P1-D resource lifecycle: work still running when the outcome is decided ----------------------------------------

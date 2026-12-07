@@ -79,28 +79,6 @@ internal sealed class CountingPasswordHasher : IPasswordHasher<DocRelayUser>
 }
 
 /// <summary>Captures every log line (formatted message and exception text) for leak assertions.</summary>
-internal sealed class CapturingLoggerProvider : ILoggerProvider
-{
-    public ConcurrentQueue<string> Lines { get; } = new();
-
-    public ILogger CreateLogger(string categoryName) => new Logger(categoryName, Lines);
-
-    public void Dispose()
-    {
-    }
-
-    private sealed class Logger(string category, ConcurrentQueue<string> lines) : ILogger
-    {
-        public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull => null;
-
-        public bool IsEnabled(LogLevel logLevel) => true;
-
-        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
-            lines.Enqueue($"{category} {logLevel} {formatter(state, exception)} {exception}");
-    }
-}
-
 /// <summary>
 /// The production Identity module composition (IdentityModule + CQRS pipeline) on an isolated database, connected with
 /// the real <c>docrelay_control</c> credentials; synthetic token keys and a temporary Data Protection key ring.
@@ -110,7 +88,7 @@ internal sealed class IdentityHarness : IAsyncDisposable
     private readonly ServiceProvider _services;
     private readonly bool _ownsKeyDirectory;
 
-    private IdentityHarness(ServiceProvider services, IDatabaseEndpoints db, string keyDirectory, bool ownsKeyDirectory, ManualClock clock, CountingPasswordHasher hasher, CapturingLoggerProvider logs, VerificationTime time)
+    private IdentityHarness(ServiceProvider services, IDatabaseEndpoints db, string keyDirectory, bool ownsKeyDirectory, ManualClock clock, CountingPasswordHasher hasher, EventCapture logs, VerificationTime time)
     {
         Time = time;
         _services = services;
@@ -134,7 +112,7 @@ internal sealed class IdentityHarness : IAsyncDisposable
 
     public CountingPasswordHasher Hasher { get; }
 
-    public CapturingLoggerProvider Logs { get; }
+    public EventCapture Logs { get; }
 
     public IServiceProvider Services => _services;
 
@@ -168,7 +146,7 @@ internal sealed class IdentityHarness : IAsyncDisposable
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
         var clock = new ManualClock(DateTimeOffset.UtcNow);
         var hasher = new CountingPasswordHasher();
-        var logs = new CapturingLoggerProvider();
+        var logs = new EventCapture();
         var services = new ServiceCollection();
         services.AddLogging(b => b.SetMinimumLevel(LogLevel.Trace).AddProvider(logs));
         services.AddSingleton<TimeProvider>(clock);

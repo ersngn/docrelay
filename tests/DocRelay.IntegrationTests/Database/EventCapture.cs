@@ -6,8 +6,8 @@ namespace DocRelay.IntegrationTests.Database;
 /// <summary>One captured log event: its id, level, rendered message, structured fields and exception object.</summary>
 internal sealed record CapturedEvent(string Category, int EventId, LogLevel Level, string Message, Exception? Exception, IReadOnlyDictionary<string, string> Fields);
 
-/// <summary>Captures structured log events of the transaction executors (P1-D.2 outcome events 41004 and 41005, cleanup
-/// events 41001 and 41002, the abandoned-work event 41003).</summary>
+/// <summary>Captures structured log events. The constants are the event ids of the transaction executors: cleanup events
+/// 41001 and 41002, the abandoned-work event 41003 and the outcome events 41004 and 41005.</summary>
 internal sealed class EventCapture : ILoggerProvider
 {
     public const int ControlCleanup = 41001;
@@ -28,6 +28,9 @@ internal sealed class EventCapture : ILoggerProvider
     }
 
     public IEnumerable<CapturedEvent> Of(int eventId) => Events.Where(e => e.EventId == eventId);
+
+    /// <summary>Every event as one line of text (category, level, message, exception), for searches over the whole log.</summary>
+    public IEnumerable<string> Lines => Events.Select(static e => $"{e.Category} {e.Level} {e.Message} {e.Exception}");
 
     /// <summary>Exactly one outcome event with this id, class and level; only the approved fields; no exception object.</summary>
     public CapturedEvent SingleOutcome(int eventId, string outcome, LogLevel level)

@@ -19,3 +19,80 @@ dotnet_diagnostic.CA1707.severity = none
 
 [*.md]
 trim_trailing_whitespace = false
+
+# Frozen migration SQL (P1-A): every byte is pinned by a SHA-256 in its migration. Never reformat these files.
+[src/**/Migrations/Sql/**/*.sql]
+insert_final_newline = unset
+trim_trailing_whitespace = false
+
+# Production code (P1-G). It builds with the recommended analyzer rule set (Directory.Build.props).
+[src/**.cs]
+# Code metrics at the analyzers' default thresholds (cyclomatic complexity above 25; class coupling above 40 for a
+# member and above 95 for a type).
+dotnet_diagnostic.CA1502.severity = warning
+dotnet_diagnostic.CA1506.severity = warning
+# C# is the only consumer of these assemblies: keywords of other .NET languages are not reserved here.
+dotnet_diagnostic.CA1716.severity = none
+# Established names: RequestHandlerDelegate is a delegate, integration event handlers handle integration events, and
+# the verification e-mail queue is a queue.
+dotnet_code_quality.CA1711.allowed_suffixes = Delegate|EventHandler|Queue
+
+# .NET naming conventions, enforced in the build (IDE1006). The first matching rule applies.
+dotnet_diagnostic.IDE1006.severity = warning
+
+dotnet_naming_style.pascal_case.capitalization = pascal_case
+dotnet_naming_style.camel_case.capitalization = camel_case
+dotnet_naming_style.interface_prefix.capitalization = pascal_case
+dotnet_naming_style.interface_prefix.required_prefix = I
+dotnet_naming_style.async_suffix.capitalization = pascal_case
+dotnet_naming_style.async_suffix.required_suffix = Async
+dotnet_naming_style.underscore_camel_case.capitalization = camel_case
+dotnet_naming_style.underscore_camel_case.required_prefix = _
+
+dotnet_naming_symbols.interfaces.applicable_kinds = interface
+dotnet_naming_rule.interfaces_start_with_i.symbols = interfaces
+dotnet_naming_rule.interfaces_start_with_i.style = interface_prefix
+dotnet_naming_rule.interfaces_start_with_i.severity = warning
+
+# Only methods declared async can be matched; a method that returns a task without the modifier is a review matter.
+dotnet_naming_symbols.async_methods.applicable_kinds = method
+dotnet_naming_symbols.async_methods.required_modifiers = async
+dotnet_naming_rule.async_methods_end_with_async.symbols = async_methods
+dotnet_naming_rule.async_methods_end_with_async.style = async_suffix
+dotnet_naming_rule.async_methods_end_with_async.severity = warning
+
+dotnet_naming_symbols.types_and_members.applicable_kinds = namespace, class, struct, enum, delegate, property, method, event
+dotnet_naming_rule.types_and_members_are_pascal_case.symbols = types_and_members
+dotnet_naming_rule.types_and_members_are_pascal_case.style = pascal_case
+dotnet_naming_rule.types_and_members_are_pascal_case.severity = warning
+
+dotnet_naming_symbols.constant_fields.applicable_kinds = field
+dotnet_naming_symbols.constant_fields.required_modifiers = const
+dotnet_naming_rule.constant_fields_are_pascal_case.symbols = constant_fields
+dotnet_naming_rule.constant_fields_are_pascal_case.style = pascal_case
+dotnet_naming_rule.constant_fields_are_pascal_case.severity = warning
+
+dotnet_naming_symbols.static_readonly_fields.applicable_kinds = field
+dotnet_naming_symbols.static_readonly_fields.required_modifiers = static, readonly
+dotnet_naming_rule.static_readonly_fields_are_pascal_case.symbols = static_readonly_fields
+dotnet_naming_rule.static_readonly_fields_are_pascal_case.style = pascal_case
+dotnet_naming_rule.static_readonly_fields_are_pascal_case.severity = warning
+
+dotnet_naming_symbols.private_fields.applicable_kinds = field
+dotnet_naming_symbols.private_fields.applicable_accessibilities = private
+dotnet_naming_rule.private_fields_start_with_underscore.symbols = private_fields
+dotnet_naming_rule.private_fields_start_with_underscore.style = underscore_camel_case
+dotnet_naming_rule.private_fields_start_with_underscore.severity = warning
+
+dotnet_naming_symbols.parameters_and_locals.applicable_kinds = parameter, local
+dotnet_naming_rule.parameters_and_locals_are_camel_case.symbols = parameters_and_locals
+dotnet_naming_rule.parameters_and_locals_are_camel_case.style = camel_case
+dotnet_naming_rule.parameters_and_locals_are_camel_case.severity = warning
+
+# EF Core generates migrations, and merged ones are frozen (MigrationHistoryTests): their constant array arguments stay.
+[src/**/Migrations/*.cs]
+dotnet_diagnostic.CA1861.severity = none
+
+# "Pointer" is the dispatch queue's term (ADR-016), not a type name.
+[src/BuildingBlocks/*/Jobs/*.cs]
+dotnet_diagnostic.CA1720.severity = none

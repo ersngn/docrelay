@@ -126,7 +126,7 @@ public sealed class ControlPlaneTimeoutPolicyTests(PostgresFixture fixture) : IA
             blocked = await Record.ExceptionAsync(() => WriteStampAsync(x.Context, "blocked", ct)); // swallowed by the work
         }));
 
-        Assert.Equal(PostgresErrorCodes.QueryCanceled, Errors.Find<PostgresException>(blocked)?.SqlState); // the server ended it
+        Assert.Equal(PostgresErrorCodes.QueryCanceled, ExceptionChain.Find<PostgresException>(blocked)?.SqlState); // the server ended it
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"the statement limit did not end the wait: {watch.Elapsed}");
         Assert.Contains("it cannot commit", refused.Message, StringComparison.Ordinal);
         var logged = logs.SingleOutcome(EventCapture.ControlOutcome, "AbortedRefusal", LogLevel.Warning);
@@ -179,7 +179,7 @@ public sealed class ControlPlaneTimeoutPolicyTests(PostgresFixture fixture) : IA
             await WriteStampAsync(x.Context, "never", ct); // the next command fails
         }));
 
-        Assert.NotNull(Errors.Find<NpgsqlException>(error));
+        Assert.NotNull(ExceptionChain.Find<NpgsqlException>(error));
         var logged = logs.SingleOutcome(EventCapture.ControlOutcome, "ConnectionLossBeforeCommit", LogLevel.Warning);
         Assert.Equal("lost", logged.Fields["Session"]);
         Assert.Equal(before, await StampAsync());
@@ -203,7 +203,7 @@ public sealed class ControlPlaneTimeoutPolicyTests(PostgresFixture fixture) : IA
             await x.Context.Database.ExecuteSqlAsync($"SELECT pg_sleep(10)", ct);
         }));
 
-        Assert.NotNull(Errors.Find<NpgsqlException>(error));
+        Assert.NotNull(ExceptionChain.Find<NpgsqlException>(error));
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(9), $"the transaction limit did not end the transaction: {watch.Elapsed}");
         var logged = logs.SingleOutcome(EventCapture.ControlOutcome, "ConnectionLossBeforeCommit", LogLevel.Warning);
         Assert.Equal("before commit", logged.Fields["Phase"]);
@@ -303,7 +303,7 @@ public sealed class ControlPlaneTimeoutPolicyTests(PostgresFixture fixture) : IA
         var watch = Stopwatch.StartNew();
         var error = await Record.ExceptionAsync(() => CommitAsync(second, ct => WriteStampAsync(second.Context, "never-began", ct)));
 
-        Assert.NotNull(Errors.Find<NpgsqlException>(error));
+        Assert.NotNull(ExceptionChain.Find<NpgsqlException>(error));
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(4), $"the pool wait was not bounded: {watch.Elapsed}");
         Assert.Empty(logs.Of(EventCapture.ControlOutcome)); // nothing began, so there is no transaction outcome
         release.SetResult();

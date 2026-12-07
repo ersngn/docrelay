@@ -9,6 +9,8 @@
   <ItemGroup>
     <!-- Migration-specific PostgreSQL DDL, loaded and hash-checked by MigrationScripts. One explicit line per migration
          (no recursive globbing): the logical name is fixed and OS-independent, Identity/Migrations/{migration id}/{script}. -->
+    <EmbeddedResource Include="Persistence/Migrations/Sql/20261128213516_InitialSchema/*.sql"
+                      LogicalName="Identity/Migrations/20261128213516_InitialSchema/%(Filename)%(Extension)" />
     <EmbeddedResource Include="Persistence/Migrations/Sql/20261202201055_IdentityAccounts/*.sql"
                       LogicalName="Identity/Migrations/20261202201055_IdentityAccounts/%(Filename)%(Extension)" />
   </ItemGroup>

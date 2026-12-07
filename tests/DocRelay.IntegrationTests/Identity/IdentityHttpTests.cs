@@ -20,7 +20,7 @@ public sealed class IdentityHttpTests(PostgresFixture fixture) : IAsyncLifetime
 {
     private IsolatedDatabase db = null!;
     private string _keyDirectory = "";
-    private readonly CapturingLoggerProvider _logs = new();
+    private readonly EventCapture _logs = new();
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 

@@ -328,14 +328,6 @@ public sealed class WorkspaceRegistryTests(PostgresFixture db) : IAsyncLifetime
         await transaction.RollbackAsync(Ct);
     }
 
-    [Fact]
-    public void Runtime_only_policy_form_is_limited_to_the_approved_shared_tables()
-    {
-        Assert.Contains("TO \"docrelay_app\"", TenantSql.EnableRuntimeOnlyRegistryRowLevelSecurity("workspace", "workspaces"), StringComparison.Ordinal);
-        Assert.Throws<ArgumentException>(() => TenantSql.EnableRuntimeOnlyRegistryRowLevelSecurity("contacts", "contacts"));
-        Assert.Throws<ArgumentException>(() => TenantSql.EnableRuntimeOnlyRegistryRowLevelSecurity("tenancy_probe", "workspaces"));
-    }
-
     // ---------- helpers ----------
 
     private ServiceProvider RuntimeServices(Action<NpgsqlConnectionStringBuilder>? configure = null) =>

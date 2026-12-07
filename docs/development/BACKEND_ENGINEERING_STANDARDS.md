@@ -282,6 +282,22 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
   - The values are initial development and test defaults. Production values are an open deployment decision, and the
     commit step's bound (M-1) stays a Major production-readiness item until they are decided and verified.
   - The Migrator is not affected.
+- **The two executors side by side.** They are two classes on purpose (different roles, scopes and context models);
+  what they share is the outcome rule set, not a base class.
+
+  | | Tenant plane (`TenantUnitOfWork`) | Control plane (`ControlPlaneTransaction`) |
+  |---|---|---|
+  | Database role | `docrelay_app` | `docrelay_control` |
+  | Scope | `app.workspace_id`, set by the scope interceptor on every adoption | `app.user_id`, set once at begin (`ForUser`); none when unscoped |
+  | Contexts | join lazily; one joined operation at a time (leases) | every registered context is enlisted at begin |
+  | Ownership token | stored by the first scope statement | stored by the begin statement; none for `UnscopedRollbackOnly` |
+  | Unawaited work at the outcome | detected: the transaction is disqualified, contexts become unusable, event 41003 | forbidden by contract only |
+  | Commit | probe and `COMMIT` in one batch, with the commit bound | the same |
+  | Outcome classification | `TransactionOutcomeClassifier` | the same |
+  | Outcome event | 41005 | 41004 |
+  | Cleanup event | 41002 | 41001 |
+  | After every outcome | change tracker cleared, transaction detached, a fresh connection object per context | the same |
+
 - **Deliberate multi-transaction flows** (Identity: an unscoped lookup, then a user-scoped write) are explicit separate
   executor calls, documented on the handler. Never fold them into a universal behavior.
 - **Document the lock order and keep it.** Identity locks the account, then the token.
@@ -381,7 +397,7 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
 | Immutable migration scripts | `MigrationScriptTests` |
 | Tenant and control-plane setting writers, no pooling, no retries | `PersistenceGuardrailTests` |
 | Catalog security contract | `CatalogInvariantTests`, `IdentityCatalogInvariantTests` |
-| Analyzers | the existing `Directory.Build.props` and `.editorconfig` (warnings as errors). Stricter analysis is P1-G, to avoid repository-wide churn in this PR |
+| Analyzers | warnings are errors everywhere. Production code (`src/`) builds with the recommended analyzer rule set (`Directory.Build.props`), the code-metrics rules CA1502 and CA1506 at their default thresholds, and the .NET naming conventions (IDE1006); the scoped exceptions, each with its reason, are in `.editorconfig` (P1-G). Tests and spikes keep the default rule set (`tests/Directory.Build.props`). A suppression in code is a `#pragma` with the reason on the same line |
 
 ## 19. Technical debt management
 
@@ -399,5 +415,7 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
     (`Result.IsSuccess`) that differs from the control plane's explicit outcome~~: resolved by P1-E (commit token) and
     P1-D (one executor with explicit outcomes; PR #26, merged). The architecture test
     `Only_the_transaction_executors_control_transaction_lifecycles` pins the remaining owners;
-  - two EF-expressible raw UPDATEs (RS-13, RS-15);
-  - the analyzer baseline.
+  - ~~two EF-expressible raw UPDATEs (RS-13, RS-15)~~: resolved by P1-F (both are `ExecuteUpdateAsync` calls; the
+    generated SQL is asserted as the real role by `MessagingGeneratedSqlTests`);
+  - ~~the analyzer baseline~~: resolved for production code by P1-G (see the Analyzers row above); tests and spikes
+    keep the default rule set (35 findings of the recommended set, recorded in `docs/evidence/P1-FINAL.md` §5).

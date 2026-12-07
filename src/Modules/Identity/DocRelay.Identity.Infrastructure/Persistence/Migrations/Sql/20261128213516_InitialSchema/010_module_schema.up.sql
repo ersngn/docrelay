@@ -1,0 +1,3 @@
+CREATE SCHEMA IF NOT EXISTS "identity";
+REVOKE ALL ON SCHEMA "identity" FROM PUBLIC;
+GRANT USAGE ON SCHEMA "identity" TO "docrelay_app";

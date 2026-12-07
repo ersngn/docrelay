@@ -16,8 +16,8 @@ namespace DocRelay.IntegrationTests.Identity;
 /// characterization, P1-D evidence §16.6). Real PostgreSQL, the real <c>docrelay_control</c> role, an isolated database.
 /// A transaction PostgreSQL aborted, even through a failure EF command interception never saw (a reader failing while
 /// its rows are consumed, a raw ADO command), is refused instead of being reported as committed. The commit step itself
-/// keeps its outcome semantics: the request token never cancels a started COMMIT (T8; the provider's command timeout
-/// still applies, P1-D.1 evidence §11), a COMMIT failing at the server or losing its
+/// keeps its outcome semantics: the request token never cancels a started COMMIT (T8; the commit bound still applies,
+/// P1-D.1 evidence §11 and §12, P1-D.2 evidence §10), a COMMIT failing at the server or losing its
 /// connection is reported as that provider failure, never as success and never as the refusal. A test-only deferred
 /// constraint trigger, installed in this test's isolated database (no product schema change), runs <b>inside COMMIT</b>:
 /// for <c>commit-wait*</c> stamps it waits on an advisory lock the test holds, for <c>commit-fail*</c> stamps it raises.
@@ -303,45 +303,14 @@ public sealed class ControlPlaneVerifiedCommitTests(PostgresFixture fixture) : I
 
     // ---- the commit step itself (I3, I5) -----------------------------------------------------------------------------
 
-    /// <summary>Holds the advisory lock, starts the operation, waits until its backend (docrelay_control) is inside COMMIT,
-    /// runs <paramref name="atCommit"/>, then releases the lock.</summary>
-    private async Task<Task<T>> DuringCommitAsync<T>(Func<Task<T>> operation, Func<NpgsqlConnection, Task> atCommit)
-    {
-        await using var admin = new NpgsqlConnection(db.AdminConnectionString);
-        await admin.OpenAsync(Ct);
-        await using (var take = new NpgsqlCommand($"SELECT pg_advisory_lock({CommitLock})", admin))
+    /// <summary>Runs <paramref name="atCommit"/> while the operation's COMMIT is held inside the test trigger, then gives the
+    /// server a moment to act on it before the COMMIT is released.</summary>
+    private Task<Task<T>> DuringCommitAsync<T>(Func<Task<T>> operation, Func<NpgsqlConnection, Task> atCommit) =>
+        CommitHold.RunAsync(db.AdminConnectionString, CommitLock, "docrelay_control", operation, async (_, admin) =>
         {
-            await take.ExecuteNonQueryAsync(Ct);
-        }
-
-        var running = Task.Run(operation, CancellationToken.None);
-        var deadline = DateTime.UtcNow.AddSeconds(30);
-        while (true)
-        {
-            await using var q = new NpgsqlCommand("""
-                SELECT count(*) > 0 FROM pg_stat_activity a JOIN pg_locks l ON l.pid = a.pid
-                WHERE l.locktype = 'advisory' AND NOT l.granted AND a.datname = current_database()
-                  AND a.usename = 'docrelay_control' AND a.query ILIKE '%COMMIT%'
-                """, admin);
-            if ((bool)(await q.ExecuteScalarAsync(Ct))!)
-            {
-                break;
-            }
-
-            Assert.True(DateTime.UtcNow < deadline, "the control-plane backend never waited inside COMMIT");
-            Assert.False(running.IsCompleted, "the operation ended before reaching COMMIT");
-            await Task.Delay(20, Ct);
-        }
-
-        await atCommit(admin);
-        await Task.Delay(300, Ct);
-        await using (var release = new NpgsqlCommand($"SELECT pg_advisory_unlock({CommitLock})", admin))
-        {
-            await release.ExecuteNonQueryAsync(Ct);
-        }
-
-        return running;
-    }
+            await atCommit(admin);
+            await Task.Delay(300, Ct);
+        }, Ct);
 
     /// <summary>T8: cancelling the request token while COMMIT runs never abandons the started commit.</summary>
     [Fact]

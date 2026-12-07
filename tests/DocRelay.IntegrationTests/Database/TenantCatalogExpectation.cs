@@ -2,9 +2,9 @@ namespace DocRelay.IntegrationTests.Database;
 
 /// <summary>
 /// The reviewed tenant-isolation facts every schema must satisfy (ADR-013, ADR-015 §1, §3 and §9), owned by the tests
-/// and independent of the code under test: nothing here is read from <c>TenantSql</c> or rendered by it (P1-B). The
+/// and independent of the code under test: nothing here is read from production code or rendered by it (P1-B). The
 /// two policy expressions are PostgreSQL's own deparse, captured once from PostgreSQL 17 after migrating main
-/// <c>cec159e</c> and compared with the deparse of the production helper's output at that commit (identical).
+/// <c>cec159e</c> and compared with the deparse of the SQL helpers that existed at that commit (identical).
 /// </summary>
 internal static class TenantCatalogExpectation
 {

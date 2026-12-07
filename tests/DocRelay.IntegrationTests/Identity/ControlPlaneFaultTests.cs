@@ -46,35 +46,14 @@ public sealed class ControlPlaneFaultTests(PostgresFixture fixture) : IAsyncLife
         public static FaultyContext Create() => new(new DbContextOptionsBuilder<FaultyContext>().UseNpgsql("Host=enlisted-only").Options);
     }
 
-    private sealed record Harness(ControlPlaneTransaction Transaction, IdentityModuleDbContext Identity, FaultyContext Faulty, CapturingLoggerProvider Logs);
-
-    /// <summary>A logger provider whose loggers throw: cleanup logging must never change an outcome.</summary>
-    private sealed class ThrowingLoggerProvider : ILoggerProvider
-    {
-        public ILogger CreateLogger(string categoryName) => new Logger();
-
-        public void Dispose()
-        {
-        }
-
-        private sealed class Logger : ILogger
-        {
-            public IDisposable? BeginScope<TState>(TState state)
-                where TState : notnull => null;
-
-            public bool IsEnabled(LogLevel logLevel) => true;
-
-            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
-                throw new InvalidProgramException("synthetic logger failure");
-        }
-    }
+    private sealed record Harness(ControlPlaneTransaction Transaction, IdentityModuleDbContext Identity, FaultyContext Faulty, EventCapture Logs);
 
     private (ControlPlaneDataSource Source, Harness Executor, ILoggerFactory Factory) Create(bool throwingLogs = false)
     {
         var source = ControlPlaneDataSource.Create(db.ControlConnectionString);
-        var logs = new CapturingLoggerProvider();
+        var logs = new EventCapture();
         var factory = throwingLogs
-            ? LoggerFactory.Create(b => b.AddProvider(new ThrowingLoggerProvider()))
+            ? LoggerFactory.Create(b => b.AddProvider(new ThrowingLogs()))
             : LoggerFactory.Create(b => b.AddProvider(logs));
         var identity = SettingProbe.CreateContext();
         var faulty = FaultyContext.Create();

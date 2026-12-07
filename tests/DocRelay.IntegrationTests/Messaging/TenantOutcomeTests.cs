@@ -98,18 +98,6 @@ public sealed class TenantOutcomeTests(PostgresFixture fixture) : IAsyncLifetime
         Assert.Equal(1L, await Parents(name));
     }
 
-    /// <summary>The provider's failure, also when EF's execution strategy wrapped a transient one.</summary>
-    private static void AssertProviderFailure(Exception? error)
-    {
-        var current = error;
-        while (current is not null and not NpgsqlException)
-        {
-            current = current.InnerException;
-        }
-
-        Assert.True(current is NpgsqlException, $"not a provider failure: {error?.GetType().Name}");
-    }
-
     private static void AssertNoRollbackClaim(Exception? error)
     {
         Assert.NotNull(error);
@@ -117,43 +105,9 @@ public sealed class TenantOutcomeTests(PostgresFixture fixture) : IAsyncLifetime
         Assert.DoesNotContain("did not commit", error.Message, StringComparison.Ordinal);
     }
 
-    /// <summary>Holds the advisory lock, starts the operation, waits until its backend executes COMMIT (blocked in the
-    /// deferred trigger), runs <paramref name="atCommit"/>, then releases the lock.</summary>
-    private async Task<Task<T>> DuringCommitAsync<T>(Func<Task<T>> operation, Func<NpgsqlConnection, Task> atCommit)
-    {
-        await using var admin = new NpgsqlConnection(db.AdminConnectionString);
-        await admin.OpenAsync(Ct);
-        await using (var take = new NpgsqlCommand($"SELECT pg_advisory_lock({CommitLock})", admin))
-        {
-            await take.ExecuteNonQueryAsync(Ct);
-        }
-
-        var running = Task.Run(operation, CancellationToken.None);
-        var deadline = DateTime.UtcNow.AddSeconds(30);
-        while (true)
-        {
-            await using var q = new NpgsqlCommand("""
-                SELECT count(*) > 0 FROM pg_stat_activity a JOIN pg_locks l ON l.pid = a.pid
-                WHERE l.locktype = 'advisory' AND NOT l.granted AND a.query = 'COMMIT' AND a.datname = current_database()
-                """, admin);
-            if ((bool)(await q.ExecuteScalarAsync(Ct))!)
-            {
-                break;
-            }
-
-            Assert.True(DateTime.UtcNow < deadline, "the tenant backend never waited inside COMMIT");
-            Assert.False(running.IsCompleted, "the operation ended before reaching COMMIT");
-            await Task.Delay(20, Ct);
-        }
-
-        await atCommit(admin);
-        await using (var release = new NpgsqlCommand($"SELECT pg_advisory_unlock({CommitLock})", admin))
-        {
-            await release.ExecuteNonQueryAsync(Ct);
-        }
-
-        return running;
-    }
+    /// <summary>Runs <paramref name="atCommit"/> while the operation's COMMIT is held inside the test trigger.</summary>
+    private Task<Task<T>> DuringCommitAsync<T>(Func<Task<T>> operation, Func<NpgsqlConnection, Task> atCommit) =>
+        CommitHold.RunAsync(db.AdminConnectionString, CommitLock, "docrelay_app", operation, (_, admin) => atCommit(admin), Ct);
 
     private async Task WaitForParentAsync(string name)
     {
@@ -208,39 +162,13 @@ public sealed class TenantOutcomeTests(PostgresFixture fixture) : IAsyncLifetime
         await AssertRecoveredAsync(x, "after-rejected");
     }
 
-    /// <summary>A logger that throws while the outcome event is logged.</summary>
-    private sealed class ThrowingOutcomeLogs : ILoggerProvider
-    {
-        public ILogger CreateLogger(string categoryName) => new Logger();
-
-        public void Dispose()
-        {
-        }
-
-        private sealed class Logger : ILogger
-        {
-            public IDisposable? BeginScope<TState>(TState state)
-                where TState : notnull => null;
-
-            public bool IsEnabled(LogLevel logLevel) => true;
-
-            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
-            {
-                if (eventId.Id == EventCapture.TenantOutcome)
-                {
-                    throw new InvalidProgramException("synthetic logger failure");
-                }
-            }
-        }
-    }
-
     /// <summary>A logger that fails on the outcome event never changes the outcome: the caller still gets the provider's
     /// failure of the rejected commit, nothing is committed, and the executor recovers.</summary>
     [Fact]
     public async Task A_throwing_logger_never_replaces_the_failure_of_a_rejected_commit()
     {
         await using var throwing = MessagingHarness.Create(db, runtime: csb => csb.MaxPoolSize = 1,
-            configureApi: s => s.AddLogging(b => b.AddProvider(new ThrowingOutcomeLogs())));
+            configureApi: s => s.AddLogging(b => b.AddProvider(new ThrowingLogs(EventCapture.TenantOutcome))));
         await using var x = Start(throwing);
 
         var error = await Record.ExceptionAsync(() => CommitAsync(x, ct => WriteAsync(x.Probe, "commit-fail-throwing-logger", ct)));
@@ -517,7 +445,7 @@ public sealed class TenantOutcomeTests(PostgresFixture fixture) : IAsyncLifetime
             await WriteAsync(x.Probe, "never", ct); // the next command fails
         }));
 
-        AssertProviderFailure(error); // the failure of that command
+        Assert.NotNull(ExceptionChain.Find<NpgsqlException>(error)); // the provider's failure of that command
         var logged = _logs.SingleOutcome(EventCapture.TenantOutcome, "ConnectionLossBeforeCommit", LogLevel.Warning);
         Assert.Equal("before commit", logged.Fields["Phase"]);
         Assert.Equal("lost", logged.Fields["Session"]);

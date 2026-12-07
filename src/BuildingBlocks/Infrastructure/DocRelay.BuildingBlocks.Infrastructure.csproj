@@ -21,4 +21,11 @@
     <InternalsVisibleTo Include="DocRelay.UnitTests" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Frozen migration SQL (P1-A). Explicit per migration (no recursive globbing): the logical name is fixed and
+         OS-independent, Messaging/Migrations/{migration id}/{script}. -->
+    <EmbeddedResource Include="Messaging/Migrations/Sql/20261129190027_MessagingSchema/*.sql"
+                      LogicalName="Messaging/Migrations/20261129190027_MessagingSchema/%(Filename)%(Extension)" />
+  </ItemGroup>
+
 </Project>

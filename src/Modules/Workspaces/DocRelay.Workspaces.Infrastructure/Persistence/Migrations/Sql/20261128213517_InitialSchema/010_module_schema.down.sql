@@ -1,0 +1,1 @@
+REVOKE USAGE ON SCHEMA "workspace" FROM "docrelay_app";

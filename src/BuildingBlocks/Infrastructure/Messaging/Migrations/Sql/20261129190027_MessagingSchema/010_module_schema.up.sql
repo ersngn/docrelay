@@ -1,0 +1,3 @@
+CREATE SCHEMA IF NOT EXISTS "messaging";
+REVOKE ALL ON SCHEMA "messaging" FROM PUBLIC;
+GRANT USAGE ON SCHEMA "messaging" TO "docrelay_app";

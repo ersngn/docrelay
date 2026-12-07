@@ -1,0 +1,3 @@
+CREATE SCHEMA IF NOT EXISTS "reporting";
+REVOKE ALL ON SCHEMA "reporting" FROM PUBLIC;
+GRANT USAGE ON SCHEMA "reporting" TO "docrelay_app";
