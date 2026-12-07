@@ -16,8 +16,8 @@ namespace DocRelay.IntegrationTests.Identity;
 /// characterization, P1-D evidence §16.6). Real PostgreSQL, the real <c>docrelay_control</c> role, an isolated database.
 /// A transaction PostgreSQL aborted, even through a failure EF command interception never saw (a reader failing while
 /// its rows are consumed, a raw ADO command), is refused instead of being reported as committed. The commit step itself
-/// keeps its outcome semantics: the request token never cancels a started COMMIT (T8; the provider's command timeout
-/// still applies, P1-D.1 evidence §11), a COMMIT failing at the server or losing its
+/// keeps its outcome semantics: the request token never cancels a started COMMIT (T8; the commit bound still applies,
+/// P1-D.1 evidence §11 and §12, P1-D.2 evidence §10), a COMMIT failing at the server or losing its
 /// connection is reported as that provider failure, never as success and never as the refusal. A test-only deferred
 /// constraint trigger, installed in this test's isolated database (no product schema change), runs <b>inside COMMIT</b>:
 /// for <c>commit-wait*</c> stamps it waits on an advisory lock the test holds, for <c>commit-fail*</c> stamps it raises.
