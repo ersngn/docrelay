@@ -134,6 +134,69 @@ namespace DocRelay.Identity.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("DocRelay.Identity.Infrastructure.Consent.ConsentRecord", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasColumnOrder(0);
+
+                    b.Property<string>("Decision")
+                        .IsRequired()
+                        .HasMaxLength(48)
+                        .HasColumnType("character varying(48)")
+                        .HasColumnName("decision")
+                        .HasColumnOrder(4);
+
+                    b.Property<string>("Document")
+                        .IsRequired()
+                        .HasMaxLength(48)
+                        .HasColumnType("character varying(48)")
+                        .HasColumnName("document")
+                        .HasColumnOrder(2);
+
+                    b.Property<string>("Locale")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasColumnName("locale")
+                        .HasColumnOrder(5);
+
+                    b.Property<DateTimeOffset>("RecordedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("recorded_at")
+                        .HasColumnOrder(6)
+                        .HasDefaultValueSql("clock_timestamp()");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id")
+                        .HasColumnOrder(1);
+
+                    b.Property<string>("Version")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("version")
+                        .HasColumnOrder(3);
+
+                    b.HasKey("Id")
+                        .HasName("pk_consent_records");
+
+                    b.ToTable("consent_records", "identity", t =>
+                        {
+                            t.HasCheckConstraint("ck_consent_records_decision", "(\"document\" = 'terms' AND \"decision\" = 'accepted') OR (\"document\" = 'marketing' AND \"decision\" IN ('granted', 'withdrawn'))");
+
+                            t.HasCheckConstraint("ck_consent_records_document", "\"document\" IN ('terms', 'marketing')");
+
+                            t.HasCheckConstraint("ck_consent_records_id_uuidv7", "COALESCE(uuid_extract_version(\"id\"), 0) = 7");
+
+                            t.HasCheckConstraint("ck_consent_records_locale", "\"locale\" IN ('tr', 'en')");
+
+                            t.HasCheckConstraint("ck_consent_records_version", "\"version\" ~ '^[A-Za-z0-9._-]{1,40}$'");
+                        });
+                });
+
             modelBuilder.Entity("DocRelay.Identity.Infrastructure.Outbound.OutboundMessage", b =>
                 {
                     b.Property<Guid>("Id")
@@ -287,6 +350,16 @@ namespace DocRelay.Identity.Infrastructure.Persistence.Migrations
                         .HasName("pk_user_tokens");
 
                     b.ToTable("user_tokens", "identity");
+                });
+
+            modelBuilder.Entity("DocRelay.Identity.Infrastructure.Consent.ConsentRecord", b =>
+                {
+                    b.HasOne("DocRelay.Identity.Infrastructure.Accounts.DocRelayUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_consent_records_users");
                 });
 
             modelBuilder.Entity("DocRelay.Identity.Infrastructure.Outbound.OutboundMessage", b =>

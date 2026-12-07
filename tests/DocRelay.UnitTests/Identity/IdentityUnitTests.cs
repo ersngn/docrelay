@@ -6,10 +6,13 @@ using DocRelay.BuildingBlocks.Endpoints.Problems;
 using DocRelay.BuildingBlocks.Endpoints.Security;
 using DocRelay.BuildingBlocks.Infrastructure.Validation;
 using DocRelay.Identity.Application.Accounts;
+using DocRelay.Identity.Application.Accounts.Consent;
 using DocRelay.Identity.Application.Accounts.Register;
 using DocRelay.Identity.Application.Accounts.ResendVerification;
 using DocRelay.Identity.Application.Accounts.VerifyEmail;
+using DocRelay.Identity.Domain.Accounts;
 using DocRelay.Identity.Endpoints;
+using DocRelay.Identity.Infrastructure.Consent;
 using DocRelay.Identity.Infrastructure.Outbound;
 using DocRelay.Identity.Infrastructure.Verification;
 using DocRelay.Identity.Application.Verification;
@@ -33,6 +36,13 @@ public sealed class IdentityUnitTests
     private static async Task<IReadOnlyList<FieldError>> ValidateAsync<T>(FluentValidation.IValidator<T> validator, T command) =>
         await new FluentRequestValidator<T>(validator).ValidateAsync(command, Ct);
 
+    /// <summary>A valid activation command; a test changes only the part it is about.</summary>
+    private static VerifyEmailCommand Activation(
+        string? token = null, string? displayName = "Owner", string? password = "owner chosen password",
+        bool? acceptTerms = true, string? termsVersion = "synthetic-terms-1", string? locale = "en",
+        bool? marketingConsent = null, string? marketingConsentVersion = null) =>
+        new(token ?? new string('t', 64), displayName, password, acceptTerms, termsVersion, locale, marketingConsent, marketingConsentVersion);
+
     [Theory]
     [InlineData("a@b", "en", null, null)]
     [InlineData("a@", "en", "email", FieldErrorCodes.TooShort)]
@@ -55,7 +65,7 @@ public sealed class IdentityUnitTests
     [InlineData("x234567890ab", "   ", "displayName", FieldErrorCodes.Required)]
     public async Task Activation_request_boundaries_follow_the_contract(string? password, string? displayName, string? field, string? code)
     {
-        var errors = await ValidateAsync(new VerifyEmailCommandValidator(), new VerifyEmailCommand(new string('t', 64), displayName, password));
+        var errors = await ValidateAsync(new VerifyEmailCommandValidator(), Activation(password: password, displayName: displayName));
 
         Assert.Equal(field is null ? [] : [new FieldError(field, code!)], errors);
     }
@@ -68,9 +78,9 @@ public sealed class IdentityUnitTests
         Assert.Equal([new FieldError("email", FieldErrorCodes.TooLong)],
             await ValidateAsync(new RegisterCommandValidator(), new RegisterCommand(local + "x@b.example", "en")));
 
-        Assert.Empty(await ValidateAsync(new VerifyEmailCommandValidator(), new VerifyEmailCommand(new string('t', 64), new string('n', 120), new string('p', 128))));
+        Assert.Empty(await ValidateAsync(new VerifyEmailCommandValidator(), Activation(password: new string('p', 128), displayName: new string('n', 120))));
         Assert.Equal([new FieldError("displayName", FieldErrorCodes.TooLong), new FieldError("password", FieldErrorCodes.TooLong)],
-            await ValidateAsync(new VerifyEmailCommandValidator(), new VerifyEmailCommand(new string('t', 64), new string('n', 121), new string('p', 129))));
+            await ValidateAsync(new VerifyEmailCommandValidator(), Activation(password: new string('p', 129), displayName: new string('n', 121))));
     }
 
     /// <summary>
@@ -113,9 +123,83 @@ public sealed class IdentityUnitTests
     [InlineData(513, FieldErrorCodes.TooLong)]
     public async Task Token_request_length_follows_the_committed_16_to_512_bound(int length, string? code)
     {
-        var errors = await ValidateAsync(new VerifyEmailCommandValidator(), new VerifyEmailCommand(new string('t', length), "Owner", "owner chosen password"));
+        var errors = await ValidateAsync(new VerifyEmailCommandValidator(), Activation(token: new string('t', length)));
 
         Assert.Equal(code is null ? [] : [new FieldError("token", code)], errors);
+    }
+
+    // ---- Consent at activation (ADR-015 Amendment A5): request shape ----------------------------------------------------
+
+    /// <summary>T3: acceptance is an explicit true; absent and false are the same missing acceptance.</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData(false)]
+    public async Task Terms_acceptance_must_be_an_explicit_true(bool? acceptTerms) =>
+        Assert.Equal([new FieldError("acceptTerms", FieldErrorCodes.Required)],
+            await ValidateAsync(new VerifyEmailCommandValidator(), Activation(acceptTerms: acceptTerms)));
+
+    [Theory]
+    [InlineData(null, FieldErrorCodes.Required)]
+    [InlineData("", FieldErrorCodes.Required)]
+    [InlineData("2026.12-a_b", null)]
+    [InlineData("v 1", FieldErrorCodes.InvalidFormat)]
+    [InlineData("sürüm-1", FieldErrorCodes.InvalidFormat)]
+    [InlineData("v1;drop", FieldErrorCodes.InvalidFormat)]
+    public async Task A_terms_version_has_the_committed_shape(string? version, string? code) =>
+        Assert.Equal(code is null ? [] : [new FieldError("termsVersion", code)],
+            await ValidateAsync(new VerifyEmailCommandValidator(), Activation(termsVersion: version)));
+
+    [Fact]
+    public async Task A_version_is_at_most_40_characters()
+    {
+        Assert.Empty(await ValidateAsync(new VerifyEmailCommandValidator(), Activation(termsVersion: new string('v', 40))));
+        Assert.Equal([new FieldError("termsVersion", FieldErrorCodes.TooLong)],
+            await ValidateAsync(new VerifyEmailCommandValidator(), Activation(termsVersion: new string('v', 41))));
+    }
+
+    /// <summary>T21: the language of the record is a required request value and is never defaulted.</summary>
+    [Theory]
+    [InlineData(null, FieldErrorCodes.Required)]
+    [InlineData("", FieldErrorCodes.Required)]
+    [InlineData("de", FieldErrorCodes.Invalid)]
+    [InlineData("EN", FieldErrorCodes.Invalid)]
+    [InlineData("tr", null)]
+    public async Task The_activation_locale_is_required_and_one_of_the_supported_ones(string? locale, string? code) =>
+        Assert.Equal(code is null ? [] : [new FieldError("locale", code)],
+            await ValidateAsync(new VerifyEmailCommandValidator(), Activation(locale: locale)));
+
+    [Fact]
+    public async Task A_marketing_version_is_required_only_when_marketing_consent_is_granted()
+    {
+        var validator = new VerifyEmailCommandValidator();
+        Assert.Empty(await ValidateAsync(validator, Activation(marketingConsent: null)));
+        Assert.Empty(await ValidateAsync(validator, Activation(marketingConsent: false, marketingConsentVersion: "not a version")));
+        Assert.Empty(await ValidateAsync(validator, Activation(marketingConsent: true, marketingConsentVersion: "synthetic-marketing-1")));
+        Assert.Equal([new FieldError("marketingConsentVersion", FieldErrorCodes.Required)],
+            await ValidateAsync(validator, Activation(marketingConsent: true)));
+        Assert.Equal([new FieldError("marketingConsentVersion", FieldErrorCodes.InvalidFormat)],
+            await ValidateAsync(validator, Activation(marketingConsent: true, marketingConsentVersion: "not a version")));
+    }
+
+    [Theory]
+    [InlineData("1", true)]
+    [InlineData("2026-12-07.v1_draft", true)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    [InlineData("has space", false)]
+    [InlineData("ü", false)]
+    public void A_document_version_is_an_opaque_ascii_label(string? value, bool expected) => Assert.Equal(expected, ConsentRules.IsVersion(value));
+
+    /// <summary>T6: a configured version with a wrong shape stops the host; an absent one is valid and means closed.</summary>
+    [Fact]
+    public void Consent_configuration_accepts_absent_versions_and_rejects_malformed_ones()
+    {
+        var validator = new ConsentOptionsValidator();
+        Assert.True(validator.Validate(null, new ConsentOptions()).Succeeded);
+        Assert.True(validator.Validate(null, new ConsentOptions { TermsVersion = "synthetic-terms-1", MarketingVersion = "synthetic-marketing-1" }).Succeeded);
+        Assert.True(validator.Validate(null, new ConsentOptions { TermsVersion = new string('v', 41) }).Failed);
+        Assert.True(validator.Validate(null, new ConsentOptions { TermsVersion = "" }).Failed);
+        Assert.True(validator.Validate(null, new ConsentOptions { TermsVersion = "ok", MarketingVersion = "not ok" }).Failed);
     }
 
     [Theory]
@@ -349,10 +433,12 @@ public sealed class IdentityUnitTests
     {
         var printed = string.Join(' ',
             new RegisterCommand("canary@example.test", "en"),
-            new VerifyEmailCommand("canary-token-canary-token", "Canary", "canary-password"),
+            new VerifyEmailCommand("canary-token-canary-token", "Canary", "canary-password", true, "canary-version", "en", true, "canary-version"),
             new ResendVerificationCommand("canary@example.test", "en"),
             new RegisterRequest("canary@example.test", "en"),
-            new VerifyEmailRequest("canary-token-canary-token", "Canary", "canary-password"),
+            new VerifyEmailRequest("canary-token-canary-token", "Canary", "canary-password", true, "canary-version", "en", true, "canary-version"),
+            new VerifyEmailRequest("canary-token-canary-token", " Canary ", "canary-password", true, "canary-version", "en", null, null).ToCommand(),
+            new ActivationConsent(Guid.Empty, "en", "canary-version", "canary-version"),
             new OutboundPayload("canary-token-canary-token", Guid.Empty),
             Bound with { RecipientEmail = "canary@example.test" });
 

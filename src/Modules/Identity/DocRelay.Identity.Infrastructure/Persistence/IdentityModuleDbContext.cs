@@ -1,5 +1,6 @@
 using DocRelay.BuildingBlocks.Infrastructure.Persistence;
 using DocRelay.Identity.Infrastructure.Accounts;
+using DocRelay.Identity.Infrastructure.Consent;
 using DocRelay.Identity.Infrastructure.Outbound;
 using DocRelay.Identity.Infrastructure.Persistence.Configurations;
 using Microsoft.AspNetCore.Identity;
@@ -26,6 +27,8 @@ public sealed class IdentityModuleDbContext(DbContextOptions<IdentityModuleDbCon
 
     internal DbSet<OutboundMessage> OutboundMessages => Set<OutboundMessage>();
 
+    internal DbSet<ConsentRecord> ConsentRecords => Set<ConsentRecord>();
+
     /// <summary>
     /// No foreign-key index by convention: the approved schema indexes exactly what it reads (ADR-015 §8: outbound rows
     /// are read by status and lease, never by account; the token row's primary key already starts with its account id).
@@ -42,5 +45,6 @@ public sealed class IdentityModuleDbContext(DbContextOptions<IdentityModuleDbCon
         modelBuilder.ApplyConfiguration(new DocRelayUserConfiguration());
         modelBuilder.ApplyConfiguration(new UserTokenConfiguration());
         modelBuilder.ApplyConfiguration(new OutboundMessageConfiguration());
+        modelBuilder.ApplyConfiguration(new ConsentRecordConfiguration());
     }
 }

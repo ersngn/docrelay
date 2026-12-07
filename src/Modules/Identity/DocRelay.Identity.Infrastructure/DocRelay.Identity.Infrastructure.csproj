@@ -13,6 +13,8 @@
                       LogicalName="Identity/Migrations/20261128213516_InitialSchema/%(Filename)%(Extension)" />
     <EmbeddedResource Include="Persistence/Migrations/Sql/20261202201055_IdentityAccounts/*.sql"
                       LogicalName="Identity/Migrations/20261202201055_IdentityAccounts/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Persistence/Migrations/Sql/20261207121538_ConsentRecords/*.sql"
+                      LogicalName="Identity/Migrations/20261207121538_ConsentRecords/%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>
