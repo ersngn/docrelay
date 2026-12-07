@@ -8,10 +8,12 @@ import { isLocale, type Locale } from "./locales.ts";
  *    arbitrary input;
  *  - recipient routes: only the allow-listed token-free routes, exactly /{locale}/r/{route}. The
  *    opaque token route /r/{token} and anything deeper are never switched, so a token is never copied
- *    into another URL.
+ *    into another URL;
+ *  - pre-authentication pages: exactly /{locale}/signup and /{locale}/verify-email, nothing deeper.
  */
 const TOKEN_FREE_RECIPIENT_ROUTES = new Set(["request"]);
 const AREAS = new Set(["w", "r", "ops"]);
+const AUTH_PAGES = new Set(["signup", "verify-email"]);
 
 export function localeSwitchPath(pathname: string, target: Locale): string | null {
   if (!pathname.startsWith("/")) return null;
@@ -20,6 +22,7 @@ export function localeSwitchPath(pathname: string, target: Locale): string | nul
   if (rest.length === 1 && rest[0] === "") rest.pop(); // "/tr/" -> "/tr"
   if (rest.some((segment) => segment === "")) return null;
   const [area] = rest;
+  if (area !== undefined && AUTH_PAGES.has(area)) return rest.length === 1 ? `/${target}/${area}` : null;
   if (area !== undefined && !AREAS.has(area)) return null;
   if (area === "r" && !(rest.length === 2 && TOKEN_FREE_RECIPIENT_ROUTES.has(rest[1]!))) return null;
   return `/${target}${rest.length ? `/${rest.join("/")}` : ""}`;
@@ -28,9 +31,17 @@ export function localeSwitchPath(pathname: string, target: Locale): string | nul
 /**
  * Full switch target. Query and hash are kept for business and ops views (filters, anchors) but
  * dropped on recipient routes, where a future exchange flow might carry secrets in them.
+ *
+ * Pre-authentication pages never copy the address bar's query or hash. The verification page keeps
+ * its link token in memory after removing it from the address; it passes the token as
+ * `carriedFragment`, so the same page in the other language can read it again. A fragment stays in
+ * the browser: it is never sent to a server.
  */
-export function localeSwitchUrl(location: { pathname: string; search: string; hash: string }, target: Locale): string | null {
+export function localeSwitchUrl(location: { pathname: string; search: string; hash: string }, target: Locale, carriedFragment?: string): string | null {
   const path = localeSwitchPath(location.pathname, target);
   if (path === null) return null;
-  return path.split("/")[2] === "r" ? path : path + location.search + location.hash;
+  const area = path.split("/")[2];
+  if (area === "r") return path;
+  if (area !== undefined && AUTH_PAGES.has(area)) return carriedFragment ? `${path}#${carriedFragment}` : path;
+  return path + location.search + location.hash;
 }

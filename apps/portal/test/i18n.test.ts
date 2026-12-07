@@ -213,3 +213,23 @@ test("money needs an explicit currency, is exact in minor units and never follow
   }
   assert.throws(() => formatMoney({ amountMinor: 1.5, currency: "USD" }, "en"), RangeError, "minor units are integers");
 });
+
+// ---------------------------------------------------------------- I01-T02: pre-authentication pages
+
+test("the sign-up and verification pages switch language at exactly their own path", () => {
+  assert.equal(localeSwitchPath("/tr/signup", "en"), "/en/signup");
+  assert.equal(localeSwitchPath("/en/verify-email", "tr"), "/tr/verify-email");
+  for (const deeper of ["/tr/signup/extra", "/en/verify-email/kX9-synthetic-token", "/en/signup//", "/en/login"]) {
+    assert.equal(localeSwitchPath(deeper, "tr"), null, deeper);
+  }
+});
+
+test("pre-authentication pages never copy the address bar's query or hash; only an explicitly carried fragment travels", () => {
+  const at = (pathname: string, search = "", hash = "") => ({ pathname, search, hash });
+  assert.equal(localeSwitchUrl(at("/tr/signup", "?email=owner@example.test", "#x"), "en"), "/en/signup");
+  assert.equal(localeSwitchUrl(at("/tr/verify-email", "?token=must-not-travel", "#token=must-not-travel"), "en"), "/en/verify-email");
+  assert.equal(localeSwitchUrl(at("/tr/verify-email"), "en", "token=kX9-synthetic-opaque-token-7Qm2"), "/en/verify-email#token=kX9-synthetic-opaque-token-7Qm2");
+  // A carried fragment is never added to another kind of route.
+  assert.equal(localeSwitchUrl(at("/tr/r/request"), "en", "token=synthetic"), "/en/r/request");
+  assert.equal(localeSwitchUrl(at("/tr/w/0f8fad5b-d9cb-469f-a165-70867728950e", "?f=1", "#a"), "en", "token=synthetic"), "/en/w/0f8fad5b-d9cb-469f-a165-70867728950e?f=1#a");
+});
