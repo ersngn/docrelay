@@ -45,6 +45,8 @@ public sealed class IdentityHttpTests(PostgresFixture fixture) : IAsyncLifetime
             ["Identity:RateLimits:VerifyEmail:PermitLimit"] = "100",
             ["Identity:RateLimits:ResendVerification:PermitLimit"] = "100",
             ["Identity:RateLimits:GetBusinessCsrf:PermitLimit"] = "100",
+            [IdentityHarness.TermsVersionSetting] = IdentityHarness.TermsVersion,
+            [IdentityHarness.MarketingVersionSetting] = IdentityHarness.MarketingVersion,
         };
         if (configured)
         {
@@ -81,9 +83,9 @@ public sealed class IdentityHttpTests(PostgresFixture fixture) : IAsyncLifetime
     /// <summary>Email-first RegisterRequest (ADR-015 A2): the email and the client's resolved locale only.</summary>
     private static string Register(string email, string locale = "en") => JsonSerializer.Serialize(new { email, locale });
 
-    /// <summary>VerifyEmailRequest: the token plus the mailbox owner's initial display name and password.</summary>
+    /// <summary>VerifyEmailRequest: the token, the mailbox owner's initial display name and password, and the terms acceptance.</summary>
     private static string Verify(string token, string password = "owner chosen password", string displayName = "Real Owner") =>
-        JsonSerializer.Serialize(new { token, displayName, password });
+        JsonSerializer.Serialize(new { token, displayName, password, acceptTerms = true, termsVersion = IdentityHarness.TermsVersion, locale = "en" });
 
     private static string NewEmail() => $"user-{Guid.NewGuid():N}@example.test";
 

@@ -17,9 +17,19 @@ internal static class IdentityCatalogExpectation
 
     public const string OutboundMessages = "outbound_messages";
 
+    /// <summary>ADR-015 Amendment A5: append-only consent evidence; a global Identity table without RLS.</summary>
+    public const string ConsentRecords = "consent_records";
+
     /// <summary>Every column: <c>table|position|name|type|not null|default</c> (PostgreSQL deparse).</summary>
     public static IReadOnlySet<string> Columns { get; } = new HashSet<string>(StringComparer.Ordinal)
     {
+        "consent_records|1|id|uuid|t|",
+        "consent_records|2|user_id|uuid|t|",
+        "consent_records|3|document|character varying(48)|t|",
+        "consent_records|4|version|character varying(40)|t|",
+        "consent_records|5|decision|character varying(48)|t|",
+        "consent_records|6|locale|character varying(10)|t|",
+        "consent_records|7|recorded_at|timestamp with time zone|t|clock_timestamp()",
         "outbound_messages|1|id|uuid|t|",
         "outbound_messages|2|user_id|uuid|t|",
         "outbound_messages|3|kind|character varying(48)|t|",
@@ -65,6 +75,13 @@ internal static class IdentityCatalogExpectation
     /// <summary>Every constraint: <c>table|name|definition</c>.</summary>
     public static IReadOnlySet<string> Constraints { get; } = new HashSet<string>(StringComparer.Ordinal)
     {
+        "consent_records|ck_consent_records_decision|CHECK (((((document)::text = 'terms'::text) AND ((decision)::text = 'accepted'::text)) OR (((document)::text = 'marketing'::text) AND ((decision)::text = ANY ((ARRAY['granted'::character varying, 'withdrawn'::character varying])::text[])))))",
+        "consent_records|ck_consent_records_document|CHECK (((document)::text = ANY ((ARRAY['terms'::character varying, 'marketing'::character varying])::text[])))",
+        "consent_records|ck_consent_records_id_uuidv7|CHECK ((COALESCE((uuid_extract_version(id))::integer, 0) = 7))",
+        "consent_records|ck_consent_records_locale|CHECK (((locale)::text = ANY ((ARRAY['tr'::character varying, 'en'::character varying])::text[])))",
+        "consent_records|ck_consent_records_version|CHECK (((version)::text ~ '^[A-Za-z0-9._-]{1,40}$'::text))",
+        "consent_records|fk_consent_records_users|FOREIGN KEY (user_id) REFERENCES identity.users(id) ON DELETE RESTRICT",
+        "consent_records|pk_consent_records|PRIMARY KEY (id)",
         "outbound_messages|ck_outbound_messages_attempts|CHECK (((attempt_count >= 0) AND (max_attempts > 0) AND (attempt_count <= max_attempts)))",
         "outbound_messages|ck_outbound_messages_id_uuidv7|CHECK ((COALESCE((uuid_extract_version(id))::integer, 0) = 7))",
         "outbound_messages|ck_outbound_messages_kind|CHECK (((kind)::text = ANY ((ARRAY['email_verification'::character varying, 'password_reset'::character varying, 'email_change'::character varying])::text[])))",
@@ -82,6 +99,7 @@ internal static class IdentityCatalogExpectation
     /// <summary>Every index: <c>table|name|definition</c> (partial-index predicates included).</summary>
     public static IReadOnlySet<string> Indexes { get; } = new HashSet<string>(StringComparer.Ordinal)
     {
+        "consent_records|pk_consent_records|CREATE UNIQUE INDEX pk_consent_records ON identity.consent_records USING btree (id)",
         "outbound_messages|ix_outbound_messages_queued|CREATE INDEX ix_outbound_messages_queued ON identity.outbound_messages USING btree (available_at, id) WHERE ((status)::text = 'queued'::text)",
         "outbound_messages|ix_outbound_messages_sending|CREATE INDEX ix_outbound_messages_sending ON identity.outbound_messages USING btree (lease_until, id) WHERE ((status)::text = 'sending'::text)",
         "outbound_messages|pk_outbound_messages|CREATE UNIQUE INDEX pk_outbound_messages ON identity.outbound_messages USING btree (id)",
@@ -138,6 +156,11 @@ internal static class IdentityCatalogExpectation
             {
                 ["INSERT"] = ["id", "user_id", "kind", "recipient_email", "locale", "payload", "key_version", "status", "attempt_count", "max_attempts", "available_at", "expires_at"],
                 ["SELECT"] = ["id", "user_id", "kind", "status", "created_at"],
+            },
+            // Insert only, and never recorded_at (the database clock): no read, change or removal of evidence.
+            [ConsentRecords] = new Dictionary<string, string[]>(StringComparer.Ordinal)
+            {
+                ["INSERT"] = ["id", "user_id", "document", "version", "decision", "locale"],
             },
         };
 
