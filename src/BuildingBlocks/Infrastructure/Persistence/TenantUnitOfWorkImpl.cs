@@ -407,7 +407,7 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
 
     private async Task CommitAsync(TenantTransaction transaction, CancellationToken cancellationToken)
     {
-        if (transaction.HasEnlistments && !transaction.IsOwnershipEstablished)
+        if (transaction.HasEnlistments && !transaction.IsOwnershipEstablished && !Mutation.Is("joined-without-token-allowed")) // NEVER MERGE
         {
             // A context joined, so its scope statement ran, and that statement stores the ownership token. Without the
             // token (a context whose interceptor does not know this executor) the commit could not be verified: it is
@@ -562,7 +562,11 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
         }
 
         var outcome = TransactionOutcomeClassifier.RollbackFailed(failure!, TransactionOutcomeClassifier.IsOpen(transaction.Connection), commitStarted: false);
-        Report(transaction, outcome, TransactionOutcomeReport.Phases.BeforeCommit, failure, TransactionOutcomeReport.Rollbacks.Unconfirmed);
+        if (!Mutation.Is("refused-rollback-unreported")) // NEVER MERGE
+        {
+            Report(transaction, outcome, TransactionOutcomeReport.Phases.BeforeCommit, failure, TransactionOutcomeReport.Rollbacks.Unconfirmed);
+        }
+
         return outcome;
     }
 

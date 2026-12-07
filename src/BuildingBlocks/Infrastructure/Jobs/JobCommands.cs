@@ -84,7 +84,42 @@ internal static class JobRows
     /// Sets the job's state under its row lock. The fence never goes back (<c>GREATEST</c>), and the version always
     /// advances; both are computed by the database from the row, not from a value read earlier.
     /// </summary>
-    public static Task<int> SetAsync(MessagingDbContext messaging, Guid jobId, string status, int attemptFence, string? errorCode, CancellationToken cancellationToken) =>
+    public static Task<int> SetAsync(MessagingDbContext messaging, Guid jobId, string status, int attemptFence, string? errorCode, CancellationToken cancellationToken)
+    {
+        // NEVER MERGE: planted defects.
+        if (DocRelay.BuildingBlocks.Infrastructure.Persistence.Mutation.Is("fence-set-to-attempt"))
+        {
+            return messaging.Jobs.Where(job => job.Id == jobId).ExecuteUpdateAsync(setters => setters
+                .SetProperty(job => job.Status, status).SetProperty(job => job.AttemptFence, attemptFence)
+                .SetProperty(job => job.LastErrorCode, errorCode).SetProperty(job => job.Version, job => job.Version + 1), cancellationToken);
+        }
+
+        if (DocRelay.BuildingBlocks.Infrastructure.Persistence.Mutation.Is("version-not-advanced"))
+        {
+            return messaging.Jobs.Where(job => job.Id == jobId).ExecuteUpdateAsync(setters => setters
+                .SetProperty(job => job.Status, status).SetProperty(job => job.AttemptFence, job => Math.Max(job.AttemptFence, attemptFence))
+                .SetProperty(job => job.LastErrorCode, errorCode), cancellationToken);
+        }
+
+        if (DocRelay.BuildingBlocks.Infrastructure.Persistence.Mutation.Is("job-ungranted-column"))
+        {
+            return messaging.Jobs.Where(job => job.Id == jobId).ExecuteUpdateAsync(setters => setters
+                .SetProperty(job => job.Status, status).SetProperty(job => job.AttemptFence, job => Math.Max(job.AttemptFence, attemptFence))
+                .SetProperty(job => job.LastErrorCode, errorCode).SetProperty(job => job.Version, job => job.Version + 1)
+                .SetProperty(job => job.Payload, "{}"), cancellationToken);
+        }
+
+        if (DocRelay.BuildingBlocks.Infrastructure.Persistence.Mutation.Is("job-tenant-filter-ignored"))
+        {
+            return messaging.Jobs.IgnoreQueryFilters().Where(job => job.Id == jobId).ExecuteUpdateAsync(setters => setters
+                .SetProperty(job => job.Status, status).SetProperty(job => job.AttemptFence, job => Math.Max(job.AttemptFence, attemptFence))
+                .SetProperty(job => job.LastErrorCode, errorCode).SetProperty(job => job.Version, job => job.Version + 1), cancellationToken);
+        }
+
+        return SetCoreAsync(messaging, jobId, status, attemptFence, errorCode, cancellationToken);
+    }
+
+    private static Task<int> SetCoreAsync(MessagingDbContext messaging, Guid jobId, string status, int attemptFence, string? errorCode, CancellationToken cancellationToken) =>
         messaging.Jobs
             .Where(job => job.Id == jobId)
             .ExecuteUpdateAsync(setters => setters

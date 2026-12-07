@@ -105,7 +105,15 @@ public sealed class PostgresIdempotencyStore(MessagingDbContext messaging, Tenan
             throw new InvalidOperationException("Idempotency receipts are written only inside the tenant unit of work.");
         }
 
-        var updated = await messaging.ExecuteInTenantTransactionAsync(ct => messaging.IdempotencyRequests
+        // NEVER MERGE: planted defects.
+        var updated = Mutation.Is("receipt-status-not-written")
+            ? await messaging.ExecuteInTenantTransactionAsync(ct => messaging.IdempotencyRequests.Where(request => request.Id == reservationId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(request => request.ResourceId, receipt.ResourceId), ct), cancellationToken).ConfigureAwait(false)
+            : Mutation.Is("receipt-ungranted-column")
+                ? await messaging.ExecuteInTenantTransactionAsync(ct => messaging.IdempotencyRequests.Where(request => request.Id == reservationId)
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(request => request.ResourceId, receipt.ResourceId)
+                        .SetProperty(request => request.StatusCode, receipt.StatusCode).SetProperty(request => request.Operation, "planted"), ct), cancellationToken).ConfigureAwait(false)
+                : await messaging.ExecuteInTenantTransactionAsync(ct => messaging.IdempotencyRequests
             .Where(request => request.Id == reservationId)
             .ExecuteUpdateAsync(setters => setters
                 .SetProperty(request => request.ResourceId, receipt.ResourceId)

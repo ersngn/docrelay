@@ -330,7 +330,11 @@ public sealed partial class ControlPlaneTransaction(
         }
 
         var outcome = TransactionOutcomeClassifier.RollbackFailed(failure, SessionOpen, commitStarted: false);
-        Report(outcome, TransactionOutcomeReport.Phases.BeforeCommit, failure, TransactionOutcomeReport.Rollbacks.Unconfirmed);
+        if (!DocRelay.BuildingBlocks.Infrastructure.Persistence.Mutation.Is("refused-rollback-unreported")) // NEVER MERGE
+        {
+            Report(outcome, TransactionOutcomeReport.Phases.BeforeCommit, failure, TransactionOutcomeReport.Rollbacks.Unconfirmed);
+        }
+
         return outcome;
     }
 
