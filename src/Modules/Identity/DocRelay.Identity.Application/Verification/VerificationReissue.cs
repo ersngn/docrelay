@@ -20,7 +20,7 @@ public sealed class VerificationReissue(
     IAccountStore accounts, IControlPlaneTransaction transaction, VerificationIssuer issuer, IEnumerationDecoy decoy)
 {
     public Task<AccountSnapshot?> FindAsync(string email, CancellationToken cancellationToken) =>
-        transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped, async ct =>
+        transaction.ExecuteAsync(ControlPlaneTransactionOptions.UnscopedRollbackOnly, async ct =>
             TransactionOutcome.Rollback(await accounts.FindByEmailAsync(email, ct).ConfigureAwait(false)), cancellationToken);
 
     public async Task<Result<Acknowledgement>> ReissueAsync(

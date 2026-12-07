@@ -51,9 +51,11 @@ public readonly record struct Result<T>
 
     public Error Error => _error ?? throw new InvalidOperationException("A successful result has no error.");
 
+#pragma warning disable CA1000 // the result type's own factories; callers normally use the implicit conversions below
     public static Result<T> Success(T value) => new(value, null);
 
     public static Result<T> Failure(Error error) => new(default, error ?? throw new ArgumentNullException(nameof(error)));
+#pragma warning restore CA1000
 
     public static implicit operator Result<T>(T value) => Success(value);
 

@@ -1,0 +1,1 @@
+GRANT SELECT, INSERT ON TABLE "messaging"."inbox_messages" TO "docrelay_app";

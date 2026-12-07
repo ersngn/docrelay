@@ -55,6 +55,32 @@ public sealed partial class PersistenceGuardrailTests
     }
 
     /// <summary>
+    /// ADR-015 A4.6 (P1-D.2): the ownership token setting is named only in <c>TransactionOwnership</c>, and only the two
+    /// executors, the tenant interceptor and the outcome classifier use that type. Work inside a transaction never reads,
+    /// writes or copies the token; the check does not defend against code that does so on purpose, and this keeps it
+    /// from happening by accident.
+    /// </summary>
+    [Fact]
+    public void Only_the_executors_and_the_tenant_interceptor_use_the_ownership_token()
+    {
+        var literal = Sources().Where(static s => s.Text.Contains("transaction_owner", StringComparison.OrdinalIgnoreCase)).Select(static s => s.Path).ToList();
+        var users = Sources().Where(static s => s.Text.Contains("TransactionOwnership.", StringComparison.Ordinal)).Select(static s => s.Path)
+            .Order(StringComparer.Ordinal).ToList();
+
+        Assert.Equal(["src/BuildingBlocks/Infrastructure/Persistence/TransactionOwnership.cs"], literal);
+        Assert.Equal(OwnershipTokenUsers, users);
+    }
+
+    private static readonly string[] OwnershipTokenUsers =
+    [
+        "src/BuildingBlocks/Infrastructure/ControlPlane/ControlPlaneTransaction.cs",
+        "src/BuildingBlocks/Infrastructure/Persistence/TenantScopeInterceptor.cs",
+        "src/BuildingBlocks/Infrastructure/Persistence/TenantTransaction.cs",
+        "src/BuildingBlocks/Infrastructure/Persistence/TenantUnitOfWorkImpl.cs",
+        "src/BuildingBlocks/Infrastructure/Persistence/TransactionOutcomeClassifier.cs",
+    ];
+
+    /// <summary>
     /// ADR-015 §2 (I01-T01): <c>app.user_id</c> is set transaction-locally, with a bind parameter, only at the start of a
     /// control-plane transaction by the executor (<c>ControlPlaneTransaction</c>).
     /// </summary>
@@ -100,6 +126,27 @@ public sealed partial class PersistenceGuardrailTests
             .ToList();
 
         Assert.Equal(["src/BuildingBlocks/Infrastructure/ControlPlane/ControlPlaneTransaction.cs"], offenders);
+    }
+
+    /// <summary>
+    /// P1-D.2 (TC-12): the Migrator never builds a role-verified data source and never names their limits, so no forced
+    /// time limit applies to a migration. It opens its connections from its own connection string, as configured.
+    /// </summary>
+    [Fact]
+    public void The_migrator_never_uses_the_role_verified_data_sources_or_their_limits()
+    {
+        string[] forbidden =
+        [
+            "RoleVerifyingDataSource", "RuntimeDataSource", "ControlPlaneDataSource", "SchedulerDataSource", "DataSourceLimits",
+            "HostDatabaseLimits", "statement_timeout", "transaction_timeout", "CommandTimeout",
+            "AddDocRelayPersistence", "AddDocRelayControlPlane", "AddDocRelayJobRuntime", "AddDocRelayMessaging",
+        ];
+        var migrator = Sources().Where(s => s.Path.StartsWith("src/Hosts/DocRelay.Migrator/", StringComparison.Ordinal)).ToList();
+
+        Assert.NotEmpty(migrator); // otherwise the check would prove nothing
+        Assert.Empty(migrator.Where(s => forbidden.Any(f => s.Text.Contains(f, StringComparison.Ordinal))).Select(s => s.Path));
+        // The negative control of the check itself: the hosts that do use them are found by the same search.
+        Assert.Contains(Sources(), s => s.Path == "src/Hosts/DocRelay.Worker/WorkerHost.cs" && forbidden.Any(f => s.Text.Contains(f, StringComparison.Ordinal)));
     }
 
     private IEnumerable<(string Path, string Text)> Sources() =>

@@ -1,0 +1,1 @@
+GRANT SELECT, INSERT, UPDATE (request_hash, resource_id, status_code, expires_at, created_at) ON TABLE "messaging"."idempotency_requests" TO "docrelay_app";

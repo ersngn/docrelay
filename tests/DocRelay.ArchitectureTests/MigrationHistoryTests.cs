@@ -1,0 +1,157 @@
+using System.Collections;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.EntityFrameworkCore.Migrations.Operations;
+
+namespace DocRelay.ArchitectureTests;
+
+/// <summary>
+/// Merged migrations are immutable history (P1-A, audit H7). Every migration's operations are pinned by a fingerprint
+/// taken from the merged main before its SQL was frozen into scripts: the SQL text of every statement, byte for byte and
+/// in order, and every value of every other operation (provider annotations excepted). A migration that would run
+/// anything else than it ran when it was merged fails here, without a database.
+/// <para>The messaging migration's line was pinned again once, before this test was merged, when the description
+/// began to include values of every simple type (a <c>smallint</c> default was left out before). The new value is the
+/// same on the commit before the SQL was frozen and after it (P1-FINAL evidence).</para>
+/// </summary>
+public sealed class MigrationHistoryTests
+{
+    /// <summary>Migration type → SHA-256 of its up and down operations. A new migration adds a line; no line ever changes.</summary>
+    private static readonly IReadOnlyDictionary<string, string> Fingerprints = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["DocRelay.Access.Infrastructure.Persistence.Migrations.InitialSchema"] = "3b8f6d496facf38b717d32c12b643b44304c0a0b048c7b7dbf857b237b0f96ec",
+        ["DocRelay.Audit.Infrastructure.Persistence.Migrations.InitialSchema"] = "d1baa539594c53724a8d86d055264f5e955c8d1a6eeee9b234f4be272d56252d",
+        ["DocRelay.Automation.Infrastructure.Persistence.Migrations.InitialSchema"] = "c5b562263580646393348ea0bf30117270cb4b1f276bddde670ad92f0c506249",
+        ["DocRelay.Billing.Infrastructure.Persistence.Migrations.InitialSchema"] = "98334eaa782f217fc8cbd6876421cc0896965c9096da3d4ede85ea4cfc34f1ec",
+        ["DocRelay.BuildingBlocks.Infrastructure.Messaging.Migrations.MessagingSchema"] = "d7d05182081c9601e500104821581b8b5df3a2843ecbba02778129bf0fc56e68",
+        ["DocRelay.Collections.Infrastructure.Persistence.Migrations.InitialSchema"] = "55db8a401df673ae84e480f808f33528f9e9a3091cb29afa16826cd11d8b8c77",
+        ["DocRelay.Contacts.Infrastructure.Persistence.Migrations.InitialSchema"] = "6e3df8ecd60b2a04d7e34a4cd071f9a1af85836f7fc0986dbc9d36046ee3a2d5",
+        ["DocRelay.Documents.Infrastructure.Persistence.Migrations.InitialSchema"] = "88e9083c5d7f50e2733c792a56996b67bac08fe077b42301f3e10c6a4c9b6f53",
+        ["DocRelay.Exports.Infrastructure.Persistence.Migrations.InitialSchema"] = "e181d132c257b452b576243632d42ec47b18feb675c897c52d1080cb55d5c4d9",
+        ["DocRelay.Identity.Infrastructure.Persistence.Migrations.IdentityAccounts"] = "2026bb6cfee5bed9c970e54956d192b4f5a595d0a489610b0b0544bc2d3fc5a8",
+        ["DocRelay.Identity.Infrastructure.Persistence.Migrations.InitialSchema"] = "c6f04b8260fe03274ecc2ab47c9b776e5cffbdc83f6e70c87e50624af7b31d19",
+        ["DocRelay.Reporting.Infrastructure.Persistence.Migrations.InitialSchema"] = "6b18a8c0f7e5c2783df729a045549475abdf136e27cf3a386c1ccaf53b22c94b",
+        ["DocRelay.Templates.Infrastructure.Persistence.Migrations.InitialSchema"] = "f9aed0d6780ccc2eb3a7a16583c2e8933767403098e53a5ac0f66666b6cdff4d",
+        ["DocRelay.Workspaces.Infrastructure.Persistence.Migrations.InitialSchema"] = "1feda4aedd49ae7d7d9f75a3b54b3d37b0007a7383a583907b13b2647926dab9",
+        ["DocRelay.Workspaces.Infrastructure.Persistence.Migrations.WorkspaceRegistry"] = "7535ad09fae070a2710bde3e8d85d027a4bdbb9da7fad12691b7333babf6376c",
+    };
+
+    private static readonly List<Type> Migrations = IlCalls.DocRelayAssemblies().SelectMany(static a => a.GetTypes())
+        .Where(static t => !t.IsAbstract && typeof(Migration).IsAssignableFrom(t))
+        .OrderBy(static t => t.FullName, StringComparer.Ordinal).ToList();
+
+    [Fact]
+    public void Every_merged_migration_runs_exactly_the_operations_it_ran_when_it_was_merged()
+    {
+        var actual = Migrations.ToDictionary(static t => t.FullName!, static t => Fingerprint((Migration)Activator.CreateInstance(t)!), StringComparer.Ordinal);
+
+        Assert.True(
+            Fingerprints.OrderBy(static e => e.Key, StringComparer.Ordinal).SequenceEqual(actual.OrderBy(static e => e.Key, StringComparer.Ordinal)),
+            "migration fingerprints differ:\n" + string.Join("\n", actual.OrderBy(static e => e.Key, StringComparer.Ordinal).Select(static e => $"        [\"{e.Key}\"] = \"{e.Value}\",")));
+    }
+
+    /// <summary>
+    /// The upgrade path: a database migrated by an earlier build records each migration under its id, so a migration
+    /// that keeps its id is never run again there. Freezing the SQL must not change an id.
+    /// </summary>
+    [Fact]
+    public void Every_merged_migration_keeps_its_id()
+    {
+        var ids = Migrations.Select(static t => t.GetCustomAttribute<MigrationAttribute>()!.Id).Order(StringComparer.Ordinal).ToList();
+
+        Assert.Equal(
+        [
+            "20261128213516_InitialSchema", "20261128213517_InitialSchema", "20261128213518_InitialSchema", "20261128213520_InitialSchema",
+            "20261128213521_InitialSchema", "20261128213522_InitialSchema", "20261128213523_InitialSchema", "20261128213524_InitialSchema",
+            "20261128213525_InitialSchema", "20261128213527_InitialSchema", "20261128213528_InitialSchema", "20261128213529_InitialSchema",
+            "20261129121732_WorkspaceRegistry", "20261129190027_MessagingSchema", "20261202201055_IdentityAccounts",
+        ], ids);
+    }
+
+    private static string Fingerprint(Migration migration)
+    {
+        var text = new StringBuilder();
+        foreach (var (direction, operations) in new[] { ("up", migration.UpOperations), ("down", migration.DownOperations) })
+        {
+            foreach (var operation in operations)
+            {
+                text.Append(direction).Append('|');
+                Describe(operation, text, depth: 0);
+                text.Append('\n');
+            }
+        }
+
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())));
+    }
+
+    /// <summary>
+    /// The type and every value of an operation, nested operations and lists included, in a stable order. Provider
+    /// annotations are reached through an indexer and methods, not through properties, and are not part of it.
+    /// </summary>
+    private static void Describe(object value, StringBuilder text, int depth)
+    {
+        Assert.True(depth < 6, "unexpected nesting in a migration operation");
+        text.Append(value.GetType().Name).Append('{');
+        foreach (var property in value.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance)
+                     .Where(static p => p.GetIndexParameters().Length == 0).OrderBy(static p => p.Name, StringComparer.Ordinal))
+        {
+            var current = property.GetValue(value);
+            switch (current)
+            {
+                case null:
+                    break;
+                case string or bool or int or long or decimal or Enum or Type:
+                    text.Append(property.Name).Append('=').Append(Simple(current, value, property)).Append(';');
+                    break;
+                case MigrationOperation nested:
+                    text.Append(property.Name).Append('=');
+                    Describe(nested, text, depth + 1);
+                    text.Append(';');
+                    break;
+                case IEnumerable items and not IDictionary:
+                    text.Append(property.Name).Append("=[");
+                    foreach (var item in items)
+                    {
+                        if (item is MigrationOperation operation)
+                        {
+                            Describe(operation, text, depth + 1);
+                        }
+                        else
+                        {
+                            text.Append(item is null ? "" : Simple(item, value, property));
+                        }
+
+                        text.Append(',');
+                    }
+
+                    text.Append("];");
+                    break;
+                default:
+                    text.Append(property.Name).Append('=').Append(Simple(current, value, property)).Append(';');
+                    break;
+            }
+        }
+
+        text.Append('}');
+    }
+
+    /// <summary>
+    /// A simple value as text. A value of a type this description does not know would be left out of the fingerprint
+    /// without a trace, so it fails instead: describe the type here before pinning a migration that carries it.
+    /// </summary>
+    private static string Simple(object current, object owner, PropertyInfo property)
+    {
+        switch (current)
+        {
+            case string or bool or int or long or decimal or Enum or Type or short or byte or sbyte or ushort or uint or ulong or float or double or char or Guid:
+                return Convert.ToString(current, System.Globalization.CultureInfo.InvariantCulture)!;
+            case DateTime or DateTimeOffset or DateOnly or TimeOnly or TimeSpan:
+                return ((IFormattable)current).ToString("O", System.Globalization.CultureInfo.InvariantCulture);
+            default:
+                Assert.Fail($"{owner.GetType().Name}.{property.Name} carries a {current.GetType().FullName}, which the fingerprint does not describe.");
+                return "";
+        }
+    }
+}

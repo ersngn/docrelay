@@ -1,0 +1,3 @@
+CREATE SCHEMA IF NOT EXISTS "exports";
+REVOKE ALL ON SCHEMA "exports" FROM PUBLIC;
+GRANT USAGE ON SCHEMA "exports" TO "docrelay_app";

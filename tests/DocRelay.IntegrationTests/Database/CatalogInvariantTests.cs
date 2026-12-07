@@ -38,7 +38,8 @@ public sealed class CatalogInvariantTests(PostgresFixture db)
         await connection.OpenAsync(Ct);
         await using var transaction = await connection.BeginTransactionAsync(Ct);
         var bad = "invariant_bad";
-        string Good(string table) => TenantSql.EnableTenantRowLevelSecurity(bad, table);
+        string Good(string table) => TenantCatalogExpectation.TenantPolicyDdl(bad, table);
+        const string currentWorkspace = "NULLIF(current_setting('app.workspace_id', true), '')::uuid";
 
         await using (var setup = new NpgsqlCommand(string.Join('\n',
             $"CREATE SCHEMA {bad};",
@@ -51,11 +52,11 @@ public sealed class CatalogInvariantTests(PostgresFixture db)
             // 2. weakened canonical-looking policy
             $"CREATE TABLE {bad}.weak_policy (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, UNIQUE (workspace_id, id));",
             $"ALTER TABLE {bad}.weak_policy ENABLE ROW LEVEL SECURITY; ALTER TABLE {bad}.weak_policy FORCE ROW LEVEL SECURITY;",
-            $"CREATE POLICY tenant_scope ON {bad}.weak_policy USING (workspace_id = {TenantSql.CurrentWorkspaceExpression} OR true) WITH CHECK (true);",
+            $"CREATE POLICY tenant_scope ON {bad}.weak_policy USING (workspace_id = {currentWorkspace} OR true) WITH CHECK (true);",
             // 3. policy limited to one role / command
             $"CREATE TABLE {bad}.narrow_policy (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, UNIQUE (workspace_id, id));",
             $"ALTER TABLE {bad}.narrow_policy ENABLE ROW LEVEL SECURITY; ALTER TABLE {bad}.narrow_policy FORCE ROW LEVEL SECURITY;",
-            $"CREATE POLICY tenant_scope ON {bad}.narrow_policy FOR SELECT TO docrelay_app USING (workspace_id = {TenantSql.CurrentWorkspaceExpression});",
+            $"CREATE POLICY tenant_scope ON {bad}.narrow_policy FOR SELECT TO docrelay_app USING (workspace_id = {currentWorkspace});",
             // 4. workspace table without RLS
             $"CREATE TABLE {bad}.no_rls (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, UNIQUE (workspace_id, id));",
             // 5. RLS enabled but not forced
@@ -68,7 +69,7 @@ public sealed class CatalogInvariantTests(PostgresFixture db)
             // 7. FK between workspace tables without workspace_id
             $"CREATE TABLE {bad}.parent_ok (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, UNIQUE (workspace_id, id));",
             Good("parent_ok"),
-            TenantSql.AddWorkspaceRegistryForeignKey(bad, "parent_ok"),
+            TenantCatalogExpectation.RegistryForeignKeyDdl(bad, "parent_ok"),
             $"CREATE TABLE {bad}.child_single_fk (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, parent_id uuid REFERENCES {bad}.parent_ok (id), UNIQUE (workspace_id, id));",
             Good("child_single_fk"),
             // 8. runtime-accessible table without workspace_id and without RLS (unreviewed global table)
@@ -82,23 +83,23 @@ public sealed class CatalogInvariantTests(PostgresFixture db)
             // 11. (W00 / ADR-015 §9 rule 4) another DocRelay role can reach a TO PUBLIC policy
             $"CREATE TABLE {bad}.reachable (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, UNIQUE (workspace_id, id));",
             Good("reachable"),
-            TenantSql.AddWorkspaceRegistryForeignKey(bad, "reachable"),
+            TenantCatalogExpectation.RegistryForeignKeyDdl(bad, "reachable"),
             "CREATE ROLE docrelay_probe_reach NOLOGIN;",
             $"GRANT SELECT ON {bad}.reachable TO docrelay_probe_reach;",
             // 12. (review) column-level grant only, to a role outside the docrelay_ prefix
             $"CREATE TABLE {bad}.column_reach (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, UNIQUE (workspace_id, id));",
             Good("column_reach"),
-            TenantSql.AddWorkspaceRegistryForeignKey(bad, "column_reach"),
+            TenantCatalogExpectation.RegistryForeignKeyDdl(bad, "column_reach"),
             "CREATE ROLE probe_column_reader NOLOGIN;",
             $"GRANT SELECT (id) ON {bad}.column_reach TO probe_column_reader;",
             // 13. (review) PUBLIC table and column privileges
             $"CREATE TABLE {bad}.public_grant (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, UNIQUE (workspace_id, id));",
             Good("public_grant"),
-            TenantSql.AddWorkspaceRegistryForeignKey(bad, "public_grant"),
+            TenantCatalogExpectation.RegistryForeignKeyDdl(bad, "public_grant"),
             $"GRANT SELECT ON {bad}.public_grant TO PUBLIC;",
             $"CREATE TABLE {bad}.public_column (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, UNIQUE (workspace_id, id));",
             Good("public_column"),
-            TenantSql.AddWorkspaceRegistryForeignKey(bad, "public_column"),
+            TenantCatalogExpectation.RegistryForeignKeyDdl(bad, "public_column"),
             $"GRANT SELECT (id) ON {bad}.public_column TO PUBLIC;",
             // 14. (review) TRUNCATE for a non-owner role
             $"GRANT TRUNCATE ON {bad}.parent_ok TO docrelay_probe_reach;",
@@ -113,7 +114,33 @@ public sealed class CatalogInvariantTests(PostgresFixture db)
             // 19. a tenant table whose registry FK cascades instead of RESTRICT
             $"CREATE TABLE {bad}.cascade_fk (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, UNIQUE (workspace_id, id));",
             Good("cascade_fk"),
-            $"ALTER TABLE {bad}.cascade_fk ADD CONSTRAINT fk_cascade_workspace FOREIGN KEY (workspace_id) REFERENCES workspace.workspaces (id) ON DELETE CASCADE;"),
+            $"ALTER TABLE {bad}.cascade_fk ADD CONSTRAINT fk_cascade_workspace FOREIGN KEY (workspace_id) REFERENCES workspace.workspaces (id) ON DELETE CASCADE;",
+            // 20. (P1-B) a column default of a reviewed table changed
+            "ALTER TABLE messaging.jobs ALTER COLUMN attempt_fence SET DEFAULT 1;",
+            // 21. (P1-B) a reviewed check constraint dropped
+            "ALTER TABLE workspace.workspaces DROP CONSTRAINT ck_workspaces_version;",
+            // 22. (P1-B) an unreviewed index on a reviewed table
+            "CREATE INDEX ix_unreviewed ON messaging.outbox_messages (created_at);",
+            // 23. (P1-B) a reviewed policy expression weakened (same name, roles and command)
+            "ALTER POLICY dispatch_enqueue ON messaging.dispatch_queue WITH CHECK (true);",
+            // 24. (P1-B) an unreviewed table privilege and an unreviewed column privilege for the runtime role
+            "GRANT DELETE ON messaging.jobs TO docrelay_app;",
+            "GRANT UPDATE (payload) ON messaging.outbox_messages TO docrelay_app;",
+            // 25. (P1-B) an unreviewed role gains access to a module schema
+            "GRANT USAGE ON SCHEMA contacts TO docrelay_scheduler;",
+            // 26. (P1-B) a product role gains an attribute
+            "ALTER ROLE docrelay_app CREATEDB;",
+            // 27. (P1-B) a module schema changes its owner
+            "ALTER SCHEMA audit OWNER TO docrelay_app;",
+            // 28. (P1-B) PUBLIC gains access to a module schema
+            "GRANT USAGE ON SCHEMA billing TO PUBLIC;",
+            // 29. (P1-B) a reviewed schema grant is missing
+            "REVOKE USAGE ON SCHEMA reporting FROM docrelay_app;",
+            // 30. (P1-B) the other parts of a role: login, inheritance, a role-level setting, a membership
+            "ALTER ROLE docrelay_scheduler NOLOGIN;",
+            "ALTER ROLE docrelay_control INHERIT;",
+            "ALTER ROLE docrelay_mailer SET statement_timeout = '1s';",
+            "GRANT pg_monitor TO docrelay_migrator;"),
             connection, transaction))
         {
             await setup.ExecuteNonQueryAsync(Ct);
@@ -146,6 +173,26 @@ public sealed class CatalogInvariantTests(PostgresFixture db)
         Assert.Contains(violations, v => v.StartsWith("messaging.dispatch_queue: docrelay_scheduler UPDATE columns", StringComparison.Ordinal));
         Assert.Contains(violations, v => v.StartsWith("messaging.dispatch_queue: missing composite FK", StringComparison.Ordinal));
         Expect("cascade_fk", "ON DELETE RESTRICT");
+        void ExpectReviewed(string scope, string kind, string fragment) => Assert.Contains(violations,
+            v => v.StartsWith($"{scope}: ", StringComparison.Ordinal) && v.Contains(kind, StringComparison.Ordinal) && v.Contains(fragment, StringComparison.Ordinal));
+        ExpectReviewed("messaging", "unexpected or altered column", "jobs|9|attempt_fence|integer|t|1");
+        ExpectReviewed("messaging", "reviewed column missing or altered", "jobs|9|attempt_fence|integer|t|0");
+        ExpectReviewed("workspace", "reviewed constraint missing or altered", "workspaces|ck_workspaces_version|");
+        ExpectReviewed("messaging", "unexpected or altered index", "outbox_messages|ix_unreviewed|");
+        ExpectReviewed("messaging", "unexpected or altered policy", "dispatch_queue|dispatch_enqueue|true|a|docrelay_app|using=<null>|check=true");
+        ExpectReviewed("messaging", "reviewed policy missing or altered", "dispatch_queue|dispatch_enqueue|");
+        ExpectReviewed("messaging", "unexpected or altered table privilege", "jobs|docrelay_app|DELETE");
+        ExpectReviewed("messaging", "unexpected or altered column privilege", "outbox_messages|payload|docrelay_app|UPDATE");
+        ExpectReviewed("database", "unexpected or altered schema access", "contacts|docrelay_scheduler|USAGE");
+        ExpectReviewed("cluster", "unexpected or altered role", "docrelay_app|super=false|bypassrls=false|createrole=false|createdb=true");
+        ExpectReviewed("database", "unexpected or altered schema access", "audit|owner|docrelay_app");
+        ExpectReviewed("database", "reviewed schema access missing or altered", "audit|owner|docrelay_migrator");
+        ExpectReviewed("database", "unexpected or altered schema access", "billing|public|USAGE");
+        ExpectReviewed("database", "reviewed schema access missing or altered", "reporting|docrelay_app|USAGE");
+        ExpectReviewed("cluster", "unexpected or altered role", "docrelay_scheduler|super=false|bypassrls=false|createrole=false|createdb=false|login=false|");
+        ExpectReviewed("cluster", "unexpected or altered role", "docrelay_control|super=false|bypassrls=false|createrole=false|createdb=false|login=true|inherit=true|");
+        ExpectReviewed("cluster", "unexpected or altered role", "docrelay_mailer|super=false|bypassrls=false|createrole=false|createdb=false|login=true|inherit=false|config=statement_timeout=1s|");
+        ExpectReviewed("cluster", "unexpected or altered role", "|config=|memberof=pg_monitor");
         Expect("parent_ok", "role docrelay_probe_reach holds TRUNCATE");
         Assert.Equal([$"{bad}.parent_ok: role docrelay_probe_reach holds TRUNCATE"],
             violations.Where(v => v.StartsWith($"{bad}.parent_ok:", StringComparison.Ordinal)));

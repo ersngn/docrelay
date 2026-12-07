@@ -25,9 +25,11 @@ public static class PersistenceServiceCollectionExtensions
         services.TryAddScoped<IWorkspaceScope>(sp => sp.GetRequiredService<WorkspaceScope>());
         services.TryAddScoped<TenantUnitOfWork>();
         services.Replace(ServiceDescriptor.Scoped<Application.Transactions.ITenantUnitOfWork>(sp => sp.GetRequiredService<TenantUnitOfWork>()));
-        services.TryAddSingleton(_ => RuntimeDataSource.Create(
+        // The pinned limits with the pool size the host states (the API sizes when a composition states none).
+        services.TryAddSingleton(sp => RuntimeDataSource.Create(
             configuration.GetConnectionString(RuntimeConnectionStringName)
-            ?? throw new InvalidOperationException($"ConnectionStrings:{RuntimeConnectionStringName} is not configured.")));
+            ?? throw new InvalidOperationException($"ConnectionStrings:{RuntimeConnectionStringName} is not configured."),
+            DataSourceLimits.Pinned((sp.GetService<HostDatabaseLimits>() ?? HostDatabaseLimits.Api).RuntimePoolSize)));
         return services;
     }
 

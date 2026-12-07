@@ -116,6 +116,65 @@ internal static partial class IlCalls
         }
     }
 
+    /// <summary>
+    /// Every string literal the assembly's code loads (constants are inlined where they are used), attributed like a
+    /// call site.
+    /// </summary>
+    public static IEnumerable<(string Owner, Type OwnerType, string Text)> StringLiterals(Assembly assembly)
+    {
+        foreach (var type in assembly.GetTypes())
+        {
+            foreach (var method in type.GetMethods(Everything).Cast<MethodBase>().Concat(type.GetConstructors(Everything)))
+            {
+                var (ownerType, owner) = Owner(type, method);
+                foreach (var text in LoadedStrings(method))
+                {
+                    yield return (owner, ownerType, text);
+                }
+            }
+        }
+    }
+
+    private static IEnumerable<string> LoadedStrings(MethodBase method)
+    {
+        var il = method.GetMethodBody()?.GetILAsByteArray();
+        if (il is null)
+        {
+            yield break;
+        }
+
+        var i = 0;
+        while (i < il.Length)
+        {
+            OpCode op;
+            if (il[i] == 0xFE)
+            {
+                op = OpCodesByValue[unchecked((short)(0xFE00 | il[i + 1]))];
+                i += 2;
+            }
+            else
+            {
+                op = OpCodesByValue[il[i]];
+                i += 1;
+            }
+
+            if (op.OperandType == OperandType.InlineString)
+            {
+                yield return method.Module.ResolveString(BitConverter.ToInt32(il, i));
+            }
+
+            i += op.OperandType switch
+            {
+                OperandType.InlineSwitch => 4 + (4 * BitConverter.ToInt32(il, i)),
+                OperandType.InlineNone => 0,
+                OperandType.ShortInlineBrTarget or OperandType.ShortInlineI or OperandType.ShortInlineVar => 1,
+                OperandType.InlineVar => 2,
+                OperandType.InlineI8 or OperandType.InlineR => 8,
+                _ => 4,
+            };
+        }
+    }
+
     /// <summary>Maps compiler-generated state machines, closures and local functions back to their source member.</summary>
     private static (Type Type, string Owner) Owner(Type type, MethodBase method)
     {

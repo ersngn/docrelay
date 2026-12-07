@@ -30,14 +30,25 @@ public sealed class SchedulerDataSource : IAsyncDisposable, IDisposable
         $"Scheduler credentials must belong to the restricted role '{DatabaseRoles.Scheduler}' without elevated attributes, " +
         "memberships, ownership or preset settings; refusing to open scheduler connections (fail closed).");
 
-    private SchedulerDataSource(NpgsqlDataSource dataSource) => DataSource = dataSource;
+    private SchedulerDataSource(NpgsqlDataSource dataSource, DataSourceLimits limits)
+    {
+        DataSource = dataSource;
+        Limits = limits;
+    }
 
     internal NpgsqlDataSource DataSource { get; }
 
-    public static SchedulerDataSource Create(string connectionString)
+    /// <summary>The limits this data source was built with.</summary>
+    internal DataSourceLimits Limits { get; }
+
+    public static SchedulerDataSource Create(string connectionString) =>
+        Create(connectionString, DataSourceLimits.Pinned(HostDatabaseLimits.SchedulerPoolSize));
+
+    /// <summary>Only tests pass other limits than the pinned ones.</summary>
+    internal static SchedulerDataSource Create(string connectionString, DataSourceLimits limits)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
-        return new SchedulerDataSource(RoleVerifyingDataSource.Build(connectionString, Verification));
+        return new SchedulerDataSource(RoleVerifyingDataSource.Build(connectionString, Verification, limits), limits);
     }
 
     public ValueTask DisposeAsync() => DataSource.DisposeAsync();
@@ -113,7 +124,7 @@ public sealed class DispatchQueueClient(SchedulerDataSource dataSource, JobRunti
         AffectsOneAsync("""
             UPDATE messaging.dispatch_queue SET lease_until = now() + $3
             WHERE id = $1 AND lease_token = $2 AND status = 'running'
-            """, pointer, cancellationToken, options.Lease);
+            """, pointer, options.Lease, cancellationToken);
 
     public Task<bool> CompleteAsync(ClaimedPointer pointer, JobStatus terminal, CancellationToken cancellationToken)
     {
@@ -125,7 +136,7 @@ public sealed class DispatchQueueClient(SchedulerDataSource dataSource, JobRunti
         return AffectsOneAsync("""
             UPDATE messaging.dispatch_queue SET status = $3, lease_token = NULL, lease_until = NULL
             WHERE id = $1 AND lease_token = $2 AND status = 'running'
-            """, pointer, cancellationToken, JobStatuses.ToWire(terminal));
+            """, pointer, JobStatuses.ToWire(terminal), cancellationToken);
     }
 
     public Task<bool> RetryAsync(ClaimedPointer pointer, TimeSpan delay, CancellationToken cancellationToken) =>
@@ -133,7 +144,7 @@ public sealed class DispatchQueueClient(SchedulerDataSource dataSource, JobRunti
             UPDATE messaging.dispatch_queue
             SET status = 'queued', available_at = now() + $3, lease_token = NULL, lease_until = NULL
             WHERE id = $1 AND lease_token = $2 AND status = 'running' AND attempt_count < max_attempts
-            """, pointer, cancellationToken, delay);
+            """, pointer, delay, cancellationToken);
 
     /// <summary>ADR-016 §4.4: the pointer, hint, job and token hold a live lease with at least the margin left.</summary>
     public async Task<bool> IsHeldAsync(ClaimedPointer pointer, CancellationToken cancellationToken)
@@ -173,7 +184,7 @@ public sealed class DispatchQueueClient(SchedulerDataSource dataSource, JobRunti
         return claimed;
     }
 
-    private async Task<bool> AffectsOneAsync(string sql, ClaimedPointer pointer, CancellationToken cancellationToken, object third)
+    private async Task<bool> AffectsOneAsync(string sql, ClaimedPointer pointer, object third, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(pointer);
         await using var connection = await dataSource.DataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);

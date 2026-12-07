@@ -1113,10 +1113,12 @@ PR #23. **Unmerged, and subject to the owner's review; not merge-approved.**
 - **What replaced what:** `ControlPlaneUnitOfWork` and `ControlPlaneScope` are replaced by `IControlPlaneTransaction`.
   `ExecuteAsync(ControlPlaneTransactionOptions, work, ct)` is implemented by
   `BuildingBlocks.Infrastructure.ControlPlane.ControlPlaneTransaction`.
-- **Options:** `Unscoped`, or `ForUser(server-established id)`.
+- **Options:** `Unscoped`, `UnscopedRollbackOnly` (a lookup that never commits; a commit outcome is refused), or
+  `ForUser(server-established id)`.
 - **What the executor does:**
   1. opens the connection and transaction;
-  2. sets `app.user_id` transaction-locally (still the single setter);
+  2. sets `app.user_id` transaction-locally (still the single setter) and, in the same statement, the transaction's
+     ownership token (P1-D.2, below);
   3. enlists every registered control-plane context;
   4. runs the work;
   5. commits **only** for `TransactionOutcome.Commit`, after flushing staged changes, with `CancellationToken.None`;
@@ -1171,34 +1173,114 @@ PR #23. **Unmerged, and subject to the owner's review; not merge-approved.**
     - **This narrows the approved invariant** that a started commit is never cancelled, and adds a path to the
       ambiguous outcome. It is a Major-class limitation: not downgraded, and not resolved.
 
-    **Owner amendment (2026-12-04, narrowly scoped; P1-D.1 evidence §12):**
-    - **The intended invariant stands:** a started commit is never cancelled or abandoned. Restoring it, or a separate
-      explicit owner decision supported by sufficient evidence, is a production-readiness obligation (proposed P1-D.2,
-      workstream C).
-    - **Accepted temporarily, for development only, to merge P1-D.1:** the implemented guarantee is narrower.
-      `CancellationToken.None` prevents cancellation by the request token, not the provider's command timeout.
-    - **This is not production risk acceptance.** Production readiness stays blocked on it.
-    - **Rules that apply meanwhile:**
-      - a timed-out or disconnected COMMIT may already have been applied;
-      - an ambiguous commit is never classified as a confirmed rollback;
-      - no blind retries are introduced.
-    - **Evidence limits:**
-      - a timeout after an applied COMMIT was not reproduced (it is inferred);
-      - the control-plane timeout scenarios were not executed;
-      - no baseline comparison was run, so this record does not claim that P1-D.1 introduced a timeout regression.
+    **Commit invariant (owner amendment, P1-D.2; approved 2026-12-04, `docs/evidence/P1-D.2.md` §7.1 and §8.1).** It
+    replaces the earlier wording "a started commit is never cancelled or abandoned" and the temporary acceptance that
+    followed it (P1-D.1 evidence §12). It applies to both executors.
 
-    **The `SELECT 1` probe** is a correctness check of the transaction's state, under the structured-awaiting contract
+    1. **Request-cancellation independence.** Cancellation of the request is honoured until the executor starts the
+       commit step. From then on the request's cancellation token has no effect on the commit.
+    2. **Bounded commit step: a conditional provider-level bound.** The executor sets a commit bound on the commit
+       step, and the server ends a session whose transaction exceeds the transaction limit. With the pinned settings,
+       the provider's wait is **calculated** to end once the commit bound, the provider's cancel connection (one retry
+       included) and its cancellation wait have expired. That figure follows from the inspected provider version under
+       stated conditions, among them that the database host name resolves promptly. **It is not an unconditional
+       wall-clock guarantee.**
+    3. **Truthful outcome.** Every outcome describes the executor's own transaction. It is decided from the failure
+       mode the classification supports, the phase the executor was in, and whether transaction ownership held.
+       - **Committed:** never without the server's confirmation of the executor's own transaction. The confirmation
+         counts only together with the ownership check of the same commit step. The one transaction without that
+         check is a tenant transaction that no context joined: it sent no statement, so there is nothing whose
+         ownership could have been lost.
+       - **Not committed:** only when sufficient evidence establishes that the original transaction was not applied.
+         Two situations can provide it, and only while nothing indicates an ownership violation:
+         - the executor never sent the COMMIT;
+         - the commit step failed in a supported failure mode: the server reported a non-fatal error and the session
+           stayed usable.
+
+         Neither is unconditional proof of a rollback. If ownership was violated, earlier work may have been committed
+         although the executor never sent COMMIT, and although the server reported an error on an open connection.
+       - **Ownership violation:** when the executor finds that its transaction was ended or replaced behind it, it
+         reports that, and it reports the effects of the earlier work as **unknown**.
+       - **Ambiguous:** every other case, including every outcome the classification does not recognize or support.
+         It is reported as a failure that may have been applied. It is never reported or classified as a rollback, or
+         as "not applied".
+    4. **No blind retry.** The executor never repeats a commit or a transaction. A caller repeats an operation after an
+       ambiguous outcome only through a repeat-safe path, as the backend standards define it.
+    5. **What is not guaranteed.**
+       - A transport failure, a bound that expires without an answer, or a process that stops during the commit step
+         leaves the outcome unknown to the caller. No configuration removes this. "Never abandoned" is not part of the
+         invariant.
+       - **The ownership check runs on commit paths only.** A premature COMMIT behind the executor that is followed by
+         a rollback outcome, an exception or an aborted transaction, and a partial rollback through a savepoint, are
+         not detected at runtime. This limitation is accepted **for development only**. Its production disposition is
+         open.
+       - A session the server ended is not proof that the client reclaimed its connection.
+    6. **No new public contract.** The outcome classes are internal. No public result type and no API contract is
+       introduced; callers observe the existing exceptions and HTTP answers.
+
+    **Evidence:** P1-D.2 evidence §6 (run 47415408153, provider-level) and the tests of §10. A commit timeout the
+    server answered left the session intact and nothing committed; a commit timeout whose answer was withheld after an
+    applied COMMIT produced the same exception with a lost session; the server's statement limit did not act on the
+    commit step.
+
+    **How it is implemented (P1-D.2, first of three changes).**
+    - **Classification:** an internal classifier decides the outcome from the step, the kind of failure and whether
+      the session survived. It needs no attribution of an error to a command of the commit batch. After a failed
+      commit step the provider's rollback is not called (its answer proves nothing); disposal ends what is still open.
+      The one exception is the aborted-transaction refusal: there the transaction is still open and is rolled back
+      explicitly.
+    - **Logging:** every outcome other than a confirmed commit or rollback is logged once, as event 41004 (control
+      plane) or 41005 (tenant), with the class, the step, the exception's type name, the SQLSTATE, the severity, the
+      session state and the rollback state. Message text, SQL, parameters and identifiers are never logged. Cleanup
+      events (41001, 41002) remain for the steps after the outcome. A tenant transaction that ends with work still
+      running on a path that does not commit is reported by event 41003, as before, not by an outcome event.
+    - **Time limits and pools:** the three restricted data sources force a statement, idle-in-transaction and
+      transaction limit on the server (startup options appended after anything the connection string carries), the
+      command timeout, the commit bound, the cancellation wait, the connect and pool-wait timeout, pooling itself and
+      the pool size their host states. A connection string that names several hosts still gets one pool per host;
+      the pool budget assumes one host. The values are **initial development and test defaults** (`DataSourceLimits`,
+      `HostDatabaseLimits`); production values remain subject to the deployment topology, connection budgets,
+      reserved connections, rolling-deployment capacity and load verification. The Migrator is not affected.
+    - **Ownership check (P1-D.2, second change; both executors).** A random token is stored in the transaction-local
+      setting `app.transaction_owner` by the statement the transaction already sends when it begins: the tenant
+      executor's first scope statement, and the control plane's user statement. The commit probe fails unless the
+      setting still holds the token, so PostgreSQL discards the COMMIT of a transaction that was ended or replaced
+      behind the executor (a raw ROLLBACK or COMMIT followed by BEGIN, a session reset). The commit is refused as an
+      ownership violation; the effects of the earlier work are reported as unknown. A rollback the provider refuses
+      on an open connection, before any commit batch, is the same violation. This closes
+      `KnownRisk-ControlPlaneReplacedTransaction` **for commit paths**.
+    - **Amendment to "no extra round trip" (owner decision OD-4, option U3).** A user-scoped transaction and every
+      tenant transaction a context joins store the token without a statement of their own (a context that would
+      join without it is refused at the join, and that transaction cannot commit). An **unscoped transaction that may
+      commit** (today: email verification) sends one statement at begin for it. An unscoped transaction that never
+      commits (the registration and resend lookups) is declared rollback-only: it sends no statement, stores no
+      token, and a commit outcome from it is refused. Neither pads nor equalizes timing (A4.13); I01-T03 stays open.
+    - **Development-time controls.** Architecture tests screen production SQL text for transaction control,
+      savepoints, session resets and changes of a forced limit, the lifecycle-owner test covers the savepoint
+      APIs, and a guardrail keeps the token setting out of every file but the executors' own. They exist because
+      the check runs on commit paths only (item 5 above). The screen is a guard against the ordinary mistake, not a
+      proof: it reads the string literals of the compiled code, so it does not see SQL composed at run time, it
+      recognizes a lower-case statement only in its plain forms, and it takes a comment marker inside a SQL string
+      literal for the start of a comment.
+    - **What the check is not.** It detects a transaction that was ended or replaced behind an executor by
+      mistake. It is not a defence against code inside the transaction that reads the token and copies it into a
+      replacement on purpose; such code already runs with the transaction's full rights.
+
+    **M-1** stays Major and open until the timeout policy and its tests are merged. This amendment defines what
+    "resolved" will mean; it does not resolve it. Closing M-1 after that merge is the owner's decision; the production
+    values of the policy and their verification stay an open production-readiness item either way.
+
+    **The commit probe** (`SELECT 1` when P1-D.1 introduced it; since P1-D.2 the ownership probe, and `SELECT 1` only
+    for a tenant transaction no context joined) is a correctness check of the transaction's state, under the structured-awaiting contract
     (P1-D). It is not a "dummy database operation" in the sense of A4.13: it neither pads nor equalizes timing. It runs
     only on committing paths, which on registration and resend are the issuing paths, so it can only widen the A4.13
     gap. Locally that effect was bounded at or below the run-to-run spread (about 0.02–0.05 ms), a P1-D.1 input to
     I01-T03, which stays open.
 
-    **The verified commit does not detect a transaction ended or replaced behind the executor** (work that sends a raw
-    ROLLBACK or COMMIT, and possibly BEGIN, on the shared connection). Depending on the variant this gives a false
-    success with lost writes, or a false failure or rollback with partially committed writes. That pre-existing risk is
-    characterized as `KnownRisk-ControlPlaneReplacedTransaction`. It has no known production path, and is excluded only
-    by development-time controls (the IL-checked raw-SQL inventory of call sites and the lifecycle-owner test), not at
-    runtime. It is proposed for P1-D.2.
+    **Superseded (P1-D.2):** the verified commit used not to detect a transaction ended or replaced behind the
+    executor, which was characterized as `KnownRisk-ControlPlaneReplacedTransaction`. The ownership check above
+    detects it on commit paths. What it does not cover is stated in item 5 of the commit invariant and characterized
+    by tests with the traits `KnownRisk-NonCommitPathOwnership` and `KnownRisk-SavepointRollback`.
 - **Decoy timing:** the decoy runs after the transaction has ended (row locks released), as at `c708891`.
 - **A1.1 wording:** references to `ControlPlaneUnitOfWork` / `ControlPlaneScope.EnterUser` now mean this executor and
   `ControlPlaneTransactionOptions.ForUser`. The guardrail tests are retargeted with the same exact-file assertions.

@@ -105,7 +105,8 @@ public sealed class RoleVerificationTests(PostgresFixture db)
     /// </summary>
     [Fact]
     public Task A_check_that_answers_null_or_nothing_or_fails_never_opens_a_connection() =>
-        AssertFailClosedAsync(db, RoleVerifyingDataSource.Build);
+        AssertFailClosedAsync(db, static (connectionString, verification) => RoleVerifyingDataSource.Build(
+            connectionString, verification, DataSourceLimits.Pinned(HostDatabaseLimits.Api.RuntimePoolSize)));
 
     /// <summary>
     /// The negative control of T-7, in the suite because it needs PostgreSQL: the same checks must FAIL for a builder

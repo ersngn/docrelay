@@ -1,4 +1,3 @@
-using DocRelay.BuildingBlocks.Infrastructure.Messaging;
 using DocRelay.BuildingBlocks.Infrastructure.Persistence;
 using DocRelay.Identity.Infrastructure.Persistence;
 using Npgsql;
@@ -15,7 +14,7 @@ namespace DocRelay.IntegrationTests.Database;
 /// USING and WITH CHECK equal the canonical expression (workspace_id, or id for a registry table).</item>
 /// <item>workspace_id is NOT NULL and the table has UNIQUE (workspace_id, id).</item>
 /// <item>A foreign key between two workspace tables includes workspace_id on both sides (composite key).</item>
-/// <item>W00 / ADR-015 §9: on the shared tables (<see cref="TenantSql.RuntimeOnlyPolicyTables"/>), <c>tenant_scope</c>
+/// <item>W00 / ADR-015 §9: on the shared tables (<see cref="TenantCatalogExpectation.RuntimeOnlyPolicyTables"/>), <c>tenant_scope</c>
 /// applies to <c>docrelay_app</c> only; <c>TO PUBLIC</c> there is a violation. Everywhere else it stays <c>TO PUBLIC</c>.</item>
 /// <item>W00 / ADR-015 §1: every <c>workspace_id</c> table has <c>FOREIGN KEY (workspace_id) REFERENCES
 /// workspace.workspaces (id)</c>, except in the reviewed <see cref="TestOnlySchemas"/>.</item>
@@ -23,9 +22,14 @@ namespace DocRelay.IntegrationTests.Database;
 /// hold a privilege on a table that carries a <c>TO PUBLIC</c> policy, because that policy would apply to it too.
 /// Table- and column-level grants both count; every non-superuser, non-predefined role is checked.</item>
 /// <item>PUBLIC holds no table or column privilege, and no non-owner role holds TRUNCATE (it bypasses RLS).</item>
+/// <item>P1-B: the reviewed schemas (messaging, workspace, identity) match their test-owned expectations exactly:
+/// structure, policies and grants; every application schema has its reviewed owner and access; the product roles have
+/// their reviewed attributes.</item>
 /// </list>
-/// The canonical expressions come from PostgreSQL's own deparse of <see cref="TenantSql"/> output, so
-/// the comparison is exact rather than a text search.
+/// Every expectation is owned by the tests (<see cref="TenantCatalogExpectation"/>,
+/// <see cref="MessagingCatalogExpectation"/>, <see cref="WorkspaceCatalogExpectation"/>,
+/// <see cref="IdentityCatalogExpectation"/>): none is read from, or rendered by, the production SQL under test. The
+/// policy expressions are PostgreSQL's own deparse, so the comparison is exact rather than a text search.
 /// </summary>
 internal static class CatalogInvariants
 {
@@ -66,7 +70,7 @@ internal static class CatalogInvariants
 
     public static async Task<List<string>> FindViolationsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction)
     {
-        var (tenantExpression, registryExpression) = await CanonicalExpressionsAsync(connection, transaction);
+        var (tenantExpression, registryExpression) = (TenantCatalogExpectation.TenantPolicy, TenantCatalogExpectation.RegistryPolicy);
         var tables = await TablesAsync(connection, transaction);
         var policies = await PoliciesAsync(connection, transaction);
         var violations = new List<string>();
@@ -118,8 +122,8 @@ internal static class CatalogInvariants
                     violations.Add($"{t.Name}: must have exactly one policy (found {policiesOnTable.Count})");
                 }
 
-                string[] expectedRoles = TenantSql.RuntimeOnlyPolicyTables.Contains(t.Name) ? [DatabaseRoles.Runtime] : [PublicRole];
-                foreach (var p in policiesOnTable.Where(p => !(p.Name == TenantSql.PolicyName && p.Permissive && p.Command == "*"
+                string[] expectedRoles = TenantCatalogExpectation.RuntimeOnlyPolicyTables.Contains(t.Name) ? [DatabaseRoles.Runtime] : [PublicRole];
+                foreach (var p in policiesOnTable.Where(p => !(p.Name == TenantCatalogExpectation.PolicyName && p.Permissive && p.Command == "*"
                              && p.Roles.Order(StringComparer.Ordinal).SequenceEqual(expectedRoles) && p.Using == expected && p.Check == expected)))
                 {
                     violations.Add($"{t.Name}: policy {p.Name} is not the canonical tenant_scope policy (roles {string.Join(",", p.Roles)})");
@@ -134,36 +138,8 @@ internal static class CatalogInvariants
         violations.AddRange(await DispatchQueueViolationsAsync(connection, transaction));
         violations.AddRange(await SchedulerScopeViolationsAsync(connection, transaction));
         violations.AddRange(await IdentityViolationsAsync(connection, transaction));
+        violations.AddRange(await ReviewedSchemaViolationsAsync(connection, transaction));
         return violations;
-    }
-
-    private static async Task<(string Tenant, string Registry)> CanonicalExpressionsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction)
-    {
-        var sql = string.Join('\n',
-            "SAVEPOINT canonical;",
-            "CREATE SCHEMA invariant_canonical;",
-            "CREATE TABLE invariant_canonical.tenant_row (id uuid, workspace_id uuid);",
-            "CREATE TABLE invariant_canonical.registry_row (id uuid);",
-            TenantSql.EnableTenantRowLevelSecurity("invariant_canonical", "tenant_row"),
-            TenantSql.EnableRegistryRowLevelSecurity("invariant_canonical", "registry_row"));
-        await ExecuteAsync(connection, transaction, sql);
-
-        await using var read = new NpgsqlCommand("""
-            SELECT max(pg_get_expr(p.polqual, p.polrelid)) FILTER (WHERE c.relname = 'tenant_row'),
-                   max(pg_get_expr(p.polqual, p.polrelid)) FILTER (WHERE c.relname = 'registry_row')
-            FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE n.nspname = 'invariant_canonical'
-            """, connection, transaction);
-        string tenant, registry;
-        await using (var reader = await read.ExecuteReaderAsync(Ct))
-        {
-            await reader.ReadAsync(Ct);
-            tenant = reader.GetString(0);
-            registry = reader.GetString(1);
-        }
-
-        await ExecuteAsync(connection, transaction, "ROLLBACK TO SAVEPOINT canonical;");
-        return (tenant, registry);
     }
 
     private static async Task<List<TableFacts>> TablesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction)
@@ -258,8 +234,8 @@ internal static class CatalogInvariants
                   AND k.conkey = ARRAY[ws.attnum] AND ra.attname = 'id' AND k.confdeltype = 'r')
             """, connection, transaction);
         command.Parameters.Add(new NpgsqlParameter { Value = TestOnlySchemas.ToArray() });
-        command.Parameters.Add(new NpgsqlParameter { Value = TenantSql.RegistrySchema });
-        command.Parameters.Add(new NpgsqlParameter { Value = TenantSql.RegistryTable });
+        command.Parameters.Add(new NpgsqlParameter { Value = TenantCatalogExpectation.RegistrySchema });
+        command.Parameters.Add(new NpgsqlParameter { Value = TenantCatalogExpectation.RegistryTable });
         return await ReadStringsAsync(command);
     }
 
@@ -316,15 +292,8 @@ internal static class CatalogInvariants
             return violations;
         }
 
-        // Canonical policies: PostgreSQL's deparse of the production SQL on a scratch copy.
-        await ExecuteAsync(connection, transaction, string.Join('\n',
-            "SAVEPOINT canonical_queue;",
-            "CREATE SCHEMA invariant_queue;",
-            "CREATE TABLE invariant_queue.jobs (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, UNIQUE (workspace_id, id));",
-            MessagingSql.CreateDispatchQueue("invariant_queue"),
-            MessagingSql.DispatchQueuePolicies("invariant_queue")));
-        var expected = await QueuePoliciesAsync(connection, transaction, "invariant_queue");
-        await ExecuteAsync(connection, transaction, "ROLLBACK TO SAVEPOINT canonical_queue;");
+        // The reviewed, test-owned policies (never a deparse of the production SQL).
+        var expected = MessagingCatalogExpectation.Policies.Select(ParsePolicy).Where(static p => p.Table == "dispatch_queue").Select(static p => p.Policy).ToHashSet();
         var actual = await QueuePoliciesAsync(connection, transaction, "messaging");
 
         foreach (var policy in actual.Except(expected))
@@ -338,8 +307,8 @@ internal static class CatalogInvariants
         }
 
         // Exact column grants, and no table-level DML for any non-owner role.
-        violations.AddRange(await CompareColumnGrantsAsync(connection, transaction, DatabaseRoles.Scheduler, MessagingSql.SchedulerColumnGrants));
-        violations.AddRange(await CompareColumnGrantsAsync(connection, transaction, DatabaseRoles.Runtime, MessagingSql.RuntimeQueueColumnGrants));
+        violations.AddRange(await CompareColumnGrantsAsync(connection, transaction, DatabaseRoles.Scheduler, MessagingCatalogExpectation.SchedulerQueueColumnGrants));
+        violations.AddRange(await CompareColumnGrantsAsync(connection, transaction, DatabaseRoles.Runtime, MessagingCatalogExpectation.RuntimeQueueColumnGrants));
         await using (var tableGrants = new NpgsqlCommand("""
             SELECT grantee || ' holds table-level ' || privilege_type
             FROM information_schema.role_table_grants
@@ -476,22 +445,8 @@ internal static class CatalogInvariants
         }
 
         // The reviewed, test-owned expectation (never the migration's scripts or a production helper): structure first.
-        violations.AddRange(Diff("column", IdentityCatalogExpectation.Columns, await ReadStringsAsync(connection, transaction, """
-            SELECT c.relname || '|' || a.attnum || '|' || a.attname || '|' || format_type(a.atttypid, a.atttypmod) || '|'
-                   || CASE WHEN a.attnotnull THEN 't' ELSE 'f' END || '|' || coalesce(pg_get_expr(d.adbin, d.adrelid), '')
-            FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-            LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
-            WHERE n.nspname = 'identity' AND c.relkind = 'r' AND c.relname <> '__ef_migrations_history' AND a.attnum > 0 AND NOT a.attisdropped
-            """)));
-        violations.AddRange(Diff("constraint", IdentityCatalogExpectation.Constraints, await ReadStringsAsync(connection, transaction, """
-            SELECT c.relname || '|' || k.conname || '|' || pg_get_constraintdef(k.oid)
-            FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE n.nspname = 'identity' AND c.relname <> '__ef_migrations_history'
-            """)));
-        violations.AddRange(Diff("index", IdentityCatalogExpectation.Indexes, await ReadStringsAsync(connection, transaction, """
-            SELECT tablename || '|' || indexname || '|' || indexdef FROM pg_indexes
-            WHERE schemaname = 'identity' AND tablename <> '__ef_migrations_history'
-            """)));
+        violations.AddRange(await StructureViolationsAsync(connection, transaction, IdentityCatalogExpectation.Schema,
+            IdentityCatalogExpectation.Columns, IdentityCatalogExpectation.Constraints, IdentityCatalogExpectation.Indexes));
 
         var expected = IdentityCatalogExpectation.OutboundPolicies
             .Select(static p => new QueuePolicy(p.Name, p.Permissive, p.Command, p.Roles, p.Using, p.Check)).ToHashSet();
@@ -629,9 +584,121 @@ internal static class CatalogInvariants
     }
 
     /// <summary>Exact-set comparison of catalog facts: every unexpected and every missing entry is a violation.</summary>
-    private static IEnumerable<string> Diff(string kind, IReadOnlySet<string> expected, List<string> actual) =>
-        actual.Except(expected).Select(f => $"identity: unexpected or altered {kind} [{f}]")
-            .Concat(expected.Except(actual).Select(f => $"identity: reviewed {kind} missing or altered [{f}]"));
+    private static IEnumerable<string> Diff(string schema, string kind, IReadOnlySet<string> expected, List<string> actual) =>
+        actual.Except(expected).Select(f => $"{schema}: unexpected or altered {kind} [{f}]")
+            .Concat(expected.Except(actual).Select(f => $"{schema}: reviewed {kind} missing or altered [{f}]"));
+
+    /// <summary>Columns, constraints and indexes of one schema against its reviewed expectation.</summary>
+    private static async Task<List<string>> StructureViolationsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string schema,
+        IReadOnlySet<string> columns, IReadOnlySet<string> constraints, IReadOnlySet<string> indexes)
+    {
+        var violations = new List<string>();
+        violations.AddRange(Diff(schema, "column", columns, await ReadStringsAsync(connection, transaction, schema, """
+            SELECT c.relname || '|' || a.attnum || '|' || a.attname || '|' || format_type(a.atttypid, a.atttypmod) || '|'
+                   || CASE WHEN a.attnotnull THEN 't' ELSE 'f' END || '|' || coalesce(pg_get_expr(d.adbin, d.adrelid), '')
+            FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+            LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+            WHERE n.nspname = $1 AND c.relkind = 'r' AND c.relname <> '__ef_migrations_history' AND a.attnum > 0 AND NOT a.attisdropped
+            """)));
+        violations.AddRange(Diff(schema, "constraint", constraints, await ReadStringsAsync(connection, transaction, schema, """
+            SELECT c.relname || '|' || k.conname || '|' || pg_get_constraintdef(k.oid)
+            FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = $1 AND c.relname <> '__ef_migrations_history'
+            """)));
+        violations.AddRange(Diff(schema, "index", indexes, await ReadStringsAsync(connection, transaction, schema, """
+            SELECT tablename || '|' || indexname || '|' || indexdef FROM pg_indexes
+            WHERE schemaname = $1 AND tablename <> '__ef_migrations_history'
+            """)));
+        return violations;
+    }
+
+    /// <summary>Policies and the privileges of every role other than the owner, of one schema, against its expectation.</summary>
+    private static async Task<List<string>> AccessViolationsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string schema,
+        IReadOnlySet<string> policies, IReadOnlySet<string> tableGrants, IReadOnlySet<string> columnGrants)
+    {
+        var violations = new List<string>();
+        violations.AddRange(Diff(schema, "policy", policies, await ReadStringsAsync(connection, transaction, schema, """
+            SELECT c.relname::text || '|' || p.polname::text || '|' || p.polpermissive::text || '|' || p.polcmd::text || '|'
+                   || array_to_string(ARRAY(SELECT CASE WHEN r = 0 THEN 'public' ELSE r::regrole::text END FROM unnest(p.polroles) r ORDER BY 1), ',')
+                   || '|using=' || coalesce(pg_get_expr(p.polqual, p.polrelid), '<null>') || '|check=' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '<null>')
+            FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = $1
+            """)));
+        violations.AddRange(Diff(schema, "table privilege", tableGrants, await ReadStringsAsync(connection, transaction, schema, """
+            SELECT c.relname::text || '|' || coalesce(g.rolname::text, 'public') || '|' || a.privilege_type
+            FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            CROSS JOIN LATERAL aclexplode(c.relacl) a LEFT JOIN pg_roles g ON g.oid = a.grantee
+            WHERE n.nspname = $1 AND c.relkind = 'r' AND c.relname <> '__ef_migrations_history' AND a.grantee <> c.relowner
+            """)));
+        violations.AddRange(Diff(schema, "column privilege", columnGrants, await ReadStringsAsync(connection, transaction, schema, """
+            SELECT c.relname::text || '|' || t.attname::text || '|' || coalesce(g.rolname::text, 'public') || '|' || a.privilege_type
+            FROM pg_attribute t JOIN pg_class c ON c.oid = t.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+            CROSS JOIN LATERAL aclexplode(t.attacl) a LEFT JOIN pg_roles g ON g.oid = a.grantee
+            WHERE n.nspname = $1 AND c.relkind = 'r' AND c.relname <> '__ef_migrations_history' AND t.attnum > 0 AND NOT t.attisdropped
+              AND a.grantee <> c.relowner
+            """)));
+        return violations;
+    }
+
+    /// <summary>
+    /// P1-B: the messaging and workspace schemas against their expectations; the owner and access of every application
+    /// schema; the attributes of the product roles.
+    /// </summary>
+    private static async Task<List<string>> ReviewedSchemaViolationsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction)
+    {
+        var violations = new List<string>();
+        violations.AddRange(await StructureViolationsAsync(connection, transaction, MessagingCatalogExpectation.Schema,
+            MessagingCatalogExpectation.Columns, MessagingCatalogExpectation.Constraints, MessagingCatalogExpectation.Indexes));
+        violations.AddRange(await AccessViolationsAsync(connection, transaction, MessagingCatalogExpectation.Schema,
+            MessagingCatalogExpectation.Policies, MessagingCatalogExpectation.TableGrants, MessagingCatalogExpectation.ColumnGrants));
+        violations.AddRange(await StructureViolationsAsync(connection, transaction, WorkspaceCatalogExpectation.Schema,
+            WorkspaceCatalogExpectation.Columns, WorkspaceCatalogExpectation.Constraints, WorkspaceCatalogExpectation.Indexes));
+        violations.AddRange(await AccessViolationsAsync(connection, transaction, WorkspaceCatalogExpectation.Schema,
+            WorkspaceCatalogExpectation.Policies, WorkspaceCatalogExpectation.TableGrants, WorkspaceCatalogExpectation.ColumnGrants));
+
+        await using (var access = new NpgsqlCommand($"""
+            SELECT n.nspname::text || '|owner|' || pg_get_userbyid(n.nspowner)::text
+            FROM pg_namespace n WHERE {AppSchemaFilter} AND n.nspname <> 'public' AND NOT (n.nspname = ANY ($1))
+            UNION ALL
+            SELECT n.nspname::text || '|' || coalesce(g.rolname::text, 'public') || '|' || a.privilege_type
+            FROM pg_namespace n CROSS JOIN LATERAL aclexplode(n.nspacl) a LEFT JOIN pg_roles g ON g.oid = a.grantee
+            WHERE {AppSchemaFilter} AND n.nspname <> 'public' AND NOT (n.nspname = ANY ($1)) AND a.grantee <> n.nspowner
+            """, connection, transaction))
+        {
+            access.Parameters.Add(new NpgsqlParameter { Value = TestOnlySchemas.ToArray() });
+            violations.AddRange(Diff("database", "schema access", TenantCatalogExpectation.SchemaAccess, await ReadStringsAsync(access)));
+        }
+
+        await using var roles = new NpgsqlCommand("""
+            SELECT r.rolname::text || '|super=' || r.rolsuper::text || '|bypassrls=' || r.rolbypassrls::text || '|createrole=' || r.rolcreaterole::text
+                   || '|createdb=' || r.rolcreatedb::text || '|login=' || r.rolcanlogin::text || '|inherit=' || r.rolinherit::text
+                   || '|config=' || coalesce(array_to_string(r.rolconfig, ','), '')
+                   || '|memberof=' || coalesce((SELECT string_agg(m.roleid::regrole::text, ',' ORDER BY 1) FROM pg_auth_members m WHERE m.member = r.oid), '')
+            FROM pg_roles r WHERE r.rolname = ANY ($1)
+            """, connection, transaction);
+        roles.Parameters.Add(new NpgsqlParameter { Value = TenantCatalogExpectation.Roles.Select(static r => r[..r.IndexOf('|', StringComparison.Ordinal)]).ToArray() });
+        violations.AddRange(Diff("cluster", "role", TenantCatalogExpectation.Roles, await ReadStringsAsync(roles)));
+        return violations;
+    }
+
+    /// <summary>Parses a policy line of an expectation: <c>table|name|permissive|command|roles|using=…|check=…</c>.</summary>
+    private static (string Table, QueuePolicy Policy) ParsePolicy(string line)
+    {
+        var check = line.LastIndexOf("|check=", StringComparison.Ordinal);
+        var use = line.LastIndexOf("|using=", check, StringComparison.Ordinal);
+        var head = line[..use].Split('|');
+        string? Expression(string text) => text == "<null>" ? null : text;
+        return (head[0], new QueuePolicy(head[1], bool.Parse(head[2]), head[3], head[4], Expression(line[(use + 7)..check]), Expression(line[(check + 7)..])));
+    }
+
+    private static async Task<List<string>> ReadStringsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string schema, string sql)
+    {
+#pragma warning disable CA2100 // test-only constant catalog SQL
+        await using var command = new NpgsqlCommand(sql, connection, transaction);
+#pragma warning restore CA2100
+        command.Parameters.Add(new NpgsqlParameter { Value = schema });
+        return await ReadStringsAsync(command);
+    }
 
     private static async Task<List<string>> ReadStringsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string sql)
     {
@@ -665,13 +732,5 @@ internal static class CatalogInvariants
         }
 
         return result;
-    }
-
-    private static async Task ExecuteAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string sql)
-    {
-#pragma warning disable CA2100 // test-only SQL built from validated TenantSql output
-        await using var command = new NpgsqlCommand(sql, connection, transaction);
-#pragma warning restore CA2100
-        await command.ExecuteNonQueryAsync(Ct);
     }
 }

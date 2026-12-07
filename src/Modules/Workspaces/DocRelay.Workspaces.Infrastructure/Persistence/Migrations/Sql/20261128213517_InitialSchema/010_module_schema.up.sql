@@ -1,0 +1,3 @@
+CREATE SCHEMA IF NOT EXISTS "workspace";
+REVOKE ALL ON SCHEMA "workspace" FROM PUBLIC;
+GRANT USAGE ON SCHEMA "workspace" TO "docrelay_app";

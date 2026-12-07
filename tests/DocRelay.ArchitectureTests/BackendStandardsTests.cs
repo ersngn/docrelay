@@ -140,7 +140,10 @@ public sealed partial class BackendStandardsTests
     {
         "System.Data.Common.DbTransaction" or "Npgsql.NpgsqlTransaction" or "System.Data.IDbTransaction"
             or "Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction" or "Microsoft.EntityFrameworkCore.Storage.RelationalTransaction" =>
-            callee.Name is "Commit" or "CommitAsync" or "Rollback" or "RollbackAsync",
+            callee.Name is "Commit" or "CommitAsync" or "Rollback" or "RollbackAsync"
+                // Savepoints (P1-D.2): a partial rollback behind the executor is not detected at runtime.
+                or "Save" or "SaveAsync" or "Release" or "ReleaseAsync" or "CreateSavepoint" or "CreateSavepointAsync"
+                or "RollbackToSavepoint" or "RollbackToSavepointAsync" or "ReleaseSavepoint" or "ReleaseSavepointAsync",
         "System.Data.Common.DbConnection" or "Npgsql.NpgsqlConnection" or "System.Data.IDbConnection" =>
             callee.Name is "BeginTransaction" or "BeginTransactionAsync" or "BeginDbTransaction" or "BeginDbTransactionAsync" or "EnlistTransaction",
         "Microsoft.EntityFrameworkCore.Infrastructure.DatabaseFacade" =>
@@ -174,6 +177,122 @@ public sealed partial class BackendStandardsTests
         ], owners);
         Assert.DoesNotContain("DocRelay.BuildingBlocks.Infrastructure.Persistence.TenantTransactionExtensions", owners); // P1-D baseline shrank
     }
+
+    // ---- Transaction control in SQL text (P1-D.2) ---------------------------------------------------------------------
+
+    /// <summary>Statements that end, replace or partially roll back a transaction, reset the session, or change a forced
+    /// limit, at the start of a SQL text or after a semicolon, with upper-case keywords (the convention of this code
+    /// base); whatever follows the keyword.</summary>
+    private static readonly System.Text.RegularExpressions.Regex TransactionControl = new(
+        @"(?:^|;)\s*(?:BEGIN|START\s+TRANSACTION|COMMIT|END|ROLLBACK|ABORT|SAVEPOINT|RELEASE|PREPARE\s+TRANSACTION|RESET\s+ALL|DISCARD|SET\s+ROLE|"
+        + @"SET\s+SESSION\s+AUTHORIZATION|SET\s+(?:SESSION\s+|LOCAL\s+)?(?:statement_timeout|idle_in_transaction_session_timeout|transaction_timeout))\b",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>The same statements in any letter case. Prose also starts with words such as "Commit" or "Release", so in
+    /// this form the whole statement must have the shape of the SQL statement, up to a semicolon or the end of the text.</summary>
+    private static readonly System.Text.RegularExpressions.Regex TransactionControlAnyCase = new(
+        @"(?:^|;)\s*(?:(?:begin|commit|end|abort|rollback)(?:\s+(?:work|transaction))?(?:\s+and\s+(?:no\s+)?chain)?|start\s+transaction\b[^;]*|"
+        + @"prepare\s+transaction\b[^;]*|(?:commit|rollback)\s+prepared\b[^;]*|savepoint\s+\w+|release(?:\s+savepoint)?\s+\w+|"
+        + @"rollback(?:\s+(?:work|transaction))?\s+to(?:\s+savepoint)?\s+\w+|reset\s+(?:all|role|session\s+authorization)|discard\s+all|"
+        + @"set\s+role\s+\S+|set\s+session\s+authorization\s+\S+)\s*(?:;|$)",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    /// <summary>A change of a forced limit anywhere in a text, in any letter case, as a statement or through set_config.</summary>
+    private static readonly System.Text.RegularExpressions.Regex ForcedLimitChange = new(
+        @"\b(?:set|reset)\s+(?:(?:session|local)\s+)?(?:statement_timeout|idle_in_transaction_session_timeout|transaction_timeout)\b|"
+        + @"set_config\s*\(\s*'(?:statement_timeout|idle_in_transaction_session_timeout|transaction_timeout)'",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    /// <summary>What is not a statement of a request: SQL comments, and the body of a dollar-quoted function definition.</summary>
+    private static readonly System.Text.RegularExpressions.Regex NotAStatement = new(
+        @"/\*.*?\*/|--[^\n]*|\$(\w*)\$.*?\$\1\$",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.Singleline);
+
+    /// <summary>Where transaction control in SQL text is expected: the two executors' own COMMIT.</summary>
+    private static readonly string[] OwnCommit =
+    [
+        "DocRelay.BuildingBlocks.Infrastructure.ControlPlane.ControlPlaneTransaction",
+        "DocRelay.BuildingBlocks.Infrastructure.Persistence.TenantUnitOfWork",
+    ];
+
+    /// <summary>The state type the logging source generator writes for a log message: its literals are the names of the
+    /// message's fields (the outcome events have a field named "Rollback"), never SQL.</summary>
+    private static bool IsGeneratedLogState(Type owner) =>
+        owner.GetCustomAttribute<System.CodeDom.Compiler.GeneratedCodeAttribute>()?.Tool == "Microsoft.Extensions.Logging.Generators";
+
+    private static bool IsTransactionControl(string text)
+    {
+        var sql = NotAStatement.Replace(text, " ");
+        return TransactionControl.IsMatch(sql) || TransactionControlAnyCase.IsMatch(sql) || ForcedLimitChange.IsMatch(sql);
+    }
+
+    /// <summary>
+    /// P1-D.2 (ADR-015 A4.6): the ownership check runs on commit paths only, so SQL that ends or replaces a transaction,
+    /// creates a savepoint, resets the session or changes a forced limit must not exist in production code at all. The
+    /// only transaction control in SQL text is the executors' own COMMIT. Function bodies of schema definitions (dollar
+    /// quoted) and SQL comments are not statements of a request; they are removed before the text is screened.
+    /// <para>What the screen cannot see: SQL text that is composed at run time, SQL in an embedded resource (the frozen
+    /// migration scripts, which only the Migrator runs), a lower-case statement with options that the shapes above do
+    /// not list, and whatever follows a comment marker that stands inside a SQL string literal (the rest of that text
+    /// is taken for a comment). It is a guard against the ordinary mistake, not a proof.</para>
+    /// </summary>
+    [Fact]
+    public void No_production_sql_text_controls_a_transaction_or_resets_a_session()
+    {
+        var offenders = Assemblies.SelectMany(IlCalls.StringLiterals)
+            .Where(static l => !IsGeneratedLogState(l.OwnerType) && IsTransactionControl(l.Text))
+            .Where(static l => !(l.Text == "COMMIT" && OwnCommit.Contains(l.OwnerType.FullName)))
+            .Select(static l => $"{l.Owner}: {l.Text.ReplaceLineEndings(" ")[..Math.Min(60, l.Text.Length)]}")
+            .Distinct().Order(StringComparer.Ordinal).ToList();
+
+        Assert.True(offenders.Count == 0, "transaction control in production SQL text:\n" + string.Join("\n", offenders));
+        // The executors' COMMIT is found by the same search, so the search itself works.
+        Assert.Equal(OwnCommit, Assemblies.SelectMany(IlCalls.StringLiterals).Where(static l => l.Text == "COMMIT")
+            .Select(static l => l.OwnerType.FullName!).Distinct().Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>The screen recognizes each kind of statement it exists for, and leaves ordinary SQL and prose alone.</summary>
+    [Theory]
+    [InlineData("ROLLBACK", true)]
+    [InlineData("SELECT 1; COMMIT", true)]
+    [InlineData("  BEGIN", true)]
+    [InlineData("START TRANSACTION ISOLATION LEVEL SERIALIZABLE", true)]
+    [InlineData("SAVEPOINT s1", true)]
+    [InlineData("ROLLBACK TO SAVEPOINT s1", true)]
+    [InlineData("RELEASE SAVEPOINT s1", true)]
+    [InlineData("PREPARE TRANSACTION 'x'", true)]
+    [InlineData("COMMIT AND CHAIN", true)]
+    [InlineData("RESET ALL", true)]
+    [InlineData("DISCARD ALL", true)]
+    [InlineData("SET ROLE docrelay_migrator", true)]
+    [InlineData("SET SESSION AUTHORIZATION DEFAULT", true)]
+    [InlineData("SET statement_timeout = 0", true)]
+    [InlineData("SET LOCAL transaction_timeout = 0", true)]
+    [InlineData("SELECT set_config('app.user_id', $1, true)", false)]
+    [InlineData("UPDATE jobs SET status = 'committed' WHERE id = $1", false)]
+    [InlineData("SET LOCAL lock_timeout = '5s'", false)]
+    [InlineData("Commit refused: the transaction was aborted.", false)]
+    [InlineData("SELECT 1", false)]
+    [InlineData("rollback", true)]
+    [InlineData("select 1; commit", true)]
+    [InlineData("Begin Transaction;", true)]
+    [InlineData("rollback to savepoint s1", true)]
+    [InlineData("start transaction isolation level serializable", true)]
+    [InlineData("reset all", true)]
+    [InlineData("/* c */ COMMIT", true)]
+    [InlineData("-- c\nCOMMIT", true)]
+    [InlineData("DO $$ BEGIN PERFORM 1; END $$; COMMIT", true)]
+    [InlineData("SELECT set_config('statement_timeout', '0', false)", true)]
+    [InlineData("SELECT 1; set local idle_in_transaction_session_timeout = 0", true)]
+    [InlineData("RESET transaction_timeout", true)]
+    [InlineData("CREATE FUNCTION f() RETURNS trigger AS $$ BEGIN RETURN NEW; END $$ LANGUAGE plpgsql", false)]
+    [InlineData("commit construction", false)]
+    [InlineData("Rollback failed: the connection was lost.", false)]
+    [InlineData("Release the lease before retrying", false)]
+    [InlineData("end", true)]
+    [InlineData("-c statement_timeout=15000 -c transaction_timeout=60000", false)]
+    public void The_transaction_control_screen_recognizes_its_statements(string text, bool expected) =>
+        Assert.Equal(expected, IsTransactionControl(text));
 
     // ---- Role-verified data sources (P1-C) ---------------------------------------------------------------------------
 
@@ -402,17 +521,11 @@ public sealed partial class BackendStandardsTests
     // ---- Migrations ---------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// Merged migrations that still render SQL through mutable C# helpers (audit H7; P1 work package A). They are
-    /// immutable history: never edited here, frozen by P1 with byte-equivalence proof.
+    /// Merged migrations that still render SQL through mutable C# helpers (audit H7). Empty since P1-A froze the SQL of the
+    /// twelve initial schemas, the messaging schema and the workspace registry into hash-pinned scripts; it stays empty: a
+    /// new migration ships its SQL as scripts.
     /// </summary>
-    private static readonly HashSet<string> MigrationHelperBaseline = new(
-        DependencyRules.Modules.Select(static m => $"DocRelay.{m}.Infrastructure.Persistence.Migrations.InitialSchema")
-            .Concat(
-            [
-                "DocRelay.BuildingBlocks.Infrastructure.Messaging.Migrations.MessagingSchema",
-                "DocRelay.Workspaces.Infrastructure.Persistence.Migrations.WorkspaceRegistry",
-            ]),
-        StringComparer.Ordinal);
+    private static readonly HashSet<string> MigrationHelperBaseline = new(StringComparer.Ordinal);
 
     [Fact]
     public void Migrations_call_no_mutable_sql_helpers()
@@ -434,7 +547,10 @@ public sealed partial class BackendStandardsTests
             .ToList();
 
         Assert.True(violations.Count == 0, "migrations calling mutable helpers:\n" + string.Join("\n", violations));
-        Assert.All(MigrationHelperBaseline, name => Assert.Contains(migrations, m => m.FullName == name)); // no stale baseline entries
+        Assert.Empty(MigrationHelperBaseline); // P1-A: the baseline shrank to nothing
+        // The 15 migrations that were merged when the helpers were retired all load scripts: the scan sees them. A later
+        // migration without SQL of its own need not load one, so this is a lower bound.
+        Assert.True(migrations.Count(m => calls.Any(c => c.OwnerType == m && c.Callee.Name == "Load")) >= 15);
         Assert.Contains(calls, static c => c.OwnerType.Name == "IdentityAccounts" && c.Callee.Name == "Load"); // scan sees the scripts
     }
 

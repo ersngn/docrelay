@@ -1,0 +1,1 @@
+REVOKE USAGE ON SCHEMA "contacts" FROM "docrelay_app";

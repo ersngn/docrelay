@@ -15,8 +15,8 @@ namespace DocRelay.IntegrationTests.Database;
 /// <summary>
 /// One throwaway PostgreSQL container per test run (same image as infra/docker/compose.yaml), set up
 /// exactly like a real environment: bootstrap-roles.sql as administrator, all module migrations via the
-/// Migrator with the DDL role, then a test-only probe schema built with the production TenantSql
-/// conventions. Tests connect as the runtime role. Docker is required: absence fails the run (CLAUDE.md).
+/// Migrator with the DDL role, then a test-only probe schema written out in
+/// <c>ProbeSchema</c>. Tests connect as the runtime role. Docker is required: absence fails the run (CLAUDE.md).
 /// All passwords are random per run; no data is real.
 /// </summary>
 public sealed class PostgresFixture : IAsyncLifetime, IDatabaseEndpoints
@@ -117,6 +117,7 @@ public sealed class PostgresFixture : IAsyncLifetime, IDatabaseEndpoints
             .Build();
 
         var collection = new ServiceCollection();
+        collection.AddSingleton(TestPools.From(builder)); // the pool size a test asks for (the data source forces its own)
         collection.AddDocRelayPersistence(configuration);
         collection.AddTenantDbContext<ProbeDbContext>(ProbeDbContext.SchemaName);
         services?.Invoke(collection);

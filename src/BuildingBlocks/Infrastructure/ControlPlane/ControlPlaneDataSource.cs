@@ -31,14 +31,25 @@ public sealed class ControlPlaneDataSource : IAsyncDisposable, IDisposable
         $"Control-plane database credentials must belong to the non-owner role '{DatabaseRoles.Control}' without SUPERUSER, " +
         "BYPASSRLS, role memberships or a preset app.workspace_id / app.user_id; refusing to open connections (fail closed).");
 
-    private ControlPlaneDataSource(NpgsqlDataSource dataSource) => DataSource = dataSource;
+    private ControlPlaneDataSource(NpgsqlDataSource dataSource, DataSourceLimits limits)
+    {
+        DataSource = dataSource;
+        Limits = limits;
+    }
 
     internal NpgsqlDataSource DataSource { get; }
 
-    public static ControlPlaneDataSource Create(string connectionString)
+    /// <summary>The limits this data source was built with; the executor takes the commit bound from them.</summary>
+    internal DataSourceLimits Limits { get; }
+
+    public static ControlPlaneDataSource Create(string connectionString) =>
+        Create(connectionString, DataSourceLimits.Pinned(HostDatabaseLimits.Api.ControlPoolSize));
+
+    /// <summary>The registration passes the pinned limits with its host's pool size; only tests pass other limits.</summary>
+    internal static ControlPlaneDataSource Create(string connectionString, DataSourceLimits limits)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
-        return new ControlPlaneDataSource(RoleVerifyingDataSource.Build(connectionString, Verification));
+        return new ControlPlaneDataSource(RoleVerifyingDataSource.Build(connectionString, Verification, limits), limits);
     }
 
     public ValueTask DisposeAsync() => DataSource.DisposeAsync();

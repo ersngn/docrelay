@@ -11,8 +11,8 @@ public static class TenantTransactionExtensions
     /// <item>Otherwise: a standalone transaction on the same executor, which commits whenever the work returns (whatever
     /// value it returns) and rolls back on any exception. Nested tenant transactions are rejected.</item>
     /// </list>
-    /// <paramref name="cancellationToken"/> applies to the work, the flush and up to the start of the commit; a started
-    /// commit is never abandoned (P1-E). A transaction in which a command failed or was cancelled is never reported as
+    /// <paramref name="cancellationToken"/> applies to the work, the flush and up to the start of the commit; the request
+    /// token never cancels a started commit (ADR-015 A4.6). A transaction in which a command failed or was cancelled is never reported as
     /// committed. Callers must already have verified membership or grant and entered the <c>WorkspaceScope</c>.
     /// </summary>
     public static async Task<TResult> ExecuteInTenantTransactionAsync<TResult>(

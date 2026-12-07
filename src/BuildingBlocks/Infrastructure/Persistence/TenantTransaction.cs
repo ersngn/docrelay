@@ -47,8 +47,11 @@ internal sealed class TenantTransaction(NpgsqlConnection connection, NpgsqlTrans
     /// <summary>Set the moment the server confirmed the COMMIT; nothing after it can turn the commit into a failure.</summary>
     public bool Committed { get; set; }
 
-    /// <summary>Set when the server already ended the transaction (its COMMIT failed): there is nothing to roll back.</summary>
-    public bool EndedByServer { get; set; }
+    /// <summary>The random token this transaction proves its identity with at the commit (<see cref="TransactionOwnership"/>).</summary>
+    public string OwnershipToken { get; } = TransactionOwnership.NewToken();
+
+    /// <summary>Set once the first scope statement stored the token on the server; never stored again by a later adoption.</summary>
+    public bool IsOwnershipEstablished { get; set; }
 
     /// <summary>Set when the outcome was decided while an operation, a SaveChanges or a command of this transaction was
     /// still running (an unawaited child): its contexts can never be reset safely.</summary>

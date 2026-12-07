@@ -213,7 +213,9 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
     awaited before the work returns. Parallel database operations and fire-and-forget database work inside a
     transaction are prohibited. An abandoned reader may keep its connection and an uncommitted server transaction
     (accepted development-stage limitation). A server-side transaction timeout policy, abandoned-connection recovery
-    and a pool exhaustion assessment are production-readiness requirements;
+    and a pool exhaustion assessment are production-readiness requirements. P1-D.2 adds forced server-side limits and
+    pool sizes as initial development and test defaults (below); the three requirements stay open for production
+    (the values, the client-side slot of an abandoned reader, and the connection budget of a real deployment);
   - exception-safe cleanup that never overrides a committed outcome.
 - **A database error aborts the PostgreSQL transaction** (no savepoints in executor-owned transactions), and PostgreSQL
   answers a later COMMIT with a silent rollback. Both executors therefore refuse to commit after any failed or cancelled
@@ -221,23 +223,86 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
   since P1-D.1): a probe pipelined before COMMIT, in the same round trip, fails on an aborted transaction, which covers
   failures that EF command interception never sees (a reader failing mid-stream, a raw command). Under structured
   awaiting nothing runs between the probe and the COMMIT. Code that catches a provider exception still returns a
-  rollback outcome, so that the answer is explicit. The verified commit does not detect a transaction ended or replaced
-  behind the executor (`KnownRisk-ControlPlaneReplacedTransaction`, P1-D.1 evidence §9.1; open, proposed P1-D.2).
+  rollback outcome, so that the answer is explicit.
+- **The commit also verifies ownership (P1-D.2, ADR-015 A4.6).** The executor commits only its own transaction: a
+  token stored when the transaction begins is checked by the commit probe, and a transaction that was ended or
+  replaced behind the executor is refused as an ownership violation with unknown earlier effects.
+  - **Never** send transaction control, a savepoint, a session reset or a change of a forced limit as SQL text, and
+    never call a savepoint API. Architecture tests screen the string literals of the compiled code for them (any
+    letter case for the plain forms; SQL comments and dollar-quoted bodies removed first); the only transaction
+    control in SQL text is the executors' own COMMIT. The screen does not see SQL composed at run time, so the rule
+    holds by review as well.
+  - **Never** read, write or copy the ownership token setting outside `TransactionOwnership` and the executor code
+    that uses it (a guardrail test pins the five files). The check finds a transaction ended or replaced by mistake; it is not a
+    defence against code that copies the token on purpose.
+  - The check runs on commit paths only. A premature COMMIT followed by a rollback outcome, an exception or an
+    aborted transaction, and a savepoint rollback, are not detected at runtime (accepted for development; the
+    production disposition is open).
+  - A control-plane lookup that never commits uses `ControlPlaneTransactionOptions.UnscopedRollbackOnly`. `Unscoped`
+    is for the rare unscoped transaction that commits; it pays one statement at begin.
 - **Cleanup never changes an outcome:** a committed result or the original exception always stands, and an
   unrecoverable context fails closed.
 - **Commit uses `CancellationToken.None`:** the request token never cancels a started commit. Cancellation applies until
   then. Both data planes follow this (control plane since PR #23, tenant plane since P1-E).
-  - **Known limitation (Major class; P1-D.1 evidence §11–§12):** `CancellationToken.None` does not disable the
-    provider's command timeout (Npgsql's default, 30 s, unless a connection string overrides it). On timeout Npgsql
-    tries to cancel the COMMIT and reports a failure whose outcome may be ambiguous.
-  - **Rules:**
-    - a timed-out or disconnected COMMIT may already have been applied;
-    - never classify an ambiguous commit as a confirmed rollback, or as "not applied";
-    - never add a blind retry.
-  - **Status (owner decision, 2026-12-04):** accepted temporarily for development only. It is not production risk
-    acceptance. The intended invariant (a started commit is never cancelled or abandoned) stands, and production
-    readiness is blocked until the limitation is resolved (proposed P1-D.2) or reconsidered by an explicit owner
-    decision supported by sufficient evidence.
+- **The commit invariant (ADR-015 A4.6, owner amendment P1-D.2).** The full text is in the ADR; the rules for code are:
+  - **Success only on confirmation:** a transaction is reported as committed only when the server answered its
+    commit.
+  - **"Not committed" only with evidence:** the executor never sent the COMMIT, or the server reported a non-fatal
+    error and the session survived. Never claim more: a message says what the executor did with its own transaction
+    ("the executor did not commit it"), not that all work was rolled back.
+  - **Everything else is ambiguous:** a lost session, a FATAL error, a bound that expired without an answer, and any
+    state the classification does not know. The provider's failure propagates unchanged. Never classify it as a
+    rollback or as "not applied", and never add a blind retry.
+  - **No rollback call after a failed commit step.** The provider's answer there proves nothing; disposal ends what is
+    still open. The one exception is the aborted-transaction refusal, whose transaction is still open and is rolled
+    back explicitly.
+  - **The classification is internal** (`TransactionOutcomeClassifier`). Never introduce a public result type for it,
+    and never make behaviour depend on which command of a batch an error is attributed to.
+- **Repeat safety (no blind retry).**
+  - A **blind retry** runs an operation's effect again after an attempt whose outcome is not confirmed as "not
+    applied", without a durable server-side mechanism that makes the second run a no-op or an exact replay.
+  - The executors, the pipeline, the provider and EF never retry a transaction. A worker re-runs a job only through
+    the fenced completion path.
+  - A caller may repeat an operation after an ambiguous outcome only through a repeat-safe path: the same idempotency
+    key and payload, a fenced job redelivery, a decision taken from committed state under a lock, or `If-Match`.
+  - **Every new write operation states its repeat behaviour** after an applied commit whose acknowledgement was
+    lost, and has a test for it.
+  - An ambiguous outcome stays an HTTP 500; no public error code is added for it.
+- **Outcome logging.** Every outcome other than a confirmed commit or rollback is logged once: event 41004 (control
+  plane) or 41005 (tenant), with the class, the step, the exception's type name, the SQLSTATE, the severity, the
+  session state and the rollback state. Never log an exception object, a server message, SQL text, a parameter or an
+  identifier from these paths. A failed rollback is reported by the outcome event; the cleanup events (41001, 41002)
+  are for the steps after the outcome. A tenant transaction that ends with work still running on a path that does not
+  commit is reported by event 41003, not by an outcome event.
+- **Forced time limits and pool sizes (`DataSourceLimits`, `HostDatabaseLimits`).**
+  - The three restricted data sources force them, whatever the connection string says: the server's statement,
+    idle-in-transaction and transaction limits (startup options), the command timeout, the commit bound, the
+    cancellation wait, the connect and pool-wait timeout, pooling itself and the pool size. A connection string that
+    names several hosts still gets one pool per host; the pool budget assumes one host.
+  - **No host and no configuration supplies a time limit.** A host states only its pool sizes, as code constants.
+    Only tests pass other limits, through the internal factory overloads.
+  - **Never change a pinned limit inside a transaction** (for example a session-level `SET statement_timeout`).
+  - The statement limit does not act on the commit step; the commit is bounded by the commit bound and the
+    transaction limit.
+  - The values are initial development and test defaults. Production values are an open deployment decision, and the
+    commit step's bound (M-1) stays a Major production-readiness item until they are decided and verified.
+  - The Migrator is not affected.
+- **The two executors side by side.** They are two classes on purpose (different roles, scopes and context models);
+  what they share is the outcome rule set, not a base class.
+
+  | | Tenant plane (`TenantUnitOfWork`) | Control plane (`ControlPlaneTransaction`) |
+  |---|---|---|
+  | Database role | `docrelay_app` | `docrelay_control` |
+  | Scope | `app.workspace_id`, set by the scope interceptor on every adoption | `app.user_id`, set once at begin (`ForUser`); none when unscoped |
+  | Contexts | join lazily; one joined operation at a time (leases) | every registered context is enlisted at begin |
+  | Ownership token | stored by the first scope statement | stored by the begin statement; none for `UnscopedRollbackOnly` |
+  | Unawaited work at the outcome | detected: the transaction is disqualified, contexts become unusable, event 41003 | forbidden by contract only |
+  | Commit | probe and `COMMIT` in one batch, with the commit bound | the same |
+  | Outcome classification | `TransactionOutcomeClassifier` | the same |
+  | Outcome event | 41005 | 41004 |
+  | Cleanup event | 41002 | 41001 |
+  | After every outcome | change tracker cleared, transaction detached, a fresh connection object per context | the same |
+
 - **Deliberate multi-transaction flows** (Identity: an unscoped lookup, then a user-scoped write) are explicit separate
   executor calls, documented on the handler. Never fold them into a universal behavior.
 - **Document the lock order and keep it.** Identity locks the account, then the token.
@@ -337,7 +402,7 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
 | Immutable migration scripts | `MigrationScriptTests` |
 | Tenant and control-plane setting writers, no pooling, no retries | `PersistenceGuardrailTests` |
 | Catalog security contract | `CatalogInvariantTests`, `IdentityCatalogInvariantTests` |
-| Analyzers | the existing `Directory.Build.props` and `.editorconfig` (warnings as errors). Stricter analysis is P1-G, to avoid repository-wide churn in this PR |
+| Analyzers | warnings are errors everywhere. Production code (`src/`) builds with the recommended analyzer rule set (`Directory.Build.props`), the code-metrics rules CA1502 and CA1506 at their default thresholds, and the .NET naming conventions (IDE1006); the scoped exceptions, each with its reason, are in `.editorconfig` (P1-G). Tests and spikes keep the default rule set (`tests/Directory.Build.props`). A suppression in code is a `#pragma` with the reason on the same line |
 
 ## 19. Technical debt management
 
@@ -355,5 +420,7 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
     (`Result.IsSuccess`) that differs from the control plane's explicit outcome~~: resolved by P1-E (commit token) and
     P1-D (one executor with explicit outcomes; PR #26, merged). The architecture test
     `Only_the_transaction_executors_control_transaction_lifecycles` pins the remaining owners;
-  - two EF-expressible raw UPDATEs (RS-13, RS-15);
-  - the analyzer baseline.
+  - ~~two EF-expressible raw UPDATEs (RS-13, RS-15)~~: resolved by P1-F (both are `ExecuteUpdateAsync` calls; the
+    generated SQL is asserted as the real role by `MessagingGeneratedSqlTests`);
+  - ~~the analyzer baseline~~: resolved for production code by P1-G (see the Analyzers row above); tests and spikes
+    keep the default rule set (35 findings of the recommended set, recorded in `docs/evidence/P1-FINAL.md` §5).

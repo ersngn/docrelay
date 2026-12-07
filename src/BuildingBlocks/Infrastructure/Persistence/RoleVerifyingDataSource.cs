@@ -7,7 +7,10 @@ namespace DocRelay.BuildingBlocks.Infrastructure.Persistence;
 /// control-plane and scheduler data sources are built here and nowhere else (an architecture test pins that), each with
 /// its own <see cref="Verification"/>.
 /// <list type="bullet">
-/// <item><b>Forced connection settings</b>, whatever the connection string says (see <see cref="Build"/>).</item>
+/// <item><b>Forced connection settings</b>, whatever the connection string says (see <see cref="Build"/>): the five
+/// safety flags, and the time limits and pool size of <see cref="DataSourceLimits"/> (P1-D.2). The server-side limits are
+/// appended to the startup options after anything the connection string carries, so the later, forced value wins; the
+/// role check below then runs under them like every statement.</item>
 /// <item><b>Role check on every new physical connection</b>, on the synchronous and the asynchronous path: the role's own
 /// reviewed statement runs with the role name as a bind parameter, and the connection is refused (fail closed) unless the
 /// answer is true. An answer that is false, NULL or missing is refused alike; an error of the statement propagates. The
@@ -25,10 +28,21 @@ internal static class RoleVerifyingDataSource
     /// </summary>
     internal sealed record Verification(string Role, string CheckSql, string Refusal);
 
-    internal static NpgsqlDataSource Build(string connectionString, Verification verification)
+    internal static NpgsqlDataSource Build(string connectionString, Verification verification, DataSourceLimits limits)
     {
         var builder = new NpgsqlDataSourceBuilder(connectionString);
         var settings = builder.ConnectionStringBuilder;
+        // Bounded waits (P1-D.2): the provider gives up on a statement, on its own cancel request and on a pool slot.
+        settings.CommandTimeout = DataSourceLimits.Seconds(limits.CommandTimeout);
+        settings.CancellationTimeout = DataSourceLimits.Milliseconds(limits.CancellationTimeout);
+        settings.Timeout = DataSourceLimits.Seconds(limits.ConnectTimeout);
+        // Pooling stays on: without a pool neither the pool size nor the pool wait would bound anything.
+        settings.Pooling = true;
+        settings.MinPoolSize = 0;
+        settings.MaxPoolSize = limits.MaxPoolSize;
+        // Session defaults of the server, appended last: a value the connection string carries is overridden, and the
+        // environment's default options are never consulted.
+        settings.Options = string.IsNullOrWhiteSpace(settings.Options) ? limits.StartupOptions : $"{settings.Options} {limits.StartupOptions}";
         // Ambient System.Transactions must not open connections outside the scoped-transaction model.
         settings.Enlist = false;
         // Pooled connections are reset (DISCARD ALL) when reused, so no session state crosses tenants or requests.

@@ -1,0 +1,1 @@
+GRANT SELECT, INSERT, UPDATE (status, attempt_fence, last_error_code, version) ON TABLE "messaging"."jobs" TO "docrelay_app";
