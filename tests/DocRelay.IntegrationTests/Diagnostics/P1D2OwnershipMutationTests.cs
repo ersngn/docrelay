@@ -83,6 +83,10 @@ public sealed class P1D2OwnershipMutationTests(PostgresFixture fixture)
         await Case(session, "control TA-07", Control, t => t.A_transaction_replaced_by_a_raw_rollback_and_begin_is_an_ownership_violation(true));
         await Case(session, "control TA-10", Control, t => t.A_transaction_replaced_by_a_raw_rollback_and_begin_is_an_ownership_violation(false));
 
+        await Case(session, "tenant TA-04", Tenant, t => t.A_transaction_replaced_by_a_raw_commit_and_begin_is_an_ownership_violation_and_the_earlier_write_is_durable());
+        await Case(session, "control TA-08", Control, t => t.A_transaction_replaced_by_a_raw_commit_and_begin_is_an_ownership_violation_and_the_earlier_write_is_durable(true));
+        await Case(session, "control TA-08 unscoped", Control, t => t.A_transaction_replaced_by_a_raw_commit_and_begin_is_an_ownership_violation_and_the_earlier_write_is_durable(false));
+
         await Case("probe-always", "tenant TA-19", Tenant, t => t.A_transaction_no_context_adopted_commits_without_a_token());
 
         const string refused = "refused-rollback-ignored";
@@ -107,62 +111,69 @@ public sealed class P1D2OwnershipMutationTests(PostgresFixture fixture)
 
         async Task Dump(string kind, string sql)
         {
-#pragma warning disable CA2100 // constant diagnostic statements
-            await using var command = new NpgsqlCommand(sql, connection);
-#pragma warning restore CA2100
-            await using var reader = await command.ExecuteReaderAsync(Ct);
-            while (await reader.ReadAsync(Ct))
+            try
             {
-                lines.Add($"CATALOG|{kind}|{(reader.IsDBNull(0) ? "<null>" : reader.GetString(0).ReplaceLineEndings("\\n"))}");
+#pragma warning disable CA2100 // constant diagnostic statements
+                await using var command = new NpgsqlCommand(sql, connection);
+#pragma warning restore CA2100
+                await using var reader = await command.ExecuteReaderAsync(Ct);
+                while (await reader.ReadAsync(Ct))
+                {
+                    lines.Add($"CATALOG|{kind}|{(reader.IsDBNull(0) ? "<null>" : reader.GetString(0).ReplaceLineEndings("\\n"))}");
+                }
+            }
+            catch (PostgresException e)
+            {
+                lines.Add($"CATALOG|ERROR|{kind}|{e.SqlState} {e.MessageText}");
             }
         }
 
         const string app = "n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema'";
-        await Dump("schema", $"SELECT n.nspname || '|owner=' || pg_get_userbyid(n.nspowner) || '|acl=' || coalesce(n.nspacl::text, '') FROM pg_namespace n WHERE {app} ORDER BY 1");
+        await Dump("schema", $"SELECT n.nspname::text || '|owner=' || pg_get_userbyid(n.nspowner)::text || '|acl=' || coalesce(n.nspacl::text, '') FROM pg_namespace n WHERE {app} ORDER BY 1");
         await Dump("table", $"""
-            SELECT n.nspname || '.' || c.relname || '|kind=' || c.relkind || '|owner=' || pg_get_userbyid(c.relowner) || '|rls=' || c.relrowsecurity || '|force=' || c.relforcerowsecurity
+            SELECT n.nspname::text || '.' || c.relname::text || '|kind=' || c.relkind::text || '|owner=' || pg_get_userbyid(c.relowner)::text || '|rls=' || c.relrowsecurity::text || '|force=' || c.relforcerowsecurity::text
                    || '|acl=' || coalesce(c.relacl::text, '')
             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE {app} AND c.relkind IN ('r', 'p', 'v', 'm', 'S') ORDER BY 1
             """);
         await Dump("column", $"""
-            SELECT n.nspname || '.' || c.relname || '|' || a.attnum || '|' || a.attname || '|' || format_type(a.atttypid, a.atttypmod) || '|'
+            SELECT n.nspname::text || '.' || c.relname::text || '|' || a.attnum::text || '|' || a.attname::text || '|' || format_type(a.atttypid, a.atttypmod) || '|'
                    || CASE WHEN a.attnotnull THEN 't' ELSE 'f' END || '|' || coalesce(pg_get_expr(d.adbin, d.adrelid), '') || '|acl=' || coalesce(a.attacl::text, '')
             FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
             LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
             WHERE {app} AND n.nspname <> 'identity' AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped ORDER BY n.nspname, c.relname, a.attnum
             """);
         await Dump("constraint", $"""
-            SELECT n.nspname || '.' || c.relname || '|' || k.conname || '|' || pg_get_constraintdef(k.oid)
+            SELECT n.nspname::text || '.' || c.relname::text || '|' || k.conname::text || '|' || pg_get_constraintdef(k.oid)
             FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE {app} AND n.nspname <> 'identity' ORDER BY 1
             """);
-        await Dump("index", "SELECT schemaname || '.' || tablename || '|' || indexname || '|' || indexdef FROM pg_indexes WHERE schemaname NOT LIKE 'pg\\_%' AND schemaname NOT IN ('information_schema', 'identity') ORDER BY 1");
+        await Dump("index", "SELECT schemaname::text || '.' || tablename::text || '|' || indexname::text || '|' || indexdef FROM pg_indexes WHERE schemaname NOT LIKE 'pg\\_%' AND schemaname NOT IN ('information_schema', 'identity') ORDER BY 1");
         await Dump("policy", $"""
-            SELECT n.nspname || '.' || c.relname || '|' || p.polname || '|' || p.polpermissive || '|' || p.polcmd::text || '|'
+            SELECT n.nspname::text || '.' || c.relname::text || '|' || p.polname::text || '|' || p.polpermissive::text || '|' || p.polcmd::text || '|'
                    || array_to_string(ARRAY(SELECT CASE WHEN r = 0 THEN 'public' ELSE r::regrole::text END FROM unnest(p.polroles) r ORDER BY 1), ',')
                    || '|using=' || coalesce(pg_get_expr(p.polqual, p.polrelid), '<null>') || '|check=' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '<null>')
             FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE {app} ORDER BY 1
             """);
         await Dump("trigger", $"""
-            SELECT n.nspname || '.' || c.relname || '|' || t.tgname || '|enabled=' || t.tgenabled || '|' || pg_get_triggerdef(t.oid)
+            SELECT n.nspname::text || '.' || c.relname::text || '|' || t.tgname::text || '|enabled=' || t.tgenabled::text || '|' || pg_get_triggerdef(t.oid)
             FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE {app} AND NOT t.tgisinternal ORDER BY 1
             """);
         await Dump("function", $"""
-            SELECT n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')|owner=' || pg_get_userbyid(p.proowner) || '|secdef=' || p.prosecdef
+            SELECT n.nspname::text || '.' || p.proname::text || '(' || pg_get_function_identity_arguments(p.oid) || ')|owner=' || pg_get_userbyid(p.proowner)::text || '|secdef=' || p.prosecdef::text
                    || '|config=' || coalesce(array_to_string(p.proconfig, ','), '') || '|acl=' || coalesce(p.proacl::text, '') || '|md5=' || md5(pg_get_functiondef(p.oid))
             FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE {app} AND n.nspname <> 'public' ORDER BY 1
             """);
-        await Dump("default-acl", "SELECT pg_get_userbyid(d.defaclrole) || '|' || coalesce(d.defaclnamespace::regnamespace::text, '') || '|' || d.defaclobjtype || '|' || d.defaclacl::text FROM pg_default_acl d ORDER BY 1");
+        await Dump("default-acl", "SELECT pg_get_userbyid(d.defaclrole)::text || '|' || coalesce(d.defaclnamespace::regnamespace::text, '') || '|' || d.defaclobjtype::text || '|' || d.defaclacl::text FROM pg_default_acl d ORDER BY 1");
         await Dump("role", """
-            SELECT r.rolname || '|super=' || r.rolsuper || '|bypassrls=' || r.rolbypassrls || '|createrole=' || r.rolcreaterole || '|createdb=' || r.rolcreatedb
-                   || '|login=' || r.rolcanlogin || '|inherit=' || r.rolinherit || '|config=' || coalesce(array_to_string(r.rolconfig, ','), '')
-                   || '|memberof=' || coalesce((SELECT string_agg(g.rolname, ',' ORDER BY g.rolname) FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid WHERE m.member = r.oid), '')
+            SELECT r.rolname::text || '|super=' || r.rolsuper::text || '|bypassrls=' || r.rolbypassrls::text || '|createrole=' || r.rolcreaterole::text || '|createdb=' || r.rolcreatedb::text
+                   || '|login=' || r.rolcanlogin::text || '|inherit=' || r.rolinherit::text || '|config=' || coalesce(array_to_string(r.rolconfig, ','), '')
+                   || '|memberof=' || coalesce((SELECT string_agg(g.rolname::text, ',' ORDER BY g.rolname) FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid WHERE m.member = r.oid), '')
             FROM pg_roles r WHERE r.rolname LIKE 'docrelay\_%' ORDER BY 1
             """);
-        await Dump("database", "SELECT d.datname || '|owner=' || pg_get_userbyid(d.datdba) || '|acl=' || coalesce(d.datacl::text, '') FROM pg_database d WHERE d.datname = current_database()");
+        await Dump("database", "SELECT d.datname::text || '|owner=' || pg_get_userbyid(d.datdba)::text || '|acl=' || coalesce(d.datacl::text, '') FROM pg_database d WHERE d.datname = current_database()");
         await Dump("migration", $"""
             SELECT string_agg(q.line, E'\n' ORDER BY q.line) FROM (
-              SELECT n.nspname || '.' || c.relname AS line FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE {app} AND c.relname = '__ef_migrations_history') q
+              SELECT n.nspname::text || '.' || c.relname::text AS line FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE {app} AND c.relname = '__ef_migrations_history') q
             """);
 
         // The two canonical tenant expressions as the production helper renders them today (scratch tables, rolled back).
@@ -186,7 +197,7 @@ public sealed class P1D2OwnershipMutationTests(PostgresFixture fixture)
             }
 
             await using var read = new NpgsqlCommand("""
-                SELECT n.nspname || '.' || c.relname || '|' || p.polname || '|' || p.polpermissive || '|' || p.polcmd::text || '|'
+                SELECT n.nspname::text || '.' || c.relname::text || '|' || p.polname::text || '|' || p.polpermissive::text || '|' || p.polcmd::text || '|'
                        || array_to_string(ARRAY(SELECT CASE WHEN r = 0 THEN 'public' ELSE r::regrole::text END FROM unnest(p.polroles) r ORDER BY 1), ',')
                        || '|using=' || coalesce(pg_get_expr(p.polqual, p.polrelid), '<null>') || '|check=' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '<null>')
                 FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace
