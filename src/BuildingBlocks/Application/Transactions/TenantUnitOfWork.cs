@@ -22,7 +22,7 @@ public interface ITenantUnitOfWork
     /// <see cref="TransactionOutcome.Commit{T}"/>; <see cref="TransactionOutcome.Rollback{T}"/> and any exception roll
     /// back (the exception is rethrown). A transaction in which a database command failed or was cancelled is refused
     /// (rolled back, exception), never reported as committed. <paramref name="cancellationToken"/> is honoured until the
-    /// commit starts; a started commit is never abandoned (P1-E). A failing commit throws and is never reported as
+    /// commit starts; the request token never cancels a started commit (ADR-015 A4.6). A failing commit throws and is never reported as
     /// success, even when its outcome is ambiguous. Transactions do not nest and an executor is never used concurrently.
     /// </summary>
     Task<T> ExecuteAsync<T>(Func<CancellationToken, Task<TransactionOutcome<T>>> work, CancellationToken cancellationToken);

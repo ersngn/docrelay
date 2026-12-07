@@ -1113,10 +1113,12 @@ PR #23. **Unmerged, and subject to the owner's review; not merge-approved.**
 - **What replaced what:** `ControlPlaneUnitOfWork` and `ControlPlaneScope` are replaced by `IControlPlaneTransaction`.
   `ExecuteAsync(ControlPlaneTransactionOptions, work, ct)` is implemented by
   `BuildingBlocks.Infrastructure.ControlPlane.ControlPlaneTransaction`.
-- **Options:** `Unscoped`, or `ForUser(server-established id)`.
+- **Options:** `Unscoped`, `UnscopedRollbackOnly` (a lookup that never commits; a commit outcome is refused), or
+  `ForUser(server-established id)`.
 - **What the executor does:**
   1. opens the connection and transaction;
-  2. sets `app.user_id` transaction-locally (still the single setter);
+  2. sets `app.user_id` transaction-locally (still the single setter) and, in the same statement, the transaction's
+     ownership token (P1-D.2, below);
   3. enlists every registered control-plane context;
   4. runs the work;
   5. commits **only** for `TransactionOutcome.Commit`, after flushing staged changes, with `CancellationToken.None`;
@@ -1237,9 +1239,22 @@ PR #23. **Unmerged, and subject to the owner's review; not merge-approved.**
       the pool budget assumes one host. The values are **initial development and test defaults** (`DataSourceLimits`,
       `HostDatabaseLimits`); production values remain subject to the deployment topology, connection budgets,
       reserved connections, rolling-deployment capacity and load verification. The Migrator is not affected.
-    - **Not yet implemented:** the ownership check of the commit step (the second change). Until then a transaction
-      *replaced* behind the executor is still reported as committed (`KnownRisk-ControlPlaneReplacedTransaction`); one
-      that was only *ended* is reported as an ownership violation, because its commit batch cannot be constructed.
+    - **Ownership check (P1-D.2, second change; both executors).** A random token is stored in the transaction-local
+      setting `app.transaction_owner` by the statement the transaction already sends when it begins: the tenant
+      executor's first scope statement, and the control plane's user statement. The commit probe fails unless the
+      setting still holds the token, so PostgreSQL discards the COMMIT of a transaction that was ended or replaced
+      behind the executor (a raw ROLLBACK or COMMIT followed by BEGIN, a session reset). The commit is refused as an
+      ownership violation; the effects of the earlier work are reported as unknown. A rollback the provider refuses
+      on an open connection, before any commit batch, is the same violation. This closes
+      `KnownRisk-ControlPlaneReplacedTransaction` **for commit paths**.
+    - **Amendment to "no extra round trip" (owner decision OD-4, option U3).** A user-scoped transaction and every
+      tenant transaction store the token without a statement of their own. An **unscoped transaction that may
+      commit** (today: email verification) sends one statement at begin for it. An unscoped transaction that never
+      commits (the registration and resend lookups) is declared rollback-only: it sends no statement, stores no
+      token, and a commit outcome from it is refused. Neither pads nor equalizes timing (A4.13); I01-T03 stays open.
+    - **Development-time controls.** Architecture tests screen production SQL text for transaction control,
+      savepoints, session resets and changes of a forced limit, and the lifecycle-owner test covers the savepoint
+      APIs. They exist because the check runs on commit paths only (item 5 above).
 
     **M-1** stays Major and open until the timeout policy and its tests are merged. This amendment defines what
     "resolved" will mean; it does not resolve it. Closing M-1 after that merge is the owner's decision; the production
@@ -1251,12 +1266,10 @@ PR #23. **Unmerged, and subject to the owner's review; not merge-approved.**
     gap. Locally that effect was bounded at or below the run-to-run spread (about 0.02–0.05 ms), a P1-D.1 input to
     I01-T03, which stays open.
 
-    **The verified commit does not detect a transaction ended or replaced behind the executor** (work that sends a raw
-    ROLLBACK or COMMIT, and possibly BEGIN, on the shared connection). Depending on the variant this gives a false
-    success with lost writes, or a false failure or rollback with partially committed writes. That pre-existing risk is
-    characterized as `KnownRisk-ControlPlaneReplacedTransaction`. It has no known production path, and is excluded only
-    by development-time controls (the IL-checked raw-SQL inventory of call sites and the lifecycle-owner test), not at
-    runtime. It is proposed for P1-D.2.
+    **Superseded (P1-D.2):** the verified commit used not to detect a transaction ended or replaced behind the
+    executor, which was characterized as `KnownRisk-ControlPlaneReplacedTransaction`. The ownership check above
+    detects it on commit paths. What it does not cover is stated in item 5 of the commit invariant and characterized
+    by tests with the traits `KnownRisk-NonCommitPathOwnership` and `KnownRisk-SavepointRollback`.
 - **Decoy timing:** the decoy runs after the transaction has ended (row locks released), as at `c708891`.
 - **A1.1 wording:** references to `ControlPlaneUnitOfWork` / `ControlPlaneScope.EnterUser` now mean this executor and
   `ControlPlaneTransactionOptions.ForUser`. The guardrail tests are retargeted with the same exact-file assertions.

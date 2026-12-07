@@ -189,3 +189,10 @@ await transaction.CommitAsync(CancellationToken.None);     // a started commit i
 | **Not changed** | schema, migrations, RLS, grants, roles, API, packages |
 
 **Full-tier CI on the final commit:** recorded in the PR description.
+
+## Errata (added by P1-D.2, 2026-12-07; the text above is left as written)
+
+- **§1, the code note "a started commit is never abandoned".** It holds for the request token only: the request's
+  cancellation never cancels a started commit. The commit step is bounded by the data source's commit bound and by
+  the server's transaction limit, and a lost transport or an expired bound leaves the outcome unknown (ADR-015
+  A4.6, commit invariant; P1-D.1 evidence §11 and §12).

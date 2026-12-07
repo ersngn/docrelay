@@ -1065,3 +1065,14 @@ Only misleading wording was changed (no behaviour change):
   released. It no longer reads as a promise that this happens.
 - **Fallback branch:** every state other than a confirmed rollback (or a pending one) is now reported as unconfirmed.
 - **Warning 41003:** reports whether the connection is still in use, instead of "rollback is pending: False".
+
+## Errata (added by P1-D.2, 2026-12-07; the text above is left as written)
+
+- **§4, "A transaction ended behind the executor is refused by Npgsql."** True only for a transaction that was
+  ended and not restarted (the provider refuses to build the commit batch). A transaction ended and **begun again**
+  behind the executor was committed and reported as success until P1-D.2 added the ownership check
+  (`docs/evidence/P1-D.2.md` §11).
+- **§16.4 and the commit comments, "a started commit is never abandoned".** It holds for the request token only.
+  The commit step is bounded by the data source's commit bound and by the server's transaction limit, and a lost
+  transport or an expired bound leaves the outcome unknown (ADR-015 A4.6, commit invariant; P1-D.1 evidence §11
+  and §12).

@@ -223,9 +223,18 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
   since P1-D.1): a probe pipelined before COMMIT, in the same round trip, fails on an aborted transaction, which covers
   failures that EF command interception never sees (a reader failing mid-stream, a raw command). Under structured
   awaiting nothing runs between the probe and the COMMIT. Code that catches a provider exception still returns a
-  rollback outcome, so that the answer is explicit. The verified commit does not yet detect a transaction replaced
-  behind the executor (`KnownRisk-ControlPlaneReplacedTransaction`, P1-D.1 evidence §9.1; open until the ownership
-  check of P1-D.2). A transaction that was only ended behind the executor is reported as an ownership violation.
+  rollback outcome, so that the answer is explicit.
+- **The commit also verifies ownership (P1-D.2, ADR-015 A4.6).** The executor commits only its own transaction: a
+  token stored when the transaction begins is checked by the commit probe, and a transaction that was ended or
+  replaced behind the executor is refused as an ownership violation with unknown earlier effects.
+  - **Never** send transaction control, a savepoint, a session reset or a change of a forced limit as SQL text, and
+    never call a savepoint API. Architecture tests screen for them; the only transaction control in SQL text is the
+    executors' own COMMIT.
+  - The check runs on commit paths only. A premature COMMIT followed by a rollback outcome, an exception or an
+    aborted transaction, and a savepoint rollback, are not detected at runtime (accepted for development; the
+    production disposition is open).
+  - A control-plane lookup that never commits uses `ControlPlaneTransactionOptions.UnscopedRollbackOnly`. `Unscoped`
+    is for the rare unscoped transaction that commits; it pays one statement at begin.
 - **Cleanup never changes an outcome:** a committed result or the original exception always stands, and an
   unrecoverable context fails closed.
 - **Commit uses `CancellationToken.None`:** the request token never cancels a started commit. Cancellation applies until
@@ -244,6 +253,16 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
     back explicitly.
   - **The classification is internal** (`TransactionOutcomeClassifier`). Never introduce a public result type for it,
     and never make behaviour depend on which command of a batch an error is attributed to.
+- **Repeat safety (no blind retry).**
+  - A **blind retry** runs an operation's effect again after an attempt whose outcome is not confirmed as "not
+    applied", without a durable server-side mechanism that makes the second run a no-op or an exact replay.
+  - The executors, the pipeline, the provider and EF never retry a transaction. A worker re-runs a job only through
+    the fenced completion path.
+  - A caller may repeat an operation after an ambiguous outcome only through a repeat-safe path: the same idempotency
+    key and payload, a fenced job redelivery, a decision taken from committed state under a lock, or `If-Match`.
+  - **Every new write operation states its repeat behaviour** after an applied commit whose acknowledgement was
+    lost, and has a test for it.
+  - An ambiguous outcome stays an HTTP 500; no public error code is added for it.
 - **Outcome logging.** Every outcome other than a confirmed commit or rollback is logged once: event 41004 (control
   plane) or 41005 (tenant), with the class, the step, the exception's type name, the SQLSTATE, the severity, the
   session state and the rollback state. Never log an exception object, a server message, SQL text, a parameter or an
