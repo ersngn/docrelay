@@ -23,8 +23,8 @@ export default defineConfig({
     // No API is configured: the browser tests answer the Identity calls themselves (e2e/auth.spec.ts).
     env: {
       DOCRELAY_TERMS_VERSION: "synthetic-terms-1",
-      DOCRELAY_TERMS_URL: "/{locale}/synthetic-terms/{version}",
-      DOCRELAY_PRIVACY_NOTICE_URL: "/{locale}/synthetic-privacy",
+      DOCRELAY_TERMS_URL: "/{locale}/e2e-fixtures/terms/{version}",
+      DOCRELAY_PRIVACY_NOTICE_URL: "/{locale}/e2e-fixtures/privacy",
       DOCRELAY_MARKETING_CONSENT_VERSION: "synthetic-marketing-1",
     },
   },

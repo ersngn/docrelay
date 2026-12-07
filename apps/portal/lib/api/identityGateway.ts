@@ -11,9 +11,11 @@
  *
  * Deployment requirement: the edge in front of the portal terminates TLS and overwrites
  * X-Forwarded-For and X-Forwarded-Proto. The portal passes them on, and the API trusts them only from
- * the portal's address (Api:ForwardedHeaders:KnownProxies).
+ * the portal's address (Api:ForwardedHeaders:KnownProxies). Without such an edge the client chooses
+ * both headers, and with them its rate-limit partition and the API's HTTPS check: never deploy the
+ * portal reachable without it.
  */
-export const IDENTITY_OPERATIONS: ReadonlyMap<string, string> = new Map([
+const IDENTITY_OPERATIONS: ReadonlyMap<string, string> = new Map([
   ["GET csrf", "/api/v1/auth/csrf"],
   ["POST register", "/api/v1/auth/register"],
   ["POST email/verify", "/api/v1/auth/email/verify"],
@@ -28,6 +30,8 @@ const RESPONSE_HEADERS = ["content-type", "content-language", "retry-after"];
 const MAX_BODY_BYTES = 8 * 1024;
 const UPSTREAM_TIMEOUT_MS = 10_000;
 const JSON_BODY = /^application\/json(?:\s*;.*)?$/i;
+/** The API's antiforgery cookie value (base64url text); anything else is not forwarded. */
+const CSRF_COOKIE_VALUE = /^[A-Za-z0-9_-]{1,4096}$/;
 
 /** The upstream path of an allow-listed operation, or null. */
 export function identityOperationPath(method: string, segments: readonly string[]): string | null {
@@ -58,7 +62,7 @@ export function forwardedRequestHeaders(incoming: Headers): Headers {
     .split(";")
     .map((pair) => pair.trim())
     .find((pair) => pair.startsWith(`${CSRF_COOKIE}=`));
-  if (csrfCookie) headers.set("cookie", csrfCookie);
+  if (csrfCookie && CSRF_COOKIE_VALUE.test(csrfCookie.slice(CSRF_COOKIE.length + 1))) headers.set("cookie", csrfCookie);
   return headers;
 }
 
@@ -75,9 +79,40 @@ export function forwardedResponseHeaders(upstream: Headers): Headers {
 }
 
 /** A Problem Details answer of the gateway itself, in the API's shape (docs/api/openapi.yaml `Problem`). */
-export function gatewayProblem(status: 404 | 413 | 415 | 503, code: "NOT_FOUND" | "PAYLOAD_TOO_LARGE" | "UNSUPPORTED_MEDIA_TYPE" | "SERVICE_UNAVAILABLE"): Response {
+export function gatewayProblem(
+  status: 400 | 404 | 413 | 415 | 503,
+  code: "VALIDATION_FAILED" | "NOT_FOUND" | "PAYLOAD_TOO_LARGE" | "UNSUPPORTED_MEDIA_TYPE" | "SERVICE_UNAVAILABLE",
+): Response {
   const body = { type: `urn:docrelay:problem:${code.toLowerCase().replaceAll("_", "-")}`, title: code, status, code, traceId: crypto.randomUUID() };
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/problem+json", "cache-control": "no-store" } });
+}
+
+/**
+ * The request body, read up to MAX_BODY_BYTES; null when it is larger. A declared larger length is refused before
+ * anything is read, and a streamed body is cancelled as soon as it passes the limit, so the portal never holds more
+ * than the limit (plus one chunk) of a request in memory.
+ */
+async function readLimitedBody(request: Request): Promise<string | null> {
+  if (Number(request.headers.get("content-length") ?? "0") > MAX_BODY_BYTES) return null;
+  if (request.body === null) return "";
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (let next = await reader.read(); !next.done; next = await reader.read()) {
+    size += next.value.byteLength;
+    if (size > MAX_BODY_BYTES) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(next.value);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
 }
 
 export interface GatewayOptions {
@@ -96,8 +131,14 @@ export async function forwardIdentityRequest(request: Request, segments: readonl
   let body: string | undefined;
   if (request.method === "POST") {
     if (!JSON_BODY.test(request.headers.get("content-type") ?? "")) return gatewayProblem(415, "UNSUPPORTED_MEDIA_TYPE");
-    body = await request.text();
-    if (new TextEncoder().encode(body).byteLength > MAX_BODY_BYTES) return gatewayProblem(413, "PAYLOAD_TOO_LARGE");
+    let read: string | null;
+    try {
+      read = await readLimitedBody(request);
+    } catch {
+      return gatewayProblem(400, "VALIDATION_FAILED"); // the client stopped sending its body
+    }
+    if (read === null) return gatewayProblem(413, "PAYLOAD_TOO_LARGE");
+    body = read;
   }
 
   let upstream: Response;

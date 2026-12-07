@@ -83,7 +83,7 @@ test("client components never import the aggregated catalog", () => {
   const offenders = files.filter((f) => {
     const src = readFileSync(f, "utf8");
     // `import type` is erased at compile time and ships nothing; any other import form counts.
-    const valueImport = /\bimport\s+(?!type\b)[^;]*?from\s*["'][^"']*i18n\/messages(\/(index|shell|access)(\.ts)?)?["']/;
+    const valueImport = /\bimport\s+(?!type\b)[^;]*?from\s*["'][^"']*i18n\/messages(\/(index|shell|access|auth)(\.ts)?)?["']/;
     return /^\s*["']use client["']/.test(src) && valueImport.test(src);
   });
   assert.deepEqual(offenders, []);

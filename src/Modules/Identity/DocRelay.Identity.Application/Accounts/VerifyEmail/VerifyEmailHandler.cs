@@ -3,6 +3,7 @@ using DocRelay.BuildingBlocks.Application.Results;
 using DocRelay.BuildingBlocks.Application.Transactions;
 using DocRelay.Identity.Application.Accounts.Consent;
 using DocRelay.Identity.Application.Verification;
+using DocRelay.Identity.Domain.Accounts;
 
 namespace DocRelay.Identity.Application.Accounts.VerifyEmail;
 
@@ -25,6 +26,7 @@ public sealed class VerifyEmailHandler(
     IPasswordCredentials passwords,
     IConsentPolicy consentPolicy,
     IConsentRecorder consentRecorder,
+    IConsentDriftLog consentDrift,
     IControlPlaneTransaction transaction) : ICommandHandler<VerifyEmailCommand, Acknowledgement>
 {
     private static readonly Result<Acknowledgement> Invalid = AccountErrors.InvalidToken;
@@ -38,8 +40,14 @@ public sealed class VerifyEmailHandler(
             return AccountErrors.Unavailable; // activation is closed until a terms version is published
         }
 
+        if (command.AcceptTerms != true)
+        {
+            return AccountErrors.TermsNotAccepted;
+        }
+
         if (!string.Equals(command.TermsVersion, termsVersion, StringComparison.Ordinal))
         {
+            consentDrift.RefusedVersion(ConsentRules.TermsDocument);
             return AccountErrors.StaleTermsVersion;
         }
 
@@ -48,11 +56,13 @@ public sealed class VerifyEmailHandler(
         {
             if (published.Marketing is null)
             {
+                consentDrift.RefusedVersion(ConsentRules.MarketingDocument);
                 return AccountErrors.MarketingConsentClosed;
             }
 
             if (!string.Equals(command.MarketingConsentVersion, published.Marketing, StringComparison.Ordinal))
             {
+                consentDrift.RefusedVersion(ConsentRules.MarketingDocument);
                 return AccountErrors.StaleMarketingVersion;
             }
 

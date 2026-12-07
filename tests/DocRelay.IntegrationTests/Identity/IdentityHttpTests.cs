@@ -9,6 +9,7 @@ using DocRelay.Identity.Infrastructure.Verification;
 using DocRelay.IntegrationTests.Api;
 using DocRelay.IntegrationTests.Database;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace DocRelay.IntegrationTests.Identity;
 
@@ -36,7 +37,7 @@ public sealed class IdentityHttpTests(PostgresFixture fixture) : IAsyncLifetime
         Directory.Delete(_keyDirectory, recursive: true);
     }
 
-    private Task<TestApiHost> StartAsync(bool configured = true, int registerPermits = 100)
+    private Task<TestApiHost> StartAsync(bool configured = true, int registerPermits = 100, string? termsVersion = IdentityHarness.TermsVersion)
     {
         var settings = new Dictionary<string, string?>
         {
@@ -45,7 +46,7 @@ public sealed class IdentityHttpTests(PostgresFixture fixture) : IAsyncLifetime
             ["Identity:RateLimits:VerifyEmail:PermitLimit"] = "100",
             ["Identity:RateLimits:ResendVerification:PermitLimit"] = "100",
             ["Identity:RateLimits:GetBusinessCsrf:PermitLimit"] = "100",
-            [IdentityHarness.TermsVersionSetting] = IdentityHarness.TermsVersion,
+            [IdentityHarness.TermsVersionSetting] = termsVersion,
             [IdentityHarness.MarketingVersionSetting] = IdentityHarness.MarketingVersion,
         };
         if (configured)
@@ -305,6 +306,14 @@ public sealed class IdentityHttpTests(PostgresFixture fixture) : IAsyncLifetime
         Assert.Equal(await existing.Content.ReadAsStringAsync(Ct) is var a ? JsonDocument.Parse(a).RootElement.GetProperty("code").GetString() : null,
             JsonDocument.Parse(await fresh.Content.ReadAsStringAsync(Ct)).RootElement.GetProperty("code").GetString());
         Assert.Equal(1L, await Admin.CountAsync(db, "identity.users"));
+    }
+
+    [Fact]
+    public async Task T6_A_malformed_published_version_stops_the_host_at_startup()
+    {
+        // ADR-015 Amendment A5.4: the configuration is validated when the host starts, not at the first activation.
+        var failure = await Assert.ThrowsAsync<OptionsValidationException>(() => StartAsync(termsVersion: "synthetic terms 1"));
+        Assert.Contains("Identity:Consent:TermsVersion", failure.Message, StringComparison.Ordinal);
     }
 
     [Fact]

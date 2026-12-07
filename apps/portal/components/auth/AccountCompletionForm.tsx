@@ -13,6 +13,7 @@ import { Controller, useForm } from "react-hook-form";
 
 import { failureText, fieldErrorKey, isRejectedLink, isStaleConsent } from "../../lib/auth/failureText.ts";
 import { createIdentityApi, type IdentityApi, type IdentityFailure } from "../../lib/auth/identityApi.ts";
+import { linkFragment } from "../../lib/auth/verificationLink.ts";
 import type { RegistrationDocuments } from "../../lib/auth/registrationConfig.ts";
 import { completionSchema, registrationSchema, type CompletionValues, type RegistrationValues } from "../../lib/auth/rules.ts";
 import type { Locale } from "../../lib/i18n/locales.ts";
@@ -21,11 +22,13 @@ import { DocumentSentence } from "./DocumentSentence.tsx";
 import { PasswordField } from "./PasswordField.tsx";
 import { ResendVerification } from "./ResendVerification.tsx";
 import { StateHeading } from "./StateHeading.tsx";
+import { useFocusOnMount } from "./useFocusOnMount.ts";
 import { useVerificationLink } from "./VerificationLink.tsx";
 
 type Copy = Pick<AuthMessages, "completion" | "link" | "activated" | "acknowledgement" | "fieldError" | "formError">;
 type FieldErrorKey = keyof AuthMessages["fieldError"];
-type FormMessage = { text: string };
+/** A form-level message; `reload` offers to reload the page with the link (the published versions changed). */
+type FormMessage = { text: string; reload?: boolean };
 type FormFailure = Exclude<IdentityFailure, { kind: "validation" }>;
 
 /*
@@ -64,10 +67,10 @@ export function AccountCompletionForm({
     return key && copy.fieldError[key];
   };
 
-  function showFailure(failure: IdentityFailure) {
+  function showFailure(failure: IdentityFailure, requestSent: boolean) {
     if (failure.kind !== "validation") {
-      // Whether the API applied the activation is unknown after a lost or unavailable answer.
-      const unconfirmed = failure.kind === "network" || failure.kind === "unavailable";
+      // Whether the API applied the activation is unknown after a lost or unavailable answer to a request that was sent.
+      const unconfirmed = requestSent && (failure.kind === "network" || failure.kind === "unavailable");
       setMessage({ text: unconfirmed ? copy.formError.activationUnconfirmed : failureText(failure, copy.formError) });
       return;
     }
@@ -77,7 +80,7 @@ export function AccountCompletionForm({
       return;
     }
     if (isStaleConsent(failure.fields)) {
-      setMessage({ text: copy.formError.termsChanged });
+      setMessage({ text: copy.formError.termsChanged, reload: true });
       return;
     }
     const known = failure.fields.filter((f): f is { field: keyof CompletionValues; code: string } => f.field in form.getValues());
@@ -106,8 +109,15 @@ export function AccountCompletionForm({
       form.reset();
       setActivated(true);
     } else {
-      showFailure(result.failure);
+      showFailure(result.failure, result.requestSent);
     }
+  }
+
+  /** Reloads the page with the link, so it shows the current documents; the token was not used. */
+  function reloadWithLink() {
+    if (link.status !== "present") return;
+    window.history.replaceState(null, "", `${window.location.pathname}#${linkFragment(link.token)}`);
+    window.location.reload();
   }
 
   /** One request at a time: the link's token is never sent twice by a repeated submit. */
@@ -157,7 +167,17 @@ export function AccountCompletionForm({
       </div>
       <form noValidate onSubmit={submit} className="flex flex-col gap-5">
         {message && (
-          <Banner tone="error" title={copy.formError.title}>
+          <Banner
+            tone="error"
+            title={copy.formError.title}
+            action={
+              message.reload ? (
+                <Button type="button" intent="secondary" size="sm" onClick={reloadWithLink}>
+                  {copy.formError.reload}
+                </Button>
+              ) : undefined
+            }
+          >
             {message.text}
           </Banner>
         )}
@@ -176,14 +196,18 @@ export function AccountCompletionForm({
           control={form.control}
           name="acceptTerms"
           render={({ field }) => (
-            <Checkbox
-              required
-              checked={field.value}
-              onCheckedChange={(checked) => field.onChange(checked === true)}
-              error={errorText("acceptTerms")}
-              hint={copy.completion.termsVersion.replace("{version}", documents.termsVersion)}
-              label={<DocumentSentence sentence={copy.completion.termsLabel} linkText={copy.completion.termsLink} href={documents.termsUrl} newTabLabel={newTabLabel} />}
-            />
+            // The shared Checkbox takes no ref; this gives the form a focus target, so an unaccepted box gets focus
+            // (and its error is read) like any other invalid field.
+            <div ref={(row) => field.ref(row && { focus: () => row.querySelector<HTMLElement>('[role="checkbox"]')?.focus() })}>
+              <Checkbox
+                required
+                checked={field.value}
+                onCheckedChange={(checked) => field.onChange(checked === true)}
+                error={errorText("acceptTerms")}
+                hint={copy.completion.termsVersion.replace("{version}", documents.termsVersion)}
+                label={<DocumentSentence sentence={copy.completion.termsLabel} linkText={copy.completion.termsLink} href={documents.termsUrl} newTabLabel={newTabLabel} />}
+              />
+            </div>
           )}
         />
         {documents.marketingConsentVersion !== null && (
@@ -273,11 +297,21 @@ function NewLinkRequest({ api, locale, copy, rejected }: { api: IdentityApi; loc
           </Button>
         </form>
       ) : (
-        <div className="flex flex-col gap-5">
-          <Banner tone="info" title={copy.acknowledgement.resent} />
-          <ResendVerification api={api} email={sentTo} locale={locale} copy={copy.acknowledgement} errorCopy={copy.formError} startsWaiting />
-        </div>
+        <NewLinkSent api={api} email={sentTo} locale={locale} copy={copy} />
       )}
+    </div>
+  );
+}
+
+/* After a new link was requested: the acknowledgement receives focus, because the form the user was in is gone. */
+function NewLinkSent({ api, email, locale, copy }: { api: IdentityApi; email: string; locale: Locale; copy: Copy }) {
+  const acknowledgement = useFocusOnMount<HTMLDivElement>();
+  return (
+    <div className="flex flex-col gap-5">
+      <div ref={acknowledgement} tabIndex={-1} className="focus:outline-none">
+        <Banner tone="info" title={copy.acknowledgement.resent} />
+      </div>
+      <ResendVerification api={api} email={email} locale={locale} copy={copy.acknowledgement} errorCopy={copy.formError} startsWaiting />
     </div>
   );
 }

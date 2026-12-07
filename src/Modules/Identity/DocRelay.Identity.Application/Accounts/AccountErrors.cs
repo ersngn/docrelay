@@ -14,6 +14,12 @@ public static class AccountErrors
     /// </summary>
     public static Error InvalidToken { get; } = Error.Validation([new FieldError("token", FieldErrorCodes.Invalid)]);
 
+    /// <summary>
+    /// The terms were not accepted (ADR-015 Amendment A5). The request validator answers the same; the use case checks it
+    /// again so that no path can confirm an account, or record an acceptance, without an explicit acceptance.
+    /// </summary>
+    public static Error TermsNotAccepted { get; } = Error.Validation([new FieldError("acceptTerms", FieldErrorCodes.Required)]);
+
     /// <summary>The terms version the client displayed is not the published one (ADR-015 Amendment A5).</summary>
     public static Error StaleTermsVersion { get; } = Error.Validation([new FieldError("termsVersion", FieldErrorCodes.Invalid)]);
 

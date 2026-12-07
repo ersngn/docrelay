@@ -59,6 +59,7 @@ public sealed class IdentityModule : IModule
         services.AddOptions<ConsentOptions>().Bind(configuration.GetSection(ConsentOptions.SectionName)).ValidateOnStart();
         services.AddSingleton<IValidateOptions<ConsentOptions>, ConsentOptionsValidator>();
         services.AddSingleton<IConsentPolicy, ConsentPolicy>();
+        services.AddSingleton<IConsentDriftLog, ConsentDriftLog>();
         services.AddScoped<IConsentRecorder, ConsentRecorder>();
 
         // Accounts: ASP.NET Core Identity (user creation and password policy) behind the Application ports.

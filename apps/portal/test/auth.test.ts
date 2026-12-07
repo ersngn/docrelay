@@ -87,6 +87,7 @@ test("registration is closed unless the terms version and both document addresse
     ["DOCRELAY_TERMS_URL", "javascript:alert(1)"],
     ["DOCRELAY_TERMS_URL", "http://docs.example.test/terms"],
     ["DOCRELAY_PRIVACY_NOTICE_URL", "//evil.example/privacy"],
+    ["DOCRELAY_PRIVACY_NOTICE_URL", "/\\evil.example/privacy"],
     ["DOCRELAY_PRIVACY_NOTICE_URL", "https://docs.example.test/{unknown}"],
   ] as const) {
     assert.deepEqual(readRegistrationConfig("en", { ...documents, [name]: value }), { open: false }, `${name}=${value}`);
@@ -167,7 +168,7 @@ test("problem responses become failures by status and code, never by text", asyn
   ];
   for (const [answer, failure] of cases) {
     const { send } = apiStub({ "GET /api/v1/auth/csrf": csrf, "POST /api/v1/auth/register": answer });
-    assert.deepEqual(await createIdentityApi(send, "https://portal.test").register("owner@example.test", "en"), { ok: false, failure });
+    assert.deepEqual(await createIdentityApi(send, "https://portal.test").register("owner@example.test", "en"), { ok: false, failure, requestSent: true });
   }
 });
 
@@ -178,16 +179,30 @@ test("a rejected CSRF token is dropped and reported; the mutation is not repeate
     "POST /api/v1/auth/register": () => (++registers === 1 ? problem(403, "CSRF_INVALID") : json(200, { message: "ok" })),
   });
   const api = createIdentityApi(send, "https://portal.test");
-  assert.deepEqual(await api.register("owner@example.test", "en"), { ok: false, failure: { kind: "sessionExpired" } });
+  assert.deepEqual(await api.register("owner@example.test", "en"), { ok: false, failure: { kind: "sessionExpired" }, requestSent: true });
   assert.equal(registers, 1, "no automatic second attempt");
   assert.deepEqual(await api.register("owner@example.test", "en"), { ok: true });
   assert.equal(calls.filter((c) => c.path.endsWith("/csrf")).length, 2, "a fresh token is fetched for the user's next attempt");
 });
 
 test("an unreachable API is a network failure, and a failing CSRF bootstrap never sends the mutation", async () => {
-  assert.deepEqual(await createIdentityApi(apiStub({}).send, "https://portal.test").register("owner@example.test", "en"), { ok: false, failure: { kind: "network" } });
+  assert.deepEqual(await createIdentityApi(apiStub({}).send, "https://portal.test").register("owner@example.test", "en"), {
+    ok: false,
+    failure: { kind: "network" },
+    requestSent: false,
+  });
   const limited = apiStub({ "GET /api/v1/auth/csrf": () => json(429, { code: "RATE_LIMITED" }, { "retry-after": "30" }) });
-  assert.deepEqual(await createIdentityApi(limited.send, "https://portal.test").register("owner@example.test", "en"), { ok: false, failure: { kind: "rateLimited", retryAfterSeconds: 30 } });
+  assert.deepEqual(await createIdentityApi(limited.send, "https://portal.test").register("owner@example.test", "en"), {
+    ok: false,
+    failure: { kind: "rateLimited", retryAfterSeconds: 30 },
+    requestSent: false,
+  });
+  const lost = apiStub({ "GET /api/v1/auth/csrf": csrf });
+  assert.deepEqual(await createIdentityApi(lost.send, "https://portal.test").register("owner@example.test", "en"), {
+    ok: false,
+    failure: { kind: "network" },
+    requestSent: true,
+  });
   assert.deepEqual(limited.calls.map((c) => c.method), ["GET"]);
 });
 

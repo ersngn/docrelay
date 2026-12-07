@@ -23,16 +23,17 @@ import json
 import os
 import sys
 
-# Job id -> the classification output that makes it required (None: always required).
-REQUIREMENTS: dict[str, str | None] = {
+# Job id -> the classification outputs that make it required: any one of them selected (None: always required).
+REQUIREMENTS: dict[str, tuple[str, ...] | None] = {
     "hygiene": None,
-    "contract": "contract",
-    "backend": "backend",
-    "frontend": "frontend",
-    "marketing-e2e": "frontend",
-    "portal-e2e": "frontend",
-    "identity-e2e": "frontend",
-    "ui-components": "frontend",
+    "contract": ("contract",),
+    "backend": ("backend",),
+    "frontend": ("frontend",),
+    "marketing-e2e": ("frontend",),
+    "portal-e2e": ("frontend",),
+    # The portal against the real Identity API: a change on either side must run it.
+    "identity-e2e": ("backend", "frontend"),
+    "ui-components": ("frontend",),
 }
 SCOPE_FLAGS = ("backend", "frontend", "contract")
 FLAGS = SCOPE_FLAGS + ("candidates",)
@@ -110,13 +111,14 @@ def evaluate(needs: dict, event: str, scope: str = "", visual_mode: str = "") ->
         return False, [], ["visual candidate rendering is never merge evidence"]
 
     rows = []
-    for job, flag in REQUIREMENTS.items():
+    for job, flags in REQUIREMENTS.items():
         entry = needs.get(job)
         if not isinstance(entry, dict):
             errors.append(f"job {job!r} is missing from the gate's needs")
             rows.append((job, "?", "missing", "FAIL"))
             continue
-        required = flag is None or outputs[flag] == "true"  # flags validated above: exactly "true" or "false"
+        # Flags validated above: exactly "true" or "false".
+        required = flags is None or any(outputs[flag] == "true" for flag in flags)
         result = entry.get("result")
         if required:
             verdict = "ok" if result == "success" else "FAIL"

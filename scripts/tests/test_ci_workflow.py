@@ -80,12 +80,12 @@ class WorkflowGateAgreementTests(unittest.TestCase):
         self.assertEqual(set(JOBS) - {"classify", "gate"}, set(gate.REQUIREMENTS))
 
     def test_every_scoped_job_runs_exactly_when_its_scope_is_selected(self):
-        for job, flag in gate.REQUIREMENTS.items():
-            if flag is None:
+        for job, flags in gate.REQUIREMENTS.items():
+            if flags is None:
                 continue
             match = re.search(r"^    if: (.+)$", JOBS[job], flags=re.M)
             self.assertIsNotNone(match, job)
-            expected = f"needs.classify.outputs.{flag} == 'true'"
+            expected = " || ".join(f"needs.classify.outputs.{flag} == 'true'" for flag in flags)
             if job == "ui-components":
                 expected += " || needs.classify.outputs.candidates == 'true'"
             self.assertEqual(match.group(1), expected, job)

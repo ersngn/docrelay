@@ -5,7 +5,7 @@ import { Button } from "@docrelay/ui/button";
 import { Link } from "@docrelay/ui/link";
 import { TextField } from "@docrelay/ui/text-field";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useForm } from "react-hook-form";
 
 import { failureText, fieldErrorKey } from "../../lib/auth/failureText.ts";
@@ -39,10 +39,16 @@ export function SignupForm({
 }) {
   const [api] = useState(() => createIdentityApi());
   const [acknowledgedEmail, setAcknowledgedEmail] = useState<string | null>(null);
+  // Counts the returns from the acknowledgement to the form; each return puts focus back into the email field.
+  const [returnsToForm, setReturnsToForm] = useState(0);
   const [failure, setFailure] = useState<FormFailure | null>(null);
   const inFlight = useRef(false);
   const form = useForm<RegistrationValues>({ resolver: zodResolver(registrationSchema), defaultValues: { email: "" } });
   const emailError = form.formState.errors.email?.message as keyof AuthMessages["fieldError"] | undefined;
+
+  useEffect(() => {
+    if (returnsToForm > 0) form.setFocus("email");
+  }, [returnsToForm, form]);
 
   async function register({ email }: RegistrationValues) {
     setFailure(null);
@@ -84,7 +90,15 @@ export function SignupForm({
           <p className="type-body text-dr-muted">{copy.acknowledgement.expiry}</p>
         </div>
         <ResendVerification api={api} email={acknowledgedEmail} locale={locale} copy={copy.acknowledgement} errorCopy={copy.formError} startsWaiting />
-        <Button type="button" intent="ghost" className="-ms-4 self-start" onClick={() => setAcknowledgedEmail(null)}>
+        <Button
+          type="button"
+          intent="ghost"
+          className="-ms-4 self-start"
+          onClick={() => {
+            setAcknowledgedEmail(null);
+            setReturnsToForm((count) => count + 1);
+          }}
+        >
           {copy.acknowledgement.changeEmail}
         </Button>
       </div>

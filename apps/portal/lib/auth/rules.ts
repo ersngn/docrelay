@@ -41,8 +41,6 @@ const email = z
 export const registrationSchema = z.object({ email });
 export type RegistrationValues = z.infer<typeof registrationSchema>;
 
-export const resendSchema = registrationSchema;
-
 /**
  * Account completion. The terms checkbox must be ticked; marketing consent is optional and independent.
  * The password is never trimmed.

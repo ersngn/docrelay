@@ -68,7 +68,7 @@ for (const locale of LOCALES) {
     await expect(email).toHaveAttribute("autocomplete", "email");
     await expect(email).toHaveAttribute("type", "email");
     const privacy = page.getByRole("link", { name: new RegExp(copy.signup.privacyLink) });
-    await expect(privacy).toHaveAttribute("href", `/${locale}/synthetic-privacy`);
+    await expect(privacy).toHaveAttribute("href", `/${locale}/e2e-fixtures/privacy`);
     await expect(privacy).toHaveAttribute("rel", /noopener/);
 
     await email.fill(`  ${OWNER} `);
@@ -150,6 +150,17 @@ test("a double submit sends one registration", async ({ page }) => {
   expect(api.mutations()).toHaveLength(1);
 });
 
+test("returning from the acknowledgement puts focus back into the email field, with the address kept", async ({ page }) => {
+  await identityApi(page, { register: ok });
+  await open(page, "/en/signup");
+  await page.getByRole("textbox", { name: auth.en.signup.emailLabel }).fill(OWNER);
+  await page.getByRole("button", { name: auth.en.signup.submit }).click();
+  await page.getByRole("button", { name: auth.en.acknowledgement.changeEmail }).click();
+  const email = page.getByRole("textbox", { name: auth.en.signup.emailLabel });
+  await expect(email).toBeFocused();
+  await expect(email).toHaveValue(OWNER);
+});
+
 test("a new link can be requested only after the API's 60-second interval, with the same email and route language", async ({ page }) => {
   await page.clock.install();
   const api = await identityApi(page, { register: ok, "email/resend": ok });
@@ -196,8 +207,8 @@ for (const locale of LOCALES) {
     const api = await identityApi(page, { "email/verify": activated });
     await open(page, `/${locale}/verify-email#token=${TOKEN}`);
     await expect(page.getByText(copy.completion.termsVersion.replace("{version}", "synthetic-terms-1"))).toBeVisible();
-    await expect(page.getByRole("link", { name: new RegExp(copy.completion.termsLink) })).toHaveAttribute("href", `/${locale}/synthetic-terms/synthetic-terms-1`);
-    await expect(page.getByRole("link", { name: new RegExp(copy.completion.privacyLink) })).toHaveAttribute("href", `/${locale}/synthetic-privacy`);
+    await expect(page.getByRole("link", { name: new RegExp(copy.completion.termsLink) })).toHaveAttribute("href", `/${locale}/e2e-fixtures/terms/synthetic-terms-1`);
+    await expect(page.getByRole("link", { name: new RegExp(copy.completion.privacyLink) })).toHaveAttribute("href", `/${locale}/e2e-fixtures/privacy`);
     const terms = page.getByRole("checkbox", { name: new RegExp(copy.completion.termsLink) });
     const marketing = page.getByRole("checkbox", { name: copy.completion.marketingLabel });
     await expect(terms).not.toBeChecked();
@@ -242,6 +253,18 @@ test("the form refuses missing or short values in place and sends nothing; the f
   expect(api.mutations()).toEqual([]);
 });
 
+test("the password field, also when shown, is excluded from spelling and correction services", async ({ page }) => {
+  await identityApi(page);
+  await open(page, `/en/verify-email#token=${TOKEN}`);
+  const field = page.getByRole("textbox", { name: auth.en.completion.passwordLabel, exact: true });
+  for (const shown of [false, true]) {
+    if (shown) await page.getByRole("button", { name: auth.en.completion.showPassword }).click();
+    for (const [name, value] of [["spellcheck", "false"], ["autocorrect", "off"], ["autocapitalize", "none"]] as const) {
+      await expect(field).toHaveAttribute(name, value);
+    }
+  }
+});
+
 test("the password visibility toggle changes only the input type and reports its state", async ({ page }) => {
   await identityApi(page);
   await open(page, `/en/verify-email#token=${TOKEN}`);
@@ -283,6 +306,8 @@ for (const locale of LOCALES) {
     await page.getByRole("textbox", { name: copy.link.resendEmailLabel }).fill(OWNER);
     await page.getByRole("button", { name: copy.link.resendSubmit }).click();
     await expect(page.getByRole("status").filter({ hasText: copy.acknowledgement.resent })).toBeVisible();
+    // The form the user was in is gone: focus moves to the acknowledgement.
+    expect(await page.evaluate(() => document.activeElement?.textContent ?? "")).toContain(copy.acknowledgement.resent);
     expect(api.mutations().map((m) => m.path)).toEqual(["email/verify", "email/resend"]);
     expect(api.mutations()[1]!.body).toEqual({ email: OWNER, locale });
     expect(await page.content()).not.toContain(TOKEN);
@@ -317,13 +342,78 @@ test("a page opened without a link explains where to find it and offers a new on
   expect(api.sent).toEqual([]);
 });
 
-test("terms that changed while the page was open are reported, and nothing is activated", async ({ page }) => {
-  await identityApi(page, { "email/verify": problem(400, "VALIDATION_FAILED", [{ field: "termsVersion", code: "INVALID" }]) });
+test("terms that changed while the page was open are reported; reloading keeps the link and it still activates", async ({ page }) => {
+  const api = await identityApi(page, { "email/verify": [problem(400, "VALIDATION_FAILED", [{ field: "termsVersion", code: "INVALID" }]), activated] });
   await open(page, `/en/verify-email#token=${TOKEN}`);
   await fillCompletion(page);
   await page.getByRole("button", { name: auth.en.completion.submit }).click();
   await expect(page.getByRole("main").getByRole("alert")).toContainText(auth.en.formError.termsChanged);
   await expect(page.getByRole("heading", { level: 1, name: auth.en.completion.title })).toBeVisible();
+
+  await page.getByRole("button", { name: auth.en.formError.reload }).click();
+  await page.waitForLoadState("load");
+  await expect(page.getByRole("heading", { level: 1, name: auth.en.completion.title })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: auth.en.completion.displayNameLabel })).toHaveValue("");
+  await expect.poll(() => page.evaluate(() => location.hash)).toBe("");
+  await fillCompletion(page);
+  await page.getByRole("button", { name: auth.en.completion.submit }).click();
+  await expect(page.getByRole("heading", { level: 1, name: auth.en.activated.title })).toBeVisible();
+  expect(api.mutations().map((m) => (m.body as { token: string }).token)).toEqual([TOKEN, TOKEN]);
+});
+
+test("when the CSRF bootstrap fails nothing was sent, so the activation is not reported as unconfirmed", async ({ page }) => {
+  const api = await identityApi(page, { "email/verify": activated });
+  await page.route("**/api/v1/auth/csrf", (route) => route.abort("connectionreset"));
+  await open(page, `/en/verify-email#token=${TOKEN}`);
+  await fillCompletion(page);
+  await page.getByRole("button", { name: auth.en.completion.submit }).click();
+  await expect(page.getByRole("main").getByRole("alert")).toContainText(auth.en.formError.network);
+  await expect(page.getByText(auth.en.formError.activationUnconfirmed)).toHaveCount(0);
+  expect(api.mutations()).toEqual([]);
+});
+
+test("an unaccepted terms box is the field that receives focus, with its error read from it", async ({ page }) => {
+  const api = await identityApi(page, { "email/verify": activated });
+  await open(page, `/en/verify-email#token=${TOKEN}`);
+  await page.getByRole("textbox", { name: auth.en.completion.displayNameLabel }).fill("Synthetic Owner");
+  await page.getByRole("textbox", { name: auth.en.completion.passwordLabel, exact: true }).fill(PASSPHRASE);
+  await page.getByRole("button", { name: auth.en.completion.submit }).click();
+  const terms = page.getByRole("checkbox", { name: new RegExp(auth.en.completion.termsLink) });
+  await expect(terms).toBeFocused();
+  await expect(terms).toHaveAttribute("aria-invalid", "true");
+  const describedBy = (await terms.getAttribute("aria-describedby"))!.split(" ");
+  const descriptions = await Promise.all(describedBy.map((id) => page.locator(`[id="${id}"]`).innerText()));
+  expect(descriptions).toContain(auth.en.fieldError.termsRequired);
+  expect(api.mutations()).toEqual([]);
+});
+
+test("the Terms and Privacy Notice links lead to the configured documents (placeholders in this build, not legal text)", async ({ page }) => {
+  await identityApi(page);
+  await open(page, `/en/verify-email#token=${TOKEN}`);
+  for (const [name, heading] of [
+    [auth.en.completion.termsLink, "Synthetic terms placeholder"],
+    [auth.en.completion.privacyLink, "Synthetic privacy notice placeholder"],
+  ] as const) {
+    const href = await page.getByRole("link", { name: new RegExp(name) }).getAttribute("href");
+    const document = await page.context().newPage();
+    expect((await document.goto(href!))?.status()).toBe(200);
+    await expect(document.getByRole("heading", { level: 1, name: heading })).toBeVisible();
+    await expect(document.getByText("Not legal text", { exact: false })).toBeVisible();
+    await document.close();
+  }
+});
+
+test("a router refresh never writes the link back into the address", async ({ page }) => {
+  await identityApi(page);
+  await open(page, `/en/verify-email#token=${TOKEN}`);
+  await expect(page.getByRole("heading", { level: 1, name: auth.en.completion.title })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => location.hash)).toBe("");
+  await page.evaluate(() => (window as unknown as { next: { router: { refresh(): void } } }).next.router.refresh());
+  await page.waitForLoadState("networkidle");
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => location.hash)).toBe("");
+  expect(page.url()).not.toContain(TOKEN);
+  expect(await page.evaluate(() => JSON.stringify(history.state))).not.toContain(TOKEN);
 });
 
 test("a lost answer to the activation is reported as unconfirmed, never as success or failure", async ({ page }) => {

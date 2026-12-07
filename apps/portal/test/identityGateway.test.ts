@@ -117,6 +117,43 @@ test("a body that is not JSON or is too large is refused before the API is calle
   assert.equal(sent.length, 0);
 });
 
+test("a large body is refused after at most the limit plus one chunk: the rest is never read", async () => {
+  const api = apiAnswering(() => new Response("{}"));
+  let pulled = 0;
+  const chunk = new Uint8Array(1024 * 1024).fill(0x20);
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulled += 1;
+      if (pulled > 64) controller.close();
+      else controller.enqueue(chunk);
+    },
+  });
+  const streamed = new Request("https://portal.test/api/v1/auth/register", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: stream,
+    duplex: "half",
+  } as RequestInit);
+
+  const res = await forwardIdentityRequest(streamed, ["register"], { apiOrigin: API, fetch: api.send });
+
+  assert.equal(res.status, 413);
+  assert.ok(pulled <= 3, `chunks pulled: ${pulled}`);
+  assert.equal(api.sent.length, 0);
+
+  const declared = post("register", { "content-length": String(64 * 1024 * 1024) });
+  assert.equal((await forwardIdentityRequest(declared, ["register"], { apiOrigin: API, fetch: api.send })).status, 413);
+  assert.equal(api.sent.length, 0);
+});
+
+test("a CSRF cookie whose value is not the API's token format is not forwarded", async () => {
+  const api = apiAnswering(() => new Response("{}"));
+  await forwardIdentityRequest(post("register", { cookie: `${CSRF_COOKIE}=abc,other=1` }), ["register"], { apiOrigin: API, fetch: api.send });
+  await forwardIdentityRequest(post("register", { cookie: `${CSRF_COOKIE}=CfDJ8_synthetic-token` }), ["register"], { apiOrigin: API, fetch: api.send });
+  assert.equal(new Headers(api.sent[0]!.init.headers).get("cookie"), null);
+  assert.equal(new Headers(api.sent[1]!.init.headers).get("cookie"), `${CSRF_COOKIE}=CfDJ8_synthetic-token`);
+});
+
 test("an unreachable API is a 503, and the request is sent exactly once (no retry)", async () => {
   let calls = 0;
   const send = (async () => {

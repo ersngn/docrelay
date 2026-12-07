@@ -26,10 +26,13 @@ export default async function VerifyEmailPage({ params }: Props) {
   const { auth, common } = getMessages(locale);
   const config = readRegistrationConfig(locale);
   if (!config.open) {
+    // The link is still taken out of the address, even though it cannot be used now.
     return (
-      <AuthFrame locale={locale}>
-        <RegistrationClosed copy={auth.closed} />
-      </AuthFrame>
+      <VerificationLink>
+        <AuthFrame locale={locale}>
+          <RegistrationClosed copy={auth.closed} />
+        </AuthFrame>
+      </VerificationLink>
     );
   }
   const documents = {

@@ -34,7 +34,8 @@ function documentUrl(template: string | undefined, values: Record<string, string
   let address = template;
   for (const [name, value] of Object.entries(values)) address = address.replaceAll(`{${name}}`, encodeURIComponent(value));
   if (address.includes("{")) return null;
-  if (address.startsWith("/") && !address.startsWith("//")) return address;
+  // A same-origin path; browsers read "//" and "/\\" as another host.
+  if (address.startsWith("/") && !address.startsWith("//") && !address.includes("\\")) return address;
   try {
     return new URL(address).protocol === "https:" ? address : null;
   } catch {

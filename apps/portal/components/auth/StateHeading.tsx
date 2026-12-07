@@ -1,14 +1,12 @@
 "use client";
 
-import { useEffect, useRef, type ReactNode } from "react";
+import type { ReactNode } from "react";
 
-/*
- * The heading of a state that replaces the form (acknowledgement, a rejected link, activation). Focus moves
- * to it once, when it appears, so keyboard and screen-reader users start reading the new state from its top.
- */
+import { useFocusOnMount } from "./useFocusOnMount.ts";
+
+/* The heading of a state that replaces the form (acknowledgement, a rejected link, activation); it receives focus. */
 export function StateHeading({ children }: { children: ReactNode }) {
-  const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => heading.current?.focus(), []);
+  const heading = useFocusOnMount<HTMLHeadingElement>();
   return (
     <h1 ref={heading} tabIndex={-1} className="type-page [overflow-wrap:anywhere] focus:outline-none">
       {children}

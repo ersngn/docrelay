@@ -15,6 +15,13 @@ using Npgsql;
 //   account <email>         the account's activation state and consent records, as JSON
 // Every value printed is synthetic test data; a command fails with exit code 1 and a short reason.
 var configuration = new ConfigurationBuilder().AddEnvironmentVariables().Build();
+// It reads and rewrites verification tokens: only ever against the throwaway database of a test run, which the caller
+// states explicitly.
+if (configuration["DOCRELAY_E2E_THROWAWAY_DATABASE"] != "yes")
+{
+    return Fail("refused: set DOCRELAY_E2E_THROWAWAY_DATABASE=yes, and only for the throwaway database of a test run");
+}
+
 if (args is not [var command, var email])
 {
     return Fail("usage: <latest-token|message-count|expired-token|account> <email>");

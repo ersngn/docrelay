@@ -126,7 +126,9 @@ public sealed class AccountActivationTests(PostgresFixture fixture) : IAsyncLife
         Assert.Equal([new FieldError("password", FieldErrorCodes.Invalid)], rejected.Error.FieldErrors);
         Assert.Equal(state, await Admin.ScalarAsync<string>(db, "SELECT value FROM identity.user_tokens"));
         Assert.Equal("false|true", await Admin.ScalarAsync<string>(db, "SELECT email_confirmed || '|' || (password_hash IS NULL) FROM identity.users"));
+        Assert.Equal(0L, await Admin.CountAsync(db, "identity.consent_records")); // T9: no acceptance without the activation
         Assert.True((await strict.VerifyAsync(token, "Real Owner", OwnerPassword)).IsSuccess);
+        Assert.Equal(1L, await Admin.CountAsync(db, "identity.consent_records"));
     }
 
     [Fact]

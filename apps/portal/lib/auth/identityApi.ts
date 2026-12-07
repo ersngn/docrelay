@@ -22,7 +22,8 @@ export type IdentityFailure =
   | { kind: "network" }
   | { kind: "unexpected" };
 
-export type IdentityResult = { ok: true } | { ok: false; failure: IdentityFailure };
+/** `requestSent` is false when the mutation never left the browser (its CSRF bootstrap failed), so nothing changed. */
+export type IdentityResult = { ok: true } | { ok: false; failure: IdentityFailure; requestSent: boolean };
 
 export type AccountCompletion = Omit<components["schemas"]["VerifyEmailRequest"], "locale">;
 
@@ -31,8 +32,6 @@ export interface IdentityApi {
   resendVerification(email: string, locale: Locale): Promise<IdentityResult>;
   completeAccount(completion: AccountCompletion, locale: Locale): Promise<IdentityResult>;
 }
-
-const NETWORK_FAILURE: IdentityResult = { ok: false, failure: { kind: "network" } };
 
 /** Seconds from a Retry-After header (delay seconds or an HTTP date), or null. */
 export function retryAfterSeconds(header: string | null, now: number = Date.now()): number | null {
@@ -76,16 +75,21 @@ export function createIdentityApi(send: typeof fetch = (...request) => fetch(...
     locale: Locale,
     post: (headers: { "Accept-Language": Locale; "X-CSRF-Token": string }) => Promise<{ error?: unknown; response: Response }>,
   ): Promise<IdentityResult> {
+    let token: string | IdentityFailure;
     try {
-      const token = await csrf(locale);
-      if (typeof token !== "string") return { ok: false, failure: token };
+      token = await csrf(locale);
+    } catch {
+      return { ok: false, failure: { kind: "network" }, requestSent: false };
+    }
+    if (typeof token !== "string") return { ok: false, failure: token, requestSent: false };
+    try {
       const { error, response } = await post({ "Accept-Language": locale, "X-CSRF-Token": token });
       if (response.ok) return { ok: true };
       const failure = failureOf(response, error);
       if (failure.kind === "sessionExpired") csrfToken = null;
-      return { ok: false, failure };
+      return { ok: false, failure, requestSent: true };
     } catch {
-      return NETWORK_FAILURE;
+      return { ok: false, failure: { kind: "network" }, requestSent: true };
     }
   }
 

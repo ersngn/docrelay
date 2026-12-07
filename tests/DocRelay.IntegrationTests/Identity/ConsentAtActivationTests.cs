@@ -1,11 +1,15 @@
 using System.Data.Common;
+using DocRelay.BuildingBlocks.Application.Cqrs;
 using DocRelay.BuildingBlocks.Application.Results;
 using DocRelay.Identity.Application.Accounts;
+using DocRelay.Identity.Application.Accounts.VerifyEmail;
+using DocRelay.Identity.Infrastructure.Consent;
 using DocRelay.Identity.Infrastructure.Persistence;
 using DocRelay.IntegrationTests.Database;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using static DocRelay.IntegrationTests.Database.GeneratedSql;
 
@@ -167,6 +171,60 @@ public sealed class ConsentAtActivationTests(PostgresFixture fixture) : IAsyncLi
         Assert.Equal([Terms + "|en"], await RecordsAsync());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(null)]
+    public async Task T3_The_use_case_itself_refuses_a_missing_acceptance_before_any_token_work(bool? acceptTerms)
+    {
+        // The request validator refuses this first; the use case must refuse it too, so that no other path (a missing
+        // validator registration, another dispatcher) can confirm an account and record an acceptance that was not given.
+        var (_, token) = await PendingAsync();
+        var before = await SnapshotAsync();
+        _capture.Clear();
+
+        await using (var scope = _h.Services.CreateAsyncScope())
+        {
+            var handler = scope.ServiceProvider.GetRequiredService<ICommandHandler<VerifyEmailCommand, Acknowledgement>>();
+            AssertRefused(await handler.HandleAsync(
+                new VerifyEmailCommand(token, "Synthetic Owner", "owner chosen password", acceptTerms, IdentityHarness.TermsVersion, "en"), Ct),
+                "acceptTerms", FieldErrorCodes.Required);
+        }
+
+        Assert.Empty(_capture.Commands);
+        Assert.Equal(before, await SnapshotAsync());
+        Assert.True((await _h.VerifyAsync(token)).IsSuccess); // the token was not consumed
+    }
+
+    [Fact]
+    public async Task T29_A_refused_version_is_marked_by_one_value_free_warning_per_request()
+    {
+        var (_, token) = await PendingAsync();
+        await using var closed = IdentityHarness.Create(db, settings: new Dictionary<string, string?> { [IdentityHarness.MarketingVersionSetting] = null });
+
+        await _h.VerifyAsync(token, termsVersion: "synthetic-terms-0");
+        await _h.VerifyAsync(token, marketingConsent: true, marketingConsentVersion: "synthetic-marketing-0");
+        await closed.VerifyAsync(token, marketingConsent: true, marketingConsentVersion: IdentityHarness.MarketingVersion);
+
+        var events = _h.Logs.Of(ConsentDriftLog.RefusedVersionEventId).Concat(closed.Logs.Of(ConsentDriftLog.RefusedVersionEventId)).ToList();
+        Assert.Equal(["terms", "marketing", "marketing"], events.Select(static e => e.Fields["Document"]));
+        Assert.All(events, e =>
+        {
+            Assert.Equal(LogLevel.Warning, e.Level);
+            Assert.Null(e.Exception);
+            Assert.Equal(["Document", "{OriginalFormat}"], e.Fields.Keys.Order(StringComparer.Ordinal));
+            foreach (var value in new[] { "synthetic-terms-0", "synthetic-marketing-0", IdentityHarness.MarketingVersion, token })
+            {
+                Assert.DoesNotContain(value, e.Message, StringComparison.Ordinal);
+            }
+        });
+
+        // A valid activation and a refused token are not version drift.
+        Assert.True((await _h.VerifyAsync(token)).IsSuccess);
+        AssertRefused(await _h.VerifyAsync(token), "token", FieldErrorCodes.Invalid);
+        Assert.Single(_h.Logs.Of(ConsentDriftLog.RefusedVersionEventId), static e => e.Fields["Document"] == "terms");
+        Assert.Equal(2, _h.Logs.Of(ConsentDriftLog.RefusedVersionEventId).Count());
+    }
+
     // ---- T5, T22: default closed -------------------------------------------------------------------------------------------
 
     [Fact]
@@ -226,16 +284,23 @@ public sealed class ConsentAtActivationTests(PostgresFixture fixture) : IAsyncLi
     public async Task T13_Concurrent_activations_of_one_account_record_exactly_one_acceptance()
     {
         var (_, token) = await PendingAsync();
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(i => i % 2 == 0
-            ? _h.VerifyAsync(token)
-            : _h.VerifyAsync(token, marketingConsent: true, marketingConsentVersion: IdentityHarness.MarketingVersion)));
+        // Odd requests grant marketing consent, even ones decline it; all are released together.
+        var requests = Enumerable.Range(0, 16).Select(i => Task.Run(async () =>
+        {
+            await start.Task;
+            return i % 2 == 0
+                ? await _h.VerifyAsync(token)
+                : await _h.VerifyAsync(token, marketingConsent: true, marketingConsentVersion: IdentityHarness.MarketingVersion);
+        }, Ct)).ToArray();
+        start.SetResult();
+        var results = await Task.WhenAll(requests);
 
-        Assert.Single(results, static r => r.IsSuccess);
+        var winner = Assert.Single(Enumerable.Range(0, results.Length), i => results[i].IsSuccess);
         Assert.All(results.Where(static r => !r.IsSuccess), static r => Assert.Equal([new FieldError("token", FieldErrorCodes.Invalid)], r.Error.FieldErrors));
-        var records = await RecordsAsync();
-        Assert.Single(records, r => r == Terms + "|en");
-        Assert.InRange(records.Count, 1, 2); // the winner's own marketing choice, never a loser's
+        // Exactly the winner's own choice: a marketing record only when the winning request granted it.
+        Assert.Equal(winner % 2 == 0 ? [Terms + "|en"] : [Terms + "|en", Marketing + "|en"], await RecordsAsync());
     }
 
     [Fact]

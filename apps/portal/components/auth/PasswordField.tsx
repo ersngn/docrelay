@@ -18,7 +18,17 @@ export const PasswordField = forwardRef<HTMLInputElement, PasswordFieldProps>(fu
   const [visible, setVisible] = useState(false);
   return (
     <div className="flex flex-col items-start gap-1">
-      <TextField ref={ref} id={inputId} type={visible ? "text" : "password"} className="w-full" {...field} />
+      {/* Shown as text, a password must not reach a spelling or correction service, nor be changed by one. */}
+      <TextField
+        ref={ref}
+        id={inputId}
+        type={visible ? "text" : "password"}
+        spellCheck={false}
+        autoCorrect="off"
+        autoCapitalize="none"
+        className="w-full"
+        {...field}
+      />
       <Button
         type="button"
         intent="ghost"
