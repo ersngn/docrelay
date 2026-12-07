@@ -1,3 +1,4 @@
+#pragma warning disable CA1502 // NEVER MERGE: the planted defects of the mutation branch add branches
 using DocRelay.BuildingBlocks.Application.Cqrs;
 using DocRelay.BuildingBlocks.Application.Results;
 using DocRelay.BuildingBlocks.Application.Transactions;
@@ -34,39 +35,57 @@ public sealed class VerifyEmailHandler(
     public async Task<Result<Acknowledgement>> HandleAsync(VerifyEmailCommand command, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(command);
+        if (ConsentMutation.Is("token-lookup-before-consent") && tokenService.TryReadAccountId(command.Token, out var probe))
+        {
+            await transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped, async ct =>
+            {
+                await accounts.ReadForUpdateAsync(probe, ct).ConfigureAwait(false);
+                return TransactionOutcome.Rollback(Invalid);
+            }, cancellationToken).ConfigureAwait(false);
+        }
+
         var published = consentPolicy.Current;
         if (!readiness.CanVerify || published.Terms is not { } termsVersion)
         {
             return AccountErrors.Unavailable; // activation is closed until a terms version is published
         }
 
-        if (command.AcceptTerms != true)
+        if (command.AcceptTerms != true && !ConsentMutation.Is("acceptance-not-checked"))
         {
             return AccountErrors.TermsNotAccepted;
         }
 
-        if (!string.Equals(command.TermsVersion, termsVersion, StringComparison.Ordinal))
+        if (!string.Equals(command.TermsVersion, termsVersion,
+                ConsentMutation.Is("terms-version-ignores-case") ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
         {
-            consentDrift.RefusedVersion(ConsentRules.TermsDocument);
+            if (!ConsentMutation.Is("drift-not-logged"))
+            {
+                consentDrift.RefusedVersion(ConsentRules.TermsDocument);
+            }
+
             return AccountErrors.StaleTermsVersion;
         }
 
         string? marketingVersion = null;
         if (command.MarketingConsent == true)
         {
-            if (published.Marketing is null)
+            if (published.Marketing is null && !ConsentMutation.Is("closed-marketing-dropped"))
             {
                 consentDrift.RefusedVersion(ConsentRules.MarketingDocument);
                 return AccountErrors.MarketingConsentClosed;
             }
 
-            if (!string.Equals(command.MarketingConsentVersion, published.Marketing, StringComparison.Ordinal))
+            if (published.Marketing is not null && !string.Equals(command.MarketingConsentVersion, published.Marketing, StringComparison.Ordinal))
             {
-                consentDrift.RefusedVersion(ConsentRules.MarketingDocument);
+                if (!ConsentMutation.Is("drift-not-logged"))
+                {
+                    consentDrift.RefusedVersion(ConsentRules.MarketingDocument);
+                }
+
                 return AccountErrors.StaleMarketingVersion;
             }
 
-            marketingVersion = published.Marketing;
+            marketingVersion = ConsentMutation.Is("marketing-records-terms-version") ? termsVersion : published.Marketing;
         }
 
         if (!tokenService.TryReadAccountId(command.Token, out var accountId))
@@ -97,6 +116,12 @@ public sealed class VerifyEmailHandler(
             }
 
             var hash = await passwords.HashAsync(account, command.Password!, ct).ConfigureAwait(false);
+            if (!hash.IsSuccess && ConsentMutation.Is("commit-on-password-rejection"))
+            {
+                consentRecorder.Record(new ActivationConsent(accountId, command.Locale!, termsVersion, marketingVersion));
+                return TransactionOutcome.Commit(Result<Acknowledgement>.Failure(hash.Error));
+            }
+
             if (!hash.IsSuccess)
             {
                 // A rejection without any framework reason keeps the answer it had before A4: the safe token error.
@@ -111,7 +136,13 @@ public sealed class VerifyEmailHandler(
             }
 
             // The versions compared above are the ones recorded; the configuration is not read again.
-            consentRecorder.Record(new ActivationConsent(accountId, command.Locale!, termsVersion, marketingVersion));
+            if (!ConsentMutation.Is("no-consent-record"))
+            {
+                var recordedLocale = ConsentMutation.Is("locale-not-recorded") ? "en" : command.Locale!;
+                var recordedMarketing = ConsentMutation.Is("marketing-recorded-without-consent") ? published.Marketing : marketingVersion;
+                consentRecorder.Record(new ActivationConsent(accountId, recordedLocale, termsVersion, recordedMarketing));
+            }
+
             return TransactionOutcome.Commit(Result<Acknowledgement>.Success(Acknowledgement.Instance));
         }, cancellationToken).ConfigureAwait(false);
     }
