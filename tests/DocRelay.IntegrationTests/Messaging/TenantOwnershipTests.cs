@@ -360,12 +360,13 @@ public sealed class TenantOwnershipTests(PostgresFixture fixture) : IAsyncLifeti
     }
 
     /// <summary>
-    /// A context whose interceptor does not know the executor joins the transaction without storing the ownership token
-    /// (a composition defect; the production registration always passes the executor). Its commit could not be verified,
-    /// so it is refused and rolled back, never sent with the plain probe.
+    /// A context whose interceptor does not know the executor would join the transaction without storing the ownership
+    /// token (a composition defect; the production registration always passes the executor). Its join is refused before
+    /// its work runs, and the transaction cannot commit any more, also when a correctly wired context joins afterwards
+    /// (which would otherwise store the token in whatever transaction is current by then).
     /// </summary>
     [Fact]
-    public async Task A_context_that_joined_without_the_ownership_token_cannot_commit()
+    public async Task A_context_that_would_join_without_the_ownership_token_is_refused_and_the_transaction_cannot_commit()
     {
         var logs = new EventCapture();
         await using var h = MessagingHarness.Create(db, runtime: csb => csb.MaxPoolSize = 1, configureApi: s =>
@@ -380,13 +381,17 @@ public sealed class TenantOwnershipTests(PostgresFixture fixture) : IAsyncLifeti
         scope.ServiceProvider.GetRequiredService<WorkspaceScope>().Enter(_wa);
         var executor = scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>();
         var probe = scope.ServiceProvider.GetRequiredService<ProbeDbContext>();
+        var messaging = scope.ServiceProvider.GetRequiredService<MessagingDbContext>();
+        Exception? join = null;
 
         var error = await Record.ExceptionAsync(() => executor.ExecuteAsync(async ct =>
         {
-            await WriteAsync(probe, "joined-without-token", ct);
+            join = await Record.ExceptionAsync(() => WriteAsync(probe, "joined-without-token", ct));
+            await Record.ExceptionAsync(() => AdoptAsync(messaging, ct)); // a correctly wired context, afterwards
             return TransactionOutcome.Commit(5);
         }, Ct));
 
+        Assert.Contains("without storing its ownership token", Assert.IsType<InvalidOperationException>(join).Message, StringComparison.Ordinal);
         Assert.Contains("did not commit it", Assert.IsType<InvalidOperationException>(error).Message, StringComparison.Ordinal);
         var logged = logs.SingleOutcome(EventCapture.TenantOutcome, "AbortedRefusal", LogLevel.Warning);
         Assert.Equal("confirmed", logged.Fields["Rollback"]);

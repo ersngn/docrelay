@@ -83,6 +83,10 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
         "This tenant transaction was ended or replaced behind the executor, which did not commit it; the effects of the " +
         "earlier work are unknown (fail closed).";
 
+    private const string JoinedWithoutTokenMessage =
+        "The context joined the tenant transaction without storing its ownership token (its scope interceptor does not " +
+        "know this executor); the join is refused and the transaction cannot commit (fail closed).";
+
     internal const string FinishingMessage =
         "The tenant transaction's outcome is being decided: no new command or operation may start in it any more (fail closed).";
 
@@ -387,6 +391,14 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
             // savepoints, which would keep a failed statement's transaction usable (P1-D §8).
             context.Database.AutoSavepointsEnabled = false;
             await context.Database.UseTransactionAsync(transaction.Transaction, cancellationToken).ConfigureAwait(false);
+            if (!transaction.IsOwnershipEstablished && !Mutation.Is("joined-without-token-allowed")) // NEVER MERGE
+            {
+                // The scope statement of the first join stores the ownership token. A context whose interceptor does not
+                // know this executor sends that statement without it. Its work must not run in a transaction whose commit
+                // could not be verified, so the join fails here and the transaction is disqualified.
+                throw new InvalidOperationException(JoinedWithoutTokenMessage);
+            }
+
             enlistment.Complete();
         }
         catch
@@ -407,14 +419,6 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
 
     private async Task CommitAsync(TenantTransaction transaction, CancellationToken cancellationToken)
     {
-        if (transaction.HasEnlistments && !transaction.IsOwnershipEstablished && !Mutation.Is("joined-without-token-allowed")) // NEVER MERGE
-        {
-            // A context joined, so its scope statement ran, and that statement stores the ownership token. Without the
-            // token (a context whose interceptor does not know this executor) the commit could not be verified: it is
-            // refused, never sent with the plain probe.
-            transaction.MarkFailed();
-        }
-
         if (transaction.Failed)
         {
             throw await RefuseAsync(transaction, TransactionOutcomeReport.Phases.BeforeCommit, cause: null).ConfigureAwait(false);
@@ -466,7 +470,7 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
     /// <item>the ownership probe failing, or a batch the provider refuses to construct while the connection is open: the
     /// transaction was ended or replaced behind the executor (an ownership violation; the effects of the earlier work
     /// are unknown). A transaction no context adopted sent no statement and carries no token: it commits with the plain
-    /// probe. One that a context joined without the token never reaches this step (<see cref="CommitAsync"/>).</item>
+    /// probe. A context that would join without the token is refused at the join and disqualifies the transaction.</item>
     /// </list>
     /// After any of these except the first, the provider's rollback is not called: on a transaction the server already
     /// ended it throws the same refusal as for one ended behind the executor, so it proves nothing. Disposal rolls back

@@ -1250,8 +1250,8 @@ PR #23. **Unmerged, and subject to the owner's review; not merge-approved.**
       on an open connection, before any commit batch, is the same violation. This closes
       `KnownRisk-ControlPlaneReplacedTransaction` **for commit paths**.
     - **Amendment to "no extra round trip" (owner decision OD-4, option U3).** A user-scoped transaction and every
-      tenant transaction a context joins store the token without a statement of their own (a tenant transaction a
-      context joined without it is refused before the commit). An **unscoped transaction that may
+      tenant transaction a context joins store the token without a statement of their own (a context that would
+      join without it is refused at the join, and that transaction cannot commit). An **unscoped transaction that may
       commit** (today: email verification) sends one statement at begin for it. An unscoped transaction that never
       commits (the registration and resend lookups) is declared rollback-only: it sends no statement, stores no
       token, and a commit outcome from it is refused. Neither pads nor equalizes timing (A4.13); I01-T03 stays open.
@@ -1259,8 +1259,9 @@ PR #23. **Unmerged, and subject to the owner's review; not merge-approved.**
       savepoints, session resets and changes of a forced limit, the lifecycle-owner test covers the savepoint
       APIs, and a guardrail keeps the token setting out of every file but the executors' own. They exist because
       the check runs on commit paths only (item 5 above). The screen is a guard against the ordinary mistake, not a
-      proof: it reads the string literals of the compiled code, so it does not see SQL composed at run time, and
-      it recognizes a lower-case statement only in its plain forms.
+      proof: it reads the string literals of the compiled code, so it does not see SQL composed at run time, it
+      recognizes a lower-case statement only in its plain forms, and it takes a comment marker inside a SQL string
+      literal for the start of a comment.
     - **What the check is not.** It detects a transaction that was ended or replaced behind an executor by
       mistake. It is not a defence against code inside the transaction that reads the token and copies it into a
       replacement on purpose; such code already runs with the transaction's full rights.
@@ -1269,7 +1270,8 @@ PR #23. **Unmerged, and subject to the owner's review; not merge-approved.**
     "resolved" will mean; it does not resolve it. Closing M-1 after that merge is the owner's decision; the production
     values of the policy and their verification stay an open production-readiness item either way.
 
-    **The `SELECT 1` probe** is a correctness check of the transaction's state, under the structured-awaiting contract
+    **The commit probe** (`SELECT 1` when P1-D.1 introduced it; since P1-D.2 the ownership probe, and `SELECT 1` only
+    for a tenant transaction no context joined) is a correctness check of the transaction's state, under the structured-awaiting contract
     (P1-D). It is not a "dummy database operation" in the sense of A4.13: it neither pads nor equalizes timing. It runs
     only on committing paths, which on registration and resend are the issuing paths, so it can only widen the A4.13
     gap. Locally that effect was bounded at or below the run-to-run spread (about 0.02–0.05 ms), a P1-D.1 input to
