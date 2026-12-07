@@ -30,6 +30,12 @@ const nextConfig = {
         headers: [{ key: "Cache-Control", value: "no-store" }],
       })),
       { source: "/:locale(tr|en)/ops", headers: [{ key: "Cache-Control", value: "no-store" }] },
+      // Registration and account completion (I01-T02): never cached, and no address or token kept by a cache.
+      ...["signup", "verify-email"].map((page) => ({
+        source: `/:locale(tr|en)/${page}`,
+        headers: [{ key: "Cache-Control", value: "no-store" }],
+      })),
+      { source: "/api/:path*", headers: [{ key: "Cache-Control", value: "no-store" }] },
     ];
   },
 };

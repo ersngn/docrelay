@@ -46,7 +46,7 @@ export function AuthFrame({ locale, children }: { locale: Locale; children: Reac
               <div className="h-2 w-3/5 rounded-dr-full bg-dr-primary" />
             </div>
           </div>
-          <p className="text-[0.8125rem]/[1.125rem] font-medium text-dr-muted">{copy.footer}</p>
+          <p className="whitespace-pre-wrap text-[0.8125rem]/[1.125rem] font-medium text-dr-muted">{copy.footer}</p>
         </div>
       </div>
       <div className="flex min-w-0 flex-1 flex-col px-4 pb-12 pt-4 tablet:px-6 desktop:pt-16">

@@ -9,6 +9,8 @@ const en = {
   skip: "Skip to main content",
   /** Describes the switch button; the visible text is the target language's own name. */
   switchTo: "Change the interface language to English",
+  /** Read after a link that opens a new tab (screen readers only). */
+  newTab: "(opens in a new tab)",
   /** Recipient frame (pre-auth and verified): product label and footer; never an organisation name. */
   recipientProduct: "DocRelay secure document request",
   recipientFooter: "Your documents are only shared with the organisation that sent this request.",
@@ -20,6 +22,7 @@ const tr: CommonMessages = {
   brand: "DocRelay",
   skip: "Ana içeriğe geç",
   switchTo: "Arayüz dilini Türkçe yap",
+  newTab: "(yeni sekmede açılır)",
   recipientProduct: "DocRelay güvenli belge talebi",
   recipientFooter: "Belgeleriniz yalnızca bu talebi gönderen kuruma iletilir.",
 };
