@@ -307,7 +307,7 @@ for (const locale of LOCALES) {
     await page.getByRole("button", { name: copy.link.resendSubmit }).click();
     await expect(page.getByRole("status").filter({ hasText: copy.acknowledgement.resent })).toBeVisible();
     // The form the user was in is gone: focus moves to the acknowledgement.
-    expect(await page.evaluate(() => document.activeElement?.textContent ?? "")).toContain(copy.acknowledgement.resent);
+    await expect.poll(() => page.evaluate(() => document.activeElement?.textContent ?? "")).toContain(copy.acknowledgement.resent);
     expect(api.mutations().map((m) => m.path)).toEqual(["email/verify", "email/resend"]);
     expect(api.mutations()[1]!.body).toEqual({ email: OWNER, locale });
     expect(await page.content()).not.toContain(TOKEN);
@@ -342,23 +342,59 @@ test("a page opened without a link explains where to find it and offers a new on
   expect(api.sent).toEqual([]);
 });
 
-test("terms that changed while the page was open are reported; reloading keeps the link and it still activates", async ({ page }) => {
+test("terms that changed while the page was open are reported; showing the current version keeps the link in memory only", async ({ page }) => {
   const api = await identityApi(page, { "email/verify": [problem(400, "VALIDATION_FAILED", [{ field: "termsVersion", code: "INVALID" }]), activated] });
   await open(page, `/en/verify-email#token=${TOKEN}`);
   await fillCompletion(page);
   await page.getByRole("button", { name: auth.en.completion.submit }).click();
   await expect(page.getByRole("main").getByRole("alert")).toContainText(auth.en.formError.termsChanged);
   await expect(page.getByRole("heading", { level: 1, name: auth.en.completion.title })).toBeVisible();
+  const addresses: string[] = [];
+  page.on("framenavigated", (frame) => addresses.push(frame.url()));
 
-  await page.getByRole("button", { name: auth.en.formError.reload }).click();
-  await page.waitForLoadState("load");
-  await expect(page.getByRole("heading", { level: 1, name: auth.en.completion.title })).toBeVisible();
-  await expect(page.getByRole("textbox", { name: auth.en.completion.displayNameLabel })).toHaveValue("");
-  await expect.poll(() => page.evaluate(() => location.hash)).toBe("");
-  await fillCompletion(page);
+  await page.getByRole("button", { name: auth.en.formError.showCurrentTerms }).click();
+  const terms = page.getByRole("checkbox", { name: new RegExp(auth.en.completion.termsLink) });
+  await expect(terms).not.toBeChecked(); // the previous acceptance no longer applies
+  await expect(terms).toBeFocused();
+  await expect(page.getByRole("main").getByRole("alert")).toHaveCount(0);
+  await page.waitForLoadState("networkidle");
+  expect(await page.evaluate(() => location.href + JSON.stringify(history.state))).not.toContain(TOKEN);
+  expect(addresses.join(" ")).not.toContain(TOKEN);
+
+  await terms.check();
   await page.getByRole("button", { name: auth.en.completion.submit }).click();
   await expect(page.getByRole("heading", { level: 1, name: auth.en.activated.title })).toBeVisible();
   expect(api.mutations().map((m) => (m.body as { token: string }).token)).toEqual([TOKEN, TOKEN]);
+});
+
+test("an answer for an earlier link never discards a newer link opened meanwhile", async ({ page }) => {
+  const second = "kX9-synthetic-newer-token-5Ws8";
+  const api = await identityApi(page, { "email/verify": activated });
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let firstArrived = false;
+  await page.route("**/api/v1/auth/email/verify", async (route) => {
+    if (route.request().postData()?.includes(TOKEN)) {
+      firstArrived = true;
+      await held; // the answer for the first link is held back
+    }
+    await route.fallback();
+  });
+  await open(page, `/en/verify-email#token=${TOKEN}`);
+  await fillCompletion(page);
+  await page.getByRole("button", { name: auth.en.completion.submit }).click();
+  await expect.poll(() => firstArrived).toBe(true);
+
+  await page.goto(`/en/verify-email#token=${second}`); // only the fragment changes
+  await expect(page.getByRole("textbox", { name: auth.en.completion.displayNameLabel })).toHaveValue("");
+  release();
+  await page.waitForLoadState("networkidle");
+  await expect(page.getByRole("heading", { level: 1, name: auth.en.completion.title })).toBeVisible();
+
+  await fillCompletion(page);
+  await page.getByRole("button", { name: auth.en.completion.submit }).click();
+  await expect(page.getByRole("heading", { level: 1, name: auth.en.activated.title })).toBeVisible();
+  expect(api.mutations().map((m) => (m.body as { token: string }).token)).toEqual([TOKEN, second]);
 });
 
 test("when the CSRF bootstrap fails nothing was sent, so the activation is not reported as unconfirmed", async ({ page }) => {

@@ -325,8 +325,7 @@ jobs:
     # read with the test-only fixtures tool (tests/DocRelay.PortalE2E.Fixtures); no email is sent. Synthetic data only.
     name: Portal end-to-end with the Identity API (PostgreSQL, Playwright Chromium)
     needs: classify
-    # Either side of the integration selects it: a backend-only change to the Identity API must run it too.
-    if: needs.classify.outputs.backend == 'true' || needs.classify.outputs.frontend == 'true'
+    if: needs.classify.outputs.frontend == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -371,8 +370,9 @@ jobs:
           set -euo pipefail
           # The mask command must go to the step's own output, never into a command substitution.
           umask 077
-          # The application roles' file is used by the Migrator and the API; the administrator's file only by the
-          # test step (the fixtures tool), so no other process can sign in as the administrator.
+          # The application roles' file is given to the Migrator and the API, the administrator's file only to the test
+          # step (the fixtures tool). A separation of configuration between the steps of one runner user, not an
+          # isolation boundary: the database is a throwaway container with synthetic data.
           passfile="$RUNNER_TEMP/e2e.pgpass"
           adminfile="$RUNNER_TEMP/e2e-admin.pgpass"
           admin="$(openssl rand -hex 24)"

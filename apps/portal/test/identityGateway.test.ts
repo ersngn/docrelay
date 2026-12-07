@@ -82,7 +82,7 @@ test("only the headers the API needs and only its CSRF cookie are forwarded", as
   assert.equal(headers.get("cookie"), `${CSRF_COOKIE}=synthetic-cookie-token`);
   assert.equal(sent[0]!.init.method, "POST");
   assert.equal(sent[0]!.init.redirect, "manual");
-  assert.equal(sent[0]!.init.body, '{"email":"owner@example.test","locale":"en"}');
+  assert.equal(new TextDecoder().decode(sent[0]!.init.body as Uint8Array), '{"email":"owner@example.test","locale":"en"}');
 });
 
 test("the API's status, body, Retry-After and CSRF cookie come back; nothing else does; never cached", async () => {
@@ -144,6 +144,50 @@ test("a large body is refused after at most the limit plus one chunk: the rest i
   const declared = post("register", { "content-length": String(64 * 1024 * 1024) });
   assert.equal((await forwardIdentityRequest(declared, ["register"], { apiOrigin: API, fetch: api.send })).status, 413);
   assert.equal(api.sent.length, 0);
+});
+
+/** A JSON request whose body arrives as the given chunks; `failAt` makes the stream error at that chunk. */
+function streamedPost(chunks: Uint8Array[], failAt?: number) {
+  let index = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (index === failAt) controller.error(new Error("client went away"));
+      else if (index < chunks.length) controller.enqueue(chunks[index]!);
+      else controller.close();
+      index += 1;
+    },
+  });
+  return new Request("https://portal.test/api/v1/auth/register", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: stream,
+    duplex: "half",
+  } as RequestInit);
+}
+
+test("the limit applies to the sum of small chunks, and a body of exactly 8 KiB is forwarded byte for byte", async () => {
+  const kib = () => new Uint8Array(1024).fill(0x20);
+  const api = apiAnswering(() => new Response("{}"));
+
+  const over = await forwardIdentityRequest(streamedPost(Array.from({ length: 9 }, kib)), ["register"], { apiOrigin: API, fetch: api.send });
+  assert.equal(over.status, 413);
+  assert.equal(api.sent.length, 0);
+
+  const exact = await forwardIdentityRequest(streamedPost(Array.from({ length: 8 }, kib)), ["register"], { apiOrigin: API, fetch: api.send });
+  assert.equal(exact.status, 200);
+  assert.equal((api.sent[0]!.init.body as Uint8Array).byteLength, 8192);
+});
+
+test("a character split across chunks arrives unchanged, and a body that breaks off is refused without a call", async () => {
+  const api = apiAnswering(() => new Response("{}"));
+  const json = new TextEncoder().encode('{"email":"ömer@example.test","locale":"tr"}');
+  const split = json.indexOf(0xc3) + 1; // inside the two bytes of "ö"
+  await forwardIdentityRequest(streamedPost([json.slice(0, split), json.slice(split)]), ["register"], { apiOrigin: API, fetch: api.send });
+  assert.deepEqual([...(api.sent[0]!.init.body as Uint8Array)], [...json]);
+
+  const broken = await forwardIdentityRequest(streamedPost([json.slice(0, 4), json.slice(4)], 1), ["register"], { apiOrigin: API, fetch: api.send });
+  assert.equal(broken.status, 400);
+  assert.equal(api.sent.length, 1);
 });
 
 test("a CSRF cookie whose value is not the API's token format is not forwarded", async () => {

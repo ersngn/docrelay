@@ -11,6 +11,6 @@ public sealed partial class ConsentDriftLog(ILogger<ConsentDriftLog> logger) : I
     public void RefusedVersion(string document) => LogRefusedVersion(logger, document);
 
     [LoggerMessage(EventId = RefusedVersionEventId, Level = LogLevel.Warning,
-        Message = "An account completion was refused: its {Document} version is not the published one. Repeated events mean the portal and the API publish different versions.")]
+        Message = "An account completion was refused: its {Document} version is not the published one. Many of these with no successful activation can indicate that the portal and the API publish different versions.")]
     private static partial void LogRefusedVersion(ILogger logger, string document);
 }

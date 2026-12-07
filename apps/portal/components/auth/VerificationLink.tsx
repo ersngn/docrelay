@@ -13,10 +13,15 @@ import { LocaleSwitchFragmentContext } from "../LocaleSwitch.tsx";
  * request, so opening the link changes nothing on the server. A link opened again in the same tab (only the fragment
  * changes, so the page does not reload) starts a fresh form with the new token. A language switch gets the token as an
  * explicit fragment for the same page in the other language; once the token was used or rejected, it is discarded.
+ * While registration is closed (`closed`), the link is removed from the address and not kept at all.
  */
 export type VerificationLinkState = { status: "reading" } | { status: "missing" } | { status: "present"; token: string };
 
-const VerificationLinkContext = createContext<{ link: VerificationLinkState; discard: () => void }>({ link: { status: "reading" }, discard: () => {} });
+/** `discard(token)` forgets that token; a newer link that arrived meanwhile is kept. */
+const VerificationLinkContext = createContext<{ link: VerificationLinkState; discard: (token: string) => void }>({
+  link: { status: "reading" },
+  discard: () => {},
+});
 
 export function useVerificationLink() {
   return useContext(VerificationLinkContext);
@@ -31,7 +36,7 @@ function removeFragmentFromAddress() {
   window.history.replaceState(null, "", window.location.pathname + window.location.search);
 }
 
-export function VerificationLink({ children }: { children: ReactNode }) {
+export function VerificationLink({ children, closed = false }: { children: ReactNode; closed?: boolean }) {
   const [link, setLink] = useState<VerificationLinkState>({ status: "reading" });
   const [opened, setOpened] = useState(0);
   // The first reading of the address, kept for React's development re-run of effects (the fragment is gone by then).
@@ -39,7 +44,7 @@ export function VerificationLink({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     // The address is only known in the browser, after hydration.
-    firstReading.current ??= { token: readLinkToken(window.location.hash) };
+    firstReading.current ??= { token: closed ? null : readLinkToken(window.location.hash) };
     const { token } = firstReading.current;
     setLink(token === null ? { status: "missing" } : { status: "present", token });
     // After this commit's effects: the router patches history in an effect that runs after this one.
@@ -48,15 +53,18 @@ export function VerificationLink({ children }: { children: ReactNode }) {
     function onLinkOpened() {
       const next = readLinkToken(window.location.hash);
       removeFragmentFromAddress();
-      if (next === null) return;
+      if (next === null || closed) return;
       setLink({ status: "present", token: next });
       setOpened((count) => count + 1); // a fresh form: nothing of the previous link's state is kept
     }
     window.addEventListener("hashchange", onLinkOpened);
     return () => window.removeEventListener("hashchange", onLinkOpened);
-  }, []);
+  }, [closed]);
 
-  const discard = useCallback(() => setLink({ status: "missing" }), []);
+  const discard = useCallback((token: string) => {
+    if (firstReading.current?.token === token) firstReading.current = { token: null };
+    setLink((current) => (current.status === "present" && current.token !== token ? current : { status: "missing" }));
+  }, []);
   return (
     <VerificationLinkContext value={{ link, discard }}>
       <LocaleSwitchFragmentContext value={link.status === "present" ? linkFragment(link.token) : null}>

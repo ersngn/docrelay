@@ -8,12 +8,12 @@ import { LoadingState } from "@docrelay/ui/loading-state";
 import { TextField } from "@docrelay/ui/text-field";
 import { zodResolver } from "@hookform/resolvers/zod";
 import NextLink from "next/link";
+import { useRouter } from "next/navigation";
 import { useRef, useState, type FormEvent } from "react";
 import { Controller, useForm } from "react-hook-form";
 
 import { failureText, fieldErrorKey, isRejectedLink, isStaleConsent } from "../../lib/auth/failureText.ts";
 import { createIdentityApi, type IdentityApi, type IdentityFailure } from "../../lib/auth/identityApi.ts";
-import { linkFragment } from "../../lib/auth/verificationLink.ts";
 import type { RegistrationDocuments } from "../../lib/auth/registrationConfig.ts";
 import { completionSchema, registrationSchema, type CompletionValues, type RegistrationValues } from "../../lib/auth/rules.ts";
 import type { Locale } from "../../lib/i18n/locales.ts";
@@ -27,8 +27,8 @@ import { useVerificationLink } from "./VerificationLink.tsx";
 
 type Copy = Pick<AuthMessages, "completion" | "link" | "activated" | "acknowledgement" | "fieldError" | "formError">;
 type FieldErrorKey = keyof AuthMessages["fieldError"];
-/** A form-level message; `reload` offers to reload the page with the link (the published versions changed). */
-type FormMessage = { text: string; reload?: boolean };
+/** A form-level message; `showCurrentTerms` offers to show the documents published now (the versions changed). */
+type FormMessage = { text: string; showCurrentTerms?: boolean };
 type FormFailure = Exclude<IdentityFailure, { kind: "validation" }>;
 
 /*
@@ -53,6 +53,7 @@ export function AccountCompletionForm({
   newTabLabel: string;
 }) {
   const { link, discard } = useVerificationLink();
+  const router = useRouter();
   const [api] = useState(() => createIdentityApi());
   const [activated, setActivated] = useState(false);
   const [linkRejected, setLinkRejected] = useState(false);
@@ -67,7 +68,7 @@ export function AccountCompletionForm({
     return key && copy.fieldError[key];
   };
 
-  function showFailure(failure: IdentityFailure, requestSent: boolean) {
+  function showFailure(failure: IdentityFailure, requestSent: boolean, token: string) {
     if (failure.kind !== "validation") {
       // Whether the API applied the activation is unknown after a lost or unavailable answer to a request that was sent.
       const unconfirmed = requestSent && (failure.kind === "network" || failure.kind === "unavailable");
@@ -75,12 +76,12 @@ export function AccountCompletionForm({
       return;
     }
     if (isRejectedLink(failure.fields)) {
-      discard();
+      discard(token);
       setLinkRejected(true);
       return;
     }
     if (isStaleConsent(failure.fields)) {
-      setMessage({ text: copy.formError.termsChanged, reload: true });
+      setMessage({ text: copy.formError.termsChanged, showCurrentTerms: true });
       return;
     }
     const known = failure.fields.filter((f): f is { field: keyof CompletionValues; code: string } => f.field in form.getValues());
@@ -90,10 +91,11 @@ export function AccountCompletionForm({
 
   async function complete(values: CompletionValues) {
     if (link.status !== "present") return;
+    const { token } = link;
     setMessage(null);
     const result = await api.completeAccount(
       {
-        token: link.token,
+        token,
         displayName: values.displayName,
         password: values.password,
         acceptTerms: values.acceptTerms,
@@ -105,19 +107,24 @@ export function AccountCompletionForm({
       locale,
     );
     if (result.ok) {
-      discard();
+      discard(token);
       form.reset();
       setActivated(true);
     } else {
-      showFailure(result.failure, result.requestSent);
+      showFailure(result.failure, result.requestSent, token);
     }
   }
 
-  /** Reloads the page with the link, so it shows the current documents; the token was not used. */
-  function reloadWithLink() {
-    if (link.status !== "present") return;
-    window.history.replaceState(null, "", `${window.location.pathname}#${linkFragment(link.token)}`);
-    window.location.reload();
+  /**
+   * Shows the documents published now: the page's server part is rendered again (it reads the configuration per
+   * request) while the link stays in memory, never in the address. The previous acceptance no longer applies.
+   */
+  function showCurrentTerms() {
+    setMessage(null);
+    form.resetField("acceptTerms");
+    form.resetField("marketingConsent");
+    form.setFocus("acceptTerms");
+    router.refresh();
   }
 
   /** One request at a time: the link's token is never sent twice by a repeated submit. */
@@ -171,9 +178,9 @@ export function AccountCompletionForm({
             tone="error"
             title={copy.formError.title}
             action={
-              message.reload ? (
-                <Button type="button" intent="secondary" size="sm" onClick={reloadWithLink}>
-                  {copy.formError.reload}
+              message.showCurrentTerms ? (
+                <Button type="button" intent="secondary" size="sm" onClick={showCurrentTerms}>
+                  {copy.formError.showCurrentTerms}
                 </Button>
               ) : undefined
             }

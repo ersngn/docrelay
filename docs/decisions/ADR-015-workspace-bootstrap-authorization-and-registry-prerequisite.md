@@ -1453,8 +1453,10 @@ environment publishes a version before the legal approval.
   defects for I-1 to I-4 and I-6 and for the single writer were run on the never-merge branch
   `mutation/i01-t02-consent` (evidence I01-T02 §10).
 - **Version drift:** a refused version (or marketing consent while none is published) is marked by the warning event
-  42001 (`ConsentDriftLog`), which names the document kind only, never a version, token or address. Repeated events
-  mean that the portal and the API publish different versions, which stops every activation.
+  42001 (`ConsentDriftLog`), which names the document kind only, never a version, token or address. Any client can
+  cause single events (and pages opened before a version change do), so an alert should look at these events together
+  with the absence of successful activations: that combination can indicate that the portal and the API publish
+  different versions, which stops every activation.
 
 **A5.4 Configuration (default closed).** `Identity:Consent:TermsVersion` and `Identity:Consent:MarketingVersion` on
 the API; the portal shows the forms only when its own terms version and the TR/EN document addresses are configured.

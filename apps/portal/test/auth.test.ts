@@ -88,6 +88,7 @@ test("registration is closed unless the terms version and both document addresse
     ["DOCRELAY_TERMS_URL", "http://docs.example.test/terms"],
     ["DOCRELAY_PRIVACY_NOTICE_URL", "//evil.example/privacy"],
     ["DOCRELAY_PRIVACY_NOTICE_URL", "/\\evil.example/privacy"],
+    ["DOCRELAY_PRIVACY_NOTICE_URL", "/\t/evil.example/privacy"],
     ["DOCRELAY_PRIVACY_NOTICE_URL", "https://docs.example.test/{unknown}"],
   ] as const) {
     assert.deepEqual(readRegistrationConfig("en", { ...documents, [name]: value }), { open: false }, `${name}=${value}`);

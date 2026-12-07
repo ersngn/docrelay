@@ -88,13 +88,15 @@ export function gatewayProblem(
 }
 
 /**
- * The request body, read up to MAX_BODY_BYTES; null when it is larger. A declared larger length is refused before
- * anything is read, and a streamed body is cancelled as soon as it passes the limit, so the portal never holds more
- * than the limit (plus one chunk) of a request in memory.
+ * The request body as received, up to MAX_BODY_BYTES; null when it is larger. A declared larger length is refused
+ * before anything is read, and a streamed body is cancelled as soon as it passes the limit, so the portal never holds
+ * more than the limit (plus one chunk) of a request in memory. The bytes are forwarded unchanged (never re-encoded).
+ * Under the Node server the cancellation may end the connection instead of letting the 413 reach the client; either
+ * way nothing is forwarded.
  */
-async function readLimitedBody(request: Request): Promise<string | null> {
+async function readLimitedBody(request: Request): Promise<Uint8Array<ArrayBuffer> | null> {
   if (Number(request.headers.get("content-length") ?? "0") > MAX_BODY_BYTES) return null;
-  if (request.body === null) return "";
+  if (request.body === null) return new Uint8Array(0);
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -112,7 +114,7 @@ async function readLimitedBody(request: Request): Promise<string | null> {
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return new TextDecoder().decode(bytes);
+  return bytes;
 }
 
 export interface GatewayOptions {
@@ -128,10 +130,10 @@ export async function forwardIdentityRequest(request: Request, segments: readonl
   const origin = parseApiOrigin(apiOrigin);
   if (origin === null) return gatewayProblem(503, "SERVICE_UNAVAILABLE");
 
-  let body: string | undefined;
+  let body: Uint8Array<ArrayBuffer> | undefined;
   if (request.method === "POST") {
     if (!JSON_BODY.test(request.headers.get("content-type") ?? "")) return gatewayProblem(415, "UNSUPPORTED_MEDIA_TYPE");
-    let read: string | null;
+    let read: Uint8Array<ArrayBuffer> | null;
     try {
       read = await readLimitedBody(request);
     } catch {

@@ -35,6 +35,8 @@ function documentUrl(template: string | undefined, values: Record<string, string
   for (const [name, value] of Object.entries(values)) address = address.replaceAll(`{${name}}`, encodeURIComponent(value));
   if (address.includes("{")) return null;
   // A same-origin path; browsers read "//" and "/\\" as another host.
+  // Browsers drop tabs and line breaks from addresses, so "/\t/host" would become "//host".
+  if (/[\s\u0000-\u001f\u007f]/.test(address)) return null;
   if (address.startsWith("/") && !address.startsWith("//") && !address.includes("\\")) return address;
   try {
     return new URL(address).protocol === "https:" ? address : null;

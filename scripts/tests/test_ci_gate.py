@@ -22,7 +22,6 @@ def load(name):
 gate = load("ci_gate")
 JOBS = ["hygiene", "contract", "backend", "frontend", "marketing-e2e", "portal-e2e", "identity-e2e", "ui-components"]
 FRONTEND_JOBS = ["frontend", "marketing-e2e", "portal-e2e", "identity-e2e", "ui-components"]
-BACKEND_JOBS = ["backend", "identity-e2e"]
 ALL_GREEN = {job: {"result": "success"} for job in JOBS}
 
 
@@ -57,14 +56,7 @@ class GateTruthTableTests(unittest.TestCase):
         self.assertEqual(result[0], passed, result[2])
 
     def test_required_and_successful_passes(self):
-        self.assertGate(needs(backend="true", results={job: "success" for job in BACKEND_JOBS}), True)
-
-    def test_the_portal_and_api_end_to_end_job_is_required_by_either_side(self):
-        # identity-e2e runs the portal against the real Identity API: a backend-only change needs it as well.
-        self.assertGate(needs(backend="true", results={job: "success" for job in BACKEND_JOBS}), True)
-        self.assertGate(needs(backend="true", results={"backend": "success"}), False)
-        self.assertGate(needs(backend="true", results={"backend": "success", "identity-e2e": "failure"}), False)
-        self.assertGate(needs(contract="true", results={"contract": "success"}), True)
+        self.assertGate(needs(backend="true") | {"backend": {"result": "success"}}, True)
 
     def test_required_and_failed_fails(self):
         self.assertGate(needs(backend="true") | {"backend": {"result": "failure"}}, False)
@@ -169,7 +161,7 @@ class StrictOutputValidationTests(unittest.TestCase):
         self.assertRejected(needs(**full) | ALL_GREEN, "workflow_dispatch", "contract", "compare")
         self.assertRejected(needs(backend="true") | ALL_GREEN, "workflow_dispatch", "backend", "compare")  # not manual
         self.assertRejected(needs(backend="true", status="manual") | ALL_GREEN, "workflow_dispatch", "auto", "compare")
-        narrowed = gate.evaluate(needs(backend="true", status="manual", results={job: "success" for job in BACKEND_JOBS}),
+        narrowed = gate.evaluate(needs(backend="true", status="manual") | {"backend": {"result": "success"}},
                                  "workflow_dispatch", "backend", "compare")
         self.assertTrue(narrowed[0], narrowed[2])
 

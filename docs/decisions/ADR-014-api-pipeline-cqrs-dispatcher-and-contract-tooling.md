@@ -342,7 +342,7 @@ Registered centrally in `AddDocRelayCqrs()`; modules cannot add or reorder behav
 | Data Protection key ring storage and sharing | Infrastructure, with D-01 |
 | Rate limiting (429 `RATE_LIMITED` mapping exists) | I02 and owning stories |
 | Actor/workspace locale fallback | I0x/W0x |
-| Forwarded headers behind a TLS-terminating proxy (trusted proxies only; until then non-HTTPS mutations fail closed) | Infrastructure, with D-01 |
+| Forwarded headers behind a TLS-terminating proxy (trusted proxies only; until then non-HTTPS mutations fail closed). Since I01-T02 the portal's Identity gateway passes the client's `X-Forwarded-For` and `X-Forwarded-Proto` on, so the edge must overwrite both; smoke check before the first production environment: through the deployed edge, a spoofed `X-Forwarded-For` does not change the rate-limit partition and a spoofed `X-Forwarded-Proto` does not satisfy the API's HTTPS check | Infrastructure, with D-01 |
 | Startup guard rejecting module-registered `IPipelineBehavior` types outside the central order | First story that registers module handlers |
 | Time-limited cursors (`ToTimeLimitedDataProtector`); every page re-authorizes today | K03 |
 
