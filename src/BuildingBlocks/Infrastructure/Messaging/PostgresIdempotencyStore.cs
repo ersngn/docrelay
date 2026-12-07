@@ -105,10 +105,11 @@ public sealed class PostgresIdempotencyStore(MessagingDbContext messaging, Tenan
             throw new InvalidOperationException("Idempotency receipts are written only inside the tenant unit of work.");
         }
 
-        var updated = await messaging.ExecuteInTenantTransactionAsync(ct => messaging.Database.ExecuteSqlAsync($"""
-            UPDATE messaging.idempotency_requests SET resource_id = {receipt.ResourceId}, status_code = {receipt.StatusCode}
-            WHERE id = {reservationId}
-            """, ct), cancellationToken).ConfigureAwait(false);
+        var updated = await messaging.ExecuteInTenantTransactionAsync(ct => messaging.IdempotencyRequests
+            .Where(request => request.Id == reservationId)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(request => request.ResourceId, receipt.ResourceId)
+                .SetProperty(request => request.StatusCode, receipt.StatusCode), ct), cancellationToken).ConfigureAwait(false);
         if (updated != 1)
         {
             throw new InvalidOperationException("The idempotency reservation was not found in this transaction.");

@@ -80,12 +80,18 @@ internal static class JobRows
             FROM messaging.jobs WHERE id = {jobId} FOR UPDATE
             """).ToListAsync(cancellationToken).ConfigureAwait(false)).SingleOrDefault();
 
+    /// <summary>
+    /// Sets the job's state under its row lock. The fence never goes back (<c>GREATEST</c>), and the version always
+    /// advances; both are computed by the database from the row, not from a value read earlier.
+    /// </summary>
     public static Task<int> SetAsync(MessagingDbContext messaging, Guid jobId, string status, int attemptFence, string? errorCode, CancellationToken cancellationToken) =>
-        messaging.Database.ExecuteSqlAsync($"""
-            UPDATE messaging.jobs
-            SET status = {status}, attempt_fence = GREATEST(attempt_fence, {attemptFence}), last_error_code = {errorCode}, version = version + 1
-            WHERE id = {jobId}
-            """, cancellationToken);
+        messaging.Jobs
+            .Where(job => job.Id == jobId)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(job => job.Status, status)
+                .SetProperty(job => job.AttemptFence, job => Math.Max(job.AttemptFence, attemptFence))
+                .SetProperty(job => job.LastErrorCode, errorCode)
+                .SetProperty(job => job.Version, job => job.Version + 1), cancellationToken);
 }
 
 /// <summary>ADR-016 §4 "StartJob": fence the attempt under the job row lock, or report why not.</summary>

@@ -28,6 +28,7 @@ Status: **mandatory**, enforced by `tests/DocRelay.ArchitectureTests/BackendStan
   - **New (P1-D)**: added by the P1-D tenant executor (PR #26, merged).
   - **New (P1-D.1)**: added by the P1-D.1 control-plane verified commit (PR #28, merged).
   - **New (P1-C)**: added by the P1-C role-verification helper, which replaced three earlier rows (see "Removed by P1-C").
+  - Rows removed by a P1 package are listed at the end ("Removed by P1-C", "Removed by P1-F"); their IDs are not reused.
   - **Baseline**: merged F01/F02/F04 code, recorded as it is. It is not changed here; see the P1 work package
     ([P1_FOUNDATION_REMEDIATION_PLAN.md](P1_FOUNDATION_REMEDIATION_PLAN.md)).
   - **Exit** in the Operation column names the planned replacement, if any.
@@ -45,9 +46,7 @@ Status: **mandatory**, enforced by `tests/DocRelay.ArchitectureTests/BackendStan
 | RS-10 | Baseline (F04) | BuildingBlocks / messaging | `DocRelay.BuildingBlocks.Infrastructure.Messaging.Outbox.EnqueuePointerAsync` | `ExecuteSql` | 1 | `INSERT INTO messaging.dispatch_queue (5 columns)` | The table is owned by the scheduler, not mapped, and has an insert-only runtime policy. Exit: P2 (insert-only mapped entity) | `docrelay_app`: INSERT on the 5 columns; the `dispatch_enqueue` policy | Parameterized; nothing is read back | Messaging integration tests (F04 evidence) |
 | RS-11 | Baseline (F04) | BuildingBlocks / messaging | `DocRelay.BuildingBlocks.Infrastructure.Messaging.PostgresIdempotencyStore.ReserveAsync` | `ExecuteSql` | 2 | `SET LOCAL lock_timeout = n` / `= DEFAULT` | A transaction setting; no EF equivalent | None | Constant-format integer; transaction-local | F04 idempotency tests |
 | RS-12 | Baseline (F04) | BuildingBlocks / messaging | `DocRelay.BuildingBlocks.Infrastructure.Messaging.PostgresIdempotencyStore.ReserveAsync` | `SqlQuery` | 1 | `INSERT … ON CONFLICT … DO UPDATE … WHERE … RETURNING id` (atomic reserve or replay) | Atomic upsert with a conditional takeover; EF has no equivalent | `docrelay_app`: SELECT and INSERT; UPDATE on the listed columns of `idempotency_requests` | Parameterized; tenant RLS | F04 idempotency tests |
-| RS-13 | Baseline (F04) | BuildingBlocks / messaging | `DocRelay.BuildingBlocks.Infrastructure.Messaging.PostgresIdempotencyStore.CompleteAsync` | `ExecuteSql` | 1 | `UPDATE idempotency_requests SET resource_id, status_code WHERE id` | Convenience. **Exit: P1-F** (`ExecuteUpdateAsync`, audit M12) | As RS-12 | Parameterized; tenant RLS | F04 idempotency tests |
 | RS-14 | Baseline (F04) | BuildingBlocks / jobs | `DocRelay.BuildingBlocks.Infrastructure.Jobs.JobRows.LockAsync` | `SqlQuery` | 1 | `SELECT … FROM messaging.jobs WHERE id FOR UPDATE` | Row lock (no LINQ operator) | `docrelay_app`: SELECT; UPDATE on columns of `jobs` | Parameterized; tenant RLS | F04 job tests |
-| RS-15 | Baseline (F04) | BuildingBlocks / jobs | `DocRelay.BuildingBlocks.Infrastructure.Jobs.JobRows.SetAsync` | `ExecuteSql` | 1 | `UPDATE jobs SET status, attempt_fence = GREATEST(…), last_error_code, version + 1` | Convenience. **Exit: P1-F** (`ExecuteUpdateAsync`; the `Math.Max` → `GREATEST` translation must be verified first) | `docrelay_app`: UPDATE (`status`, `attempt_fence`, `last_error_code`, `version`) | Parameterized; under the RS-14 lock | F04 job tests |
 | RS-16 | Baseline (F04) | BuildingBlocks / jobs | `DocRelay.BuildingBlocks.Infrastructure.Jobs.EventDeliveryJob.ApplyAsync` | `ExecuteSql` | 1 | `INSERT INTO inbox_messages … ON CONFLICT DO NOTHING` (idempotent consumer) | A unique violation would abort the PostgreSQL transaction; EF has no `DO NOTHING` | `docrelay_app`: SELECT and INSERT on `inbox_messages` | Parameterized; tenant RLS | F04 inbox tests |
 | RS-17 | Baseline (F04) | BuildingBlocks / jobs | `DocRelay.BuildingBlocks.Infrastructure.Jobs.DispatchQueueClient.ClaimAsync` | `new Npgsql.NpgsqlCommand` | 1 | `FOR UPDATE SKIP LOCKED` batch claim with a lease | Separate scheduler role and connection; `SKIP LOCKED` has no LINQ equivalent | `docrelay_scheduler`: SELECT and UPDATE on the listed `dispatch_queue` columns | Constant SQL; bind parameters; leases fenced | F04 dispatch-queue tests |
 | RS-18 | Baseline (F04) | BuildingBlocks / jobs | `DocRelay.BuildingBlocks.Infrastructure.Jobs.DispatchQueueClient.AffectsOneAsync` | `new Npgsql.NpgsqlCommand` | 1 | Lease-fenced single-row updates (complete, release, extend) | As RS-17 | As RS-17 | Affected-row check (exactly 1) | F04 dispatch-queue tests |
@@ -88,3 +87,13 @@ as `docrelay_control`.
 | `EmailVerificationTokens.ConsumeAsync`: compare-and-swap UPDATE | The same EF change-tracking UPDATE (single use: concurrency token on `value`) |
 | `OutboundMessageWriter`: raw INSERT (12 columns, `clock_timestamp()` inline) | Mapped `OutboundMessage`, EF INSERT of the same 12 columns. `available_at` is the issuance's database-clock reading (the statement time before, under 1 ms apart, both after the locks) |
 | `VerificationClock`: `SELECT clock_timestamp()` | Kept, as RS-03 |
+
+## Removed by P1-F
+
+Two convenience statements became EF Core `ExecuteUpdateAsync` calls (audit M12). Their rows are gone, and the IDs are
+not reused. The SQL that EF generates is asserted as the real role (`MessagingGeneratedSqlTests`).
+
+| Call site | Removed row | Now |
+|---|---|---|
+| `PostgresIdempotencyStore.CompleteAsync` (the idempotency receipt) | RS-13 | `ExecuteUpdateAsync`: sets `resource_id` and `status_code` of the reservation |
+| `JobRows.SetAsync` (the job's state under its row lock) | RS-15 | `ExecuteUpdateAsync`: sets `status`, `attempt_fence = GREATEST(…)`, `last_error_code`, `version + 1` |

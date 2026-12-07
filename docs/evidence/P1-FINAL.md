@@ -105,3 +105,69 @@ Test-only, plus one table in the standards. No production code changes.
   directive for this package excludes that.
 - **Verification:** the refactored tests are the verification; they run unchanged in what they assert. PR CI is
   recorded in §7.
+
+## 4. P1-F: two raw statements became EF Core updates (RS-13, RS-15)
+
+### 4.1 What changed
+
+| Call site | Before | Now |
+|---|---|---|
+| `PostgresIdempotencyStore.CompleteAsync` (RS-13) | interpolated `UPDATE … SET resource_id, status_code WHERE id` | `IdempotencyRequests.Where(id).ExecuteUpdateAsync(…)` |
+| `JobRows.SetAsync` (RS-15) | interpolated `UPDATE … SET status, attempt_fence = GREATEST(…), last_error_code, version = version + 1 WHERE id` | `Jobs.Where(id).ExecuteUpdateAsync(…)` with `Math.Max(job.AttemptFence, attemptFence)` and `job.Version + 1` |
+
+The inventory rows RS-13 and RS-15 are removed (`RAW_SQL_INVENTORY.md`, "Removed by P1-F"); the IL-checked inventory
+test passes with two fewer sites. No other raw SQL candidate was examined.
+
+### 4.2 The generated SQL
+
+Captured from EF Core 10 with the Npgsql provider:
+
+```sql
+UPDATE messaging.idempotency_requests AS i
+SET resource_id = @p,
+    status_code = @p2
+WHERE i.workspace_id = @ef_filter__CurrentWorkspaceId AND i.id = @id
+
+UPDATE messaging.jobs AS j
+SET status = @p,
+    attempt_fence = GREATEST(j.attempt_fence, @attempt),
+    last_error_code = NULL,          -- a parameter when a code is given
+    version = j.version + 1
+WHERE j.workspace_id = @ef_filter__CurrentWorkspaceId AND j.id = @id
+```
+
+| Property | Preserved how |
+|---|---|
+| Fencing | the fence is still `GREATEST(row value, attempt)`, computed by the database under the row lock of `JobRows.LockAsync` (RS-14, unchanged) |
+| Concurrency | the version still advances by one from the row's own value, never from a value read earlier |
+| Idempotency | the receipt is written in the same unit of work as before; `updated != 1` still throws and rolls the effect back |
+| Transaction boundaries | both calls run inside the same `ExecuteInTenantTransactionAsync` call or handler as before |
+| Affected-row semantics | `ExecuteUpdateAsync` returns the affected-row count, as `ExecuteSqlAsync` did |
+| Restricted role | the statements set exactly the granted columns (`status`, `attempt_fence`, `last_error_code`, `version`; `resource_id`, `status_code`) and return nothing |
+| **One difference** | EF adds the context's tenant filter (`workspace_id = current workspace`) to the `WHERE` clause. Row-level security already limited the statement to that workspace, so the same rows match |
+
+### 4.3 Tests
+
+- **New, as `docrelay_app` on PostgreSQL** (`MessagingGeneratedSqlTests`, 3 tests): the statements of the real flows
+  set exactly their columns, carry `GREATEST` and `version + 1`, and return nothing; the job statement never lowers
+  the fence, advances the version by one per call, and reports 1 row for the workspace's own job and 0 for another
+  workspace's job or an unknown id.
+- **Unchanged and still required:** the F04 job tests (`JobRuntimeTests`: fence and version per claim, lost lease,
+  dead letter with a redacted code) and the idempotency contract tests.
+
+### 4.4 Negative controls
+
+Executed locally, without a database: the statement assertions of the new test, applied to the SQL the production
+`JobRows.SetAsync` generates (a throwaway test; not committed).
+
+| Planted change | Result |
+|---|---|
+| none (baseline) | passes |
+| The fence is set to the attempt (it can go back) | caught |
+| The version is not advanced | caught |
+| The error code is not written | caught |
+| An ungranted column is written | caught |
+| The tenant filter is ignored | caught |
+
+Not executed: negative controls of the idempotency receipt statement and of the behaviour assertions on PostgreSQL
+(they need the database, which runs only in CI).

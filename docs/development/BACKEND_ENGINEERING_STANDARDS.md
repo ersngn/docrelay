@@ -415,5 +415,6 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
     (`Result.IsSuccess`) that differs from the control plane's explicit outcome~~: resolved by P1-E (commit token) and
     P1-D (one executor with explicit outcomes; PR #26, merged). The architecture test
     `Only_the_transaction_executors_control_transaction_lifecycles` pins the remaining owners;
-  - two EF-expressible raw UPDATEs (RS-13, RS-15);
+  - ~~two EF-expressible raw UPDATEs (RS-13, RS-15)~~: resolved by P1-F (both are `ExecuteUpdateAsync` calls; the
+    generated SQL is asserted as the real role by `MessagingGeneratedSqlTests`);
   - the analyzer baseline.
