@@ -4,9 +4,10 @@
   entry).
 - **Authorization (2026-12-04):** investigation, architecture, design documentation, bounded diagnostic experiments
   and independent architectural review only. **Production implementation is not authorized.**
-- **Status:** **design approved by the owner (2026-12-04), with the refinements recorded in §8; the data-source delta
-  after P1-C (§9) approved on 2026-12-05.** PR 1 (outcome classification, logging and timeout policy) is being
-  implemented on this branch; its record is §10.
+- **Status:** **implemented in full** on the consolidated branch `task/P1-final-foundation-remediation` (PR #36),
+  under the owner's final P1 directive of 2026-12-07. Not merged. §10 is the record of the first part (outcome
+  classification, logging, timeout policy; PR #30), §11 of the rest (ownership, repeat safety, errata, the negative
+  controls on PostgreSQL and the in-flight check).
 - **Risk level: HIGH.** It concerns both transaction executors' ownership, commit outcome and timeout behaviour
   (workflow §2).
 - **Branch:** `task/P1-D.2-transaction-ownership-integrity`, created from main
@@ -1802,3 +1803,120 @@ and no way to switch a bound off through the limits type.
    shutdown timeout is asserted from the real composition).
 4. **Decisions 3 and 6 to 10 of §10.2** deviate in detail from the approved text, each in the conservative
    direction. Explicit confirmation is requested; silence is not treated as approval.
+
+## 11. Ownership, repeat safety, errata and the open items of §10.9 (implementation record)
+
+Owner directive of 2026-12-07: the remaining P1 scope is authorized as one consolidated delivery, the bounded
+diagnostic execution is authorized, and TB-14 is to be resolved by a focused, time-bounded check. This section
+closes §10.9 items 1 and 2 with executed evidence; items 3 and 4 stand as recorded there.
+
+### 11.1 Negative controls on PostgreSQL and the in-flight check (closes §10.9 items 1 and 2)
+
+Two never-merged branches carry a switch that plants one defect at a time; existing tests run under each defect as
+the real roles and must fail. Manual backend runs; both fail on purpose so that CI prints the report.
+
+| Run | Branch | Result |
+|---|---|---|
+| [47765405369](https://github.com/ersngn/docrelay/actions/runs/47765405369) | `mutation/p1-d2-executors` (`0f17576`) | **19 of 19 planted defects caught**; the 3 harness controls without a defect passed |
+| [47779240166](https://github.com/ersngn/docrelay/actions/runs/47779240166) | `mutation/p1-d2-ownership` (`1fc0732`) | **20 of 20 caught** by the tests named for them; 4 harness controls passed; one variant is equivalent for three further tests (below) |
+
+| Planted defect | Caught by |
+|---|---|
+| The provider's rollback restored after a failed commit | TB-02, TB-03 (a second outcome event) |
+| The commit batch left on the command timeout | TB-07 on both executors |
+| The session state ignored by the classification | TB-06, TB-08, TB-13 on both executors |
+| The exception passed to the logger | TB-11 on both executors |
+| Pool reset switched off | TC-14 on both executors, TC-02 |
+| The limits set in the connection initializer instead of the startup options | TC-02 for all three roles |
+| The forced options placed first | TC-13 |
+| The ownership probe reverted to the plain probe | TA-02, TA-04, TA-12, TA-17, TA-25 (tenant); TA-07, TA-08, TA-10, TA-12, TA-17 (control plane) |
+| The token stored again on every adoption | TA-03 |
+| The token stored for the session | TA-04 (tenant), TA-08 (control plane, both scopes). It is **not** caught by TA-02, TA-07 and TA-10, and cannot be: a ROLLBACK undoes the setting, so the variant behaves correctly there. A permanent test now checks the property directly (§11.3) |
+| The probe required although no token was stored | TA-19 |
+| A refused rollback not treated as an ownership violation | TA-21 on both executors |
+| A rollback-only transaction allowed to commit | TA-11 |
+| The token sent for an EF-native transaction | TA-24 |
+| The probe allocating a transaction id | TA-14 |
+
+**The in-flight shape of TB-14 (finding F-a).** The approved shape (a command of the work running on a second flow at
+the control-plane commit) was run with a 120 s bound, on the current order and on the base's order (a rollback call
+first, then the same disposal):
+
+| Order | Executor | Abandoned command | Durable | Next scope |
+|---|---|---|---|---|
+| current | ended after about 33 s with the provider's refusal (`NpgsqlOperationInProgressException`) | failed inside the provider | nothing | recovered |
+| base | the same, after about 33 s | the same | nothing | recovered |
+
+- **There is no unbounded hold on this code**, and the behaviour is the same with the base's order, so the first
+  part of this work did not introduce it. The cancelled CI run of §10.5 predates the forced limits.
+- **The approved test is restored** with a bound: `ControlPlaneOwnershipTests.
+  A_command_in_flight_on_a_second_flow_at_the_commit_ends_bounded_and_is_never_a_success`. The deterministic form
+  (an unconsumed reader) stays as well.
+- **What remains true:** the programming contract forbids unawaited database work; the control-plane executor has no
+  runtime protection against it, and such a request holds its connection for about half a minute. That is recorded
+  as a production-readiness requirement in the P1 plan, not as a defect of this work.
+
+### 11.2 What changed
+
+| Area | Change |
+|---|---|
+| Ownership token (new, internal) | `TransactionOwnership`: the transaction-local setting `app.transaction_owner`, the probe, the token |
+| Tenant executor | the first scope statement of an executor-owned transaction also stores the token; later adoptions and EF-native transactions send the plain statement; the commit probe checks the token when one was stored |
+| Control-plane executor | the begin statement stores the token with the user; an unscoped transaction that may commit sends one statement for it; a rollback-only one sends none |
+| `ControlPlaneTransactionOptions` | `CanCommit` and `UnscopedRollbackOnly`; the registration and resend lookups use it; a commit outcome from it is refused |
+| Classifier | the probe's SQLSTATE on a surviving session, and a rollback the provider refuses on an open connection before any commit batch, are ownership violations |
+| Caller | an ownership violation is an `InvalidOperationException` that says the effects of the earlier work are unknown; a rollback outcome is answered with it instead of its value; an exception of the work is never replaced |
+| Architecture tests | SQL text in production is screened for transaction control, savepoints, session resets and changes of a forced limit; the lifecycle-owner test covers the savepoint APIs |
+| Records | ADR-015 A4.6 (the check; the amendment for an unscoped transaction that may commit), standards §10 (ownership, repeat safety), the inventory rows, the errata notes |
+
+### 11.3 Test matrix (TA and TD rows of §2.13)
+
+"Both" means one test per executor, in `TenantOwnershipTests` and `ControlPlaneOwnershipTests`.
+
+| Row | Test |
+|---|---|
+| TA-01, TA-09, TA-13 | both: `The_token_is_stored_…_and_is_gone_afterwards` (stored by the begin statement, kept by later adoptions, a fresh one per transaction, nothing left on the reused backend); unit: `The_ownership_token_is_always_stored_transaction_locally` (one statement, never for the session); on the real role: gone after COMMIT on the same connection. **No extra round trip is asserted structurally** (one statement; the IL-checked inventory pins the call sites), not measured on the wire |
+| TA-02, TA-07, TA-10 | both: `A_transaction_replaced_by_a_raw_rollback_and_begin_is_an_ownership_violation` (control plane: user-scoped and unscoped); the converted known-risk test in `ControlPlaneVerifiedCommitTests` |
+| TA-03 | tenant: `A_later_adoption_never_gives_a_replacement_transaction_the_token` |
+| TA-04, TA-08 | both: `A_transaction_replaced_by_a_raw_commit_and_begin_is_an_ownership_violation_and_the_earlier_write_is_durable` |
+| TA-05, TA-06 | both: `A_transaction_ended_behind_the_executor_is_an_ownership_violation_with_unknown_effects` (§10.3) |
+| TA-11 | control plane: `A_rollback_only_transaction_refuses_a_commit_outcome` |
+| TA-12 | both: `A_transaction_replaced_through_the_provider_api_is_an_ownership_violation` |
+| TA-14 | both: `The_token_and_the_probe_allocate_no_transaction_id` |
+| TA-15, TA-22a | architecture: `No_production_sql_text_controls_a_transaction_or_resets_a_session`, `The_transaction_control_screen_recognizes_its_statements`, `Only_the_transaction_executors_control_transaction_lifecycles` (with the savepoint APIs) |
+| TA-16, TA-18 | unchanged and green: the aborted-transaction and scope-failure tests; unit: an aborted transaction stays the refusal when the probe was sent |
+| TA-17 | both: `A_session_reset_in_the_work_is_an_ownership_violation` |
+| TA-19 | tenant: `A_transaction_no_context_adopted_commits_without_a_token` |
+| TA-20 | both, trait `KnownRisk-NonCommitPathOwnership`: `Known_risk_a_premature_commit_followed_by_a_path_that_does_not_commit_is_not_detected` |
+| TA-21 | both: `A_rollback_outcome_after_a_premature_commit_is_an_ownership_violation_not_the_value` |
+| TA-22 | both, trait `KnownRisk-SavepointRollback`: `Known_risk_a_savepoint_rollback_behind_the_executor_is_not_detected` |
+| TA-23 | both: `Work_that_closes_the_shared_connection_is_never_reported_as_committed` |
+| TA-24 | tenant: `An_ef_native_transaction_carries_no_token` |
+| TA-25 | tenant: `The_standalone_path_refuses_a_replaced_transaction_too` |
+| TD-01, TD-02 | tenant: `After_a_lost_answer_the_same_key_replays_the_committed_result_and_another_payload_conflicts` |
+| TD-03 | unchanged (U5), plus `A_duplicate_arriving_while_the_first_commit_is_in_flight_never_runs_the_effect_twice` |
+| TD-04 | control plane: TB-06 (§10.3) |
+| TD-05 to TD-09 | unchanged and green (Identity repeat behaviour, the fenced job completion, no provider retry) |
+
+### 11.4 Decisions taken inside the approved design
+
+| # | Point | What was done |
+|---|---|---|
+| 1 | Names | the setting is `app.transaction_owner`; the options are `Unscoped` (may commit) and `UnscopedRollbackOnly`, with `CanCommit` |
+| 2 | An ownership violation found while an exception of the work is propagating | logged as Critical; the caller keeps the work's exception (an outcome never replaces it) |
+| 3 | TD-01's own control (the receipt completed in a separate transaction) | not executed: it needs a restructured idempotency behaviour to plant. The test would then see no replay |
+
+### 11.5 Runs
+
+| Where | Head | Result |
+|---|---|---|
+| PR CI [47772559080](https://github.com/ersngn/docrelay/actions/runs/47772559080) | `364bd8d` (ownership and repeat-safety tests) | **success**: 1872 tests, 0 failed, 0 skipped; `CI gate` success |
+
+Later heads of the consolidated branch are recorded in `docs/evidence/P1-FINAL.md`.
+
+### 11.6 Still open after P1-D.2
+
+Unchanged and not closed: M-1 (Major; production values of the limits and their verification), the P1-D
+production-readiness requirements, the non-commit-path ownership limitation (accepted for development; its
+production disposition is open), unawaited database work on the control plane (contract only), the hosts' log
+configuration, I01-T03. `KnownRisk-ControlPlaneReplacedTransaction` is closed for commit paths.
