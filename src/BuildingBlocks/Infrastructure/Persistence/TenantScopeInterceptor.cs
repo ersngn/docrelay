@@ -469,6 +469,11 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
         {
             using var command = CreateScopeCommand(connection, transaction, RequireScope(), establishesOwnership ? owner!.OwnershipToken : null);
             command.ExecuteNonQuery();
+            if (establishesOwnership)
+            {
+                // Only after the statement succeeded, and before another command of the generation can be admitted.
+                owner!.IsOwnershipEstablished = true;
+            }
         }
         catch
         {
@@ -489,11 +494,6 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
             admitted?.EndCommand();
         }
 
-        if (establishesOwnership)
-        {
-            owner!.IsOwnershipEstablished = true; // only after the statement succeeded
-        }
-
         _scopedTransactions.AddOrUpdate(transaction, (object?)owner?.Marker ?? NativeMarker);
     }
 
@@ -508,6 +508,12 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
             await using (command.ConfigureAwait(false))
             {
                 await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            if (establishesOwnership)
+            {
+                // Only after the statement succeeded, and before another command of the generation can be admitted.
+                owner!.IsOwnershipEstablished = true;
             }
         }
         catch
@@ -526,11 +532,6 @@ public sealed class TenantScopeInterceptor(IWorkspaceScope workspaceScope, Func<
         finally
         {
             admitted?.EndCommand();
-        }
-
-        if (establishesOwnership)
-        {
-            owner!.IsOwnershipEstablished = true; // only after the statement succeeded
         }
 
         _scopedTransactions.AddOrUpdate(transaction, (object?)owner?.Marker ?? NativeMarker);

@@ -274,6 +274,48 @@ public sealed class ControlPlaneOwnershipTests(PostgresFixture fixture) : IAsync
         await AssertNextScopeCommitsAsync("after-premature-commit-and-rollback-outcome");
     }
 
+    /// <summary>TA-21, the exception path: the work throws after its transaction was already committed behind the
+    /// executor. The caller keeps the work's own exception; the rollback the provider refused is reported as an ownership
+    /// violation, and the earlier write is durable.</summary>
+    [Fact]
+    public async Task An_exception_after_a_premature_commit_keeps_the_exception_and_reports_the_violation()
+    {
+        await using var x = Start();
+
+        var error = await Record.ExceptionAsync(() => x.Transaction.ExecuteAsync<int>(ControlPlaneTransactionOptions.Unscoped, async ct =>
+        {
+            await WriteStampAsync(x.Context, "committed-then-exception", ct);
+            await RawAsync(x.Context, "COMMIT", ct);
+            throw new TimeZoneNotFoundException("original");
+        }, Ct));
+
+        Assert.IsType<TimeZoneNotFoundException>(error);
+        var logged = _logs.SingleOutcome(EventCapture.ControlOutcome, "OwnershipViolation", LogLevel.Critical);
+        Assert.Equal("before commit", logged.Fields["Phase"]);
+        Assert.Equal("unconfirmed", logged.Fields["Rollback"]);
+        Assert.Equal("committed-then-exception", await StampAsync());
+        await AssertNextScopeCommitsAsync("after-premature-commit-and-exception");
+    }
+
+    /// <summary>TA-21 for a rollback-only transaction: it stores no token and never sends a commit, but a rollback the
+    /// provider refuses is still an ownership violation, and the write committed behind the executor is durable.</summary>
+    [Fact]
+    public async Task A_rollback_only_transaction_committed_behind_the_executor_is_an_ownership_violation()
+    {
+        await using var x = Start();
+
+        var error = await Record.ExceptionAsync(() => x.Transaction.ExecuteAsync(ControlPlaneTransactionOptions.UnscopedRollbackOnly, async ct =>
+        {
+            await WriteStampAsync(x.Context, "rollback-only-committed-behind", ct);
+            await RawAsync(x.Context, "COMMIT", ct);
+            return TransactionOutcome.Rollback(5);
+        }, Ct));
+
+        AssertOwnershipViolation(error, "before commit");
+        Assert.Equal("rollback-only-committed-behind", await StampAsync());
+        await AssertNextScopeCommitsAsync("after-rollback-only-violation");
+    }
+
     /// <summary>TA-23: work that closes the shared connection, or closes and reopens it, never gets its value back.</summary>
     [Theory]
     [InlineData(false, "ConnectionLossBeforeCommit")]

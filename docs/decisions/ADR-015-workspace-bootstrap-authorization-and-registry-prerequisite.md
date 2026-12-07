@@ -1188,7 +1188,9 @@ PR #23. **Unmerged, and subject to the owner's review; not merge-approved.**
     3. **Truthful outcome.** Every outcome describes the executor's own transaction. It is decided from the failure
        mode the classification supports, the phase the executor was in, and whether transaction ownership held.
        - **Committed:** never without the server's confirmation of the executor's own transaction. The confirmation
-         counts only together with the ownership check of the same commit step.
+         counts only together with the ownership check of the same commit step. The one transaction without that
+         check is a tenant transaction that no context joined: it sent no statement, so there is nothing whose
+         ownership could have been lost.
        - **Not committed:** only when sufficient evidence establishes that the original transaction was not applied.
          Two situations can provide it, and only while nothing indicates an ownership violation:
          - the executor never sent the COMMIT;
@@ -1248,13 +1250,20 @@ PR #23. **Unmerged, and subject to the owner's review; not merge-approved.**
       on an open connection, before any commit batch, is the same violation. This closes
       `KnownRisk-ControlPlaneReplacedTransaction` **for commit paths**.
     - **Amendment to "no extra round trip" (owner decision OD-4, option U3).** A user-scoped transaction and every
-      tenant transaction store the token without a statement of their own. An **unscoped transaction that may
+      tenant transaction a context joins store the token without a statement of their own (a tenant transaction a
+      context joined without it is refused before the commit). An **unscoped transaction that may
       commit** (today: email verification) sends one statement at begin for it. An unscoped transaction that never
       commits (the registration and resend lookups) is declared rollback-only: it sends no statement, stores no
       token, and a commit outcome from it is refused. Neither pads nor equalizes timing (A4.13); I01-T03 stays open.
     - **Development-time controls.** Architecture tests screen production SQL text for transaction control,
-      savepoints, session resets and changes of a forced limit, and the lifecycle-owner test covers the savepoint
-      APIs. They exist because the check runs on commit paths only (item 5 above).
+      savepoints, session resets and changes of a forced limit, the lifecycle-owner test covers the savepoint
+      APIs, and a guardrail keeps the token setting out of every file but the executors' own. They exist because
+      the check runs on commit paths only (item 5 above). The screen is a guard against the ordinary mistake, not a
+      proof: it reads the string literals of the compiled code, so it does not see SQL composed at run time, and
+      it recognizes a lower-case statement only in its plain forms.
+    - **What the check is not.** It detects a transaction that was ended or replaced behind an executor by
+      mistake. It is not a defence against code inside the transaction that reads the token and copies it into a
+      replacement on purpose; such code already runs with the transaction's full rights.
 
     **M-1** stays Major and open until the timeout policy and its tests are merged. This amendment defines what
     "resolved" will mean; it does not resolve it. Closing M-1 after that merge is the owner's decision; the production

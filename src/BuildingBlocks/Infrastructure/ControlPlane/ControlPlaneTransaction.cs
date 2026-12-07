@@ -49,7 +49,6 @@ public sealed partial class ControlPlaneTransaction(
     internal const string SetUserAndOwnerSql =
         "SELECT set_config('app.user_id', $1, true), set_config('" + TransactionOwnership.Setting + "', $2, true)";
 
-    private const string CommitProbeSql = "SELECT 1";
     private const string CommitSql = "COMMIT";
 
     private const string AbortedMessage =
@@ -190,17 +189,15 @@ public sealed partial class ControlPlaneTransaction(
     /// </summary>
     private async Task VerifiedCommitAsync()
     {
+        // Every transaction that may commit stored its token when it began. Without one the commit is refused and rolled
+        // back by the caller's failure path, never sent unverified.
+        var token = _ownershipToken ?? throw new InvalidOperationException(RollbackOnlyMessage);
         _settled = true;
         var connection = _connection!;
-        var ownershipProbed = _ownershipToken is not null;
         NpgsqlBatch batch;
         try
         {
-            var probe = new NpgsqlBatchCommand(ownershipProbed ? TransactionOwnership.ProbeSql : CommitProbeSql);
-            if (ownershipProbed)
-            {
-                probe.Parameters.Add(new NpgsqlParameter { Value = _ownershipToken });
-            }
+            var probe = new NpgsqlBatchCommand(TransactionOwnership.ProbeSql) { Parameters = { new NpgsqlParameter { Value = token } } };
 
             batch = new NpgsqlBatch(connection, _transaction)
             {
@@ -241,7 +238,7 @@ public sealed partial class ControlPlaneTransaction(
         }
         catch (Exception ex) when (IsCleanupFailure(ex))
         {
-            var failed = TransactionOutcomeClassifier.CommitFailed(openBefore, ex, TransactionOutcomeClassifier.IsOpen(connection), ownershipProbed);
+            var failed = TransactionOutcomeClassifier.CommitFailed(openBefore, ex, TransactionOutcomeClassifier.IsOpen(connection), ownershipProbed: true);
             if (failed == TransactionOutcomeClass.AbortedRefusal)
             {
                 _settled = false; // the aborted transaction is still open: it is rolled back explicitly

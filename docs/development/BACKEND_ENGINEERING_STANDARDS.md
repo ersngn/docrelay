@@ -228,8 +228,13 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
   token stored when the transaction begins is checked by the commit probe, and a transaction that was ended or
   replaced behind the executor is refused as an ownership violation with unknown earlier effects.
   - **Never** send transaction control, a savepoint, a session reset or a change of a forced limit as SQL text, and
-    never call a savepoint API. Architecture tests screen for them; the only transaction control in SQL text is the
-    executors' own COMMIT.
+    never call a savepoint API. Architecture tests screen the string literals of the compiled code for them (any
+    letter case for the plain forms; SQL comments and dollar-quoted bodies removed first); the only transaction
+    control in SQL text is the executors' own COMMIT. The screen does not see SQL composed at run time, so the rule
+    holds by review as well.
+  - **Never** read, write or copy the ownership token setting outside `TransactionOwnership` and its three users
+    (a guardrail test pins the files). The check finds a transaction ended or replaced by mistake; it is not a
+    defence against code that copies the token on purpose.
   - The check runs on commit paths only. A premature COMMIT followed by a rollback outcome, an exception or an
     aborted transaction, and a savepoint rollback, are not detected at runtime (accepted for development; the
     production disposition is open).

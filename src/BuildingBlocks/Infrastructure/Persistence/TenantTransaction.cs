@@ -83,6 +83,18 @@ internal sealed class TenantTransaction(NpgsqlConnection connection, NpgsqlTrans
 
     public void ExitTopLevel() => Volatile.Write(ref _topLevelBusy, 0);
 
+    /// <summary>True once any context has an enlistment record (pending or completed).</summary>
+    public bool HasEnlistments
+    {
+        get
+        {
+            lock (_enlisted)
+            {
+                return _enlisted.Count > 0;
+            }
+        }
+    }
+
     /// <summary>The context's enlistment record, if any (pending or completed).</summary>
     public Enlistment? Find(TenantDbContext context)
     {

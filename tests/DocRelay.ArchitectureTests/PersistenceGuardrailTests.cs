@@ -55,6 +55,32 @@ public sealed partial class PersistenceGuardrailTests
     }
 
     /// <summary>
+    /// ADR-015 A4.6 (P1-D.2): the ownership token setting is named only in <c>TransactionOwnership</c>, and only the two
+    /// executors, the tenant interceptor and the outcome classifier use that type. Work inside a transaction never reads,
+    /// writes or copies the token; the check does not defend against code that does so on purpose, and this keeps it
+    /// from happening by accident.
+    /// </summary>
+    [Fact]
+    public void Only_the_executors_and_the_tenant_interceptor_use_the_ownership_token()
+    {
+        var literal = Sources().Where(static s => s.Text.Contains("transaction_owner", StringComparison.OrdinalIgnoreCase)).Select(static s => s.Path).ToList();
+        var users = Sources().Where(static s => s.Text.Contains("TransactionOwnership.", StringComparison.Ordinal)).Select(static s => s.Path)
+            .Order(StringComparer.Ordinal).ToList();
+
+        Assert.Equal(["src/BuildingBlocks/Infrastructure/Persistence/TransactionOwnership.cs"], literal);
+        Assert.Equal(OwnershipTokenUsers, users);
+    }
+
+    private static readonly string[] OwnershipTokenUsers =
+    [
+        "src/BuildingBlocks/Infrastructure/ControlPlane/ControlPlaneTransaction.cs",
+        "src/BuildingBlocks/Infrastructure/Persistence/TenantScopeInterceptor.cs",
+        "src/BuildingBlocks/Infrastructure/Persistence/TenantTransaction.cs",
+        "src/BuildingBlocks/Infrastructure/Persistence/TenantUnitOfWorkImpl.cs",
+        "src/BuildingBlocks/Infrastructure/Persistence/TransactionOutcomeClassifier.cs",
+    ];
+
+    /// <summary>
     /// ADR-015 §2 (I01-T01): <c>app.user_id</c> is set transaction-locally, with a bind parameter, only at the start of a
     /// control-plane transaction by the executor (<c>ControlPlaneTransaction</c>).
     /// </summary>

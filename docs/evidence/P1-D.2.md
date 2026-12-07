@@ -2,18 +2,19 @@
 
 - **Type:** owner-authorized work package (not a backlog story; no `progress.json` or `amendment_progress.json`
   entry).
-- **Authorization (2026-12-04):** investigation, architecture, design documentation, bounded diagnostic experiments
-  and independent architectural review only. **Production implementation is not authorized.**
+- **Authorization of the design phase (2026-12-04; historical):** investigation, architecture, design documentation,
+  bounded diagnostic experiments and independent architectural review only. Production implementation was not
+  authorized then; the owner authorized it later (§8, §9.6 and the directive of 2026-12-07).
 - **Status:** **implemented in full** on the consolidated branch `task/P1-final-foundation-remediation` (PR #36),
   under the owner's final P1 directive of 2026-12-07. Not merged. §10 is the record of the first part (outcome
   classification, logging, timeout policy; PR #30), §11 of the rest (ownership, repeat safety, errata, the negative
   controls on PostgreSQL and the in-flight check).
 - **Risk level: HIGH.** It concerns both transaction executors' ownership, commit outcome and timeout behaviour
   (workflow §2).
-- **Branch:** `task/P1-D.2-transaction-ownership-integrity`, created from main
-  `e15d0dcf6a94220fc5717c4831706955cea8ed9c` before any file was written. Not pushed; no PR.
-- **Nothing here is approved.** No marker, timeout value, outcome type, idempotency mechanism or architectural change
-  in this note is approved until the owner says so.
+- **Branch of the design phase (historical):** `task/P1-D.2-transaction-ownership-integrity`, created from main
+  `e15d0dcf6a94220fc5717c4831706955cea8ed9c` before any file was written; later pushed as PR #30.
+- **Approval:** §1 to §7 are the design as it was proposed; when they were written nothing in them was approved. What
+  the owner approved is recorded in §8 and §9.6.
 
 **Evidence labels used throughout.** Every assertion carries one:
 
@@ -1903,8 +1904,9 @@ first, then the same disposal):
 | # | Point | What was done |
 |---|---|---|
 | 1 | Names | the setting is `app.transaction_owner`; the options are `Unscoped` (may commit) and `UnscopedRollbackOnly`, with `CanCommit` |
-| 2 | An ownership violation found while an exception of the work is propagating | logged as Critical; the caller keeps the work's exception (an outcome never replaces it) |
+| 2 | An ownership violation found while an exception of the work is propagating | logged as Critical; the caller keeps the work's exception (an outcome never replaces it). §2.8 M27 reads as if the caller got the violation in this case too, so this is **a deviation for the owner to confirm** (§11.7). Pinned by a test on each executor since the final review |
 | 3 | TD-01's own control (the receipt completed in a separate transaction) | not executed: it needs a restructured idempotency behaviour to plant. The test would then see no replay |
+| 4 | TA-01 and TA-09 ("no added round trip") | shown by construction, **not counted on the wire**: the token is a second `set_config` in the statement the transaction already sends (one statement, pinned by unit tests and by the site counts of the raw-SQL inventory). The approved rows name a counting method of an existing test; no such test exists. **A deviation for the owner to confirm** (§11.7) |
 
 ### 11.5 Runs
 
@@ -1912,7 +1914,28 @@ first, then the same disposal):
 |---|---|---|
 | PR CI [47772559080](https://github.com/ersngn/docrelay/actions/runs/47772559080) | `364bd8d` (ownership and repeat-safety tests) | **success**: 1872 tests, 0 failed, 0 skipped; `CI gate` success |
 
-Later heads of the consolidated branch are recorded in `docs/evidence/P1-FINAL.md`.
+Later heads of the consolidated branch are recorded in `docs/evidence/P1-FINAL.md` (§7).
+
+### 11.7 Changes after the final consolidated review
+
+The three independent reviews of the whole branch (architecture, code, security; `docs/evidence/P1-FINAL.md` §8) found
+no Blocker and no Major in this package. What changed because of them:
+
+| Finding | Change |
+|---|---|
+| A tenant context whose interceptor does not know the executor would join without the token and commit with the plain probe (security; not reachable in the production composition) | **Fail closed:** a transaction a context joined without the token is refused before the commit (`TenantUnitOfWork.CommitAsync`); the plain probe stays only for a transaction no context joined. Test: `A_context_that_joined_without_the_ownership_token_cannot_commit` |
+| The control-plane commit fell back to the plain probe if the token were ever missing (code review; unreachable today) | **Fail closed:** a commit without a token is refused; the control plane has no plain probe any more |
+| The token flag was set after the scope command's admission ended (architecture note) | set inside the admission, on both paths |
+| The exception path after a premature commit was not pinned (architecture) | `An_exception_after_a_premature_commit_keeps_the_exception_and_reports_the_violation` on both executors; `A_rollback_only_transaction_committed_behind_the_executor_is_an_ownership_violation` |
+| The SQL-text screen missed lower case, leading comments, the `set_config` form of a limit change and any text containing `$$`; nothing pinned who names the token setting (architecture, security) | the screen removes comments and dollar-quoted bodies first, recognizes the plain statements in any letter case and limit changes in every form; a guardrail pins the five files that use `TransactionOwnership`. What the screen still cannot see is stated in ADR-015 A4.6 and the standards |
+| Records: the ADR's "every tenant transaction", the threat model, inventory rows RS-21 and RS-23, this file's header, the ports' documentation | corrected |
+
+**For the owner to confirm (nothing here is treated as approved by silence):** decision 2 and decision 4 of §11.4;
+items 3 and 4 of §10.9 (TC-11 not executed; decisions 3 and 6 to 10 of §10.2); TD-01's own control not executed.
+
+Recorded without a change: SQLSTATE 22012 raised by something else inside COMMIT (a deferred trigger) would be
+reported as an ownership violation. That is the conservative direction (nothing is reported as committed), and the
+product schema has no such trigger.
 
 ### 11.6 Still open after P1-D.2
 

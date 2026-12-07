@@ -66,7 +66,8 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
     // Outcomes of a refused commit: each says only what is known, and only about the executor's own transaction.
     private const string Disqualified =
         "The tenant transaction was aborted and its commit refused (a command or SaveChanges failed or was cancelled, a " +
-        "context could not join, or an operation of it overlapped or was still running when the outcome was decided)";
+        "context could not join or joined without the ownership token, or an operation of it overlapped or was still " +
+        "running when the outcome was decided)";
 
     private const string AbortedMessage = Disqualified + "; the executor rolled this transaction back and did not commit it (fail closed).";
 
@@ -406,6 +407,14 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
 
     private async Task CommitAsync(TenantTransaction transaction, CancellationToken cancellationToken)
     {
+        if (transaction.HasEnlistments && !transaction.IsOwnershipEstablished)
+        {
+            // A context joined, so its scope statement ran, and that statement stores the ownership token. Without the
+            // token (a context whose interceptor does not know this executor) the commit could not be verified: it is
+            // refused, never sent with the plain probe.
+            transaction.MarkFailed();
+        }
+
         if (transaction.Failed)
         {
             throw await RefuseAsync(transaction, TransactionOutcomeReport.Phases.BeforeCommit, cause: null).ConfigureAwait(false);
@@ -457,7 +466,7 @@ public sealed partial class TenantUnitOfWork(IServiceProvider services, IWorkspa
     /// <item>the ownership probe failing, or a batch the provider refuses to construct while the connection is open: the
     /// transaction was ended or replaced behind the executor (an ownership violation; the effects of the earlier work
     /// are unknown). A transaction no context adopted sent no statement and carries no token: it commits with the plain
-    /// probe.</item>
+    /// probe. One that a context joined without the token never reaches this step (<see cref="CommitAsync"/>).</item>
     /// </list>
     /// After any of these except the first, the provider's rollback is not called: on a transaction the server already
     /// ended it throws the same refusal as for one ended behind the executor, so it proves nothing. Disposal rolls back

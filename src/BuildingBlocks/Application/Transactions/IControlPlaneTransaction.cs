@@ -14,6 +14,10 @@ namespace DocRelay.BuildingBlocks.Application.Transactions;
 /// <item>A database error aborts the PostgreSQL transaction (no savepoints), and a later COMMIT would silently roll back.
 /// Work that catches a provider exception therefore never returns a commit outcome. If it does, the commit is refused
 /// (an exception, nothing committed): the executor verifies the commit, including after failures it never saw.</item>
+/// <item>The commit is verified against the transaction the executor began. If that transaction was ended or replaced
+/// behind the executor, the call fails with an exception that says the effects of the earlier work are unknown; this
+/// can also answer a rollback outcome. A rollback-only transaction
+/// (<see cref="ControlPlaneTransactionOptions.UnscopedRollbackOnly"/>) refuses a commit outcome.</item>
 /// </list>
 /// </summary>
 public interface IControlPlaneTransaction

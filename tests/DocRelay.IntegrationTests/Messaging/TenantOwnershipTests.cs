@@ -4,8 +4,10 @@ using DocRelay.BuildingBlocks.Infrastructure.Messaging;
 using DocRelay.BuildingBlocks.Infrastructure.Persistence;
 using DocRelay.IntegrationTests.Database;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using static DocRelay.IntegrationTests.Database.TenantTestHelpers;
@@ -332,6 +334,63 @@ public sealed class TenantOwnershipTests(PostgresFixture fixture) : IAsyncLifeti
         AssertOwnershipViolation(error, "before commit");
         Assert.Equal(1L, await Parents("committed-then-rollback-outcome"));
         await AssertNextScopeCommitsAsync("after-premature-commit-and-rollback-outcome");
+    }
+
+    /// <summary>TA-21, the exception path: the work throws after its transaction was already committed behind the
+    /// executor. The caller keeps the work's own exception; the rollback the provider refused is reported as an ownership
+    /// violation, and the earlier write is durable.</summary>
+    [Fact]
+    public async Task An_exception_after_a_premature_commit_keeps_the_exception_and_reports_the_violation()
+    {
+        await using var x = Start();
+
+        var error = await Record.ExceptionAsync(() => x.Executor.ExecuteAsync<int>(async ct =>
+        {
+            await WriteAsync(x.Probe, "committed-then-exception", ct);
+            await RawAsync(x.Probe, "COMMIT", ct);
+            throw new TimeZoneNotFoundException("original");
+        }, Ct));
+
+        Assert.IsType<TimeZoneNotFoundException>(error);
+        var logged = _logs.SingleOutcome(EventCapture.TenantOutcome, "OwnershipViolation", LogLevel.Critical);
+        Assert.Equal("before commit", logged.Fields["Phase"]);
+        Assert.Equal("unconfirmed", logged.Fields["Rollback"]);
+        Assert.Equal(1L, await Parents("committed-then-exception"));
+        await AssertNextScopeCommitsAsync("after-premature-commit-and-exception");
+    }
+
+    /// <summary>
+    /// A context whose interceptor does not know the executor joins the transaction without storing the ownership token
+    /// (a composition defect; the production registration always passes the executor). Its commit could not be verified,
+    /// so it is refused and rolled back, never sent with the plain probe.
+    /// </summary>
+    [Fact]
+    public async Task A_context_that_joined_without_the_ownership_token_cannot_commit()
+    {
+        var logs = new EventCapture();
+        await using var h = MessagingHarness.Create(db, runtime: csb => csb.MaxPoolSize = 1, configureApi: s =>
+        {
+            s.AddLogging(b => b.AddProvider(logs));
+            s.RemoveAll<IDbContextOptionsConfiguration<ProbeDbContext>>();
+            s.ConfigureDbContext<ProbeDbContext>((sp, options) => options
+                .UseModuleNpgsql(sp.GetRequiredService<RuntimeDataSource>().DataSource, ProbeDbContext.SchemaName)
+                .AddInterceptors(new TenantScopeInterceptor(sp.GetRequiredService<IWorkspaceScope>())));
+        });
+        await using var scope = h.Api.CreateAsyncScope();
+        scope.ServiceProvider.GetRequiredService<WorkspaceScope>().Enter(_wa);
+        var executor = scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>();
+        var probe = scope.ServiceProvider.GetRequiredService<ProbeDbContext>();
+
+        var error = await Record.ExceptionAsync(() => executor.ExecuteAsync(async ct =>
+        {
+            await WriteAsync(probe, "joined-without-token", ct);
+            return TransactionOutcome.Commit(5);
+        }, Ct));
+
+        Assert.Contains("did not commit it", Assert.IsType<InvalidOperationException>(error).Message, StringComparison.Ordinal);
+        var logged = logs.SingleOutcome(EventCapture.TenantOutcome, "AbortedRefusal", LogLevel.Warning);
+        Assert.Equal("confirmed", logged.Fields["Rollback"]);
+        Assert.Equal(0L, await Parents("joined-without-token"));
     }
 
     /// <summary>TA-23: work that closes the shared connection, or closes and reopens it, never gets its value back.</summary>
