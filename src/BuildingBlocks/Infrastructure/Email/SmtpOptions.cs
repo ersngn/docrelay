@@ -70,6 +70,12 @@ public sealed class SmtpOptions
         }
     }
 
+    private static bool IsReadableTrustAnchor(string path)
+    {
+        using var anchor = LoadTrustAnchor(path);
+        return anchor is not null;
+    }
+
     /// <summary>
     /// The names of the settings that make this configuration unusable (empty when it is valid). Never a value: the result
     /// is safe to log.
@@ -114,7 +120,7 @@ public sealed class SmtpOptions
 
         if (!string.IsNullOrEmpty(TrustedCertificateAuthorityPath)
             && (environmentName is not ("Development" or "Testing")
-                || !Path.IsPathFullyQualified(TrustedCertificateAuthorityPath) || LoadTrustAnchor(TrustedCertificateAuthorityPath) is null))
+                || !Path.IsPathFullyQualified(TrustedCertificateAuthorityPath) || !IsReadableTrustAnchor(TrustedCertificateAuthorityPath)))
         {
             problems.Add(nameof(TrustedCertificateAuthorityPath));
         }
