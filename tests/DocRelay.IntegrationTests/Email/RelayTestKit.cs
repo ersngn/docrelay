@@ -24,6 +24,9 @@ internal sealed class RecordingSender(Func<EmailMessage, int, SendOutcome>? outc
 
     public TimeSpan Delay { get; set; }
 
+    /// <summary>When set, a gated submission observes the relay's token: cancelled → interrupted (as a real transport).</summary>
+    public bool HonorCancellation { get; set; }
+
     public int MaxInFlight => Volatile.Read(ref _maxInFlight);
 
     public bool IsConfigured => true;
@@ -41,7 +44,14 @@ internal sealed class RecordingSender(Func<EmailMessage, int, SendOutcome>? outc
             Started.Release();
             if (Gate is { } gate)
             {
-                await gate.Task.WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
+                try
+                {
+                    await gate.Task.WaitAsync(TimeSpan.FromSeconds(60), HonorCancellation ? cancellationToken : TestContext.Current.CancellationToken);
+                }
+                catch (OperationCanceledException) when (HonorCancellation && cancellationToken.IsCancellationRequested)
+                {
+                    return SendOutcome.Transient("submission_interrupted");
+                }
             }
 
             if (Delay > TimeSpan.Zero)

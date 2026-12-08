@@ -501,12 +501,13 @@ public sealed class IdentityEmailRelayTests(PostgresFixture fixture, MailpitFixt
     public async Task R16_shutdown_starts_no_new_claim_and_lets_the_submission_in_flight_finish()
     {
         var rows = new[] { await QueueAsync(recipient: "s1@example.test"), await QueueAsync(recipient: "s2@example.test") };
-        var sender = new RecordingSender { Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var sender = new RecordingSender { Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), HonorCancellation = true };
         using var stopping = new CancellationTokenSource();
 
         var cycle = Relay(sender).RunOnceAsync(stopping.Token);
         Assert.True(await sender.Started.WaitAsync(TimeSpan.FromSeconds(10), Ct));
         await stopping.CancelAsync();
+        await Task.Delay(200, Ct); // a submission linked to the stopping token would be interrupted now
         sender.Gate.SetResult();
         var report = await cycle;
 
