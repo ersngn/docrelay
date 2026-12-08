@@ -51,7 +51,8 @@ internal sealed class TestApiHost : IAsyncDisposable
     /// authentication evidence.
     /// </param>
     public static async Task<TestApiHost> StartAsync(bool withIdempotencyDouble = true, IDictionary<string, string?>? settings = null,
-        Action<WebApplicationBuilder>? configure = null, string environmentName = "Testing", bool realAuthentication = false)
+        Action<WebApplicationBuilder>? configure = null, string environmentName = "Testing", bool realAuthentication = false,
+        Action<IServiceCollection>? afterComposition = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
@@ -88,6 +89,7 @@ internal sealed class TestApiHost : IAsyncDisposable
 
         ApiHost.ConfigureServices(builder);
         Identity.PasswordHashStatementGuard.Install(builder.Services);
+        afterComposition?.Invoke(builder.Services); // fault seams decorate production services after they are registered
         builder.Services.AddSingleton<IStartupFilter, PeerAddressStartupFilter>();
 
         if (!realAuthentication)

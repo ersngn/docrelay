@@ -8,6 +8,7 @@ using DocRelay.Identity.Infrastructure.Outbound;
 using DocRelay.Identity.Infrastructure.Verification;
 using DocRelay.IntegrationTests.Api;
 using DocRelay.IntegrationTests.Database;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace DocRelay.IntegrationTests.Identity;
@@ -70,8 +71,9 @@ internal sealed class SessionTestKit : IAsyncDisposable
         return settings;
     }
 
-    public Task<TestApiHost> StartAsync(IDictionary<string, string?>? overrides = null) =>
-        TestApiHost.StartAsync(settings: Settings(overrides), configure: b => b.Logging.AddProvider(Logs), realAuthentication: true);
+    public Task<TestApiHost> StartAsync(IDictionary<string, string?>? overrides = null, Action<IServiceCollection>? afterComposition = null) =>
+        TestApiHost.StartAsync(settings: Settings(overrides), configure: b => b.Logging.AddProvider(Logs), realAuthentication: true,
+            afterComposition: afterComposition);
 
     /// <summary>Registers and activates an account through the HTTP API (the token is read from the queued email).</summary>
     public async Task<string> ActivatedAccountAsync(TestApiHost host, string? email = null, string passphrase = Passphrase)
