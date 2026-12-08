@@ -9,6 +9,7 @@
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
     <!-- Validation adapter (ADR-014 decision 2); Application stays free of FluentValidation. -->
     <PackageReference Include="FluentValidation" />
+    <PackageReference Include="MailKit" />
   </ItemGroup>
 
   <ItemGroup>
