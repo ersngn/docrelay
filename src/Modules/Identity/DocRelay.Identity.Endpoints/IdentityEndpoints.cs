@@ -53,7 +53,10 @@ public sealed record EmailRequest(string? Email, string? Locale)
 
 public sealed record AcknowledgedResponse(string Message);
 
-public sealed record CsrfTokenResponse(string Token);
+public sealed record CsrfTokenResponse(string Token)
+{
+    public override string ToString() => $"{nameof(CsrfTokenResponse)} {{ redacted }}";
+}
 
 /// <summary>
 /// The I01-T01 Identity routes under /api/v1 (GetBusinessCsrf, Register, VerifyEmail, ResendVerification). All are
