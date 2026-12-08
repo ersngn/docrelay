@@ -706,7 +706,9 @@ paths:
       summary: Verify Email
       description: One-purpose expiring token; do not consume on GET. Email-first activation (ADR-015 A2) - the mailbox
         owner sets the initial display name and password; the token, profile, password and confirmation commit together;
-        no sign-in.
+        no sign-in. The request also carries the terms acceptance in the displayed version and language and, optionally,
+        marketing consent (ADR-015 A5); a version other than the published one is VALIDATION_FAILED and consumes nothing,
+        and activation is SERVICE_UNAVAILABLE while no terms version is published.
       tags:
       - Identity
       security: []
@@ -32604,10 +32606,37 @@ components:
           type: string
           minLength: 12
           maxLength: 128
+        acceptTerms:
+          type: boolean
+          description: Must be true (ADR-015 A5). Acceptance of the terms in the version below; never implied.
+        termsVersion:
+          type: string
+          minLength: 1
+          maxLength: 40
+          pattern: ^[A-Za-z0-9._-]+$
+          description: The terms version the client displayed. It must equal the server's published version.
+        locale:
+          type: string
+          enum:
+          - tr
+          - en
+          description: The language the account-completion page was shown in. Recorded with the acceptance; never defaulted.
+        marketingConsent:
+          type: boolean
+          description: Optional and independent of activation. Refused while no marketing-consent version is published.
+        marketingConsentVersion:
+          type: string
+          minLength: 1
+          maxLength: 40
+          pattern: ^[A-Za-z0-9._-]+$
+          description: Required when marketingConsent is true; the marketing-consent version the client displayed.
       required:
       - token
       - displayName
       - password
+      - acceptTerms
+      - termsVersion
+      - locale
       additionalProperties: false
     PasswordReset:
       type: object

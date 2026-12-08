@@ -428,6 +428,25 @@ public sealed partial class BackendStandardsTests
     }
 
     /// <summary>
+    /// ADR-015 Amendment A5 (T26): consent records are written with an activation or not at all, so only the VerifyEmail
+    /// use case reaches the recorder (inside its transaction lambda), and only the recorder adds rows to the consent set.
+    /// A later writer (withdrawal, re-acceptance) needs its own review before it is added here.
+    /// </summary>
+    [Fact]
+    public void Only_the_activation_use_case_writes_consent_records()
+    {
+        var recorders = Assemblies.SelectMany(IlCalls.CallSites)
+            .Where(static c => c.Callee.Name == "Record" && c.Callee.DeclaringType?.FullName == "DocRelay.Identity.Application.Accounts.Consent.IConsentRecorder")
+            .Select(static c => c.OwnerType.DeclaringType?.FullName ?? c.OwnerType.FullName).Distinct().ToList();
+        var writers = Assemblies.SelectMany(IlCalls.CallSites)
+            .Where(static c => c.Callee.Name == "get_ConsentRecords")
+            .Select(static c => c.OwnerType.FullName).Distinct().ToList();
+
+        Assert.Equal(["DocRelay.Identity.Application.Accounts.VerifyEmail.VerifyEmailHandler"], recorders);
+        Assert.Equal(["DocRelay.Identity.Infrastructure.Consent.ConsentRecorder"], writers);
+    }
+
+    /// <summary>
     /// The token-store lock contract (owner's final review §6): only the reviewed use cases read or write verification
     /// token state, and each of them locks the account first (pinned by the ordered statement shapes of
     /// <c>GeneratedSqlTests</c>). A new caller must be reviewed for transaction and lock order before it is added here.

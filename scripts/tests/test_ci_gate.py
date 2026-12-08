@@ -20,8 +20,8 @@ def load(name):
 
 
 gate = load("ci_gate")
-JOBS = ["hygiene", "contract", "backend", "frontend", "marketing-e2e", "portal-e2e", "ui-components"]
-FRONTEND_JOBS = ["frontend", "marketing-e2e", "portal-e2e", "ui-components"]
+JOBS = ["hygiene", "contract", "backend", "frontend", "marketing-e2e", "portal-e2e", "identity-e2e", "ui-components"]
+FRONTEND_JOBS = ["frontend", "marketing-e2e", "portal-e2e", "identity-e2e", "ui-components"]
 ALL_GREEN = {job: {"result": "success"} for job in JOBS}
 
 

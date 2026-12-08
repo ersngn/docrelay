@@ -3,13 +3,19 @@
 import { Button } from "@docrelay/ui/button";
 import { Languages } from "lucide-react";
 import { usePathname } from "next/navigation";
-import { useId } from "react";
+import { createContext, useContext, useId } from "react";
 
 import { LOCALE_COOKIE, LOCALE_NAME, otherLocale, type Locale } from "../lib/i18n/locales.ts";
 import { common } from "../lib/i18n/messages/common.ts";
 import { localeSwitchPath, localeSwitchUrl } from "../lib/i18n/switch.ts";
 
 const ONE_YEAR = 60 * 60 * 24 * 365;
+
+/**
+ * A URL fragment (without "#") that the page holds in memory and that must survive a language switch:
+ * the verification page's link token. Null everywhere else.
+ */
+export const LocaleSwitchFragmentContext = createContext<string | null>(null);
 
 /*
  * Language switch (TR ⇄ EN). A button, not a link: no route data (workspace id, recipient token,
@@ -22,10 +28,11 @@ export function LocaleSwitch({ locale }: { locale: Locale }) {
   const target = otherLocale(locale);
   const pathname = usePathname();
   const descriptionId = useId();
+  const carriedFragment = useContext(LocaleSwitchFragmentContext);
   if (localeSwitchPath(pathname, target) === null) return null;
 
   function onSwitch() {
-    const url = localeSwitchUrl(window.location, target);
+    const url = localeSwitchUrl(window.location, target, carriedFragment ?? undefined);
     if (url === null) return;
     const secure = window.location.protocol === "https:" ? "; Secure" : "";
     document.cookie = `${LOCALE_COOKIE}=${target}; Path=/; Max-Age=${ONE_YEAR}; SameSite=Lax${secure}`;

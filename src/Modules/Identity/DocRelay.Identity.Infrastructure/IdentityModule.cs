@@ -3,6 +3,7 @@ using DocRelay.BuildingBlocks.Infrastructure.Cqrs;
 using DocRelay.BuildingBlocks.Infrastructure.Modules;
 using DocRelay.BuildingBlocks.Infrastructure.Validation;
 using DocRelay.Identity.Application.Accounts;
+using DocRelay.Identity.Application.Accounts.Consent;
 using DocRelay.Identity.Application.Accounts.Register;
 using DocRelay.Identity.Application.Accounts.ResendVerification;
 using DocRelay.Identity.Application.Accounts.VerifyEmail;
@@ -10,6 +11,7 @@ using DocRelay.Identity.Application.Verification;
 using DocRelay.Identity.Domain.Accounts;
 using DocRelay.Identity.Domain.Verification;
 using DocRelay.Identity.Infrastructure.Accounts;
+using DocRelay.Identity.Infrastructure.Consent;
 using DocRelay.Identity.Infrastructure.Outbound;
 using DocRelay.Identity.Infrastructure.Persistence;
 using DocRelay.Identity.Infrastructure.Validation;
@@ -52,6 +54,13 @@ public sealed class IdentityModule : IModule
         services.AddScoped<IVerificationClock, DatabaseVerificationClock>();
         services.AddScoped<IVerificationTokenStore, VerificationTokenStore>();
         services.AddScoped<IVerificationEmailQueue, VerificationEmailQueue>();
+
+        // Consent at activation (ADR-015 Amendment A5): the published versions and the append-only records.
+        services.AddOptions<ConsentOptions>().Bind(configuration.GetSection(ConsentOptions.SectionName)).ValidateOnStart();
+        services.AddSingleton<IValidateOptions<ConsentOptions>, ConsentOptionsValidator>();
+        services.AddSingleton<IConsentPolicy, ConsentPolicy>();
+        services.AddSingleton<IConsentDriftLog, ConsentDriftLog>();
+        services.AddScoped<IConsentRecorder, ConsentRecorder>();
 
         // Accounts: ASP.NET Core Identity (user creation and password policy) behind the Application ports.
         services.AddScoped<IAccountStore, AccountStore>();

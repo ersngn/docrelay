@@ -25,6 +25,10 @@ export const PAGES = [
   { name: "locale not-found", path: (l: PortalLocale) => `/${l}/w/not-a-uuid`, status: 404, localized: true },
   { name: "unsupported locale (bilingual 404)", path: () => `/de/w/${WS}`, status: 404, localized: false },
   { name: "runtime error boundary", path: (l: PortalLocale) => `/${l}/e2e-fixtures/error`, status: 500, localized: true },
+  // I01-T02: registration and account completion (synthetic document configuration; see playwright.config.ts).
+  { name: "sign-up", path: (l: PortalLocale) => `/${l}/signup`, status: 200, localized: true },
+  { name: "verification without a link", path: (l: PortalLocale) => `/${l}/verify-email`, status: 200, localized: true },
+  { name: "account completion", path: (l: PortalLocale) => `/${l}/verify-email#token=${TOKEN}`, status: 200, localized: true },
 ] as const;
 
 /** Opens a page at a viewport, theme and (if the page is localized) locale; waits for hydration. */
@@ -62,13 +66,19 @@ export async function runAxe(page: Page, tags = ["wcag2a", "wcag2aa", "wcag21a",
 
 export const horizontalOverflow = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
 
-/** Interactive targets under 44x44 (inline links in running text are exempt, WCAG 2.5.8). */
+/**
+ * Interactive targets under 44x44 (inline links in running text are exempt, WCAG 2.5.8). A checkbox is measured
+ * by its label row, which is its hit area (the shared Checkbox toggles on the whole row); Radix's hidden native
+ * input is not a target.
+ */
 export function smallTargets(page: Page): Promise<string[]> {
   return page.evaluate(() => {
     const small: string[] = [];
     for (const el of document.querySelectorAll<HTMLElement>("button, a[href], input, select, textarea")) {
       if (el.closest("[aria-hidden=true]") || el.closest("[data-link-variant=inline]")) continue;
-      const r = el.getBoundingClientRect();
+      if (el instanceof HTMLInputElement && el.type === "checkbox" && el.getAttribute("aria-hidden") === "true") continue;
+      const target = el.getAttribute("role") === "checkbox" ? (el.parentElement ?? el) : el;
+      const r = target.getBoundingClientRect();
       if (r.width <= 1 || r.height <= 1) continue; // visually hidden skip link (not focused)
       if (r.width < 43.5 || r.height < 43.5) small.push(`${el.tagName.toLowerCase()} "${el.textContent?.trim().slice(0, 30)}" ${Math.round(r.width)}x${Math.round(r.height)}`);
     }

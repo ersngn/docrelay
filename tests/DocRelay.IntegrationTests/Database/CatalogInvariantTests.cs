@@ -140,7 +140,13 @@ public sealed class CatalogInvariantTests(PostgresFixture db)
             "ALTER ROLE docrelay_scheduler NOLOGIN;",
             "ALTER ROLE docrelay_control INHERIT;",
             "ALTER ROLE docrelay_mailer SET statement_timeout = '1s';",
-            "GRANT pg_monitor TO docrelay_migrator;"),
+            "GRANT pg_monitor TO docrelay_migrator;",
+            // 31. (ADR-015 A5) the consent evidence becomes readable, changeable, reachable by another role, or gets a policy
+            "GRANT SELECT (version) ON identity.consent_records TO docrelay_control;",
+            "GRANT UPDATE (decision) ON identity.consent_records TO docrelay_control;",
+            "GRANT INSERT (recorded_at) ON identity.consent_records TO docrelay_control;",
+            "GRANT SELECT (id) ON identity.consent_records TO docrelay_mailer;",
+            "CREATE POLICY consent_open ON identity.consent_records USING (true);"),
             connection, transaction))
         {
             await setup.ExecuteNonQueryAsync(Ct);
@@ -193,6 +199,12 @@ public sealed class CatalogInvariantTests(PostgresFixture db)
         ExpectReviewed("cluster", "unexpected or altered role", "docrelay_control|super=false|bypassrls=false|createrole=false|createdb=false|login=true|inherit=true|");
         ExpectReviewed("cluster", "unexpected or altered role", "docrelay_mailer|super=false|bypassrls=false|createrole=false|createdb=false|login=true|inherit=false|config=statement_timeout=1s|");
         ExpectReviewed("cluster", "unexpected or altered role", "|config=|memberof=pg_monitor");
+        Assert.Contains(violations, v => v == "identity.consent_records: docrelay_control SELECT columns are [version], expected []");
+        Assert.Contains(violations, v => v == "identity.consent_records: docrelay_control UPDATE columns are [decision], expected []");
+        Assert.Contains(violations, v => v.StartsWith("identity.consent_records: docrelay_control INSERT columns are [decision,document,id,locale,recorded_at,", StringComparison.Ordinal));
+        Assert.Contains(violations, v => v == "identity.consent_records: docrelay_mailer SELECT columns are [id], expected []");
+        Assert.Contains(violations, v => v == "role docrelay_mailer reaches identity.consent_records");
+        Assert.Contains(violations, v => v.StartsWith("identity.consent_records: a global Identity table carries RLS or a policy", StringComparison.Ordinal));
         Expect("parent_ok", "role docrelay_probe_reach holds TRUNCATE");
         Assert.Equal([$"{bad}.parent_ok: role docrelay_probe_reach holds TRUNCATE"],
             violations.Where(v => v.StartsWith($"{bad}.parent_ok:", StringComparison.Ordinal)));

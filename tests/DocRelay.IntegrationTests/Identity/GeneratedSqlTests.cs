@@ -70,10 +70,11 @@ public sealed partial class GeneratedSqlTests(PostgresFixture fixture) : IAsyncL
         Assert.Matches(@"u\.id = @\w+ AND NOT \(u\.email_confirmed\) AND u\.concurrency_stamp = @\w+$", activation.Trim());
 
         // Lock order (account before token), one decision clock reading plus the store's re-check reading, then the
-        // writes in their original order (ADR-015 A4.5).
+        // writes in their original order (ADR-015 A4.5). Activation ends with the terms acceptance record, after the
+        // activation statement and in the same transaction (Amendment A5).
         Assert.Equal(["INSERT users", "LOCK user_tokens", "CLOCK", "CLOCK", "INSERT user_tokens", "INSERT outbound_messages"], Shape(register));
         Assert.Equal(["LOCK users", "LOCK user_tokens", "CLOCK", "CLOCK", "UPDATE user_tokens", "INSERT outbound_messages"], Shape(resend));
-        Assert.Equal(["LOCK users", "LOCK user_tokens", "CLOCK", "CLOCK", "UPDATE user_tokens", "UPDATE users"], Shape(verify));
+        Assert.Equal(["LOCK users", "LOCK user_tokens", "CLOCK", "CLOCK", "UPDATE user_tokens", "UPDATE users", "INSERT consent_records"], Shape(verify));
 
         var all = register.Concat(resend).Concat(verify).ToList();
         // The executor owns the transaction: EF must not wrap SaveChanges in savepoints (extra round trips on the issuing

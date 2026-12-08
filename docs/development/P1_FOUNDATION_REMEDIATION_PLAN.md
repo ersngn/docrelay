@@ -5,15 +5,18 @@
   and P1-D.1, which the owner authorized separately (2026-12-04) and merged (PR #28, merge commit `e15d0dc`,
   2026-12-04), and P1-C, which the owner authorized separately (2026-12-04) and merged (PR #29, merge commit `cec159e`).
   The P1-D.2 design is approved (2026-12-04); its implementation is stage 1 of the owner's fixed execution queue (below).
-  **Every remaining item of the queue (P1-D.2, P1-B, P1-A.1 to A.3, P1-H, P1-F, P1-G) is implemented on
-  the consolidated branch `task/P1-final-foundation-remediation` (PR #36, not merged)** under the owner's
-  directive of 2026-12-07 (one consolidated delivery; the owner merges manually after one final acceptance). Nothing
-  below counts as done until that pull request lands on the default branch.
+  **Every remaining item of the queue (P1-D.2, P1-B, P1-A.1 to A.3, P1-H, P1-F, P1-G) was delivered on the
+  consolidated branch `task/P1-final-foundation-remediation` and merged by the owner: PR #36, merge commit
+  `31b35944a08ac3defaa910db16973d916f49c401` (2026-12-07); post-merge main CI
+  [47810011310](https://github.com/ersngn/docrelay/actions/runs/47810011310) succeeded (1,900 tests, 0 failed,
+  0 skipped).** The owner accepted the implementation at `d9fe54a` for continued MVP development, including the
+  documented deviations and verification limitations. **That is not production approval:** every production-readiness
+  requirement below stays open.
   Owner decision Q8 of the I01-T01 remediation (2026-12-03) approved the preparation of this plan. Each further item
   needs its own owner instruction.
 - **Implementation needs a separate owner instruction per item:**
-  - merged: P1-E (PR #24), P1-D (PR #26), P1-D.1 (PR #28) and P1-C (PR #29);
-  - implemented and not merged: the remaining items, on the consolidated branch (PR #36; step table below);
+  - merged: P1-E (PR #24), P1-D (PR #26), P1-D.1 (PR #28), P1-C (PR #29) and the remaining items (PR #36; step table
+    below). The P1 queue is complete; nothing further is planned under it;
   - nothing here was implemented in PR #23;
   - merged migration behaviour is never rewritten silently.
 - **Source:** the backend audit of PR #23 (findings H7 and M9–M12, §M), plus what the I01-T01 remediation learned.
@@ -100,11 +103,14 @@ extension or new numbered package is created. The next package starts only on th
 **Owner directive (2026-12-07; this operation only):** the whole remaining queue is delivered in one continuous
 operation on one integration branch, as sequential commits per package, with the independent reviews and CI kept. A
 package that is complete and verified on that branch is enough to start the package that depends on it. The order of
-the queue is unchanged. The directive does not change the development workflow for later work, and it authorizes no
-merge: PR #36 carries everything, PR #30 (the first part of P1-D.2) stays open as its record, and the owner merges
-manually. Consolidated evidence for P1-B, P1-A, P1-H, P1-F and P1-G: `docs/evidence/P1-FINAL.md`.
+the queue is unchanged. The directive does not change the development workflow for later work, and it authorized no
+merge: PR #36 carried everything, and the owner merged it manually on 2026-12-07 (PR #30, the first part of P1-D.2,
+is contained in it and shows as merged). Consolidated evidence for P1-B, P1-A, P1-H, P1-F and P1-G: `docs/evidence/P1-FINAL.md`.
 
-**Awaiting the owner's confirmation at the final acceptance** (recorded where each arose; silence is not approval):
+**Accepted by the owner for continued MVP development (2026-12-07, at `d9fe54a`; not production approval).** The
+items below were listed as awaiting confirmation; the owner accepted the consolidated implementation "including all
+explicitly documented implementation deviations and verification limitations". They remain true descriptions of the
+code, and none of them closes a production-readiness requirement:
 - P1-D.2: the API host's handling of a request in flight at shutdown is not executed (TC-11); decisions 3 and 6 to 10
   of the first part deviate in detail from the approved text, each in the conservative direction (evidence §10.9);
   an ownership violation found while the work's exception propagates is logged, and the caller keeps its exception;
@@ -163,21 +169,21 @@ reviewable PR per step:
 | 2 | P1-D: one tenant transaction executor | P1-E | **Merged** (PR #26, merge commit `d49521a963e909d7fc8d2c001d7068b35ace42e4`, 2026-12-04; post-merge main CI [47295028957](https://github.com/ersngn/docrelay/actions/runs/47295028957) success; evidence `docs/evidence/P1-D.md`) |
 | 2a | DEV-OPT-01: risk-based development workflow and independent reviewers (not a P1 item; it governs the steps below) | P1-D | **Merged** (PR #27, merge commit `bdd83a8`, 2026-12-04; evidence `docs/evidence/DEV-OPT-01.md`) |
 | 2b | P1-D.1: control-plane verified commit (the first HIGH-risk pilot of DEV-OPT-01) | P1-D, DEV-OPT-01 merged | **Merged** (PR #28, merge commit `e15d0dcf6a94220fc5717c4831706955cea8ed9c`, 2026-12-04; post-merge main CI [47387138285](https://github.com/ersngn/docrelay/actions/runs/47387138285) success; design B′ approved 2026-12-04, design commit `0c78219`; evidence `docs/evidence/P1-D.1.md`). Resolves `KnownRisk-ControlPlaneMidStream`. Merged with one owner-accepted **development-only** limitation (M-1, command timeout) and the open `KnownRisk-ControlPlaneReplacedTransaction`. Production readiness stays blocked by the four P1-D.2 workstreams (see above) |
-| 2c | **P1-D.2 — Transaction Ownership Integrity** (HIGH risk) | P1-D.1 merged, main CI green, explicit owner authorization | **Implemented on the consolidated branch `task/P1-final-foundation-remediation` (PR #36, not merged).** Design approved by the owner (2026-12-04, `822bea4`; decisions in `docs/evidence/P1-D.2.md` §8; data-source delta §9 approved 2026-12-05). Its three parts: (1) outcome classification, logging and timeout policy: PR #30 head `1222ada` (record §10); (2) the commit-time ownership check: `364bd8d`; (3) repeat safety and the historical errata: `70b7d33`, `9bfbafe`, `f30faa7` (record §11, with the negative controls on PostgreSQL: 39 of 39 planted defects caught). The open production-readiness requirements below stay open | |
+| 2c | **P1-D.2 — Transaction Ownership Integrity** (HIGH risk) | P1-D.1 merged, main CI green, explicit owner authorization | **Merged** (PR #36, merge commit `31b3594`, 2026-12-07). Design approved by the owner (2026-12-04, `822bea4`; decisions in `docs/evidence/P1-D.2.md` §8; data-source delta §9 approved 2026-12-05). Its three parts: (1) outcome classification, logging and timeout policy: PR #30 head `1222ada` (record §10); (2) the commit-time ownership check: `364bd8d`; (3) repeat safety and the historical errata: `70b7d33`, `9bfbafe`, `f30faa7` (record §11, with the negative controls on PostgreSQL: 39 of 39 planted defects caught). The open production-readiness requirements below stay open | |
 | 3 | P1-C: one role-verification helper | — | **Merged** (PR #29, merge commit `cec159e8c92204e9bc9f6186e7bf4954db3f24c0`; post-merge main CI [47446751626](https://github.com/ersngn/docrelay/actions/runs/47446751626) success, 1695 tests; classified HIGH; evidence `docs/evidence/P1-C.md`) |
-| 4 | P1-B: independent catalog expectations for merged schemas | — | **Implemented on the consolidated branch `task/P1-final-foundation-remediation` (PR #36, not merged)**: `ef3ce9e`; evidence `docs/evidence/P1-FINAL.md` §1 | |
-| 5 | P1-A.1: freeze the Messaging migration SQL | P1-B | **Implemented on the consolidated branch `task/P1-final-foundation-remediation` (PR #36, not merged)**: `176bba1` (fingerprints pinned first in `76df7fe`); evidence `docs/evidence/P1-FINAL.md` §2 | |
-| 6 | P1-A.2: freeze the Workspaces migrations' SQL | P1-B | **Implemented on the consolidated branch `task/P1-final-foundation-remediation` (PR #36, not merged)**: `2c89d26`; evidence `docs/evidence/P1-FINAL.md` §2 | |
-| 7 | P1-A.3: freeze the remaining module migrations' SQL | P1-B | **Implemented on the consolidated branch `task/P1-final-foundation-remediation` (PR #36, not merged)**: `c2c8b2f`, `2b9d5a2`; the SQL helpers are retired and the helper baseline is empty; evidence `docs/evidence/P1-FINAL.md` §2 | |
-| 8 | P1-H: shared transaction and test infrastructure | P1-D | **Implemented on the consolidated branch `task/P1-final-foundation-remediation` (PR #36, not merged)**: `2509ba9`; evidence `docs/evidence/P1-FINAL.md` §3. The plan's "one place that clears the change tracker and connection" is not done: it would be an executor refactoring (recorded there) | |
-| 9 | P1-F: EF Core replacements (RS-13, RS-15) | P1-H (generated-SQL helper) | **Implemented on the consolidated branch `task/P1-final-foundation-remediation` (PR #36, not merged)**: `b244a57`; inventory rows RS-13 and RS-15 removed; evidence `docs/evidence/P1-FINAL.md` §4 | |
-| 10 | P1-G: analyzer and `.editorconfig` hardening | — | **Implemented on the consolidated branch `task/P1-final-foundation-remediation` (PR #36, not merged)**: `48a6367`; evidence `docs/evidence/P1-FINAL.md` §5 | |
+| 4 | P1-B: independent catalog expectations for merged schemas | — | **Merged** (PR #36, merge commit `31b3594`, 2026-12-07): `ef3ce9e`; evidence `docs/evidence/P1-FINAL.md` §1 | |
+| 5 | P1-A.1: freeze the Messaging migration SQL | P1-B | **Merged** (PR #36, merge commit `31b3594`, 2026-12-07): `176bba1` (fingerprints pinned first in `76df7fe`); evidence `docs/evidence/P1-FINAL.md` §2 | |
+| 6 | P1-A.2: freeze the Workspaces migrations' SQL | P1-B | **Merged** (PR #36, merge commit `31b3594`, 2026-12-07): `2c89d26`; evidence `docs/evidence/P1-FINAL.md` §2 | |
+| 7 | P1-A.3: freeze the remaining module migrations' SQL | P1-B | **Merged** (PR #36, merge commit `31b3594`, 2026-12-07): `c2c8b2f`, `2b9d5a2`; the SQL helpers are retired and the helper baseline is empty; evidence `docs/evidence/P1-FINAL.md` §2 | |
+| 8 | P1-H: shared transaction and test infrastructure | P1-D | **Merged** (PR #36, merge commit `31b3594`, 2026-12-07): `2509ba9`; evidence `docs/evidence/P1-FINAL.md` §3. The plan's "one place that clears the change tracker and connection" is not done: it would be an executor refactoring (recorded there) | |
+| 9 | P1-F: EF Core replacements (RS-13, RS-15) | P1-H (generated-SQL helper) | **Merged** (PR #36, merge commit `31b3594`, 2026-12-07): `b244a57`; inventory rows RS-13 and RS-15 removed; evidence `docs/evidence/P1-FINAL.md` §4 | |
+| 10 | P1-G: analyzer and `.editorconfig` hardening | — | **Merged** (PR #36, merge commit `31b3594`, 2026-12-07): `48a6367`; evidence `docs/evidence/P1-FINAL.md` §5 | |
 
 ### P1-D.2 (proposed): Transaction Ownership Integrity
 
 A separate HIGH-risk work package (owner decision 2026-12-04; P1-D.1 evidence §12). The text of this section is the
 original proposal and is kept as the record: when it was written the workstreams were **proposed only**. **Status
-(2026-12-07):** the design was approved and the package is implemented on the consolidated branch (step 2c above;
+(2026-12-07):** the design was approved, and the package was implemented and merged (step 2c above;
 `docs/evidence/P1-D.2.md` §8 to §11).
 
 | Workstream | Scope | What P1-D.1 established |

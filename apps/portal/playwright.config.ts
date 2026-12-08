@@ -19,5 +19,13 @@ export default defineConfig({
     url: "http://127.0.0.1:3201/en",
     reuseExistingServer: false,
     timeout: 60_000,
+    // I01-T02: visibly synthetic document versions and placeholder addresses, so the registration pages render.
+    // No API is configured: the browser tests answer the Identity calls themselves (e2e/auth.spec.ts).
+    env: {
+      DOCRELAY_TERMS_VERSION: "synthetic-terms-1",
+      DOCRELAY_TERMS_URL: "/{locale}/e2e-fixtures/terms/{version}",
+      DOCRELAY_PRIVACY_NOTICE_URL: "/{locale}/e2e-fixtures/privacy",
+      DOCRELAY_MARKETING_CONSENT_VERSION: "synthetic-marketing-1",
+    },
   },
 });

@@ -1,6 +1,7 @@
 /**
- * Authenticated business/recipient/ops portal. Security headers are a scaffold baseline (CSP and CSRF
- * arrive with the Identity/API integration). F05-T02: guarded areas are never cached.
+ * Authenticated business/recipient/ops portal. Security headers are a scaffold baseline. CSRF is the API's
+ * (I01-T02, through the same-origin gateway); a Content-Security-Policy is not set yet (G01-T02), including on
+ * the registration pages. F05-T02: guarded areas are never cached.
  * @type {import('next').NextConfig}
  */
 const nextConfig = {
@@ -30,6 +31,12 @@ const nextConfig = {
         headers: [{ key: "Cache-Control", value: "no-store" }],
       })),
       { source: "/:locale(tr|en)/ops", headers: [{ key: "Cache-Control", value: "no-store" }] },
+      // Registration and account completion (I01-T02): never cached, and no address or token kept by a cache.
+      ...["signup", "verify-email"].map((page) => ({
+        source: `/:locale(tr|en)/${page}`,
+        headers: [{ key: "Cache-Control", value: "no-store" }],
+      })),
+      { source: "/api/:path*", headers: [{ key: "Cache-Control", value: "no-store" }] },
     ];
   },
 };

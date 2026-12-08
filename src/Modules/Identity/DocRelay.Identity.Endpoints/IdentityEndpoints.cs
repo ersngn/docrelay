@@ -24,9 +24,24 @@ public sealed record RegisterRequest(string? Email, string? Locale)
     public override string ToString() => $"{nameof(RegisterRequest)} {{ redacted }}";
 }
 
-/// <summary>Activation (ADR-015 Amendment A2): the verification token and the mailbox owner's initial profile and password.</summary>
-public sealed record VerifyEmailRequest(string? Token, string? DisplayName, string? Password)
+/// <summary>
+/// Activation (ADR-015 Amendments A2 and A5): the verification token, the mailbox owner's initial profile and password,
+/// and what they accepted: the terms in the displayed version and language, and optionally marketing consent.
+/// </summary>
+public sealed record VerifyEmailRequest(
+    string? Token,
+    string? DisplayName,
+    string? Password,
+    bool? AcceptTerms,
+    string? TermsVersion,
+    string? Locale,
+    bool? MarketingConsent,
+    string? MarketingConsentVersion)
 {
+    /// <summary>The use case's command; only the display name is trimmed (a password and a version are taken as sent).</summary>
+    public VerifyEmailCommand ToCommand() =>
+        new(Token, DisplayName?.Trim(), Password, AcceptTerms, TermsVersion, Locale, MarketingConsent, MarketingConsentVersion);
+
     public override string ToString() => $"{nameof(VerifyEmailRequest)} {{ redacted }}";
 }
 
@@ -75,7 +90,7 @@ public sealed class IdentityEndpoints : IEndpointModule
             .RequireClientRateLimit("Register", Limit("Register", 5, TimeSpan.FromMinutes(15)));
 
         auth.MapPost("/email/verify", static async (VerifyEmailRequest body, IDispatcher dispatcher, CancellationToken ct) =>
-                (await dispatcher.SendAsync(new VerifyEmailCommand(body.Token, body.DisplayName?.Trim(), body.Password), ct).ConfigureAwait(false))
+                (await dispatcher.SendAsync(body.ToCommand(), ct).ConfigureAwait(false))
                     .ToHttpResult(static _ => TypedResults.NoContent()))
             .RequireClientRateLimit("VerifyEmail", Limit("VerifyEmail", 10, TimeSpan.FromMinutes(1)));
 

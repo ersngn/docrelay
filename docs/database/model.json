@@ -201,6 +201,53 @@
       ],
       "rules": ""
     },
+    "identity.consent_records": {
+      "scope": "G",
+      "desc": "Append-only terms acceptance and optional marketing consent at account completion (ADR-015 A5)",
+      "fields": [
+        [
+          "id",
+          "uuid",
+          "PK, UUIDv7"
+        ],
+        [
+          "user_id",
+          "uuid",
+          "FK identity.users, ON DELETE RESTRICT"
+        ],
+        [
+          "document",
+          "varchar(48)",
+          "terms / marketing"
+        ],
+        [
+          "version",
+          "varchar(40)",
+          "the compared published version"
+        ],
+        [
+          "decision",
+          "varchar(48)",
+          "terms: accepted; marketing: granted / withdrawn"
+        ],
+        [
+          "locale",
+          "varchar(10)",
+          "tr / en, the page language"
+        ],
+        [
+          "recorded_at",
+          "timestamptz=clock_timestamp()",
+          "server time; never written by the application"
+        ]
+      ],
+      "keys": [],
+      "indexes": [],
+      "refs": [
+        "user_id>identity.users.id"
+      ],
+      "rules": "INSERT-only for docrelay_control (six columns, not recorded_at); no RLS; written in the activation transaction"
+    },
     "identity.sessions": {
       "scope": "G",
       "desc": "Business/admin cookie session ticket store; ayrı audience",

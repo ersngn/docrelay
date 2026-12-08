@@ -29,6 +29,10 @@
     verification service replaces the token provider (refines D6); the policy re-check moves to the persistence
     boundary. A control-plane transaction executor is added; persistence becomes EF Core-first; the migration SQL is
     frozen. There is no schema, grant, contract or behaviour change. It supersedes the named A1/A3.2 statements.
+  - **Amendment A5 (I01-T02, 2026-12-07):** terms acceptance and optional marketing consent at account completion:
+    the `VerifyEmailRequest` consent fields, the append-only `identity.consent_records` table with an INSERT-only
+    grant, and default-closed published document versions. It resolves the A2.6/A3.6 consent handoff as a mechanism;
+    the legal texts and decisions stay open.
 - **Owner:** product/engineering owner. A security review is required before the first production
   environment (ADR-013 deferred decisions).
 - **Impacted specs:**
@@ -1390,3 +1394,79 @@ internal behavioural refinements. They are **not** a claim that absolutely no be
   reverting EF Core to narrow the gap.
 
 **Completion:** I01, I01-T01 and I01-T04 are **not** complete.
+
+## Amendment A5 — Terms acceptance and consent at account completion (owner-authorized 2026-12-07)
+
+**Status:** owner-approved design ("Approve terms and marketing", I01-T02 consolidated decision request; design note
+`docs/evidence/I01-T02.md` §3 at `d01c80d`, architect review §3.10), implemented in PR #37. It resolves the consent
+handoff of A2.6 and A3.6 **as a mechanism**. With this decision the owner accepted a default-closed mechanism with
+synthetic test versions before the legal review (`UX_Screen_Spec.md` AUTH-02). **No legal text, version scheme,
+lawful basis, retention period or marketing scope is decided here**; they stay launch gates, and no deployed
+environment publishes a version before the legal approval.
+
+**A5.1 Contract (`POST /auth/email/verify`, `VerifyEmailRequest`).**
+- **Required:** `acceptTerms` (must be `true`), `termsVersion` (1–40 characters of `[A-Za-z0-9._-]`, equal to the
+  published terms version) and `locale` (`tr` or `en`, the language the page was shown in; never defaulted).
+- **Optional:** `marketingConsent` and, when it is `true`, `marketingConsentVersion` (equal to the published
+  marketing-consent version).
+- **Errors:** shape errors are 400 `VALIDATION_FAILED` from the validator. An acceptance that is absent, null or
+  false is 400 `acceptTerms` (`REQUIRED`), answered by the validator and checked again by the use case. A version other
+  than the published one is 400 with the field `termsVersion` or `marketingConsentVersion` (`INVALID`); marketing
+  consent while none is published is 400 `marketingConsent` (`INVALID`). With no published terms version, activation
+  is 503 `SERVICE_UNAVAILABLE`.
+- **Order:** the use case reads one snapshot of the published versions, then: readiness (including "a terms version
+  is published"), the acceptance, the version comparisons, and only then the token. A consent error therefore depends only on the
+  request and the configuration, never on the token or the account, and never consumes the token.
+- **Compatibility:** a pre-release breaking change (three new required properties). The scoped exception CR-I01-08
+  lists exactly those three findings at the pinned specification hashes; CR-I01-05 is removed (its lifecycle ended).
+- `RegisterRequest`, the resend request and every response are unchanged.
+
+**A5.2 Evidence record (`identity.consent_records`).**
+- **Columns:** `id` (UUIDv7, checked), `user_id` (foreign key to `identity.users`, `ON DELETE RESTRICT`), `document`
+  (`terms` or `marketing`), `version` (the compared published value, format-checked), `decision` (`accepted` for
+  terms; `granted` or `withdrawn` for marketing; `withdrawn` has no write path yet), `locale` (`tr`/`en`, the client's
+  statement), `recorded_at` (`DEFAULT clock_timestamp()`).
+- **Rows at activation:** one `terms`/`accepted` row, and one `marketing`/`granted` row only when consent was granted.
+  They are written in the activation's control-plane transaction, after the activation statement, and committed with
+  it or not at all.
+- **Grant:** `docrelay_control` may INSERT the six columns other than `recorded_at`, and nothing else (no SELECT,
+  UPDATE, DELETE, TRUNCATE, REFERENCES or TRIGGER). No other application role and not PUBLIC get anything. The insert
+  returns nothing.
+- **No RLS:** a global Identity table like `identity.users` (A1.1). An insert policy on the user id would need the user
+  scope to be entered before the token is verified, which §2 forbids for a client-supplied id, and it would not stop a
+  stolen credential.
+- **Migration:** `ConsentRecords`, additive, with a frozen, hash-pinned grant script. Its down path drops the table
+  and exists for development only (it destroys evidence); production moves forward only.
+- **What a row proves:** the token holder submitted acceptance of version X in language L at server time T. It does
+  not prove that a document was displayed. Document addresses are derived from the version and never change in
+  place (convention).
+
+**A5.3 Invariants and enforcement.**
+- **I-1 (application path):** the activation use case never confirms an account without writing, in the same
+  transaction, a terms record of the compared version.
+- **I-2:** no record exists for an activation that did not commit. **I-3:** version and time come from the server.
+  **I-4:** granting or declining marketing consent never changes the outcome of activation. **I-5:** no application
+  role can change or remove a record. **I-6:** a consent error reveals nothing about the token or the account.
+- **Enforced by tests:** `ConsentAtActivationTests` (PostgreSQL, real role), the Identity catalog expectation with
+  negative controls, `GeneratedSqlTests` (statement order), unit tests of the request shape and configuration, the
+  start-up validation test and the architecture test `Only_the_activation_use_case_writes_consent_records`. Planted
+  defects for I-1 to I-4 and I-6 and for the single writer were run on the never-merge branch
+  `mutation/i01-t02-consent` (evidence I01-T02 §10).
+- **Version drift:** a refused version (or marketing consent while none is published) is marked by the warning event
+  42001 (`ConsentDriftLog`), which names the document kind only, never a version, token or address. Any client can
+  cause single events (and pages opened before a version change do), so an alert should look at these events together
+  with the absence of successful activations: that combination can indicate that the portal and the API publish
+  different versions, which stops every activation.
+
+**A5.4 Configuration (default closed).** `Identity:Consent:TermsVersion` and `Identity:Consent:MarketingVersion` on
+the API; the portal shows the forms only when its own terms version and the TR/EN document addresses are configured.
+The portal's check is presentation, not enforcement: `POST /auth/register` stays reachable, and public registration
+stays a deployment gate. A malformed configured version stops the host at startup.
+
+**A5.5 Residual risk (accepted for development; production disposition with the security review).** A compromised
+`docrelay_control` credential can insert records for any account, and can still activate a pending account without a
+record (the A2.3 residual). The check is not a defence against that credential.
+
+**A5.6 Defaults that wait for the legal review.** Declining marketing writes no row; no IP address or user agent is
+stored; `ON DELETE RESTRICT` (erasing an account requires the records to be removed or anonymised first). Also open:
+the re-acceptance policy when a version changes, the withdrawal path, and notice and retention for pending accounts.

@@ -1,0 +1,151 @@
+using System.Globalization;
+using System.Text.Json;
+using DocRelay.Identity.Domain.Verification;
+using DocRelay.Identity.Infrastructure.Outbound;
+using DocRelay.Identity.Infrastructure.Verification;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Options;
+using Npgsql;
+
+// I01-T02 end-to-end fixtures (see the project file). Usage, with the same configuration as the API under test
+// (environment variables) plus ConnectionStrings__DocRelayE2EAdmin:
+//   latest-token <email>    the token of the newest verification message queued for the address
+//   message-count <email>   how many verification messages were queued for the address
+//   expired-token <email>   replaces the pending account's token with a correctly signed one that expired an hour ago
+//   account <email>         the account's activation state and consent records, as JSON
+// Every value printed is synthetic test data; a command fails with exit code 1 and a short reason.
+var configuration = new ConfigurationBuilder().AddEnvironmentVariables().Build();
+// It reads and rewrites verification tokens: only ever against the throwaway database of a test run, which the caller
+// states explicitly.
+if (configuration["DOCRELAY_E2E_THROWAWAY_DATABASE"] != "yes")
+{
+    return Fail("refused: set DOCRELAY_E2E_THROWAWAY_DATABASE=yes, and only for the throwaway database of a test run");
+}
+
+if (args is not [var command, var email])
+{
+    return Fail("usage: <latest-token|message-count|expired-token|account> <email>");
+}
+
+var admin = configuration.GetConnectionString("DocRelayE2EAdmin");
+if (string.IsNullOrWhiteSpace(admin))
+{
+    return Fail("ConnectionStrings__DocRelayE2EAdmin is not set");
+}
+
+await using var connection = new NpgsqlConnection(admin);
+await connection.OpenAsync();
+
+return command switch
+{
+    "latest-token" => await LatestTokenAsync(),
+    "message-count" => Print((await ScalarAsync<long>("""
+        SELECT count(*) FROM identity.outbound_messages o JOIN identity.users u ON u.id = o.user_id
+        WHERE u.normalized_email = upper($1) AND o.kind = 'email_verification'
+        """, email)).ToString(CultureInfo.InvariantCulture)),
+    "expired-token" => await ExpiredTokenAsync(),
+    "account" => await AccountAsync(),
+    _ => Fail($"unknown command {command}"),
+};
+
+async Task<int> LatestTokenAsync()
+{
+    await using var query = new NpgsqlCommand("""
+        SELECT o.id, o.kind, o.recipient_email, o.locale, o.expires_at, o.payload
+        FROM identity.outbound_messages o JOIN identity.users u ON u.id = o.user_id
+        WHERE u.normalized_email = upper($1) AND o.kind = 'email_verification'
+        ORDER BY o.created_at DESC, o.id DESC LIMIT 1
+        """, connection);
+    query.Parameters.Add(new NpgsqlParameter { Value = email });
+    await using var reader = await query.ExecuteReaderAsync();
+    if (!await reader.ReadAsync())
+    {
+        return Fail("no verification message is queued for this address");
+    }
+
+    var binding = new OutboundBinding(reader.GetGuid(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetFieldValue<DateTimeOffset>(4));
+    var protector = new OutboundMessageProtector(Options.Create(Bind<OutboundProtectionOptions>(OutboundProtectionOptions.SectionName)));
+    return Print(protector.Unprotect(binding, reader.GetFieldValue<byte[]>(5)).Token);
+}
+
+async Task<int> ExpiredTokenAsync()
+{
+    var accountId = await ScalarAsync<Guid?>("SELECT id FROM identity.users WHERE normalized_email = upper($1) AND NOT email_confirmed", email);
+    if (accountId is not { } id)
+    {
+        return Fail("no pending account exists for this address");
+    }
+
+    // The database is the time authority (ADR-015 A2.4): the token expired an hour ago by its clock. Npgsql reads a
+    // timestamptz as a UTC DateTime.
+    var now = new DateTimeOffset(await ScalarAsync<DateTime>("SELECT clock_timestamp()"));
+    var keyOptions = new VerificationTokenKeyOptions { ActiveKeyVersion = configuration.GetValue<int>($"{VerificationTokenKeyOptions.SectionName}:ActiveKeyVersion") };
+    foreach (var key in configuration.GetSection($"{VerificationTokenKeyOptions.SectionName}:Keys").GetChildren())
+    {
+        keyOptions.Keys[key.Key] = key.Value ?? "";
+    }
+
+    var issued = new VerificationTokenService(new VerificationTokenKeys(Options.Create(keyOptions)))
+        .Issue(id, new IssuancePlan(now.AddHours(-2), now.AddHours(-1), [now.AddHours(-2)]));
+    await using var update = new NpgsqlCommand("""
+        UPDATE identity.user_tokens SET value = $2
+        WHERE user_id = $1 AND login_provider = 'DocRelay' AND name = 'EmailVerification'
+        """, connection);
+    update.Parameters.Add(new NpgsqlParameter { Value = id });
+    update.Parameters.Add(new NpgsqlParameter { Value = VerificationTokenStateCodec.Format(issued.State) });
+    return await update.ExecuteNonQueryAsync() == 1 ? Print(issued.Token) : Fail("the account has no verification token row");
+}
+
+async Task<int> AccountAsync()
+{
+    await using var query = new NpgsqlCommand("""
+        SELECT u.email_confirmed, u.password_hash IS NOT NULL, u.display_name,
+               coalesce((SELECT array_agg(r.document || '|' || r.version || '|' || r.decision || '|' || r.locale ORDER BY r.document DESC)
+                         FROM identity.consent_records r WHERE r.user_id = u.id), '{}')
+        FROM identity.users u WHERE u.normalized_email = upper($1)
+        """, connection);
+    query.Parameters.Add(new NpgsqlParameter { Value = email });
+    await using var reader = await query.ExecuteReaderAsync();
+    if (!await reader.ReadAsync())
+    {
+        return Print(JsonSerializer.Serialize(new { exists = false }));
+    }
+
+    return Print(JsonSerializer.Serialize(new
+    {
+        exists = true,
+        confirmed = reader.GetBoolean(0),
+        hasPassword = reader.GetBoolean(1),
+        displayName = reader.IsDBNull(2) ? null : reader.GetString(2),
+        consents = reader.GetFieldValue<string[]>(3),
+    }));
+}
+
+async Task<T> ScalarAsync<T>(string sql, params object[] values)
+{
+#pragma warning disable CA2100 // constant statements of this tool; values are bind parameters
+    await using var query = new NpgsqlCommand(sql, connection);
+#pragma warning restore CA2100
+    foreach (var value in values)
+    {
+        query.Parameters.Add(new NpgsqlParameter { Value = value });
+    }
+
+    var result = await query.ExecuteScalarAsync();
+    return result is null or DBNull ? default! : (T)result;
+}
+
+T Bind<T>(string section)
+    where T : new() => configuration.GetSection(section).Get<T>() ?? new T();
+
+static int Print(string value)
+{
+    Console.Out.WriteLine(value);
+    return 0;
+}
+
+static int Fail(string reason)
+{
+    Console.Error.WriteLine(reason);
+    return 1;
+}

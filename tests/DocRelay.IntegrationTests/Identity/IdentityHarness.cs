@@ -118,6 +118,15 @@ internal sealed class IdentityHarness : IAsyncDisposable
 
     public static string NewKey() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
 
+    /// <summary>Visibly synthetic document versions (ADR-015 Amendment A5): test configuration only, never a legal text.</summary>
+    public const string TermsVersion = "synthetic-terms-1";
+
+    public const string MarketingVersion = "synthetic-marketing-1";
+
+    public const string TermsVersionSetting = "Identity:Consent:TermsVersion";
+
+    public const string MarketingVersionSetting = "Identity:Consent:MarketingVersion";
+
     public static IdentityHarness Create(IDatabaseEndpoints db, bool withTokenKeys = true, bool withKeyDirectory = true,
         string? keyDirectory = null, IDictionary<string, string?>? settings = null, Action<IServiceCollection>? configure = null)
     {
@@ -126,6 +135,8 @@ internal sealed class IdentityHarness : IAsyncDisposable
         var values = new Dictionary<string, string?>
         {
             [$"ConnectionStrings:{ControlPlaneServiceCollectionExtensions.ControlConnectionStringName}"] = db.ControlConnectionString,
+            [TermsVersionSetting] = TermsVersion,
+            [MarketingVersionSetting] = MarketingVersion,
         };
         if (withTokenKeys)
         {
@@ -171,8 +182,11 @@ internal sealed class IdentityHarness : IAsyncDisposable
 
     public Task<Result<Acknowledgement>> RegisterAsync(string email, string locale = "en") => SendAsync(new RegisterCommand(email, locale));
 
-    public Task<Result<Acknowledgement>> VerifyAsync(string token, string displayName = "Synthetic Owner", string password = "owner chosen password") =>
-        SendAsync(new VerifyEmailCommand(token, displayName, password));
+    public Task<Result<Acknowledgement>> VerifyAsync(
+        string token, string displayName = "Synthetic Owner", string password = "owner chosen password",
+        bool? acceptTerms = true, string? termsVersion = TermsVersion, string? locale = "en",
+        bool? marketingConsent = null, string? marketingConsentVersion = null) =>
+        SendAsync(new VerifyEmailCommand(token, displayName, password, acceptTerms, termsVersion, locale, marketingConsent, marketingConsentVersion));
 
     public Task<Result<Acknowledgement>> ResendAsync(string email, string? locale = null) => SendAsync(new ResendVerificationCommand(email, locale));
 

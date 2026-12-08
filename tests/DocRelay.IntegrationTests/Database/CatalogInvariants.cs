@@ -59,7 +59,8 @@ internal static class CatalogInvariants
     /// The global Identity account tables (ADR-015 I01-T01 amendment, owner decision D1): no tenant RLS and no policy at
     /// all; access is limited by the exact control-role column grants checked in <see cref="IdentityViolationsAsync"/>.
     /// </summary>
-    public static readonly IReadOnlySet<string> GlobalIdentityTables = new HashSet<string>(StringComparer.Ordinal) { "identity.users", "identity.user_tokens" };
+    public static readonly IReadOnlySet<string> GlobalIdentityTables =
+        new HashSet<string>(StringComparer.Ordinal) { "identity.users", "identity.user_tokens", "identity.consent_records" };
 
     private const string AppSchemaFilter = "n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema'";
 
@@ -495,7 +496,11 @@ internal static class CatalogInvariants
             violations.Add($"{outbound}: reviewed policy {policy.Name} is missing or altered");
         }
 
-        string[] tables = [IdentityCatalogExpectation.Users, IdentityCatalogExpectation.UserTokens, IdentityCatalogExpectation.OutboundMessages];
+        string[] tables =
+        [
+            IdentityCatalogExpectation.Users, IdentityCatalogExpectation.UserTokens, IdentityCatalogExpectation.OutboundMessages,
+            IdentityCatalogExpectation.ConsentRecords,
+        ];
         var none = new Dictionary<string, string[]>(StringComparer.Ordinal);
         foreach (var table in tables)
         {
@@ -520,7 +525,7 @@ internal static class CatalogInvariants
         // and creation_requests), the mailer only the outbound table; neither any other schema, sequence or view.
         foreach (var (role, allowed) in new[]
                  {
-                     (DatabaseRoles.Control, new[] { "identity.users", "identity.user_tokens", "identity.outbound_messages" }),
+                     (DatabaseRoles.Control, new[] { "identity.users", "identity.user_tokens", "identity.outbound_messages", "identity.consent_records" }),
                      (DatabaseRoles.Mailer, new[] { "identity.outbound_messages" }),
                  })
         {
