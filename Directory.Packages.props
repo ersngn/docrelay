@@ -8,9 +8,9 @@
        .NET 10 security release 2026-11-10). Bump together on every .NET 10 servicing release. -->
   <ItemGroup Label="Microsoft first-party (.NET 10.0.15)">
     <PackageVersion Include="Microsoft.AspNetCore.Mvc.Testing" Version="10.0.15" />
-    <PackageVersion Include="Microsoft.Extensions.Configuration.Abstractions" Version="10.0.15" />
-    <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.15" />
-    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.Configuration.Abstractions" Version="11.0.0" />
+    <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="11.0.0" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="11.0.0" />
   </ItemGroup>
   <ItemGroup Label="Persistence (Database Design §01: EF Core 10 / Npgsql 10; ADR-013)">
     <PackageVersion Include="Microsoft.EntityFrameworkCore" Version="10.0.15" />
