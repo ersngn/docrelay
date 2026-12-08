@@ -98,8 +98,9 @@ def medians_of(values, k, rng, count):
 
 
 def repeatable(a, b):
-    """A register probe of a new address is single-shot (it creates the account); only resend can be repeated."""
-    return a.startswith("resend_") and b.startswith("resend_")
+    """A register probe of a new address is single-shot (it creates the account), and an eligible resend issues a real
+    email at most 3 times per 15 minutes; only silent resend probes (cooldown, capped, unknown, confirmed) repeat freely."""
+    return a.startswith("resend_") and b.startswith("resend_") and "resend_pending_eligible" not in (a, b)
 
 
 def distinguishability(a, b, rng, repeatable_pair=True):
@@ -168,9 +169,22 @@ def main(argv):
                 diff = statistics.median(classes[a]) - statistics.median(classes[b])
                 low, high = bootstrap_median_difference(classes[a], classes[b], rng, resamples)
                 acc = distinguishability(classes[a], classes[b], rng, repeatable(a, b))
-                k3 = f"{acc[3]:.3f}" if 3 in acc else "n/a (single-shot)"
+                why = "n/a (single-shot)" if a.startswith("register_") else "n/a (cap 3 / 15 min)"
+                k3 = f"{acc[3]:.3f}" if 3 in acc else why
                 k5 = f"{acc[5]:.3f}" if 5 in acc else "n/a"
                 print(f"| {a} − {b} | {diff:+.3f} | [{low:+.3f}, {high:+.3f}] | {acc[1]:.3f} | {k3} | {k5} |")
+        for control in ("register_confirmed", "resend_confirmed"):
+            if control in classes and len(classes[control]) >= 20:
+                shuffled = classes[control][:]
+                rng.shuffle(shuffled)
+                half = len(shuffled) // 2
+                first, second = shuffled[:half], shuffled[half:]
+                diff = statistics.median(first) - statistics.median(second)
+                low, high = bootstrap_median_difference(first, second, rng, resamples)
+                acc = distinguishability(first, second, rng, False)
+                print(f"| A/A control: {control} (random halves) | {diff:+.3f} | [{low:+.3f}, {high:+.3f}] | {acc[1]:.3f} | – | – |")
+        print()
+        print("Jitter model: independent Gaussian noise added to every sample (stylized; real network jitter is right-skewed).")
         print()
         print("| Jitter σ ms (added) | " + " | ".join(f"{a} − {b}, k=1" for a, b in JITTER_PAIRS) + " |")
         print("|---|" + "---|" * len(JITTER_PAIRS))
