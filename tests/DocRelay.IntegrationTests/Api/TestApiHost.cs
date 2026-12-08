@@ -25,6 +25,12 @@ internal sealed class TestApiHost : IAsyncDisposable
 {
     public const string PortalOrigin = "https://portal.docrelay.test";
 
+    /// <summary>
+    /// Test-only: the connection's remote address for this request (TestServer has none). Applied by a startup filter
+    /// before the production pipeline, so forwarded-header processing and rate limiting see it as a real peer address.
+    /// </summary>
+    public const string PeerAddressHeader = "X-Test-Peer-Address";
+
     private readonly WebApplication _app;
 
     private TestApiHost(WebApplication app)
@@ -61,6 +67,7 @@ internal sealed class TestApiHost : IAsyncDisposable
         configure?.Invoke(builder);
 
         ApiHost.ConfigureServices(builder);
+        builder.Services.AddSingleton<IStartupFilter, PeerAddressStartupFilter>();
 
         builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
         builder.Services.AddAuthentication(TestAuthenticationHandler.SchemeName)
@@ -116,4 +123,24 @@ internal sealed class TestApiHost : IAsyncDisposable
         await _app.StopAsync();
         await _app.DisposeAsync();
     }
+}
+
+/// <summary>Sets the test peer address from <see cref="TestApiHost.PeerAddressHeader"/> before the production pipeline.</summary>
+internal sealed class PeerAddressStartupFilter : IStartupFilter
+{
+    public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+    {
+        app.Use(static (context, nextMiddleware) =>
+        {
+            if (context.Request.Headers.TryGetValue(TestApiHost.PeerAddressHeader, out var value)
+                && System.Net.IPAddress.TryParse(value.ToString(), out var address))
+            {
+                context.Connection.RemoteIpAddress = address;
+                context.Request.Headers.Remove(TestApiHost.PeerAddressHeader);
+            }
+
+            return nextMiddleware(context);
+        });
+        next(app);
+    };
 }
