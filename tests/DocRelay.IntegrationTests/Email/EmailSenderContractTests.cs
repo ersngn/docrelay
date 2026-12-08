@@ -309,4 +309,15 @@ public sealed class EmailSenderContractTests(MailpitFixture mailpit) : IClassFix
         }
 
     }
+
+    [Fact]
+    public async Task A16_a_message_the_library_cannot_compose_is_permanent_and_opens_no_connection()
+    {
+        await using var server = ScriptedSmtpServer.Start(new SmtpScript());
+        var broken = Message() with { Subject = null! };
+
+        Assert.Equal(SendOutcome.Permanent("message_invalid"), await Sender(Plain(server.Port)).SendAsync(broken, Ct));
+        Assert.Equal(0, server.Connections);
+        Assert.Single(_logs.Of(43013));
+    }
 }

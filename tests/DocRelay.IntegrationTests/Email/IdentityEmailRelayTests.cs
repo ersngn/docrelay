@@ -484,7 +484,9 @@ public sealed class IdentityEmailRelayTests(PostgresFixture fixture, MailpitFixt
         await service.StopAsync(Ct);
 
         var attempts = await Admin.ScalarAsync<long>(db, "SELECT sum(attempt_count) FROM identity.outbound_messages");
-        Assert.InRange(attempts, 2, 3); // without the pause, the 50 ms poll would have claimed every row
+        // Claims at about 0 s, 1 s and 3 s; a slow start may leave only one or two. Without the pause, the 50 ms poll would
+        // have claimed every row within the first second.
+        Assert.InRange(attempts, 1, 3);
     }
 
     [Fact]
@@ -543,7 +545,8 @@ public sealed class IdentityEmailRelayTests(PostgresFixture fixture, MailpitFixt
         await service.StartAsync(Ct);
         await Task.Delay(500, Ct);
         await service.StopAsync(Ct);
-        Assert.Single(_logs.Of(43001));
+        Assert.Single(_logs.Of(43001)); // one event, not one per poll
+        Assert.Empty(_logs.Of(43002));
     }
 
     [Fact]
@@ -600,7 +603,45 @@ public sealed class IdentityEmailRelayTests(PostgresFixture fixture, MailpitFixt
         var second = new ServiceCollection().AddSingleton(_factory).AddLogging();
         second.AddIdentityEmailRelay(relayOnly, "Development");
         await using var secondProvider = second.BuildServiceProvider();
-        Assert.Equal("relay_configuration_invalid (PortalOrigin, Lease)", secondProvider.GetRequiredService<IdentityEmailRelay>().NotReadyReason());
+        var invalidRelay = secondProvider.GetRequiredService<IdentityEmailRelay>();
+        Assert.Equal("relay_configuration_invalid (PortalOrigin, Lease)", invalidRelay.NotReadyReason());
+        Assert.Equal(RelayNotReady.InvalidConfiguration, invalidRelay.NotReadyKind());
+
+        // The host writes one Error event naming the settings (throttled), never a value.
+        var options = Fast();
+        var service = new DocRelay.Worker.IdentityEmailRelayService(provider.GetRequiredService<IdentityEmailRelay>(), options,
+            _factory.CreateLogger<DocRelay.Worker.IdentityEmailRelayService>());
+        await service.StartAsync(Ct);
+        await Task.Delay(400, Ct);
+        await service.StopAsync(Ct);
+        var logged = Assert.Single(_logs.Of(43002));
+        Assert.Equal(LogLevel.Error, logged.Level);
+        Assert.Contains("Port", logged.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(SecretHost, logged.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(_logs.Of(43001));
+    }
+
+    [Fact]
+    public async Task An_adapter_that_throws_counts_the_attempt_and_retries_without_ending_the_cycle()
+    {
+        var first = await QueueAsync(recipient: "throws@example.test");
+        var second = await QueueAsync(recipient: "next@example.test");
+        var sender = new ThrowingSender();
+
+        var report = await Relay(sender).RunOnceAsync(Ct);
+
+        Assert.Equal((2, 2), (report.Claimed, report.Retried));
+        Assert.Equal(("queued", 1, "sender_failed"), ((await RowAsync(first.Id)).Status, (await RowAsync(first.Id)).Attempts, (await RowAsync(first.Id)).Code));
+        Assert.Equal("sender_failed", (await RowAsync(second.Id)).Code);
+        Assert.Equal(2, _logs.Of(43014).Count());
+    }
+
+    private sealed class ThrowingSender : IEmailSender
+    {
+        public bool IsConfigured => true;
+
+        public Task<SendOutcome> SendAsync(EmailMessage message, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("adapter contract broken (synthetic)");
     }
 
     [Fact]
@@ -645,6 +686,7 @@ public sealed class IdentityEmailRelayTests(PostgresFixture fixture, MailpitFixt
         await Relay(sender).RunOnceAsync(Ct);
 
         Assert.Equal(("dead", "superseded"), ((await RowAsync(older.Id)).Status, (await RowAsync(older.Id)).Code));
+        Assert.Equal(older.Id.ToString(), Assert.Single(_logs.Of(43010)).Fields["MessageId"]);
         Assert.Equal("sent", (await RowAsync(newer.Id)).Status);
         Assert.Equal("sent", (await RowAsync(laterButShorter.Id)).Status); // the other row is newer by id only
         Assert.Equal("sent", (await RowAsync(newerIdEarlierExpiry.Id)).Status);

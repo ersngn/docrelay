@@ -268,6 +268,46 @@ public sealed class EmailDeliveryUnitTests
             Assert.True(relay.HasKey(OutboundPayloadReader.KeyId(payload)!.Value));
             Assert.False(relay.HasKey(Guid.NewGuid()));
             Assert.Single(Directory.EnumerateFiles(directory)); // still only the API's key
+
+            relay.Dispose(); // the host disposes it at shutdown: no ring afterwards
+            Assert.False(relay.IsReady);
+            Assert.False(relay.CheckReadyNow());
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// D3 isolated: the ring's only key is active but expires within Data Protection's propagation window, where an
+    /// unrestricted provider creates a new default key on the next Protect. The relay's readiness round trip must still
+    /// write nothing into the API's directory (only the API creates keys).
+    /// </summary>
+    [Fact]
+    public void D3_a_key_close_to_expiry_does_not_make_the_relay_generate_a_new_key()
+    {
+        var directory = Directory.CreateTempSubdirectory("docrelay-unit-expiring-").FullName;
+        try
+        {
+            var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+            Microsoft.AspNetCore.DataProtection.DataProtectionBuilderExtensions.SetApplicationName(
+                Microsoft.AspNetCore.DataProtection.DataProtectionBuilderExtensions.PersistKeysToFileSystem(
+                    Microsoft.Extensions.DependencyInjection.DataProtectionServiceCollectionExtensions.AddDataProtection(services), new DirectoryInfo(directory)),
+                OutboundMessageProtector.ApplicationName);
+            using (var provider = Microsoft.Extensions.DependencyInjection.ServiceCollectionContainerBuilderExtensions.BuildServiceProvider(services))
+            {
+                var keys = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions
+                    .GetRequiredService<Microsoft.AspNetCore.DataProtection.KeyManagement.IKeyManager>(provider);
+                keys.CreateNewKey(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(12));
+            }
+
+            Assert.Single(Directory.EnumerateFiles(directory));
+            var relay = OutboundMessageProtector.ForRelay(new OutboundProtectionOptions { KeyDirectory = directory }, TimeSpan.FromMilliseconds(1));
+
+            Assert.True(relay.CheckReadyNow());
+            Assert.Single(Directory.EnumerateFiles(directory)); // no second key written by the relay
+            relay.Dispose();
         }
         finally
         {

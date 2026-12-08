@@ -33,12 +33,15 @@ public sealed record PayloadRead(PayloadReadStatus Status, string Code, string? 
 /// invalid content is undeliverable (<c>payload_invalid</c>). Unsupported payload versions and locales are undeliverable
 /// before any decryption.
 /// </summary>
-public sealed class OutboundPayloadReader(OutboundMessageProtector protector)
+public sealed class OutboundPayloadReader(OutboundMessageProtector protector) : IDisposable
 {
     private const uint MagicHeader = 0x09F0C9F0;
     private const int TokenLength = 64;
 
     public bool IsReady => protector.IsReady;
+
+    /// <summary>The reader owns its relay-mode protector (created for it by the registration).</summary>
+    public void Dispose() => protector.Dispose();
 
     public bool CheckReadyNow() => protector.CheckReadyNow();
 

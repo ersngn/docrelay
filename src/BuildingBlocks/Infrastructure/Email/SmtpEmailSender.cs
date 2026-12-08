@@ -53,10 +53,22 @@ public sealed partial class SmtpEmailSender : IEmailSender
             return SendOutcome.Permanent("recipient_invalid");
         }
 
-        var mime = Compose(message, recipient);
-        if (await MeasureAsync(mime).ConfigureAwait(false) > _options.MaxMessageBytes)
+        MimeMessage mime;
+        try
         {
-            return SendOutcome.Permanent("message_too_large");
+            mime = Compose(message, recipient);
+            if (await MeasureAsync(mime).ConfigureAwait(false) > _options.MaxMessageBytes)
+            {
+                return SendOutcome.Permanent("message_too_large");
+            }
+        }
+#pragma warning disable CA1031 // nothing was sent: a message the library cannot render is a permanent, classified outcome
+        catch (Exception error)
+#pragma warning restore CA1031
+        {
+            var errorType = error.GetType().Name;
+            LogComposeFailed(_logger, errorType);
+            return SendOutcome.Permanent("message_invalid");
         }
 
         using var client = new SmtpClient { Timeout = (int)TimeSpan.FromSeconds(_options.TimeoutSeconds).TotalMilliseconds };
@@ -140,6 +152,14 @@ public sealed partial class SmtpEmailSender : IEmailSender
         using var custom = new X509Chain();
         custom.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
         custom.ChainPolicy.CustomTrustStore.Add(_trustedRoot!);
+        if (chain is not null)
+        {
+            foreach (var element in chain.ChainElements)
+            {
+                custom.ChainPolicy.ExtraStore.Add(element.Certificate); // intermediates the server sent; trust still ends at the root
+            }
+        }
+
         custom.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
         using var leaf = new X509Certificate2(certificate);
         return custom.Build(leaf);
@@ -175,4 +195,8 @@ public sealed partial class SmtpEmailSender : IEmailSender
     [LoggerMessage(EventId = 43011, Level = LogLevel.Information,
         Message = "SMTP disconnect failed after the message was accepted ({ErrorType}); the outcome stays accepted")]
     private static partial void LogDisconnectFailed(ILogger logger, string errorType);
+
+    [LoggerMessage(EventId = 43013, Level = LogLevel.Warning,
+        Message = "The email could not be composed ({ErrorType}); nothing was sent and the outcome is permanent")]
+    private static partial void LogComposeFailed(ILogger logger, string errorType);
 }

@@ -21,7 +21,7 @@ namespace DocRelay.Identity.Infrastructure.Outbound;
 /// not prove it is the API's ring: a wrong but populated ring is ready, and its payloads fail to decrypt.</item>
 /// </list>
 /// </summary>
-public sealed class OutboundMessageProtector
+public sealed class OutboundMessageProtector : IDisposable
 {
     public const string ApplicationName = "DocRelay.Identity.OutboundMessages";
     public const string Purpose = "DocRelay.Identity.OutboundMessage.v2";
@@ -36,6 +36,7 @@ public sealed class OutboundMessageProtector
     private readonly Lock _gate = new();
     private KeyRingState? _state;
     private long _checkedAt;
+    private bool _disposed;
 
     public OutboundMessageProtector(IOptions<OutboundProtectionOptions> options)
         : this(options?.Value.KeyDirectory, relay: false, recheck: Timeout.InfiniteTimeSpan)
@@ -83,10 +84,26 @@ public sealed class OutboundMessageProtector
             ?? throw new CryptographicException("The outbound payload is empty.");
     }
 
+    /// <summary>Releases the relay's key-ring services (the host disposes the singleton at shutdown).</summary>
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            _disposed = true;
+            _state?.Owner?.Dispose();
+            _state = null;
+        }
+    }
+
     private KeyRingState? Current(bool force)
     {
         lock (_gate)
         {
+            if (_disposed)
+            {
+                return null;
+            }
+
             var now = Environment.TickCount64;
             if (force || _checkedAt == 0 || (_recheckMilliseconds != long.MaxValue && now - _checkedAt >= _recheckMilliseconds))
             {
@@ -139,16 +156,24 @@ public sealed class OutboundMessageProtector
                 .SetApplicationName(ApplicationName)
                 .DisableAutomaticKeyGeneration();
             var provider = services.BuildServiceProvider();
-            var keyManager = provider.GetRequiredService<IKeyManager>();
-            var now = DateTimeOffset.UtcNow;
-            var protector = provider.GetRequiredService<IDataProtectionProvider>().CreateProtector(Purpose);
-            if (keyManager.GetAllKeys().Any(k => !k.IsRevoked && k.ActivationDate <= now && k.ExpirationDate > now) && RoundTrips(protector))
+            try
             {
-                return new KeyRingState(protector, keyManager, provider);
-            }
+                var keyManager = provider.GetRequiredService<IKeyManager>();
+                var now = DateTimeOffset.UtcNow;
+                var protector = provider.GetRequiredService<IDataProtectionProvider>().CreateProtector(Purpose);
+                if (keyManager.GetAllKeys().Any(k => !k.IsRevoked && k.ActivationDate <= now && k.ExpirationDate > now) && RoundTrips(protector))
+                {
+                    var ready = new KeyRingState(protector, keyManager, provider);
+                    provider = null; // owned by the state from here
+                    return ready;
+                }
 
-            provider.Dispose();
-            return null;
+                return null;
+            }
+            finally
+            {
+                provider?.Dispose();
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or InvalidOperationException)
         {

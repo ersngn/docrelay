@@ -5,10 +5,29 @@ using Microsoft.Extensions.Logging;
 
 namespace DocRelay.Identity.Infrastructure.Outbound.Delivery;
 
+/// <summary>Why the relay claimed nothing (design note §9): which event the host writes, and at which level.</summary>
+public enum RelayNotReady
+{
+    /// <summary>Ready (or a cycle stopped for another reason).</summary>
+    None,
+
+    /// <summary>No SMTP host configured: email delivery is off (one event at start-up).</summary>
+    Disabled,
+
+    /// <summary>SMTP or relay settings are present but invalid (an Error event naming the settings, throttled).</summary>
+    InvalidConfiguration,
+
+    /// <summary>A dependency is missing or unusable: the mailer connection or the key ring (a throttled Warning).</summary>
+    Unavailable,
+}
+
 /// <summary>What one relay cycle did. <see cref="NotReady"/> names the failing readiness check when nothing was claimed.</summary>
 public sealed record RelayCycleReport(int Swept, int Claimed, int Accepted, int Retried, int DeadLettered, int Unconfirmed, string? NotReady, bool ServerUnavailable)
 {
-    public static RelayCycleReport Idle(string? notReady = null) => new(0, 0, 0, 0, 0, 0, notReady, ServerUnavailable: false);
+    public RelayNotReady NotReadyKind { get; init; }
+
+    public static RelayCycleReport Idle(string? notReady = null, RelayNotReady kind = RelayNotReady.None) =>
+        new(0, 0, 0, 0, 0, 0, notReady, ServerUnavailable: false) { NotReadyKind = kind };
 }
 
 /// <summary>
@@ -51,11 +70,21 @@ public sealed partial class IdentityEmailRelay(
         _ => null,
     };
 
+    /// <summary>The class of the failing readiness check (decides the event the host writes).</summary>
+    public RelayNotReady NotReadyKind() => sender switch
+    {
+        DisabledEmailSender { Reason: EmailServiceCollectionExtensions.NotConfigured } => RelayNotReady.Disabled,
+        { IsConfigured: false } => RelayNotReady.InvalidConfiguration,
+        _ when configurationProblems.Count > 0 || composer is null => RelayNotReady.InvalidConfiguration,
+        _ when queue is null || !payloads.IsReady => RelayNotReady.Unavailable,
+        _ => RelayNotReady.None,
+    };
+
     public async Task<RelayCycleReport> RunOnceAsync(CancellationToken stoppingToken)
     {
         if (NotReadyReason() is { } reason)
         {
-            return RelayCycleReport.Idle(reason);
+            return RelayCycleReport.Idle(reason, NotReadyKind());
         }
 
         var cycle = new Cycle { Swept = await queue!.SweepExhaustedAsync(options.SweepBatch, stoppingToken).ConfigureAwait(false) };
@@ -121,7 +150,18 @@ public sealed partial class IdentityEmailRelay(
         SendOutcome outcome;
         using (var budget = new CancellationTokenSource(options.SubmissionBudget))
         {
-            outcome = await sender.SendAsync(email, budget.Token).ConfigureAwait(false);
+            try
+            {
+                outcome = await sender.SendAsync(email, budget.Token).ConfigureAwait(false);
+            }
+#pragma warning disable CA1031 // an adapter that breaks its contract: the outcome is unknown, so it is a transient, counted attempt
+            catch (Exception error)
+#pragma warning restore CA1031
+            {
+                var errorType = error.GetType().Name;
+                LogSenderFailed(logger, message.Id, errorType);
+                outcome = SendOutcome.Transient("sender_failed");
+            }
         }
 
         switch (outcome.Status)
@@ -190,7 +230,14 @@ public sealed partial class IdentityEmailRelay(
         if (await queue!.DeadLetterAsync(message, code, CancellationToken.None).ConfigureAwait(false))
         {
             cycle.DeadLettered++;
-            LogDeadLettered(logger, message.Id, code);
+            if (code == "superseded")
+            {
+                LogSuperseded(logger, message.Id);
+            }
+            else
+            {
+                LogDeadLettered(logger, message.Id, code);
+            }
         }
         else
         {
@@ -234,6 +281,14 @@ public sealed partial class IdentityEmailRelay(
 
     [LoggerMessage(EventId = 43008, Level = LogLevel.Warning, Message = "Outbound message {MessageId}: the lease was lost before the finish; nothing is resent")]
     private static partial void LogLeaseLost(ILogger logger, Guid messageId);
+
+    [LoggerMessage(EventId = 43010, Level = LogLevel.Information,
+        Message = "Outbound message {MessageId} was not sent: a newer message for the same address is pending (superseded)")]
+    private static partial void LogSuperseded(ILogger logger, Guid messageId);
+
+    [LoggerMessage(EventId = 43014, Level = LogLevel.Warning,
+        Message = "Outbound message {MessageId}: the email sender failed unexpectedly ({ErrorType}); the attempt is counted and retried")]
+    private static partial void LogSenderFailed(ILogger logger, Guid messageId, string errorType);
 
     [LoggerMessage(EventId = 43009, Level = LogLevel.Warning,
         Message = "Outbound message {MessageId} was accepted after it expired; its completion was not recorded and it is not resent")]
