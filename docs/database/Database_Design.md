@@ -197,6 +197,19 @@ Hesap tamamlamada verilen şart kabulü ve isteğe bağlı pazarlama onayının 
 
 **Rule:** Yalnız ekleme: `docrelay_control` altı sütunu INSERT edebilir (`recorded_at` hariç); SELECT, UPDATE, DELETE yok; başka uygulama rolü yok. RLS yok (global Identity tablosu). Satırlar etkinleştirme işleminde, etkinleştirmeyle birlikte yazılır. Saklama süresi ve hukuki dayanak yasal incelemeye bağlıdır.
 
+#### `identity.request_quotas` — G
+
+Anonim Identity işlemlerinin (kayıt, doğrulama, yeniden gönderme) replikalar arası paylaşılan istemci başına kota pencereleri (ADR-015 Amendment A6, I01-T03)
+
+| Column | Type / NULL / default | Description |
+|---|---|---|
+| `operation` | `varchar(32)` | PK parçası; `register` / `verify_email` / `resend_verification` (CHECK) |
+| `partition_hash` | `bytea` | PK parçası; istemci bölümünün anahtarlı HMAC-SHA256 özeti (32 bayt, CHECK); adres saklanmaz |
+| `window_ends_at` | `timestamptz` | Sabit pencerenin bitişi (veritabanı saati) |
+| `permits_used` | `int` | Penceredeki istek sayısı; limit + 1'de doyar (CHECK 1–1000001) |
+
+**Rule:** `docrelay_control` dört sütunda SELECT/INSERT, iki sütunda UPDATE ve tablo düzeyinde DELETE (süresi dolmuş satırların sınırlı temizliği); başka uygulama rolü yok. RLS yok (kiracı veya hesap verisi yok). Satır, istek başına en çok 8 süresi dolmuş başka satırı silen fırsatçı temizlikle kaldırılır: fiziksel saklama süresi pencereyle sınırlı değildir (sonraki kota isteği gelene kadar kalabilir). Özetler takma adlıdır (anonim değildir); üretim saklama gereksinimleri ve yasal inceleme açıktır.
+
 #### `identity.sessions` — G
 
 Business/admin cookie session ticket store; ayrı audience

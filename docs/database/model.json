@@ -248,6 +248,38 @@
       ],
       "rules": "INSERT-only for docrelay_control (six columns, not recorded_at); no RLS; written in the activation transaction"
     },
+    "identity.request_quotas": {
+      "scope": "G",
+      "desc": "Shared per-client quota windows of the anonymous Identity operations across replicas (ADR-015 A6)",
+      "fields": [
+        [
+          "operation",
+          "varchar(32)",
+          "PK part; register / verify_email / resend_verification"
+        ],
+        [
+          "partition_hash",
+          "bytea",
+          "PK part; keyed HMAC-SHA256 of the client partition (32 bytes), never an address"
+        ],
+        [
+          "window_ends_at",
+          "timestamptz",
+          "end of the fixed window (database clock)"
+        ],
+        [
+          "permits_used",
+          "int",
+          "requests in the window; saturates at limit + 1"
+        ]
+      ],
+      "keys": [],
+      "indexes": [
+        "window_ends_at"
+      ],
+      "refs": [],
+      "rules": "docrelay_control: SELECT/INSERT on 4 columns, UPDATE (window_ends_at, permits_used), DELETE; no RLS; opportunistic bounded purge, physical retention not bounded by the window; hashes are pseudonymous"
+    },
     "identity.sessions": {
       "scope": "G",
       "desc": "Business/admin cookie session ticket store; ayrı audience",
