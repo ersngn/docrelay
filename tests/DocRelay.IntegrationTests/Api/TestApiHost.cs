@@ -87,6 +87,7 @@ internal sealed class TestApiHost : IAsyncDisposable
         configure?.Invoke(builder);
 
         ApiHost.ConfigureServices(builder);
+        Identity.PasswordHashStatementGuard.Install(builder.Services);
         builder.Services.AddSingleton<IStartupFilter, PeerAddressStartupFilter>();
 
         if (!realAuthentication)
