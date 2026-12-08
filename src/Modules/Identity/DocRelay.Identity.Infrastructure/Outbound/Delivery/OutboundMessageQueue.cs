@@ -34,7 +34,7 @@ public sealed record ClaimedOutboundMessage(
 /// A finished row stays readable by the mailer until it expires (ADR-015 A7.6) but can never be updated again, so the
 /// superseded check filters live statuses itself.
 /// </summary>
-public sealed class OutboundMessageQueue(MailerDataSource dataSource)
+public sealed class OutboundMessageQueue(MailerDataSource dataSource) : IOutboundMessageQueue
 {
     // The reviewed statements (raw-SQL inventory RS-28..RS-31); internal so the ADR-015 §10 tests can run them inside an
     // open transaction (holding the claim's row lock).

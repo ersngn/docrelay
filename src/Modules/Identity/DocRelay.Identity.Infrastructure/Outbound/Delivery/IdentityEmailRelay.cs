@@ -28,7 +28,7 @@ public sealed record RelayCycleReport(int Swept, int Claimed, int Accepted, int 
 /// </summary>
 public sealed partial class IdentityEmailRelay(
     IEmailSender sender,
-    OutboundMessageQueue? queue,
+    IOutboundMessageQueue? queue,
     OutboundPayloadReader payloads,
     VerificationEmailComposer? composer,
     IdentityEmailRelayOptions options,
@@ -112,7 +112,7 @@ public sealed partial class IdentityEmailRelay(
         }
 
         var email = composer!.Compose(message, read.Token!, remaining);
-        if (options.Lease - clock.Elapsed < options.SubmissionBudget + IdentityEmailRelayOptions.StatementWorstCase)
+        if (options.Lease - clock.Elapsed < options.SubmissionBudget + options.StatementAllowance)
         {
             cycle.Stop = true; // not enough lease left to submit and finish: let it run out, another attempt re-claims
             return;

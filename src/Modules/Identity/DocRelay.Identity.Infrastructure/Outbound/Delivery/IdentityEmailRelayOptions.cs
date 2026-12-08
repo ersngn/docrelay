@@ -17,6 +17,12 @@ public sealed class IdentityEmailRelayOptions
     /// </summary>
     public static readonly TimeSpan StatementWorstCase = TimeSpan.FromSeconds(42);
 
+    /// <summary>
+    /// What the relay reserves after submission for the finish statement; always <see cref="StatementWorstCase"/> in a
+    /// host (not bindable). Tests shorten it to exercise short leases.
+    /// </summary>
+    internal TimeSpan StatementAllowance { get; init; } = StatementWorstCase;
+
     /// <summary>The portal's public origin (scheme, host, port): the only base of verification links.</summary>
     public string? PortalOrigin { get; set; }
 

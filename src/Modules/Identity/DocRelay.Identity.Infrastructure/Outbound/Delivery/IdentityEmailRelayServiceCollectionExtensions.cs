@@ -30,7 +30,7 @@ public static class IdentityEmailRelayServiceCollectionExtensions
         if (!string.IsNullOrWhiteSpace(mailerConnection))
         {
             services.AddSingleton(_ => MailerDataSource.Create(mailerConnection));
-            services.AddSingleton<OutboundMessageQueue>();
+            services.AddSingleton<IOutboundMessageQueue, OutboundMessageQueue>();
         }
 
         services.AddSingleton(_ => new OutboundPayloadReader(
@@ -42,7 +42,7 @@ public static class IdentityEmailRelayServiceCollectionExtensions
             var origin = IdentityEmailRelayOptions.ParsePortalOrigin(options.PortalOrigin);
             return new IdentityEmailRelay(
                 sp.GetRequiredService<IEmailSender>(),
-                sp.GetService<OutboundMessageQueue>(),
+                sp.GetService<IOutboundMessageQueue>(),
                 sp.GetRequiredService<OutboundPayloadReader>(),
                 origin is null ? null : new VerificationEmailComposer(origin),
                 options,
