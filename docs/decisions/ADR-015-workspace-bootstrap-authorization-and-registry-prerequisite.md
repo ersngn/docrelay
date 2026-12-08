@@ -695,7 +695,7 @@ above is rewritten. Evidence: `docs/evidence/I01-T01.md`.
   - Verification needs no user scope, because it writes no outbound row.
 - **Residual risk:** a compromised `docrelay_control` credential, or SQL injection on it, could:
   - read every account's email, normalized names, stamps, locale, confirmation state and token **digests** (never
-    password hashes or raw tokens);
+    password hashes or raw tokens; **since A8 also password hashes and session/stamp hashes** — see A8.2);
   - create accounts;
   - replace a verification-token state, which invalidates a pending verification;
   - **mark an email confirmed directly**;
@@ -710,6 +710,8 @@ above is rewritten. Evidence: `docs/evidence/I01-T01.md`.
   - sessions need `identity.sessions`.
 
   Each is a separate privilege decision. None of them is granted here.
+  **Decided by Amendment A8 (I02):** the password read path and `identity.sessions` are granted (A8.2); no lockout
+  columns are granted (the account quotas of A8.3 are the temporary lockout).
 
 **A1.2 `identity.outbound_messages` ownership split (D2).**
 - **Brought forward into I01-T01:**
@@ -1665,3 +1667,77 @@ row lock or pooled connection is held across SMTP.
 **Completion:** I01-T04 completion follows its evidence (`docs/evidence/I01-T04.md`); remote CI is required (D6). The
 production email provider, sender domain, production key store and rotation, retention, terminal-payload exposure and
 the global abuse ceiling remain open production gates.
+
+## Amendment A8 — Business sign-in, durable sessions and sign-out (owner-approved 2026-12-08)
+
+**Status:** owner-approved design (I02 consolidated decision of 2026-12-08: design note `docs/evidence/I02.md` revision 3,
+`9d671d7`, architect rounds 1 and 2 in its §12, owner refinements in its §13), implemented in the I02 PR. A
+development-readiness exception allowed I02 to start before the I01 completion record (§13 Q1); it is not a CI bypass.
+
+**A8.1 Session model (supersedes API Specification §1 "server-side opaque tickets" for business sessions and the
+`Database_Design.md` reference of `identity.sessions`).**
+- `identity.sessions` holds one row per business session: the SHA-256 of a random 256-bit handle, the SHA-256 of the
+  account's security stamp at sign-in, a remember-me flag, audience `business`, and database-clock times (`created_at`,
+  `last_seen_at`, `expires_at`, `revoked_at`). No ticket, claims or personal data. FK to `identity.users` (RESTRICT).
+  No RLS: a global Identity table with exact column grants to `docrelay_control` only (not extended to tenant tables).
+- The cookie `__Host-dr-business` (HttpOnly, Secure, SameSite=Lax, Path=/, no Domain) carries the handle protected with
+  the API Data Protection ring under the purpose `DocRelay.Identity.BusinessSession.v1`; forged values are rejected
+  before any database work. Persistent only with remember-me, expiring with the session.
+- A native ASP.NET Core authentication handler (scheme `DocRelay.Business`, the API's default) validates every request
+  against the database: not revoked, audience `business`, `expires_at > now()`, `last_seen_at > now() − idle`, account
+  confirmed, stamp hash equal (constant time). No cache: revocation applies to every request whose validation starts
+  after the revoking commit. A database fault fails the request (500); it is never anonymous. Challenge/forbid write
+  401/403 Problem Details; the API never redirects.
+- The framework cookie handler's `SessionStore` is not used: on .NET 10 it reuses a presented session key for a new
+  principal at sign-in (reproduced, design note §12.2 R1).
+- Sign-in and sign-out are use cases owning their control-plane transactions: sign-in revokes the presented session and
+  inserts the new one in one verified commit, and only then is the cookie appended; sign-out revokes, then deletes the
+  cookie (zero rows = success). Antiforgery tokens carry the session id as additional data (never the handle).
+- Lifetimes: idle 30 minutes, absolute 8 hours (owner decision Q4). Remember-me controls cookie persistence only;
+  activity never extends the absolute lifetime. Longer remembered sessions wait for MFA (I04).
+
+**A8.2 Privileges (the A1.1 "I02 review").** `docrelay_control`: `identity.sessions` SELECT on all columns, INSERT
+without `created_at` and `revoked_at`, UPDATE (`last_seen_at`, `revoked_at`), no DELETE; `identity.users` SELECT
+(`password_hash`, `two_factor_enabled`) in addition. No lockout grants, no new role, no SECURITY DEFINER, no BYPASSRLS;
+mailer, runtime, scheduler and migrator boundaries unchanged. The A1.1 residual risk "never password hashes" becomes: one
+reviewed statement (RS-32) reads the hash; an IL allow-list limits who may query the user set and an integration-suite
+SQL guard fails any other statement that selects it. **These are application-level guardrails; the column grant itself
+lets any statement run with the control credentials read the hash.** A compromised control credential can therefore
+read password hashes, session hashes and stamp hashes, revoke or refresh sessions, and insert sessions for any account
+(handles it could then use only with the API key ring). Production control-plane credential hardening and blast-radius
+assessment stay open.
+
+**A8.3 Abuse protection.** The shared quota (A6) gains `sign_in` (per client, 30 / 15 min), `sign_in_account_client`
+(per normalized email and client, 10 / 15 min) and `sign_in_account` (per normalized email, 50 / 15 min), consumed for
+every attempt whether or not the email has an account (no disclosure; emails are stored only as HMAC partitions). A6.1's
+"no outcome depends on an account" gets this sign-in exception. The account limits are the temporary lockout; no
+Identity lockout columns are used. **Development values only:** an attacker with many partitions (an IPv6 /48 or a
+botnet) can keep one account's sign-in blocked while the attack lasts, and ≈ 4,800 attempts per account per day are not
+accepted as a production policy. Credential stuffing, the global abuse ceiling, distributed attacks, account-targeted
+denial of service, threshold tuning, further mitigations and the MFA interaction remain open before public launch.
+
+**A8.4 Timing (owner decision Q6).** Sign-in with an unknown or pending account verifies the password against a
+synthetic hash (created lazily by the configured framework hasher from a discarded random password; never a real
+user's hash), so every path does one password verification. This is a narrowly scoped enumeration mitigation for
+sign-in. It is distinct from the A4.13/A6.6 prohibitions, which stay in force for registration and resend (no
+artificial delays, jitter, unnecessary hashing or dummy database operations there). It equalizes the dominant cost
+only; sign-in is not constant-time, and the measured residual is in the I02 evidence. A4.13 stays open.
+
+**A8.5 API Data Protection ring (owner decision Q5).** `Api:DataProtection:KeyDirectory` (application name
+`DocRelay.Api`) protects the session handle, antiforgery tokens and cursors, each under its own purpose; separate from
+the outbound-email ring. The directory must exist and be absolute, checked on every repository read and write (fail
+closed: the framework repository would otherwise create a new, unshared ring). One instance per deployment generates
+keys (`Api:DataProtection:GenerateKeys`); the others never do and are not ready without a key. Without a usable ring
+`/auth/csrf` and sign-in answer 503 — I01 registration, verification and resend therefore also need the directory.
+Production key storage, encryption at rest, replica configuration, rotation and recovery remain launch gates.
+
+**A8.6 Contract.** `GET /api/v1/auth/session` (`getSignInState`): the caller's own user id and the absolute expiry, 401
+otherwise, no-store, 120 requests per minute per client. `signIn` returns only `authenticated` before I03/I04: pending and
+MFA-enabled accounts get `401 INVALID_CREDENTIALS` (the AUTH-01 flow "unverified account → AUTH-03" is unreachable because
+pending accounts have no password).
+
+**Documents updated with it:** `Database_Design.md`, `model.json`, `schema.reference.sql`, `data_dictionary.csv`,
+`API_Specification.md` §1 and header, `openapi.yaml` and `@docrelay/api-types`, `endpoint_catalog.csv`,
+`RAW_SQL_INVENTORY.md` (RS-32), `LOCAL_ENVIRONMENT.md`, the catalog expectation.
+
+**Completion:** I02 completion follows its evidence; remote CI is required (D6). The production gates above stay open.

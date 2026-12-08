@@ -18,17 +18,21 @@ CREATE SCHEMA IF NOT EXISTS messaging;
 
 CREATE TABLE identity.sessions (
   id uuid NOT NULL,
-  user_id uuid NOT NULL,
+  user_id uuid NOT NULL REFERENCES identity.users(id) ON DELETE RESTRICT,
   audience varchar(16) NOT NULL,
   secret_hash bytea NOT NULL,
-  protected_ticket bytea NOT NULL,
+  security_stamp_hash bytea NOT NULL,
+  persistent boolean NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  last_seen_at timestamptz NOT NULL,
   expires_at timestamptz NOT NULL,
   revoked_at timestamptz,
-  last_seen_at timestamptz,
-  created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (id),
   UNIQUE(secret_hash),
-  CHECK (audience IN ('business','admin'))
+  CHECK (audience = 'business'),
+  CHECK (octet_length(secret_hash) = 32),
+  CHECK (octet_length(security_stamp_hash) = 32),
+  CHECK (last_seen_at <= expires_at AND created_at < expires_at)
 );
 
 CREATE TABLE identity.platform_admins (

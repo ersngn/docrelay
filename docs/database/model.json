@@ -282,7 +282,7 @@
     },
     "identity.sessions": {
       "scope": "G",
-      "desc": "Business/admin cookie session ticket store; ayrı audience",
+      "desc": "Business session store (I02, ADR-015 A8.1): opaque handle hash, no ticket; business audience only (platform sessions: H03)",
       "fields": [
         [
           "id",
@@ -292,47 +292,55 @@
         [
           "user_id",
           "uuid",
-          "Global user referansı"
+          "Global user referansı (FK, RESTRICT)"
         ],
         [
           "audience",
           "varchar(16)",
-          "business/admin"
+          "business (platform later, H03)"
         ],
         [
           "secret_hash",
           "bytea",
-          "Opaque handle HMAC"
+          "SHA-256 of the 256-bit random handle in __Host-dr-business"
         ],
         [
-          "protected_ticket",
+          "security_stamp_hash",
           "bytea",
-          "Data Protection ile korunan ticket"
+          "SHA-256 of the account security stamp at sign-in; a stamp change invalidates the session"
+        ],
+        [
+          "persistent",
+          "bool",
+          "Remember-me: persistent cookie only; never longer lifetimes"
+        ],
+        [
+          "created_at",
+          "timestamptz=clock_timestamp()",
+          "Oluşturma zamanı (UTC, database clock)"
+        ],
+        [
+          "last_seen_at",
+          "timestamptz",
+          "Son aktivite (idle expiry, database clock; refreshed at most once a minute)"
         ],
         [
           "expires_at",
           "timestamptz",
-          "Absolute expiry"
+          "Absolute expiry (database clock)"
         ],
         [
           "revoked_at",
           "timestamptz?",
-          "İptal"
-        ],
-        [
-          "last_seen_at",
-          "timestamptz?",
-          "Son aktivite"
-        ],
-        [
-          "created_at",
-          "timestamptz=now()",
-          "Oluşturma zamanı (UTC)"
+          "İptal (sign-in rotation, sign-out)"
         ]
       ],
       "keys": [
         "UNIQUE(secret_hash)",
-        "CHECK (audience IN ('business','admin'))"
+        "CHECK (audience = 'business')",
+        "CHECK (octet_length(secret_hash) = 32)",
+        "CHECK (octet_length(security_stamp_hash) = 32)",
+        "CHECK (last_seen_at <= expires_at AND created_at < expires_at)"
       ],
       "indexes": [
         "user_id,expires_at"
@@ -340,7 +348,7 @@
       "refs": [
         "user_id>identity.users.id"
       ],
-      "rules": ""
+      "rules": "docrelay_control: SELECT all, INSERT (no created_at, revoked_at), UPDATE (last_seen_at, revoked_at); no DELETE; no RLS (global Identity table, column grants); validated on every request with the database clock (ADR-015 A8)"
     },
     "identity.platform_admins": {
       "scope": "G",
