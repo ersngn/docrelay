@@ -105,6 +105,9 @@ public sealed record HostDatabaseLimits
 {
     internal const int SchedulerPoolSize = 4;
 
+    /// <summary>The mailer data source exists only in the Worker; the relay holds at most one connection at a time (I01-T04).</summary>
+    internal const int MailerPoolSize = 2;
+
     internal HostDatabaseLimits(int runtimePoolSize, int controlPoolSize)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(runtimePoolSize, 1);

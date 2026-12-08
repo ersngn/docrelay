@@ -15,6 +15,7 @@ public sealed class RedactedRecordTests
     {
         "DocRelay.Identity.Application.Accounts.Consent.ConsentVersions", // the published document versions
         "DocRelay.Identity.Endpoints.AcknowledgedResponse", // the generic acknowledgement text
+        "DocRelay.Identity.Infrastructure.Outbound.Delivery.RelayCycleReport", // counts and a readiness check or setting name
     };
 
     private static readonly Assembly[] Assemblies =
