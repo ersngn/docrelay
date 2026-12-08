@@ -23,6 +23,9 @@ internal static class IdentityCatalogExpectation
     /// <summary>ADR-015 Amendment A6: shared per-client quota windows (keyed hashes only); a global Identity table without RLS.</summary>
     public const string RequestQuotas = "request_quotas";
 
+    /// <summary>I02 (ADR-015 A8.1): durable business sessions.</summary>
+    public const string Sessions = "sessions";
+
     /// <summary>Every column: <c>table|position|name|type|not null|default</c> (PostgreSQL deparse).</summary>
     public static IReadOnlySet<string> Columns { get; } = new HashSet<string>(StringComparer.Ordinal)
     {
@@ -54,6 +57,16 @@ internal static class IdentityCatalogExpectation
         "request_quotas|2|partition_hash|bytea|t|",
         "request_quotas|3|window_ends_at|timestamp with time zone|t|",
         "request_quotas|4|permits_used|integer|t|",
+        "sessions|1|id|uuid|t|",
+        "sessions|2|user_id|uuid|t|",
+        "sessions|3|audience|character varying(16)|t|",
+        "sessions|4|secret_hash|bytea|t|",
+        "sessions|5|security_stamp_hash|bytea|t|",
+        "sessions|6|persistent|boolean|t|",
+        "sessions|7|created_at|timestamp with time zone|t|clock_timestamp()",
+        "sessions|8|last_seen_at|timestamp with time zone|t|",
+        "sessions|9|expires_at|timestamp with time zone|t|",
+        "sessions|10|revoked_at|timestamp with time zone|f|",
         "user_tokens|1|user_id|uuid|t|",
         "user_tokens|2|login_provider|character varying(128)|t|",
         "user_tokens|3|name|character varying(128)|t|",
@@ -97,10 +110,17 @@ internal static class IdentityCatalogExpectation
         "outbound_messages|ck_outbound_messages_status|CHECK (((status)::text = ANY ((ARRAY['queued'::character varying, 'sending'::character varying, 'sent'::character varying, 'dead'::character varying])::text[])))",
         "outbound_messages|fk_outbound_messages_users|FOREIGN KEY (user_id) REFERENCES identity.users(id) ON DELETE RESTRICT",
         "outbound_messages|pk_outbound_messages|PRIMARY KEY (id)",
-        "request_quotas|ck_request_quotas_operation|CHECK (((operation)::text = ANY ((ARRAY['register'::character varying, 'verify_email'::character varying, 'resend_verification'::character varying])::text[])))",
+        "request_quotas|ck_request_quotas_operation|CHECK (((operation)::text = ANY ((ARRAY['register'::character varying, 'verify_email'::character varying, 'resend_verification'::character varying, 'sign_in'::character varying, 'sign_in_account'::character varying, 'sign_in_account_client'::character varying])::text[])))",
         "request_quotas|ck_request_quotas_partition_hash|CHECK ((octet_length(partition_hash) = 32))",
         "request_quotas|ck_request_quotas_permits_used|CHECK (((permits_used >= 1) AND (permits_used <= 1000001)))",
         "request_quotas|pk_request_quotas|PRIMARY KEY (operation, partition_hash)",
+        "sessions|ck_sessions_audience|CHECK (((audience)::text = 'business'::text))",
+        "sessions|ck_sessions_id_uuidv7|CHECK ((COALESCE((uuid_extract_version(id))::integer, 0) = 7))",
+        "sessions|ck_sessions_secret_hash|CHECK ((octet_length(secret_hash) = 32))",
+        "sessions|ck_sessions_security_stamp_hash|CHECK ((octet_length(security_stamp_hash) = 32))",
+        "sessions|ck_sessions_times|CHECK (((last_seen_at <= expires_at) AND (created_at < expires_at)))",
+        "sessions|fk_sessions_users|FOREIGN KEY (user_id) REFERENCES identity.users(id) ON DELETE RESTRICT",
+        "sessions|pk_sessions|PRIMARY KEY (id)",
         "user_tokens|fk_user_tokens_users|FOREIGN KEY (user_id) REFERENCES identity.users(id) ON DELETE RESTRICT",
         "user_tokens|pk_user_tokens|PRIMARY KEY (user_id, login_provider, name)",
         "users|ck_users_activation_state|CHECK (((email_confirmed AND (password_hash IS NOT NULL) AND (password_hash <> ''::text) AND (display_name IS NOT NULL) AND (btrim((display_name)::text) <> ''::text)) OR ((NOT email_confirmed) AND (password_hash IS NULL) AND (display_name IS NULL))))",
@@ -116,6 +136,9 @@ internal static class IdentityCatalogExpectation
         "outbound_messages|pk_outbound_messages|CREATE UNIQUE INDEX pk_outbound_messages ON identity.outbound_messages USING btree (id)",
         "request_quotas|ix_request_quotas_window_ends_at|CREATE INDEX ix_request_quotas_window_ends_at ON identity.request_quotas USING btree (window_ends_at)",
         "request_quotas|pk_request_quotas|CREATE UNIQUE INDEX pk_request_quotas ON identity.request_quotas USING btree (operation, partition_hash)",
+        "sessions|ix_sessions_user_id_expires_at|CREATE INDEX ix_sessions_user_id_expires_at ON identity.sessions USING btree (user_id, expires_at)",
+        "sessions|pk_sessions|CREATE UNIQUE INDEX pk_sessions ON identity.sessions USING btree (id)",
+        "sessions|ux_sessions_secret_hash|CREATE UNIQUE INDEX ux_sessions_secret_hash ON identity.sessions USING btree (secret_hash)",
         "user_tokens|pk_user_tokens|CREATE UNIQUE INDEX pk_user_tokens ON identity.user_tokens USING btree (user_id, login_provider, name)",
         "users|pk_users|CREATE UNIQUE INDEX pk_users ON identity.users USING btree (id)",
         "users|ux_users_normalized_email|CREATE UNIQUE INDEX ux_users_normalized_email ON identity.users USING btree (normalized_email)",
@@ -155,7 +178,9 @@ internal static class IdentityCatalogExpectation
         {
             [Users] = new Dictionary<string, string[]>(StringComparer.Ordinal)
             {
-                ["SELECT"] = ["id", "user_name", "normalized_user_name", "email", "normalized_email", "email_confirmed", "security_stamp", "concurrency_stamp", "locale"],
+                // I02 (ADR-015 A8.2, owner decision Q3): password_hash and two_factor_enabled for the one credential statement.
+                ["SELECT"] = ["id", "user_name", "normalized_user_name", "email", "normalized_email", "email_confirmed", "security_stamp", "concurrency_stamp", "locale",
+                    "password_hash", "two_factor_enabled"],
                 ["INSERT"] = ["id", "user_name", "normalized_user_name", "email", "normalized_email", "security_stamp",
                     "concurrency_stamp", "phone_number_confirmed", "two_factor_enabled", "lockout_enabled", "access_failed_count", "locale", "time_zone"],
                 ["UPDATE"] = ["email_confirmed", "password_hash", "display_name", "security_stamp", "concurrency_stamp"],
@@ -183,6 +208,14 @@ internal static class IdentityCatalogExpectation
                 ["SELECT"] = ["operation", "partition_hash", "window_ends_at", "permits_used"],
                 ["INSERT"] = ["operation", "partition_hash", "window_ends_at", "permits_used"],
                 ["UPDATE"] = ["window_ends_at", "permits_used"],
+            },
+            // I02 (ADR-015 A8.1): read every column, insert without created_at and revoked_at, update only the activity and
+            // the revocation. No DELETE.
+            [Sessions] = new Dictionary<string, string[]>(StringComparer.Ordinal)
+            {
+                ["SELECT"] = ["id", "user_id", "audience", "secret_hash", "security_stamp_hash", "persistent", "created_at", "last_seen_at", "expires_at", "revoked_at"],
+                ["INSERT"] = ["id", "user_id", "audience", "secret_hash", "security_stamp_hash", "persistent", "last_seen_at", "expires_at"],
+                ["UPDATE"] = ["last_seen_at", "revoked_at"],
             },
         };
 

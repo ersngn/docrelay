@@ -93,13 +93,20 @@ public sealed class IdentityDatabaseSecurityTests(PostgresFixture fixture) : IAs
     }
 
     [Fact]
-    public async Task The_control_role_reads_granted_account_columns_but_never_password_hash()
+    public async Task The_control_role_reads_granted_account_columns_and_no_profile_or_lockout_column()
     {
         Assert.Equal(2, await AsRoleAsync(db.ControlConnectionString, "SELECT count(id) FROM identity.users WHERE email_confirmed = false AND locale = 'en'"));
 
-        await AssertDeniedAsync(db.ControlConnectionString, "SELECT count(password_hash) FROM identity.users");
+        // I02 (ADR-015 A8.2, owner decision Q3): the credential read path needs password_hash and two_factor_enabled. The
+        // database cannot restrict which statement reads them; the single-statement rule is an application guardrail.
+        Assert.Equal(0, await AsRoleAsync(db.ControlConnectionString, "SELECT count(password_hash) FROM identity.users"));
+        Assert.Equal(2, await AsRoleAsync(db.ControlConnectionString, "SELECT count(*) FROM identity.users WHERE NOT two_factor_enabled"));
+
         await AssertDeniedAsync(db.ControlConnectionString, "SELECT count(*) FROM (SELECT * FROM identity.users) all_columns"); // SELECT * needs ungranted columns
         await AssertDeniedAsync(db.ControlConnectionString, "SELECT count(display_name) FROM identity.users");
+        await AssertDeniedAsync(db.ControlConnectionString, "SELECT count(access_failed_count) FROM identity.users");
+        await AssertDeniedAsync(db.ControlConnectionString, "SELECT count(lockout_end) FROM identity.users");
+        await AssertDeniedAsync(db.ControlConnectionString, "SELECT count(phone_number) FROM identity.users");
     }
 
     [Theory]

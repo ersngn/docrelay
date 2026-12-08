@@ -64,9 +64,10 @@ public static partial class SessionEndpoints
     public static void MapSessionState(IEndpointRouteBuilder api, ClientRateLimit stateLimit)
     {
         ArgumentNullException.ThrowIfNull(api);
-        var session = api.MapGroup("/auth/session");
-        session.MapDelete("", SignOutAsync);
-        session.MapGet("", GetStateAsync).RequireClientRateLimit("GetSignInState", stateLimit);
+        // A separate, non-anonymous /auth group: the anonymous group's metadata would override endpoint authorization.
+        var authenticated = api.MapGroup("/auth");
+        authenticated.MapDelete("/session", SignOutAsync);
+        authenticated.MapGet("/session", GetStateAsync).RequireClientRateLimit("GetSignInState", stateLimit);
     }
 
     private static async Task<IResult> SignOutAsync(HttpContext http, IDispatcher dispatcher, CancellationToken ct)

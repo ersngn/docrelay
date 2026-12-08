@@ -2,7 +2,7 @@
 
 15 November 2026 | Draft for implementation review
 
-**179 operations / 203 schema components / 33 screen IDs / 12 modules / 33 error codes.**
+**180 operations / 204 schema components / 33 screen IDs / 12 modules / 33 error codes.** (I02 added `getSignInState` and `SignInState`, ADR-015 A8.6.)
 
 
 ## Contract status and launch boundary

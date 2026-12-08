@@ -66,24 +66,37 @@ public sealed class ApiHostTests(WebApplicationFactory<ApiEntryPoint> factory) :
     /// scheme (sign-in is I02); every route is anonymous, rate limited and CSRF-protected (no exemption).
     /// </summary>
     [Fact]
-    public async Task Production_host_has_no_authentication_scheme_and_maps_only_the_public_identity_routes()
+    public async Task Production_host_has_only_the_business_session_scheme_and_maps_only_the_identity_routes()
     {
-        var schemes = await factory.Services.GetRequiredService<Microsoft.AspNetCore.Authentication.IAuthenticationSchemeProvider>().GetAllSchemesAsync();
+        var schemes = (await factory.Services.GetRequiredService<Microsoft.AspNetCore.Authentication.IAuthenticationSchemeProvider>().GetAllSchemesAsync()).ToList();
+        var defaultScheme = await factory.Services.GetRequiredService<Microsoft.AspNetCore.Authentication.IAuthenticationSchemeProvider>().GetDefaultAuthenticateSchemeAsync();
         var endpoints = factory.Services.GetRequiredService<Microsoft.AspNetCore.Routing.EndpointDataSource>().Endpoints
             .OfType<Microsoft.AspNetCore.Routing.RouteEndpoint>()
             .Where(e => e.RoutePattern.RawText?.StartsWith("/api/v1", StringComparison.Ordinal) == true)
             .ToList();
+        string Route(Microsoft.AspNetCore.Routing.RouteEndpoint e) =>
+            $"{e.Metadata.GetMetadata<Microsoft.AspNetCore.Routing.HttpMethodMetadata>()!.HttpMethods.Single()} {e.RoutePattern.RawText}";
 
-        Assert.Empty(schemes);
+        // I02 (ADR-015 A8.1): exactly one scheme, the business session handler, and it is the default.
+        Assert.Equal([global::DocRelay.Identity.Endpoints.Sessions.BusinessSessionAuthenticationHandler.SchemeName], schemes.Select(s => s.Name));
+        Assert.Equal(global::DocRelay.Identity.Endpoints.Sessions.BusinessSessionAuthenticationHandler.SchemeName, defaultScheme?.Name);
         Assert.Equal(
-            ["GET /api/v1/auth/csrf", "POST /api/v1/auth/email/resend", "POST /api/v1/auth/email/verify", "POST /api/v1/auth/register"],
-            endpoints.Select(e => $"{e.Metadata.GetMetadata<Microsoft.AspNetCore.Routing.HttpMethodMetadata>()!.HttpMethods.Single()} {e.RoutePattern.RawText}")
-                .Order(StringComparer.Ordinal));
+            ["DELETE /api/v1/auth/session", "GET /api/v1/auth/csrf", "GET /api/v1/auth/session", "POST /api/v1/auth/email/resend",
+             "POST /api/v1/auth/email/verify", "POST /api/v1/auth/register", "POST /api/v1/auth/session"],
+            endpoints.Select(Route).Order(StringComparer.Ordinal));
         Assert.All(endpoints, e =>
         {
-            Assert.NotNull(e.Metadata.GetMetadata<Microsoft.AspNetCore.Authorization.IAllowAnonymous>());
-            Assert.NotNull(e.Metadata.GetMetadata<Microsoft.AspNetCore.RateLimiting.EnableRateLimitingAttribute>());
+            // Every route but sign-out (an authenticated revocation of the caller's own session) is rate limited per client.
+            Assert.Equal(Route(e) != "DELETE /api/v1/auth/session",
+                e.Metadata.GetMetadata<Microsoft.AspNetCore.RateLimiting.EnableRateLimitingAttribute>() is not null);
             Assert.Null(e.Metadata.GetMetadata<DocRelay.BuildingBlocks.Endpoints.Security.CsrfExemptMetadata>());
         });
+
+        // The anonymous routes are exactly the pre-sign-in ones; the session state and sign-out require authorization
+        // (an anonymous group would override endpoint authorization: design note I02 §12.2 R2).
+        Assert.Equal(
+            ["GET /api/v1/auth/csrf", "POST /api/v1/auth/email/resend", "POST /api/v1/auth/email/verify", "POST /api/v1/auth/register",
+             "POST /api/v1/auth/session"],
+            endpoints.Where(e => e.Metadata.GetMetadata<Microsoft.AspNetCore.Authorization.IAllowAnonymous>() is not null).Select(Route).Order(StringComparer.Ordinal));
     }
 }

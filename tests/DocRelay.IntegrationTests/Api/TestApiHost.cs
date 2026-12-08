@@ -32,18 +32,26 @@ internal sealed class TestApiHost : IAsyncDisposable
     public const string PeerAddressHeader = "X-Test-Peer-Address";
 
     private readonly WebApplication _app;
+    private readonly string? _ownedKeyDirectory;
 
-    private TestApiHost(WebApplication app)
+    private TestApiHost(WebApplication app, string? ownedKeyDirectory)
     {
         _app = app;
+        _ownedKeyDirectory = ownedKeyDirectory;
     }
 
     public IServiceProvider Services => _app.Services;
 
     public ProbeData Data => _app.Services.GetRequiredService<ProbeData>();
 
+    /// <param name="realAuthentication">
+    /// True: the production business session scheme and the production API key ring (from
+    /// <c>Api:DataProtection:KeyDirectory</c>; pass one directory to several hosts to share it). False (default): the
+    /// header-driven test scheme and an ephemeral key ring, for pipeline and authorization tests that are not
+    /// authentication evidence.
+    /// </param>
     public static async Task<TestApiHost> StartAsync(bool withIdempotencyDouble = true, IDictionary<string, string?>? settings = null,
-        Action<WebApplicationBuilder>? configure = null, string environmentName = "Testing")
+        Action<WebApplicationBuilder>? configure = null, string environmentName = "Testing", bool realAuthentication = false)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
@@ -64,14 +72,30 @@ internal sealed class TestApiHost : IAsyncDisposable
             builder.Configuration.AddInMemoryCollection(settings);
         }
 
+        // Every host has a usable API key directory (I02, A8.5: without one CSRF and sign-in fail closed). A directory
+        // passed in the settings is shared; otherwise this host owns a fresh one.
+        string? ownedKeyDirectory = null;
+        if (string.IsNullOrEmpty(builder.Configuration[$"{ApiDataProtectionOptions.SectionName}:KeyDirectory"]))
+        {
+            ownedKeyDirectory = Directory.CreateTempSubdirectory("docrelay-api-keys-").FullName;
+            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                [$"{ApiDataProtectionOptions.SectionName}:KeyDirectory"] = ownedKeyDirectory,
+            });
+        }
+
         configure?.Invoke(builder);
 
         ApiHost.ConfigureServices(builder);
         builder.Services.AddSingleton<IStartupFilter, PeerAddressStartupFilter>();
 
-        builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
-        builder.Services.AddAuthentication(TestAuthenticationHandler.SchemeName)
-            .AddScheme<AuthenticationSchemeOptions, TestAuthenticationHandler>(TestAuthenticationHandler.SchemeName, null);
+        if (!realAuthentication)
+        {
+            builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
+            builder.Services.AddAuthentication(TestAuthenticationHandler.SchemeName)
+                .AddScheme<AuthenticationSchemeOptions, TestAuthenticationHandler>(TestAuthenticationHandler.SchemeName, null);
+        }
+
         builder.Services.AddPipelineProbe();
         // The in-memory probe has no database: a unit-of-work double replaces the PostgreSQL one.
         builder.Services.Replace(ServiceDescriptor.Scoped<ITenantUnitOfWork, TestTenantUnitOfWork>());
@@ -82,7 +106,7 @@ internal sealed class TestApiHost : IAsyncDisposable
 
         var app = ApiHost.Build(builder, [.. ApiModuleCatalog.Endpoints, new PipelineProbeEndpoints()]);
         await app.StartAsync();
-        return new TestApiHost(app);
+        return new TestApiHost(app, ownedKeyDirectory);
     }
 
     public HttpClient CreateClient(string? subject = null, string audience = "business", string? role = null)
@@ -122,6 +146,10 @@ internal sealed class TestApiHost : IAsyncDisposable
     {
         await _app.StopAsync();
         await _app.DisposeAsync();
+        if (_ownedKeyDirectory is not null && Directory.Exists(_ownedKeyDirectory))
+        {
+            Directory.Delete(_ownedKeyDirectory, recursive: true);
+        }
     }
 }
 

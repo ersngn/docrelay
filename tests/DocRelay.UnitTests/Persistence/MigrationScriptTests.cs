@@ -47,6 +47,8 @@ public sealed class MigrationScriptTests
         ["Identity/Migrations/20261202201055_IdentityAccounts/040_grants.up.sql"] = "36685bfaa5873fb33c8e9d82f360e929bd498733539700859bcf52b576c2d2be",
         ["Identity/Migrations/20261207121538_ConsentRecords/010_grants.up.sql"] = "2eb5dbdfc3909b4bb7b250d6f877bd77fa6c44830195d54b4a615c534a1fc3b5",
         ["Identity/Migrations/20261208072055_RequestQuotas/010_grants.up.sql"] = "35bbf9b9a8ab86d785a7cf64c3126a5def84a82a548463da29e768ca634348fd",
+        ["Identity/Migrations/20261208133838_BusinessSessions/010_grants.down.sql"] = "d3387d943aaf0b2fdcb86979eb8b9e2e8fa4cda8c96ff191dd103e1e56b2e19f",
+        ["Identity/Migrations/20261208133838_BusinessSessions/010_grants.up.sql"] = "21a031fdadd9641719eb90b33a7c4ee7e96010f85efb26927b5deb46e737e5e1",
         ["Identity/Migrations/20261208102951_OutboundMailerTerminalSelect/010_mailer_terminal_select.down.sql"] = "eea49ae46ddcff9ad7550129b015ff7d12ac57286bd72bce7f77218f56c023a2",
         ["Identity/Migrations/20261208102951_OutboundMailerTerminalSelect/010_mailer_terminal_select.up.sql"] = "94dfd4723b21dfed4db8850dd0ddc0fd35ab36799455abdf40429b039cd6ad00",
         ["Messaging/Migrations/20261129190027_MessagingSchema/010_module_schema.down.sql"] = "95194968b862e8268f2b25a75b7db7aaf761ec882e92dd1ef8916b470a428f4d",
