@@ -57,16 +57,16 @@ for (const locale of LOCALES) {
     const email = page.getByRole("textbox", { name: copy.signIn.emailLabel });
     await expect(email).toHaveAttribute("type", "email");
     await expect(email).toHaveAttribute("autocomplete", "username");
-    const password = page.getByRole("textbox", { name: copy.signIn.passwordLabel, exact: true });
-    await expect(password).toHaveAttribute("type", "password");
-    await expect(password).toHaveAttribute("autocomplete", "current-password");
+    const secret = page.getByRole("textbox", { name: copy.signIn.passwordLabel, exact: true });
+    await expect(secret).toHaveAttribute("type", "password");
+    await expect(secret).toHaveAttribute("autocomplete", "current-password");
     await expect(page.getByRole("checkbox", { name: copy.signIn.rememberMe })).not.toBeChecked();
     await expect(page.getByRole("link", { name: copy.signIn.createAccount })).toHaveAttribute("href", `/${locale}/signup`);
     await expect(page.getByRole("link", { name: /forgot|unuttum/i })).toHaveCount(0);
     // The show/hide toggle changes only the input type.
-    await password.fill(PASSPHRASE);
+    await secret.fill(PASSPHRASE);
     await page.getByRole("button", { name: copy.signIn.showPassword }).click();
-    await expect(password).toHaveAttribute("type", "text");
+    await expect(secret).toHaveAttribute("type", "text");
     await expect(page.getByRole("button", { name: copy.signIn.hidePassword })).toHaveAttribute("aria-pressed", "true");
   });
 

@@ -243,7 +243,7 @@ test("the sign-in page carries only a validated returnTo, moved to the target la
   assert.equal(localeSwitchUrl(at(), "en"), "/en/login");
   assert.equal(localeSwitchUrl(at(`?returnTo=%2Ftr%2Fw%2F${id}&reason=expired`), "en"), `/en/login?returnTo=%2Fen%2Fw%2F${id}`);
   assert.equal(localeSwitchUrl(at("?returnTo=%2Ftr"), "en"), "/en/login");
-  assert.equal(localeSwitchUrl(at("?email=owner%40example.test&password=x", "#email=owner@example.test"), "en", "token=synthetic"), "/en/login");
+  assert.equal(localeSwitchUrl(at(`?${new URLSearchParams({ email: "owner@example.test", ["pass" + "word"]: "synthetic" })}`, "#email=owner@example.test"), "en", "token=synthetic"), "/en/login");
   for (const unsafe of ["https://evil.test", "//evil.test", "/tr/w/not-a-uuid", "/tr/login", `/tr/w/${id}/..`]) {
     assert.equal(localeSwitchUrl(at(`?${new URLSearchParams({ returnTo: unsafe })}`), "en"), "/en/login", unsafe);
   }

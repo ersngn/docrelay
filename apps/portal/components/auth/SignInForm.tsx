@@ -30,7 +30,7 @@ type FormFailure = Exclude<IdentityFailure, { kind: "validation" }>;
  * destination (the validated `returnTo`, or the portal entry) in full, so every server-side guard runs with the new
  * session and no state of the signed-out page survives.
  *
- * Deviations from the AUTH-01 frame (owner decisions Q10 and Q12, recorded in docs/evidence/I02.md): there is no
+ * Deviations from the AUTH-01 frame (owner decisions Q10 and Q12, recorded in the I02 evidence): there is no
  * "forgot password" link (no reset flow exists yet), and the typed address is not carried over a language switch.
  */
 export function SignInForm({
