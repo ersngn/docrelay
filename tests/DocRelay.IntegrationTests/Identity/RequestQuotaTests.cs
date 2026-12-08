@@ -13,6 +13,7 @@ using DocRelay.Identity.Infrastructure.Verification;
 using DocRelay.IntegrationTests.Api;
 using DocRelay.IntegrationTests.Database;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Npgsql;
@@ -59,6 +60,7 @@ public sealed class RequestQuotaTests(PostgresFixture fixture) : IAsyncLifetime
             ["Identity:RateLimits:GetBusinessCsrf:PermitLimit"] = "1000",
             [IdentityHarness.TermsVersionSetting] = IdentityHarness.TermsVersion,
             [IdentityHarness.MarketingVersionSetting] = IdentityHarness.MarketingVersion,
+            ["Logging:LogLevel:DocRelay.Identity.Endpoints"] = "Debug", // event 42101
         };
         if (knownProxy is not null)
         {
@@ -165,9 +167,9 @@ public sealed class RequestQuotaTests(PostgresFixture fixture) : IAsyncLifetime
 
         // Probabilistic by nature (labelled): each iteration uses a fresh partition, so every burst races on the first
         // insert of its row; 4 requests per host stay inside each host's own limiter.
-        for (var iteration = 0; iteration < 20; iteration++)
+        for (var iteration = 0; iteration < 50; iteration++)
         {
-            var peer = $"198.51.100.{iteration + 1}";
+            var peer = $"198.51.{100 + (iteration / 200)}.{(iteration % 200) + 1}";
             using var a = await BrowserAsync(first, peer);
             using var b = await BrowserAsync(second, peer);
             using var start = new SemaphoreSlim(0);
@@ -325,7 +327,8 @@ public sealed class RequestQuotaTests(PostgresFixture fixture) : IAsyncLifetime
         await using var host = await StartAsync(registerPermits: 5);
         using var client = await BrowserAsync(host, "203.0.113.60");
         (await RegisterAsync(client)).Dispose();
-        // Own window ended too: it must be reset, never purged.
+        // Own window ended too: the consume statement restarts it (count 1) before the purge runs; the purge's own-row
+        // exclusion is defensive (it matters only if more than a whole window passed between the two statements).
         await Admin.ExecAsync(db, "UPDATE identity.request_quotas SET window_ends_at = clock_timestamp() - interval '1 hour', permits_used = 6");
         await Admin.ExecAsync(db, """
             INSERT INTO identity.request_quotas (operation, partition_hash, window_ends_at, permits_used)
@@ -395,13 +398,20 @@ public sealed class RequestQuotaTests(PostgresFixture fixture) : IAsyncLifetime
         Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
     }
 
-    [Fact]
-    public async Task Q11_an_operation_that_is_not_ready_answers_503_without_touching_the_store()
+    [Theory]
+    [InlineData("/api/v1/auth/register")]
+    [InlineData("/api/v1/auth/email/resend")]
+    [InlineData("/api/v1/auth/email/verify")]
+    public async Task Q11_an_operation_that_is_not_ready_answers_503_without_touching_the_store(string path)
     {
         await using var host = await StartAsync(configured: false);
         using var client = await BrowserAsync(host, "203.0.113.90");
+        object body = path.EndsWith("verify", StringComparison.Ordinal)
+            ? new { token = new string('A', 64), displayName = "Synthetic", password = "synthetic owner phrase", acceptTerms = true, termsVersion = IdentityHarness.TermsVersion, locale = "en" }
+            : new { email = NewEmail(), locale = "en" };
 
-        using var response = await RegisterAsync(client);
+        using var response = await client.PostAsync(new Uri(path, UriKind.Relative),
+            new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json"), Ct);
 
         Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
         Assert.Equal(0L, await RowsAsync());
@@ -410,7 +420,7 @@ public sealed class RequestQuotaTests(PostgresFixture fixture) : IAsyncLifetime
     [Fact]
     public async Task Q12_only_requests_that_passed_csrf_and_binding_consume_a_permit()
     {
-        await using var host = await StartAsync();
+        await using var host = await StartAsync(registerPermits: 10);
         using var noCsrf = host.CreateClient();
         noCsrf.DefaultRequestHeaders.Add(TestApiHost.PeerAddressHeader, "203.0.113.100");
         noCsrf.DefaultRequestHeaders.Add("Origin", TestApiHost.PortalOrigin);
@@ -424,6 +434,12 @@ public sealed class RequestQuotaTests(PostgresFixture fixture) : IAsyncLifetime
                    new StringContent("{\"email\":", Encoding.UTF8, "application/json"), Ct))
         {
             Assert.Equal(HttpStatusCode.BadRequest, malformed.StatusCode);
+        }
+
+        using (var empty = await client.PostAsync(new Uri("/api/v1/auth/register", UriKind.Relative),
+                   new StringContent("null", Encoding.UTF8, "application/json"), Ct))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, empty.StatusCode); // a body that binds to nothing
         }
 
         Assert.Equal(0L, await RowsAsync());
@@ -541,5 +557,157 @@ public sealed class RequestQuotaTests(PostgresFixture fixture) : IAsyncLifetime
             using var client = host.CreateClient();
             using var response = await client.GetAsync(new Uri("/health/live", UriKind.Relative), Ct);
         });
+    }
+
+    [Fact]
+    public async Task Q10_a_statement_that_exceeds_the_server_limit_is_a_500_and_the_use_case_never_runs()
+    {
+        await using var host = await StartAsync();
+        using var client = await BrowserAsync(host, "203.0.113.82");
+        (await RegisterAsync(client)).Dispose(); // the row exists
+
+        await using var admin = new NpgsqlConnection(db.AdminConnectionString);
+        await admin.OpenAsync(Ct);
+        await using var transaction = await admin.BeginTransactionAsync(Ct);
+        await using (var lockRow = new NpgsqlCommand("SELECT 1 FROM identity.request_quotas WHERE partition_hash = $1 FOR UPDATE", admin, transaction))
+        {
+            lockRow.Parameters.Add(new NpgsqlParameter { Value = PartitionHash("register", "203.0.113.82") });
+            await lockRow.ExecuteNonQueryAsync(Ct);
+        }
+
+        // Held past the control data source's server-side statement limit (15 s, DataSourceLimits.Pinned).
+        using var response = await RegisterAsync(client, "statement-limit@example.test");
+        await transaction.RollbackAsync(Ct);
+
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        Assert.Equal(0L, await Admin.ScalarAsync<long>(db, "SELECT count(*) FROM identity.users WHERE email = 'statement-limit@example.test'"));
+        Assert.Equal(1, await PermitsUsedAsync("203.0.113.82"));
+    }
+
+    [Fact]
+    public async Task Q10_a_request_cancelled_while_waiting_for_the_window_consumes_nothing_and_runs_nothing()
+    {
+        await using var host = await StartAsync();
+        using var client = await BrowserAsync(host, "203.0.113.83");
+        (await RegisterAsync(client)).Dispose();
+
+        await using var admin = new NpgsqlConnection(db.AdminConnectionString);
+        await admin.OpenAsync(Ct);
+        await using (var transaction = await admin.BeginTransactionAsync(Ct))
+        {
+            await using (var lockRow = new NpgsqlCommand("SELECT 1 FROM identity.request_quotas WHERE partition_hash = $1 FOR UPDATE", admin, transaction))
+            {
+                lockRow.Parameters.Add(new NpgsqlParameter { Value = PartitionHash("register", "203.0.113.83") });
+                await lockRow.ExecuteNonQueryAsync(Ct);
+            }
+
+            using var abort = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+            var request = client.PostAsync(new Uri("/api/v1/auth/register", UriKind.Relative),
+                new StringContent(JsonSerializer.Serialize(new { email = "cancelled@example.test", locale = "en" }), Encoding.UTF8, "application/json"), abort.Token);
+            for (var attempt = 0; attempt < 200 && await WaitingOnLocksAsync() < 1; attempt++)
+            {
+                await Task.Delay(25, Ct);
+            }
+
+            Assert.Equal(1, await WaitingOnLocksAsync());
+            await abort.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
+            for (var attempt = 0; attempt < 200 && await WaitingOnLocksAsync() > 0; attempt++)
+            {
+                await Task.Delay(25, Ct); // the cancelled statement leaves the lock queue
+            }
+
+            await transaction.CommitAsync(Ct);
+        }
+
+        Assert.Equal(0L, await WaitingOnLocksAsync());
+        Assert.Equal(1, await PermitsUsedAsync("203.0.113.83"));
+        Assert.Equal(0L, await Admin.ScalarAsync<long>(db, "SELECT count(*) FROM identity.users WHERE email = 'cancelled@example.test'"));
+    }
+
+    [Fact]
+    public async Task Q10_a_connection_lost_during_the_quota_commit_is_a_500_and_the_use_case_never_runs()
+    {
+        await using var host = await StartAsync();
+        using var client = await BrowserAsync(host, "203.0.113.84");
+        // Test-only, as in ControlPlaneVerifiedCommitTests: a deferred constraint trigger makes the quota transaction's
+        // COMMIT wait on an advisory lock held by the administrator, who then ends that session during the commit.
+        await Admin.ExecAsync(db, """
+            CREATE FUNCTION identity.test_quota_commit_hook() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+              PERFORM pg_advisory_lock(616161);
+              PERFORM pg_advisory_unlock(616161);
+              RETURN NULL;
+            END $$;
+            CREATE CONSTRAINT TRIGGER test_quota_commit_hook AFTER INSERT OR UPDATE ON identity.request_quotas
+              DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION identity.test_quota_commit_hook();
+            """);
+        await using var admin = new NpgsqlConnection(db.AdminConnectionString);
+        await admin.OpenAsync(Ct);
+        await using (var hold = new NpgsqlCommand("SELECT pg_advisory_lock(616161)", admin))
+        {
+            await hold.ExecuteNonQueryAsync(Ct);
+        }
+
+        var request = RegisterAsync(client, "ambiguous@example.test");
+        for (var attempt = 0; attempt < 200 && await WaitingOnLocksAsync() < 1; attempt++)
+        {
+            await Task.Delay(25, Ct);
+        }
+
+        await using (var kill = new NpgsqlCommand("""
+            SELECT count(pg_terminate_backend(a.pid)) FROM pg_stat_activity a
+            WHERE a.datname = current_database() AND a.usename = 'docrelay_control' AND a.wait_event_type = 'Lock'
+            """, admin))
+        {
+            Assert.Equal(1L, (long)(await kill.ExecuteScalarAsync(Ct))!);
+        }
+
+        await using (var release = new NpgsqlCommand("SELECT pg_advisory_unlock(616161)", admin))
+        {
+            await release.ExecuteNonQueryAsync(Ct);
+        }
+
+        using var response = await request;
+
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        Assert.Equal(0L, await Admin.CountAsync(db, "identity.users"));
+        Assert.Equal(0L, await Admin.CountAsync(db, "identity.outbound_messages"));
+        Assert.NotEmpty(_logs.Of(EventCapture.ControlOutcome)); // the executor reports the unconfirmed outcome
+        Assert.All(_logs.Lines, static line => Assert.DoesNotContain("ambiguous@example.test", line, StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task Over_the_limit_is_logged_at_debug_with_the_operation_only()
+    {
+        await using var first = await StartAsync(registerPermits: 1);
+        await using var second = await StartAsync(registerPermits: 1);
+        using var a = await BrowserAsync(first, "203.0.113.85");
+        using var b = await BrowserAsync(second, "203.0.113.85");
+        (await RegisterAsync(a)).Dispose();
+
+        using var limited = await RegisterAsync(b, "limited@example.test");
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);
+        var logged = Assert.Single(_logs.Of(42101));
+        Assert.Equal(Microsoft.Extensions.Logging.LogLevel.Debug, logged.Level);
+        Assert.Equal("Register", logged.Fields["Operation"]);
+        Assert.Empty(logged.Fields.Keys.Except(["Operation", "{OriginalFormat}"]));
+        Assert.DoesNotContain("203.0.113.85", logged.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task The_quota_transaction_runs_at_read_committed()
+    {
+        await using var host = await StartAsync();
+        await using var scope = host.Services.CreateAsyncScope();
+        var transaction = scope.ServiceProvider.GetRequiredService<DocRelay.BuildingBlocks.Application.Transactions.IControlPlaneTransaction>();
+        var context = scope.ServiceProvider.GetRequiredService<DocRelay.Identity.Infrastructure.Persistence.IdentityModuleDbContext>();
+
+        var isolation = await transaction.ExecuteAsync(DocRelay.BuildingBlocks.Application.Transactions.ControlPlaneTransactionOptions.Unscoped, async ct =>
+            DocRelay.BuildingBlocks.Application.Transactions.TransactionOutcome.Rollback(
+                (await context.Database.SqlQuery<string>($"SELECT current_setting('transaction_isolation') AS \"Value\"").ToListAsync(ct)).Single()), Ct);
+
+        Assert.Equal("read committed", isolation);
     }
 }

@@ -46,6 +46,11 @@ public sealed class VerificationTokenKeys
                 return null;
             }
 
+            if (string.IsNullOrEmpty(material))
+            {
+                return null; // an entry without material (for example an empty setting) is malformed, not a crash
+            }
+
             var buffer = new byte[material.Length];
             if (!Convert.TryFromBase64String(material, buffer, out var written) || written < MinimumKeyBytes)
             {

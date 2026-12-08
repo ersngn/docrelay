@@ -43,16 +43,16 @@ public sealed class EnumerationEquivalenceTests(PostgresFixture fixture) : IAsyn
         Directory.Delete(_keyDirectory, recursive: true);
     }
 
-    private Task<TestApiHost> StartAsync(int permits = 1000) => TestApiHost.StartAsync(settings: new Dictionary<string, string?>
+    private Task<TestApiHost> StartAsync(int permits = 1000, bool configured = true) => TestApiHost.StartAsync(settings: new Dictionary<string, string?>
     {
         [$"ConnectionStrings:{ControlPlaneServiceCollectionExtensions.ControlConnectionStringName}"] = db.ControlConnectionString,
         ["Identity:RateLimits:Register:PermitLimit"] = permits.ToString(CultureInfo.InvariantCulture),
         ["Identity:RateLimits:ResendVerification:PermitLimit"] = permits.ToString(CultureInfo.InvariantCulture),
         ["Identity:RateLimits:VerifyEmail:PermitLimit"] = "1000",
         ["Identity:RateLimits:GetBusinessCsrf:PermitLimit"] = "1000",
-        [$"{VerificationTokenKeyOptions.SectionName}:ActiveKeyVersion"] = "1",
-        [$"{VerificationTokenKeyOptions.SectionName}:Keys:1"] = _tokenKey,
-        [$"{OutboundProtectionOptions.SectionName}:KeyDirectory"] = _keyDirectory,
+        [$"{VerificationTokenKeyOptions.SectionName}:ActiveKeyVersion"] = configured ? "1" : null,
+        [$"{VerificationTokenKeyOptions.SectionName}:Keys:1"] = configured ? _tokenKey : null,
+        [$"{OutboundProtectionOptions.SectionName}:KeyDirectory"] = configured ? _keyDirectory : null,
         [IdentityHarness.TermsVersionSetting] = IdentityHarness.TermsVersion,
         [IdentityHarness.MarketingVersionSetting] = IdentityHarness.MarketingVersion,
     });
@@ -186,8 +186,10 @@ public sealed class EnumerationEquivalenceTests(PostgresFixture fixture) : IAsyn
         }
     }
 
-    [Fact]
-    public async Task E2_answers_at_the_limit_do_not_depend_on_the_account()
+    [Theory]
+    [InlineData("tr")]
+    [InlineData("en")]
+    public async Task E2_answers_at_the_limit_do_not_depend_on_the_account(string language)
     {
         await using var host = await StartAsync(permits: 1);
         await using var replica = await StartAsync(permits: 1);
@@ -201,16 +203,16 @@ public sealed class EnumerationEquivalenceTests(PostgresFixture fixture) : IAsyn
             foreach (var email in states.Values.Append($"absent-{Guid.NewGuid():N}@example.test"))
             {
                 var peer = $"203.0.113.{Interlocked.Increment(ref _peer)}";
-                using var client = await BrowserAsync(host, "en", peer);
-                (await PostAsync(client, path, new { email, locale = "en" })).Dispose(); // the only permit
-                using (var local = await PostAsync(client, path, new { email, locale = "en" }))
+                using var client = await BrowserAsync(host, language, peer);
+                (await PostAsync(client, path, new { email, locale = language })).Dispose(); // the only permit
+                using (var local = await PostAsync(client, path, new { email, locale = language }))
                 {
                     Assert.Equal(HttpStatusCode.TooManyRequests, local.StatusCode); // this host's limiter
                     perReplica.Add(await SignatureAsync(local));
                 }
 
-                using var other = await BrowserAsync(replica, "en", peer);
-                using var global = await PostAsync(other, path, new { email, locale = "en" });
+                using var other = await BrowserAsync(replica, language, peer);
+                using var global = await PostAsync(other, path, new { email, locale = language });
                 Assert.Equal(HttpStatusCode.TooManyRequests, global.StatusCode); // the shared quota
                 shared.Add(await SignatureAsync(global));
             }
@@ -220,20 +222,22 @@ public sealed class EnumerationEquivalenceTests(PostgresFixture fixture) : IAsyn
         }
     }
 
-    [Fact]
-    public async Task E4_a_store_fault_answers_identically_in_every_account_state()
+    [Theory]
+    [InlineData("tr")]
+    [InlineData("en")]
+    public async Task E4_a_store_fault_answers_identically_in_every_account_state(string language)
     {
         await using var host = await StartAsync();
         var states = await PrepareStatesAsync(host);
         await Admin.ExecAsync(db, "REVOKE INSERT ON identity.request_quotas FROM docrelay_control");
-        using var client = await BrowserAsync(host, "en");
+        using var client = await BrowserAsync(host, language);
 
         foreach (var path in new[] { "/auth/register", "/auth/email/resend" })
         {
             var signatures = new HashSet<string>(StringComparer.Ordinal);
             foreach (var email in states.Values.Append($"absent-{Guid.NewGuid():N}@example.test"))
             {
-                using var response = await PostAsync(client, path, new { email, locale = "en" });
+                using var response = await PostAsync(client, path, new { email, locale = language });
                 Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
                 signatures.Add(await SignatureAsync(response));
             }
@@ -241,4 +245,37 @@ public sealed class EnumerationEquivalenceTests(PostgresFixture fixture) : IAsyn
             Assert.Single(signatures);
         }
     }
+
+    /// <summary>E3: with the operation not ready (no keys) every state gets the same 503, before any lookup or quota.</summary>
+    [Theory]
+    [InlineData("tr")]
+    [InlineData("en")]
+    public async Task E3_the_not_ready_answer_is_identical_in_every_account_state(string language)
+    {
+        await using (var configuredHost = await StartAsync())
+        {
+            _states = await PrepareStatesAsync(configuredHost);
+        }
+
+        var quotaRows = await Admin.ScalarAsync<long>(db, "SELECT coalesce(sum(permits_used), 0) FROM identity.request_quotas");
+        await using var host = await StartAsync(configured: false);
+        using var client = await BrowserAsync(host, language);
+        foreach (var path in new[] { "/auth/register", "/auth/email/resend" })
+        {
+            var signatures = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var email in _states.Values.Append($"absent-{Guid.NewGuid():N}@example.test"))
+            {
+                using var response = await PostAsync(client, path, new { email, locale = language });
+                Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+                signatures.Add(await SignatureAsync(response));
+            }
+
+            Assert.Single(signatures);
+        }
+
+        // Answered before the quota store, so no permit was consumed.
+        Assert.Equal(quotaRows, await Admin.ScalarAsync<long>(db, "SELECT coalesce(sum(permits_used), 0) FROM identity.request_quotas"));
+    }
+
+    private Dictionary<string, string> _states = [];
 }
