@@ -43,11 +43,11 @@ internal sealed class TestApiHost : IAsyncDisposable
     public ProbeData Data => _app.Services.GetRequiredService<ProbeData>();
 
     public static async Task<TestApiHost> StartAsync(bool withIdempotencyDouble = true, IDictionary<string, string?>? settings = null,
-        Action<WebApplicationBuilder>? configure = null)
+        Action<WebApplicationBuilder>? configure = null, string environmentName = "Testing")
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
-            EnvironmentName = "Testing",
+            EnvironmentName = environmentName,
             ApplicationName = typeof(ApiEntryPoint).Assembly.GetName().Name,
         });
         builder.WebHost.UseTestServer();

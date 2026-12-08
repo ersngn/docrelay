@@ -59,7 +59,7 @@ public sealed class RedactionTests(PostgresFixture fixture) : IAsyncLifetime
         Directory.Delete(_keyDirectory, recursive: true);
     }
 
-    private Task<TestApiHost> StartAsync(int registerPermits) => TestApiHost.StartAsync(settings: new Dictionary<string, string?>
+    private Task<TestApiHost> StartAsync(int registerPermits, string environmentName = "Testing") => TestApiHost.StartAsync(environmentName: environmentName, settings: new Dictionary<string, string?>
     {
         [$"ConnectionStrings:{ControlPlaneServiceCollectionExtensions.ControlConnectionStringName}"] = db.ControlConnectionString,
         ["Identity:RateLimits:Register:PermitLimit"] = registerPermits.ToString(CultureInfo.InvariantCulture),
@@ -200,6 +200,25 @@ public sealed class RedactionTests(PostgresFixture fixture) : IAsyncLifetime
         Assert.True(_logs.Events.Any(static e => e.Level is LogLevel.Trace or LogLevel.Debug), seen);
         Assert.False(_logs.Events.Any(static e => e.Category.StartsWith("Microsoft.AspNetCore", StringComparison.Ordinal) && e.Level < LogLevel.Warning), seen);
         Assert.NotEmpty(_scopes.States);
+    }
+
+    /// <summary>
+    /// Development turns minimal-API binding failures into exceptions, which the exception handler logs at Error with the
+    /// JSON reader's message; for an unknown member that message names the member.
+    /// </summary>
+    [Fact]
+    public async Task L1_development_binding_failures_log_no_request_content()
+    {
+        await using var host = await StartAsync(registerPermits: 3, environmentName: "Development");
+        using var client = await BrowserAsync(host, PeerClient);
+
+        using var response = await PostJsonAsync(client, "/api/v1/auth/email/resend",
+            "{\"email\":\"" + Email + "\",\"" + MemberName + "\":\"" + MemberValue + "\"}");
+        using var malformed = await PostJsonAsync(client, "/api/v1/auth/email/resend", "{\"email\":\"" + MalformedValue);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, malformed.StatusCode);
+        AssertNoSentinel([Email, MemberName, MemberValue, MalformedValue]);
     }
 
     private void AssertNoSentinel(IEnumerable<string> sentinels)

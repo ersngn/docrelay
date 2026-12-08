@@ -1487,7 +1487,8 @@ write).
   `INSERT … ON CONFLICT DO UPDATE` (RS-26) whose window expiry is judged by `statement_timestamp()`, then a bounded purge
   (RS-27: at most 8 expired rows of other partitions, `SKIP LOCKED`, never the caller's row; no lock cycle). The count
   saturates at limit + 1; configured limits are bounded (1–1,000,000 permits, 1 s–1 day).
-- **Outcomes:** allowed → the use case; over the limit → 429 `RATE_LIMITED` with `Retry-After` ∈ [1, window];
+- **Outcomes:** a body that did not bind passes through without consuming a permit (the framework answers 400); allowed
+  → the use case; over the limit → 429 `RATE_LIMITED` with `Retry-After` ∈ [1, window];
   operation not ready (its own readiness) → 503 before the store is touched; any store or commit fault → the pipeline's
   500 (backend standard §10), the use case never runs, an ambiguous commit may have consumed the permit (errs toward
   limiting). No outcome depends on an account.
@@ -1500,7 +1501,8 @@ write).
 secret). A change of the active key starts one fresh window per partition, and a rolling deployment with mixed active
 keys allows up to 2 × limit while both serve — **accepted for development only**; safe production key rotation and
 synchronized replica configuration are production-readiness requirements. Hashes of client partitions are
-**pseudonymous, not anonymous**.
+**pseudonymous, not anonymous**. A verification-key entry without material now makes the key ring not ready (503) instead
+of throwing (a pre-existing defect found by the I01-T03 equivalence tests).
 
 **A6.3 Storage and grants.** `identity.request_quotas (operation, partition_hash, window_ends_at, permits_used)`, no
 RLS (no tenant or account data), owner `docrelay_migrator`; `docrelay_control` SELECT and INSERT on the four columns,
@@ -1529,8 +1531,16 @@ prohibitions stay in force (no artificial delays, jitter, unnecessary hashing, d
 reversion). Deferred issuance (TM-1) is not part of this amendment; it would need its own design, ADR change and review.
 
 **A6.7 Logging.** The redaction guarantee is tested for the shipped log levels (`Microsoft.AspNetCore` at Warning or
-above; every other category captured at Trace in the test). Hosting's own scope carries the request path, which holds
-no secret in this API. Production log levels per category remain a production-readiness item.
+above; every other category captured at Trace in the test). Binding failures are a plain 400 in every environment
+(`RouteHandlerOptions.ThrowOnBadRequest = false`), so Development no longer logs the JSON reader's message, which can
+name a request member. An over-limit request logs event 42101 at Debug with the operation only. Production log levels
+per category remain a production-readiness item.
+- **Pending owner acceptance (not part of the approval above):** ASP.NET Core Hosting's own logging scope
+  (`RequestPath`, without the query string) carries the request path. No route of this API carries a secret in its path
+  (the verification token is in the body; the link's token is a fragment, never sent), and the shipped console logger
+  does not print scopes. A scope-printing provider (JSON console with scopes, OpenTelemetry) would record every path,
+  and a future route with a secret path segment would leak through it. The redaction test therefore exempts exactly
+  this scope entry for a path sentinel; design criterion A10 did not provide for that exemption.
 
 **Completion:** I01 and I01-T04 are **not** complete. The global abuse ceiling (bot defence), the production edge, the
 production key store and rotation, production retention and A4.13 remain open gates.

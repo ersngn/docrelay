@@ -551,12 +551,8 @@ public sealed class RequestQuotaTests(PostgresFixture fixture) : IAsyncLifetime
     [Fact]
     public async Task P5_an_unparsable_trusted_proxy_entry_stops_the_host()
     {
-        await Assert.ThrowsAnyAsync<FormatException>(async () =>
-        {
-            await using var host = await StartAsync(knownProxy: "not-an-address");
-            using var client = host.CreateClient();
-            using var response = await client.GetAsync(new Uri("/health/live", UriKind.Relative), Ct);
-        });
+        // The forwarded-headers middleware reads its options while the pipeline is built, so start-up itself fails.
+        await Assert.ThrowsAnyAsync<FormatException>(() => StartAsync(knownProxy: "not-an-address"));
     }
 
     [Fact]

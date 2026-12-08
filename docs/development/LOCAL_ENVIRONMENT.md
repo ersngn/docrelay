@@ -125,9 +125,11 @@ browser on the same machine when `127.0.0.1` is listed) shares the partition `un
 most once a minute.
 
 ### Timing characterization (I01-T03, ADR-015 A4.13)
-`scripts/timing/run_characterization.sh <work-dir> <label> [--apis 2] [--gateway] [--enforcement]` starts its own
+`scripts/timing/run_characterization.sh <work-dir> <label> [--apis N] [--gateway] [--samples n] [--warmup n]
+[--limits relaxed|approved] [--rotate-client-address] [--enforcement]` starts its own
 throwaway database container, the Migrator and API processes on free loopback ports (it refuses to run if a port is
-served by any other process), measures, and removes everything; `scripts/timing/analyze_timing.py` reports the
+served by any other process; the database container uses a free port too), measures, and removes everything; the
+client refuses any target or database that is not on the loopback interface; `scripts/timing/analyze_timing.py` reports the
 statistics. Release builds of the API, the Migrator and `tests/DocRelay.TimingCharacterization` and, for `--gateway`,
 a production build of the portal are required. Synthetic data only; never point it at another database.
 

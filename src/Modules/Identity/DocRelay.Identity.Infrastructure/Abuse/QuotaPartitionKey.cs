@@ -28,7 +28,9 @@ public sealed class QuotaPartitionKey(VerificationTokenKeys keys)
     public static byte[] Hash(byte[] activeKey, string operation, string clientPartition)
     {
         ArgumentNullException.ThrowIfNull(activeKey);
-        var key = HKDF.Expand(HashAlgorithmName.SHA256, HKDF.Extract(HashAlgorithmName.SHA256, activeKey, []), 32, Encoding.UTF8.GetBytes(Info));
+        var pseudorandomKey = HKDF.Extract(HashAlgorithmName.SHA256, activeKey, []);
+        var key = HKDF.Expand(HashAlgorithmName.SHA256, pseudorandomKey, 32, Encoding.UTF8.GetBytes(Info));
+        CryptographicOperations.ZeroMemory(pseudorandomKey);
         try
         {
             var input = Encoding.UTF8.GetBytes(operation + "\0" + clientPartition);

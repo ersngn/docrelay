@@ -35,6 +35,15 @@ if (options is null)
     return Fail("usage: --target name=url [--target …] --origin url --samples n --warmup n --out file --label text [--seed n] [--rotate-client-address]");
 }
 
+// Loopback only: the targets and the administrator connection must be on this machine (the orchestration script starts
+// both); anything else is refused before a single request or query.
+static bool IsLoopback(string host) =>
+    host is "localhost" || (System.Net.IPAddress.TryParse(host.Trim('[', ']'), out var address) && System.Net.IPAddress.IsLoopback(address));
+if (options.Targets.Any(static t => !IsLoopback(t.Url.Host)) || !IsLoopback(new NpgsqlConnectionStringBuilder(admin).Host ?? ""))
+{
+    return Fail("refused: every target and the administrator database must be on the loopback interface");
+}
+
 var termsVersion = configuration["Identity:Consent:TermsVersion"] ?? "synthetic-terms-1";
 var protector = new OutboundMessageProtector(Options.Create(
     configuration.GetSection(OutboundProtectionOptions.SectionName).Get<OutboundProtectionOptions>() ?? new OutboundProtectionOptions()));

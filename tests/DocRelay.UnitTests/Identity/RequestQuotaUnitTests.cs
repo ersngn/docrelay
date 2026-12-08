@@ -6,8 +6,13 @@ using DocRelay.Identity.Application.Abuse;
 using DocRelay.Identity.Application.Verification;
 using DocRelay.Identity.Domain.Abuse;
 using DocRelay.Identity.Infrastructure.Abuse;
+using DocRelay.Identity.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Design;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace DocRelay.UnitTests.Identity;
@@ -67,6 +72,21 @@ public sealed class RequestQuotaUnitTests
     [InlineData(5, 86_401, false)]
     public void Only_supported_limits_are_valid(int permits, int seconds, bool valid) =>
         Assert.Equal(valid, RequestQuotaPolicy.IsValidLimit(permits, TimeSpan.FromSeconds(seconds)));
+
+    /// <summary>One bound, three places: configuration validation, the Domain rule and the table's CHECK (limit + 1).</summary>
+    [Fact]
+    public void The_bounds_agree_across_configuration_policy_and_the_check_constraint()
+    {
+        Assert.Equal(ClientRateLimit.MaxPermitLimit, RequestQuotaPolicy.MaxPermitLimit);
+        Assert.Equal(TimeSpan.FromSeconds(ClientRateLimit.MaxWindowSeconds), RequestQuotaPolicy.MaxWindow);
+
+        var factory = (IDesignTimeDbContextFactory<IdentityModuleDbContext>)Activator.CreateInstance(
+            typeof(QuotaPartitionKey).Assembly.GetType("DocRelay.Identity.Infrastructure.Persistence.IdentityModuleDbContextDesignTimeFactory")!, nonPublic: true)!;
+        using var context = factory.CreateDbContext([]);
+        var check = context.GetService<IDesignTimeModel>().Model.GetEntityTypes().Single(static e => e.GetTableName() == "request_quotas")
+            .GetCheckConstraints().Single(static c => c.Name == "ck_request_quotas_permits_used");
+        Assert.Equal($"\"permits_used\" BETWEEN 1 AND {RequestQuotaPolicy.MaxPermitLimit + 1}", check.Sql);
+    }
 
     [Theory]
     [InlineData("0", "60")]

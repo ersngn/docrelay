@@ -30,7 +30,8 @@ public sealed class RedactedRecordTests
     public void Every_identity_record_that_holds_text_redacts_its_string_form()
     {
         var offenders = Assemblies.SelectMany(static a => a.GetTypes())
-            .Where(static t => t.GetMethod("<Clone>$") is not null)
+            .Where(static t => t.GetMethod("<Clone>$") is not null // record classes
+                || (t.IsValueType && t.GetMethod("PrintMembers", BindingFlags.NonPublic | BindingFlags.Instance) is not null)) // record structs
             .Where(static t => t.GetProperties(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
                 .Any(static p => p.PropertyType == typeof(string) || p.PropertyType == typeof(string[]) || p.PropertyType == typeof(byte[])))
             .Where(static t => t.GetMethod(nameof(ToString), BindingFlags.Public | BindingFlags.Instance, Type.EmptyTypes)!
