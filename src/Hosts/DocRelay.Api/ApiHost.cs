@@ -3,6 +3,7 @@ using DocRelay.BuildingBlocks.Endpoints.Modules;
 using DocRelay.BuildingBlocks.Infrastructure.Cqrs;
 using DocRelay.BuildingBlocks.Infrastructure.Jobs;
 using DocRelay.BuildingBlocks.Infrastructure.Persistence;
+using DocRelay.Identity.Endpoints.Sessions;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 
 namespace DocRelay.Api;
@@ -31,6 +32,8 @@ public static class ApiHost
         // closed (503) when no tenant unit of work is active.
         builder.Services.AddDocRelayMessaging(builder.Configuration, durableIdempotency: true);
         builder.Services.AddDocRelayApi(builder.Configuration);
+        // The business session scheme (I02, ADR-015 A8.1): the API's default authentication scheme.
+        builder.Services.AddBusinessSessionAuthentication();
         builder.Services.AddHealthChecks();
     }
 

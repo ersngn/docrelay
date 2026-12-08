@@ -44,7 +44,7 @@ public static class ApiPipeline
         services.AddHttpContextAccessor();
         services.Replace(ServiceDescriptor.Scoped<ICurrentActor, HttpCurrentActor>());
 
-        // No authentication scheme here: authentication stories add theirs (ADR-014 §3).
+        // No authentication scheme here: the hosts add the business scheme (I02); other audiences add theirs (ADR-014 §3).
         services.AddAuthentication();
         services.AddAuthorization();
         services.AddSingleton<IAuthorizationMiddlewareResultHandler, ProblemAuthorizationResultHandler>();
@@ -68,6 +68,8 @@ public static class ApiPipeline
             options.SuppressXFrameOptionsHeader = false;
         });
 
+        // The persistent API key ring (session cookie, antiforgery, cursors) and session-bound antiforgery (I02, A8.5).
+        services.AddDocRelayApiDataProtection(configuration);
         services.TryAddSingleton<ICursorProtector, DataProtectionCursorProtector>();
 
         // Rate limits are attached per endpoint (ApiRateLimiting); rejections are Problem Details with Retry-After.

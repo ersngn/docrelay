@@ -18,6 +18,9 @@ public static class ActorClaims
     public const string Subject = "sub";
     public const string Audience = "docrelay:aud";
 
+    /// <summary>The business session id (I02): server-established, binds antiforgery tokens to one session.</summary>
+    public const string Session = "docrelay:sid";
+
     public static ActorAudience ParseAudience(string? value) => value switch
     {
         "business" => ActorAudience.Business,

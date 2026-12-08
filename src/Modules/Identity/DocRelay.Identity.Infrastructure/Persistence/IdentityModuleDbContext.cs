@@ -4,6 +4,7 @@ using DocRelay.Identity.Infrastructure.Accounts;
 using DocRelay.Identity.Infrastructure.Consent;
 using DocRelay.Identity.Infrastructure.Outbound;
 using DocRelay.Identity.Infrastructure.Persistence.Configurations;
+using DocRelay.Identity.Infrastructure.Sessions;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Conventions;
@@ -32,6 +33,8 @@ public sealed class IdentityModuleDbContext(DbContextOptions<IdentityModuleDbCon
 
     internal DbSet<RequestQuotaWindow> RequestQuotas => Set<RequestQuotaWindow>();
 
+    internal DbSet<BusinessSession> Sessions => Set<BusinessSession>();
+
     /// <summary>
     /// No foreign-key index by convention: the approved schema indexes exactly what it reads (ADR-015 §8: outbound rows
     /// are read by status and lease, never by account; the token row's primary key already starts with its account id).
@@ -50,5 +53,6 @@ public sealed class IdentityModuleDbContext(DbContextOptions<IdentityModuleDbCon
         modelBuilder.ApplyConfiguration(new OutboundMessageConfiguration());
         modelBuilder.ApplyConfiguration(new ConsentRecordConfiguration());
         modelBuilder.ApplyConfiguration(new RequestQuotaWindowConfiguration());
+        modelBuilder.ApplyConfiguration(new BusinessSessionConfiguration());
     }
 }

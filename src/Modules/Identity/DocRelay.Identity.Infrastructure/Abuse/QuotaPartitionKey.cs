@@ -48,6 +48,9 @@ public sealed class QuotaPartitionKey(VerificationTokenKeys keys)
         RequestQuotaOperation.Register => "register",
         RequestQuotaOperation.VerifyEmail => "verify_email",
         RequestQuotaOperation.ResendVerification => "resend_verification",
+        RequestQuotaOperation.SignIn => "sign_in",
+        RequestQuotaOperation.SignInAccount => "sign_in_account",
+        RequestQuotaOperation.SignInAccountClient => "sign_in_account_client",
         _ => throw new ArgumentOutOfRangeException(nameof(operation)),
     };
 }

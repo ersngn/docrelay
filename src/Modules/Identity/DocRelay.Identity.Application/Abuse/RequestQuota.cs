@@ -26,7 +26,12 @@ public sealed class RequestQuota(IVerificationReadiness readiness, IControlPlane
             throw new ArgumentOutOfRangeException(nameof(permitLimit), "The quota limit or window is outside the supported range.");
         }
 
-        var ready = operation == RequestQuotaOperation.VerifyEmail ? readiness.CanVerify : readiness.CanIssueVerification;
+        // Verification and sign-in need only the token key (the partition key derives from it); issuance needs the
+        // outbound key ring too.
+        var ready = operation is RequestQuotaOperation.VerifyEmail or RequestQuotaOperation.SignIn
+            or RequestQuotaOperation.SignInAccount or RequestQuotaOperation.SignInAccountClient
+            ? readiness.CanVerify
+            : readiness.CanIssueVerification;
         if (!ready)
         {
             return QuotaDecision.Unavailable;

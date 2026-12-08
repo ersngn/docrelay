@@ -1,9 +1,21 @@
 namespace DocRelay.Identity.Application.Abuse;
 
-/// <summary>The anonymous Identity operations with a shared per-client quota (ADR-015 Amendment A6).</summary>
+/// <summary>
+/// The anonymous Identity operations with a shared quota (ADR-015 Amendment A6; sign-in partitions by I02, A8.3). The
+/// sign-in account partitions are keyed by the normalized email (and the client address), never stored in clear.
+/// </summary>
 public enum RequestQuotaOperation
 {
     Register,
     VerifyEmail,
     ResendVerification,
+
+    /// <summary>Per client address.</summary>
+    SignIn,
+
+    /// <summary>Per account (normalized email), whatever the address: the ceiling.</summary>
+    SignInAccount,
+
+    /// <summary>Per account and client address: the tight limit.</summary>
+    SignInAccountClient,
 }

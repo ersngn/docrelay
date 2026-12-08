@@ -1,5 +1,6 @@
 using System.Resources;
 using DocRelay.BuildingBlocks.Application.Cqrs;
+using DocRelay.BuildingBlocks.Application.Results;
 using DocRelay.BuildingBlocks.Endpoints.Http;
 using DocRelay.BuildingBlocks.Endpoints.Modules;
 using DocRelay.BuildingBlocks.Endpoints.Problems;
@@ -9,6 +10,8 @@ using DocRelay.Identity.Application.Accounts;
 using DocRelay.Identity.Application.Accounts.Register;
 using DocRelay.Identity.Application.Accounts.ResendVerification;
 using DocRelay.Identity.Application.Accounts.VerifyEmail;
+using DocRelay.Identity.Application.Sessions;
+using DocRelay.Identity.Endpoints.Sessions;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -64,7 +67,8 @@ public sealed record CsrfTokenResponse(string Token)
 /// <c>X-CSRF-Token</c>), rate limited per client address (per replica for all four; the three mutations also consume a
 /// shared quota across replicas, ADR-015 Amendment A6), and enumeration-safe: Register and ResendVerification
 /// always answer with the same localized acknowledgement, which never contains an account id, token, existence or
-/// confirmation state. No route signs anyone in or creates a session or workspace.
+/// confirmation state. Since I02 the business session routes are mapped here too (<see cref="SessionEndpoints"/>); no
+/// route creates a workspace.
 /// </summary>
 public sealed class IdentityEndpoints : IEndpointModule
 {
@@ -85,11 +89,23 @@ public sealed class IdentityEndpoints : IEndpointModule
 
         // Pre-authentication CSRF bootstrap: a cookie-bound antiforgery token (no-store, like every API response).
         // I02 issues a fresh token after sign-in, because the antiforgery token is bound to the authenticated user.
-        auth.MapGet("/csrf", static (HttpContext http, IAntiforgery antiforgery) =>
-                TypedResults.Ok(new CsrfTokenResponse(antiforgery.GetAndStoreTokens(http).RequestToken!)))
+        // The token is bound to the current business session, if any (I02, ADR-015 A8.1): clients fetch a fresh one after
+        // signing in and after signing out. Without a usable API key ring there is no token (503).
+        auth.MapGet("/csrf", static (HttpContext http, IAntiforgery antiforgery, IApiKeyRingReadiness keyRing) =>
+                keyRing.IsReady
+                    ? Results.Ok(new CsrfTokenResponse(antiforgery.GetAndStoreTokens(http).RequestToken!))
+                    : ApiProblem.Result(ErrorCodes.ServiceUnavailable))
             .RequireClientRateLimit("GetBusinessCsrf", Limit("GetBusinessCsrf", 30, TimeSpan.FromMinutes(1)));
 
         MapAccountMutations(auth, Limit);
+
+        // Business sessions (I02): sign-in is anonymous; the session state and sign-out require the business session.
+        var signIn = Limit("SignIn", 30, TimeSpan.FromMinutes(15));
+        var account = Limit("SignInAccount", 50, TimeSpan.FromMinutes(15));
+        var accountClient = Limit("SignInAccountClient", 10, TimeSpan.FromMinutes(15));
+        SessionEndpoints.MapSignIn(auth, signIn, new SignInQuota(account.PermitLimit, account.Window),
+            new SignInQuota(accountClient.PermitLimit, accountClient.Window));
+        SessionEndpoints.MapSessionState(api, Limit("GetSignInState", 120, TimeSpan.FromMinutes(1)));
     }
 
     /// <summary>The three anonymous mutations: per-replica limit first, then the shared per-client quota (same numbers).</summary>
