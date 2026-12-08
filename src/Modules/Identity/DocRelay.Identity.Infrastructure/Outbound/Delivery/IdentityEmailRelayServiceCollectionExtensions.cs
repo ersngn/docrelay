@@ -2,6 +2,7 @@ using DocRelay.BuildingBlocks.Infrastructure.Email;
 using DocRelay.BuildingBlocks.Infrastructure.Persistence;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 
 namespace DocRelay.Identity.Infrastructure.Outbound.Delivery;
@@ -33,10 +34,11 @@ public static class IdentityEmailRelayServiceCollectionExtensions
             services.AddSingleton<IOutboundMessageQueue, OutboundMessageQueue>();
         }
 
-        services.AddSingleton(_ => new OutboundPayloadReader(
-            OutboundMessageProtector.ForRelay(keyRing, problems.Contains(nameof(IdentityEmailRelayOptions.KeyRingCheckInterval))
-                ? TimeSpan.FromMinutes(1)
-                : options.KeyRingCheckInterval)));
+        // The Worker never creates keys (D3): its only OutboundMessageProtector is the relay-mode one. This replaces the
+        // module's producer-mode registration, so nothing else resolved in the Worker can generate a key either.
+        var recheck = problems.Contains(nameof(IdentityEmailRelayOptions.KeyRingCheckInterval)) ? TimeSpan.FromMinutes(1) : options.KeyRingCheckInterval;
+        services.Replace(ServiceDescriptor.Singleton(_ => OutboundMessageProtector.ForRelay(keyRing, recheck)));
+        services.AddSingleton(sp => new OutboundPayloadReader(sp.GetRequiredService<OutboundMessageProtector>()));
         services.AddSingleton(sp =>
         {
             var origin = IdentityEmailRelayOptions.ParsePortalOrigin(options.PortalOrigin);

@@ -70,6 +70,9 @@ public sealed class SmtpOptions
         }
     }
 
+    private static bool IsEnvironment(string environmentName, string expected) =>
+        string.Equals(environmentName, expected, StringComparison.OrdinalIgnoreCase);
+
     private static bool IsReadableTrustAnchor(string path)
     {
         using var anchor = LoadTrustAnchor(path);
@@ -113,13 +116,14 @@ public sealed class SmtpOptions
             problems.Add(nameof(UserName));
         }
 
-        if (environmentName == "Development" && !loopbackLiteral && !AllowExternalHost)
+        // Environment names compare as the host does (IHostEnvironment.IsDevelopment is case-insensitive).
+        if (IsEnvironment(environmentName, "Development") && !loopbackLiteral && !AllowExternalHost)
         {
             problems.Add(nameof(AllowExternalHost));
         }
 
         if (!string.IsNullOrEmpty(TrustedCertificateAuthorityPath)
-            && (environmentName is not ("Development" or "Testing")
+            && (!(IsEnvironment(environmentName, "Development") || IsEnvironment(environmentName, "Testing"))
                 || !Path.IsPathFullyQualified(TrustedCertificateAuthorityPath) || !IsReadableTrustAnchor(TrustedCertificateAuthorityPath)))
         {
             problems.Add(nameof(TrustedCertificateAuthorityPath));

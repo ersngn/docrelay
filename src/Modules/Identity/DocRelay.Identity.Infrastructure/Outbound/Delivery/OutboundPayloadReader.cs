@@ -40,7 +40,7 @@ public sealed class OutboundPayloadReader(OutboundMessageProtector protector) : 
 
     public bool IsReady => protector.IsReady;
 
-    /// <summary>The reader owns its relay-mode protector (created for it by the registration).</summary>
+    /// <summary>Releases the relay-mode protector (idempotent; the container may dispose it too).</summary>
     public void Dispose() => protector.Dispose();
 
     public bool CheckReadyNow() => protector.CheckReadyNow();

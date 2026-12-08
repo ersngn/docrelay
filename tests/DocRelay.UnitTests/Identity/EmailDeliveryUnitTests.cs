@@ -175,6 +175,42 @@ public sealed class EmailDeliveryUnitTests
     }
 
     [Theory]
+    [InlineData("Production", false)]
+    [InlineData("Staging", false)]
+    [InlineData("", false)]
+    [InlineData("Development", true)]
+    [InlineData("development", true)] // as IHostEnvironment.IsDevelopment compares
+    [InlineData("Testing", true)]
+    public void A4_a_readable_trust_anchor_is_accepted_only_in_development_and_testing(string environment, bool allowed)
+    {
+        using var key = System.Security.Cryptography.ECDsa.Create();
+        var request = new System.Security.Cryptography.X509Certificates.CertificateRequest("CN=DocRelay unit test root", key,
+            System.Security.Cryptography.HashAlgorithmName.SHA256);
+        using var root = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddDays(1));
+        var path = Path.Combine(Directory.CreateTempSubdirectory("docrelay-unit-anchor-").FullName, "root.pem");
+        try
+        {
+            File.WriteAllText(path, root.ExportCertificatePem());
+            var options = Valid();
+            options.AllowExternalHost = true;
+            options.TrustedCertificateAuthorityPath = path;
+
+            Assert.Equal(!allowed, options.Problems(environment).Contains("TrustedCertificateAuthorityPath"));
+        }
+        finally
+        {
+            Directory.Delete(Path.GetDirectoryName(path)!, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void A4_the_external_host_switch_is_required_whatever_the_case_of_the_development_name()
+    {
+        Assert.Contains("AllowExternalHost", Valid().Problems("development"));
+        Assert.Contains("AllowExternalHost", Valid().Problems("DEVELOPMENT"));
+    }
+
+    [Theory]
     [InlineData(0, "Port")]
     [InlineData(70000, "Port")]
     public void A4_invalid_values_are_named_never_printed(int port, string setting)

@@ -31,6 +31,34 @@ public sealed class WorkerHostTests
         Assert.Throws<AggregateException>(() => builder.Build());
     }
 
+    /// <summary>
+    /// D3 (I01-T04): the Worker never creates outbound-payload keys. Its only <c>OutboundMessageProtector</c> is the
+    /// relay-mode one, so even a Worker component that tried to protect a payload on an empty ring creates nothing.
+    /// </summary>
+    [Fact]
+    public void The_worker_resolves_only_a_protector_that_never_creates_keys()
+    {
+        var directory = Directory.CreateTempSubdirectory("docrelay-worker-ring-").FullName;
+        try
+        {
+            var builder = WorkerHost.CreateBuilder([.. DevelopmentArgs, "--Identity:OutboundProtection:KeyDirectory", directory]);
+            using var host = builder.Build();
+
+            var protector = host.Services.GetRequiredService<DocRelay.Identity.Infrastructure.Outbound.OutboundMessageProtector>();
+            Assert.False(protector.CheckReadyNow());
+            Assert.Throws<InvalidOperationException>(() => protector.Protect(
+                new DocRelay.Identity.Infrastructure.Outbound.OutboundBinding(Guid.CreateVersion7(), "email_verification", "a@example.test", "en",
+                    DateTimeOffset.UtcNow.AddDays(1)),
+                new DocRelay.Identity.Infrastructure.Outbound.OutboundPayload(new string('A', 64), Guid.NewGuid())));
+            Assert.Same(protector, host.Services.GetRequiredService<DocRelay.Identity.Infrastructure.Outbound.OutboundMessageProtector>());
+            Assert.Empty(Directory.EnumerateFileSystemEntries(directory));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     private sealed class MissingDependency;
 
     private sealed class NeedsMissingDependency(MissingDependency dependency)

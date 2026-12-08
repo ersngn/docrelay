@@ -272,6 +272,10 @@ public sealed class EmailSenderContractTests(MailpitFixture mailpit) : IClassFix
     [InlineData("Someone <someone@example.test>")]
     [InlineData("a@b@example.test")]
     [InlineData("")]
+    [InlineData("x@[127.0.0.1]")] // a domain literal: the signup would choose the server the SMTP relay delivers to
+    [InlineData("x@[IPv6:::1]")]
+    [InlineData("postmaster")]    // no domain: a mailbox of the SMTP server itself
+    [InlineData("user@localhost")] // a single label
     public async Task A12_an_invalid_recipient_is_permanent_before_any_connection(string to)
     {
         await using var server = ScriptedSmtpServer.Start(new SmtpScript());

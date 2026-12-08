@@ -43,12 +43,22 @@ public sealed partial class SmtpEmailSender : IEmailSender
               ?? throw new ArgumentException("The trust anchor is not a readable PEM certificate.", nameof(options));
     }
 
+    /// <summary>No address without a domain (a local mailbox of the SMTP server).</summary>
+    private static readonly ParserOptions StrictAddresses = new() { AllowAddressesWithoutDomain = false };
+
     public bool IsConfigured => true;
+
+    /// <summary>
+    /// Only a DNS host name with at least one dot: never a domain literal such as <c>[10.0.0.5]</c> (which would make the
+    /// SMTP server deliver to an address the signup chose) or a single label.
+    /// </summary>
+    private static bool IsDnsDomain(string domain) =>
+        domain.Contains('.', StringComparison.Ordinal) && !domain.StartsWith('[') && Uri.CheckHostName(domain) == UriHostNameType.Dns;
 
     public async Task<SendOutcome> SendAsync(EmailMessage message, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(message);
-        if (!MailboxAddress.TryParse(message.To, out var recipient) || recipient.Address != message.To)
+        if (!MailboxAddress.TryParse(StrictAddresses, message.To, out var recipient) || recipient.Address != message.To || !IsDnsDomain(recipient.Domain))
         {
             return SendOutcome.Permanent("recipient_invalid");
         }
