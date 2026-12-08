@@ -123,12 +123,13 @@ internal static class IdentityCatalogExpectation
     };
 
     /// <summary>
-    /// The four outbound policies: name, permissive, command (r = SELECT, a = INSERT, w = UPDATE), roles, USING and
+    /// The five outbound policies (the fifth since I01-T04, ADR-015 Amendment A7): name, permissive, command (r = SELECT, a = INSERT, w = UPDATE), roles, USING and
     /// WITH CHECK, as PostgreSQL deparses them (single role, single command each; ADR-015 §3).
     /// </summary>
     public static IReadOnlyList<(string Name, bool Permissive, string Command, string Roles, string? Using, string? Check)> OutboundPolicies { get; } =
     [
         ("outbound_mailer_select", true, "r", "docrelay_mailer", "(((status)::text = ANY ((ARRAY['queued'::character varying, 'sending'::character varying])::text[])) AND (expires_at > now()))", null),
+        ("outbound_mailer_terminal_select", true, "r", "docrelay_mailer", "(((status)::text = ANY ((ARRAY['sent'::character varying, 'dead'::character varying])::text[])) AND (expires_at > now()))", null), // ADR-015 A7
         ("outbound_mailer_update", true, "w", "docrelay_mailer", "(((status)::text = ANY ((ARRAY['queued'::character varying, 'sending'::character varying])::text[])) AND (expires_at > now()))", "((status)::text = ANY ((ARRAY['queued'::character varying, 'sending'::character varying, 'sent'::character varying, 'dead'::character varying])::text[]))"),
         ("outbound_self_insert", true, "a", "docrelay_control", null, "((user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid) AND ((status)::text = 'queued'::text) AND (attempt_count = 0))"),
         ("outbound_self_select", true, "r", "docrelay_control", "(user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid)", null),

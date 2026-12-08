@@ -33,6 +33,7 @@ public sealed class MigrationHistoryTests
         ["DocRelay.Identity.Infrastructure.Persistence.Migrations.ConsentRecords"] = "99225f2598820cea2c8163d4e3eb83def9fcac5ee7430d78e786056924d4d47f",
         ["DocRelay.Identity.Infrastructure.Persistence.Migrations.IdentityAccounts"] = "2026bb6cfee5bed9c970e54956d192b4f5a595d0a489610b0b0544bc2d3fc5a8",
         ["DocRelay.Identity.Infrastructure.Persistence.Migrations.RequestQuotas"] = "56b0b9c5ef2e6587ef1d07b9fd1d6ec1c7d048de6b0d2bc2d3d8530902683fe0",
+        ["DocRelay.Identity.Infrastructure.Persistence.Migrations.OutboundMailerTerminalSelect"] = "912c6bc61591e58496593ee4821cee33adb976e93ab9ec10c90a970d56edd8f3",
         ["DocRelay.Identity.Infrastructure.Persistence.Migrations.InitialSchema"] = "c6f04b8260fe03274ecc2ab47c9b776e5cffbdc83f6e70c87e50624af7b31d19",
         ["DocRelay.Reporting.Infrastructure.Persistence.Migrations.InitialSchema"] = "6b18a8c0f7e5c2783df729a045549475abdf136e27cf3a386c1ccaf53b22c94b",
         ["DocRelay.Templates.Infrastructure.Persistence.Migrations.InitialSchema"] = "f9aed0d6780ccc2eb3a7a16583c2e8933767403098e53a5ac0f66666b6cdff4d",
@@ -69,7 +70,7 @@ public sealed class MigrationHistoryTests
             "20261128213521_InitialSchema", "20261128213522_InitialSchema", "20261128213523_InitialSchema", "20261128213524_InitialSchema",
             "20261128213525_InitialSchema", "20261128213527_InitialSchema", "20261128213528_InitialSchema", "20261128213529_InitialSchema",
             "20261129121732_WorkspaceRegistry", "20261129190027_MessagingSchema", "20261202201055_IdentityAccounts",
-            "20261207121538_ConsentRecords", "20261208072055_RequestQuotas",
+            "20261207121538_ConsentRecords", "20261208072055_RequestQuotas", "20261208102951_OutboundMailerTerminalSelect",
         ], ids);
     }
 

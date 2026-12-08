@@ -30,16 +30,15 @@ public sealed record ClaimedOutboundMessage(
 /// own pooled connection: its outcome is confirmed when it returns and ambiguous when it throws; nothing retries it and no
 /// transaction spans two statements or the SMTP call (the F04 scheduler pattern). Raw SQL, inventoried: the sweep and
 /// the claim need a locking CTE with <c>FOR UPDATE SKIP LOCKED</c>; the mailer deliberately has no <c>DbContext</c>.
-/// Finishes are fenced by id, lease token and status and return whether exactly one row changed; they have no RETURNING,
-/// because a finished row is invisible to the mailer afterwards.
+/// Finishes are fenced by id, lease token and status and return whether exactly one row changed; they need no RETURNING.
+/// A finished row stays readable by the mailer until it expires (ADR-015 A7.6) but can never be updated again, so the
+/// superseded check filters live statuses itself.
 /// </summary>
 public sealed class OutboundMessageQueue(MailerDataSource dataSource)
 {
-    /// <summary>Moves exhausted rows whose lease expired to <c>dead</c>, at most <paramref name="batch"/>, skipping locked rows.</summary>
-    public async Task<int> SweepExhaustedAsync(int batch, CancellationToken cancellationToken)
-    {
-        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var command = new NpgsqlCommand("""
+    // The reviewed statements (raw-SQL inventory RS-28..RS-31); internal so the ADR-015 §10 tests can run them inside an
+    // open transaction (holding the claim's row lock).
+    internal const string SweepSql = """
             WITH candidates AS (
               SELECT id FROM identity.outbound_messages
               WHERE status = 'sending' AND lease_until < now() AND attempt_count >= max_attempts
@@ -47,7 +46,48 @@ public sealed class OutboundMessageQueue(MailerDataSource dataSource)
             UPDATE identity.outbound_messages o
             SET status = 'dead', lease_token = NULL, lease_until = NULL, last_error_code = 'attempts_exhausted'
             FROM candidates c WHERE o.id = c.id
-            """, connection);
+            """;
+
+    internal const string ClaimSql = """
+            WITH candidate AS (
+              SELECT id FROM identity.outbound_messages
+              WHERE attempt_count < max_attempts AND kind = ANY($1)
+                AND ((status = 'queued' AND available_at <= now()) OR (status = 'sending' AND lease_until < now()))
+              ORDER BY available_at, id LIMIT 1 FOR UPDATE SKIP LOCKED)
+            UPDATE identity.outbound_messages o
+            SET status = 'sending', lease_token = gen_random_uuid(), lease_until = now() + $2, attempt_count = o.attempt_count + 1
+            FROM candidate c WHERE o.id = c.id
+            RETURNING o.id, o.kind, o.recipient_email, o.locale, o.expires_at, o.payload, o.key_version, o.lease_token,
+                      o.attempt_count, o.max_attempts, now()
+            """;
+
+    internal const string HasNewerSql = """
+            SELECT EXISTS (
+              SELECT 1 FROM identity.outbound_messages
+              WHERE kind = $2 AND recipient_email = $3 AND status IN ('queued', 'sending') AND id > $1 AND expires_at > $4)
+            """;
+
+    internal const string CompleteSql = """
+            UPDATE identity.outbound_messages SET status = 'sent', sent_at = now(), lease_token = NULL, lease_until = NULL
+            WHERE id = $1 AND lease_token = $2 AND status = 'sending'
+            """;
+
+    internal const string RetrySql = """
+            UPDATE identity.outbound_messages
+            SET status = 'queued', available_at = now() + $3, lease_token = NULL, lease_until = NULL, last_error_code = $4
+            WHERE id = $1 AND lease_token = $2 AND status = 'sending' AND attempt_count < max_attempts
+            """;
+
+    internal const string DeadLetterSql = """
+            UPDATE identity.outbound_messages SET status = 'dead', lease_token = NULL, lease_until = NULL, last_error_code = $3
+            WHERE id = $1 AND lease_token = $2 AND status = 'sending'
+            """;
+
+    /// <summary>Moves exhausted rows whose lease expired to <c>dead</c>, at most <paramref name="batch"/>, skipping locked rows.</summary>
+    public async Task<int> SweepExhaustedAsync(int batch, CancellationToken cancellationToken)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = new NpgsqlCommand(SweepSql, connection);
         command.Parameters.Add(new NpgsqlParameter { Value = batch });
         return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -60,18 +100,7 @@ public sealed class OutboundMessageQueue(MailerDataSource dataSource)
     {
         ArgumentNullException.ThrowIfNull(kinds);
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var command = new NpgsqlCommand("""
-            WITH candidate AS (
-              SELECT id FROM identity.outbound_messages
-              WHERE attempt_count < max_attempts AND kind = ANY($1)
-                AND ((status = 'queued' AND available_at <= now()) OR (status = 'sending' AND lease_until < now()))
-              ORDER BY available_at, id LIMIT 1 FOR UPDATE SKIP LOCKED)
-            UPDATE identity.outbound_messages o
-            SET status = 'sending', lease_token = gen_random_uuid(), lease_until = now() + $2, attempt_count = o.attempt_count + 1
-            FROM candidate c WHERE o.id = c.id
-            RETURNING o.id, o.kind, o.recipient_email, o.locale, o.expires_at, o.payload, o.key_version, o.lease_token,
-                      o.attempt_count, o.max_attempts, now()
-            """, connection);
+        await using var command = new NpgsqlCommand(ClaimSql, connection);
         command.Parameters.Add(new NpgsqlParameter { Value = kinds.ToArray() });
         command.Parameters.Add(new NpgsqlParameter { Value = lease });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -94,11 +123,7 @@ public sealed class OutboundMessageQueue(MailerDataSource dataSource)
     {
         ArgumentNullException.ThrowIfNull(message);
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var command = new NpgsqlCommand("""
-            SELECT EXISTS (
-              SELECT 1 FROM identity.outbound_messages
-              WHERE kind = $2 AND recipient_email = $3 AND status IN ('queued', 'sending') AND id > $1 AND expires_at > $4)
-            """, connection);
+        await using var command = new NpgsqlCommand(HasNewerSql, connection);
         command.Parameters.Add(new NpgsqlParameter { Value = message.Id });
         command.Parameters.Add(new NpgsqlParameter { Value = message.Kind });
         command.Parameters.Add(new NpgsqlParameter { Value = message.RecipientEmail });
@@ -107,30 +132,20 @@ public sealed class OutboundMessageQueue(MailerDataSource dataSource)
     }
 
     public Task<bool> CompleteAsync(ClaimedOutboundMessage message, CancellationToken cancellationToken) =>
-        FinishAsync("""
-            UPDATE identity.outbound_messages SET status = 'sent', sent_at = now(), lease_token = NULL, lease_until = NULL
-            WHERE id = $1 AND lease_token = $2 AND status = 'sending'
-            """, message, extra: [], cancellationToken);
+        FinishAsync(CompleteSql, message, extra: [], cancellationToken);
 
     /// <summary>Back to <c>queued</c> after <paramref name="backoff"/>; refused (0 rows) on the last attempt.</summary>
     public Task<bool> RetryAsync(ClaimedOutboundMessage message, TimeSpan backoff, string code, CancellationToken cancellationToken) =>
-        FinishAsync("""
-            UPDATE identity.outbound_messages
-            SET status = 'queued', available_at = now() + $3, lease_token = NULL, lease_until = NULL, last_error_code = $4
-            WHERE id = $1 AND lease_token = $2 AND status = 'sending' AND attempt_count < max_attempts
-            """, message, [backoff, code], cancellationToken);
+        FinishAsync(RetrySql, message, [backoff, code], cancellationToken);
 
     public Task<bool> DeadLetterAsync(ClaimedOutboundMessage message, string code, CancellationToken cancellationToken) =>
-        FinishAsync("""
-            UPDATE identity.outbound_messages SET status = 'dead', lease_token = NULL, lease_until = NULL, last_error_code = $3
-            WHERE id = $1 AND lease_token = $2 AND status = 'sending'
-            """, message, [code], cancellationToken);
+        FinishAsync(DeadLetterSql, message, [code], cancellationToken);
 
     private async Task<bool> FinishAsync(string sql, ClaimedOutboundMessage message, object[] extra, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(message);
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-#pragma warning disable CA2100 // one of this class's three constant statements; values are bind parameters
+#pragma warning disable CA2100 // one of this class's constant statements; values are bind parameters
         await using var command = new NpgsqlCommand(sql, connection);
 #pragma warning restore CA2100
         command.Parameters.Add(new NpgsqlParameter { Value = message.Id });
