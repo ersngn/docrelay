@@ -70,7 +70,14 @@ public sealed class SmtpOptions
         }
     }
 
-    private static bool IsEnvironment(string environmentName, string expected) =>
+    /// <summary>
+    /// Development or Testing, compared as the host compares environment names (case-insensitive). Anything else, an
+    /// unknown or empty name included, is treated as a non-development environment.
+    /// </summary>
+    public static bool IsLocalEnvironment(string? environmentName) =>
+        IsEnvironment(environmentName, "Development") || IsEnvironment(environmentName, "Testing");
+
+    private static bool IsEnvironment(string? environmentName, string expected) =>
         string.Equals(environmentName, expected, StringComparison.OrdinalIgnoreCase);
 
     private static bool IsReadableTrustAnchor(string path)
@@ -105,7 +112,10 @@ public sealed class SmtpOptions
             problems.Add(nameof(Port));
         }
 
-        if (!Enum.IsDefined(Security) || (Security == SmtpSecurity.None && !(AllowUnencryptedLoopback && loopbackLiteral)))
+        // Plaintext only for the approved local setup (owner disposition, ADR-015 A7.5): Development or Testing, a loopback IP
+        // literal and the explicit switch. Every other environment, unknown and empty names included, needs TLS.
+        if (!Enum.IsDefined(Security)
+            || (Security == SmtpSecurity.None && !(AllowUnencryptedLoopback && loopbackLiteral && IsLocalEnvironment(environmentName))))
         {
             problems.Add(nameof(Security));
         }
@@ -123,7 +133,7 @@ public sealed class SmtpOptions
         }
 
         if (!string.IsNullOrEmpty(TrustedCertificateAuthorityPath)
-            && (!(IsEnvironment(environmentName, "Development") || IsEnvironment(environmentName, "Testing"))
+            && (!IsLocalEnvironment(environmentName)
                 || !Path.IsPathFullyQualified(TrustedCertificateAuthorityPath) || !IsReadableTrustAnchor(TrustedCertificateAuthorityPath)))
         {
             problems.Add(nameof(TrustedCertificateAuthorityPath));

@@ -433,6 +433,9 @@ jobs:
           exit 1
       - name: Start the Worker (Identity email relay to Mailpit)
         env:
+          # Plaintext loopback SMTP and an http loopback portal origin are accepted only in Development or Testing
+          # (ADR-015 A7.5); every other environment requires TLS and https.
+          DOTNET_ENVIRONMENT: Testing
           PGPASSFILE: ${{ runner.temp }}/e2e.pgpass
           ConnectionStrings__DocRelayScheduler: Host=127.0.0.1;Port=5432;Database=docrelay;Username=docrelay_scheduler
           ConnectionStrings__DocRelayMailer: Host=127.0.0.1;Port=5432;Database=docrelay;Username=docrelay_mailer

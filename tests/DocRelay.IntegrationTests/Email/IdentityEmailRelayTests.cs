@@ -621,6 +621,53 @@ public sealed class IdentityEmailRelayTests(PostgresFixture fixture, MailpitFixt
         Assert.Empty(_logs.Of(43001));
     }
 
+    /// <summary>
+    /// Owner disposition (ADR-015 A7.5): the approved local setup (plaintext loopback SMTP, an http loopback portal) makes
+    /// the relay ready only in Development or Testing. In Production, Staging, an unknown or an empty environment it stays
+    /// disabled, naming the settings.
+    /// </summary>
+    [Theory]
+    [InlineData("Production", false)]
+    [InlineData("Staging", false)]
+    [InlineData("Preview", false)]
+    [InlineData("", false)]
+    [InlineData("Development", true)]
+    [InlineData("Testing", true)]
+    public async Task The_local_plaintext_setup_is_ready_only_in_development_and_testing(string environment, bool ready)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Email:Smtp:Host"] = "127.0.0.1",
+            ["Email:Smtp:Port"] = "1025",
+            ["Email:Smtp:Security"] = "None",
+            ["Email:Smtp:AllowUnencryptedLoopback"] = "true",
+            ["Email:Smtp:FromAddress"] = "no-reply@docrelay.example.test",
+            ["Email:Smtp:MessageIdDomain"] = "docrelay.example.test",
+            ["ConnectionStrings:DocRelayMailer"] = db.MailerConnectionString,
+            ["Identity:OutboundProtection:KeyDirectory"] = _keys,
+            ["Identity:EmailDelivery:PortalOrigin"] = "http://127.0.0.1:3202",
+        }).Build();
+        _ = _api.Protect(new OutboundBinding(Guid.CreateVersion7(), OutboundMessageKinds.EmailVerification, "k@example.test", "en",
+            DateTimeOffset.UtcNow.AddDays(1)), new OutboundPayload(NewToken(), _user)); // the API's key exists
+        var services = new ServiceCollection().AddSingleton(_factory).AddLogging();
+        services.AddIdentityEmailRelay(configuration, environment);
+        await using var provider = services.BuildServiceProvider();
+
+        var relay = provider.GetRequiredService<IdentityEmailRelay>();
+
+        if (ready)
+        {
+            Assert.Null(relay.NotReadyReason());
+        }
+        else
+        {
+            Assert.Equal("sender_disabled (invalid_configuration: Security)", relay.NotReadyReason());
+            Assert.Equal(RelayNotReady.InvalidConfiguration, relay.NotReadyKind());
+            var https = new IdentityEmailRelayOptions { PortalOrigin = "http://127.0.0.1:3202" }.Problems(environment);
+            Assert.Contains("PortalOrigin", https);
+        }
+    }
+
     [Fact]
     public async Task An_adapter_that_throws_counts_the_attempt_and_retries_without_ending_the_cycle()
     {

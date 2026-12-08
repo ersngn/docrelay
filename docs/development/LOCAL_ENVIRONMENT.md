@@ -147,12 +147,17 @@ w Email:Smtp:FromAddress no-reply@docrelay.example.test
 w Email:Smtp:MessageIdDomain docrelay.example.test
 w Identity:EmailDelivery:PortalOrigin http://127.0.0.1:3000   # the portal you open in the browser
 ```
-Start the Worker with `dotnet run --project src/Hosts/DocRelay.Worker`. It also needs its runtime and scheduler
-connections (above). Register in the portal, then open the email in Mailpit and follow its link.
-- **Rules the configuration enforces:** plaintext SMTP (`Security: None`) only for a loopback IP address *and*
-  `AllowUnencryptedLoopback`. Never credentials without encryption. In `Development`, a non-loopback host also needs
-  `AllowExternalHost`. `TrustedCertificateAuthorityPath` (an extra test root for local TLS) only in `Development` or
-  `Testing`. `PortalOrigin` is an origin only: https, or http for a loopback IP address.
+Start the Worker with `DOTNET_ENVIRONMENT=Development dotnet run --project src/Hosts/DocRelay.Worker` (without it the
+Worker runs as Production, reads no user secrets and refuses the plaintext Mailpit setup). It also needs its runtime and
+scheduler connections (above). Register in the portal, then open the email in Mailpit and follow its link.
+- **Rules the configuration enforces** (environment names compare case-insensitively; an unknown or empty name counts
+  as a non-development environment):
+  - plaintext SMTP (`Security: None`) only in `Development` or `Testing`, for a loopback IP address, with
+    `AllowUnencryptedLoopback`; every other environment needs implicit TLS or STARTTLS;
+  - never credentials without encryption;
+  - in `Development`, a non-loopback host also needs `AllowExternalHost`;
+  - `TrustedCertificateAuthorityPath` (an extra test root for local TLS) only in `Development` or `Testing`;
+  - `PortalOrigin` is an origin only: https, or http for a loopback IP address in `Development` or `Testing`.
 - **Not ready** (events name a check or settings, never a value; a not-ready relay claims nothing, and rows wait):
   - event 43001, once: no `Email:Smtp:Host`, so delivery is off;
   - event 43002 at Error, at most once a minute: `sender_disabled (invalid_configuration: …)` or

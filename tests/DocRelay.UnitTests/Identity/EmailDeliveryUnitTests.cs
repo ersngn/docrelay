@@ -91,27 +91,45 @@ public sealed class EmailDeliveryUnitTests
     [InlineData(null, false)]
     public void The_portal_origin_is_an_origin_only(string? value, bool valid)
     {
-        Assert.Equal(valid, IdentityEmailRelayOptions.ParsePortalOrigin(value) is not null);
+        Assert.Equal(valid, IdentityEmailRelayOptions.ParsePortalOrigin(value, "Development") is not null);
+    }
+
+    /// <summary>Owner disposition (ADR-015 A7.5): http origins only for loopback in Development or Testing.</summary>
+    [Theory]
+    [InlineData("Production", false)]
+    [InlineData("Staging", false)]
+    [InlineData("QA", false)]   // an unknown name is not a development environment
+    [InlineData("", false)]
+    [InlineData("Development", true)]
+    [InlineData("development", true)]
+    [InlineData("Testing", true)]
+    [InlineData("TESTING", true)]
+    public void An_http_loopback_origin_is_accepted_only_in_development_and_testing(string environment, bool allowed)
+    {
+        Assert.Equal(allowed, IdentityEmailRelayOptions.ParsePortalOrigin("http://127.0.0.1:3000", environment) is not null);
+        Assert.Equal(!allowed, new IdentityEmailRelayOptions { PortalOrigin = "http://127.0.0.1:3000" }.Problems(environment).Contains("PortalOrigin"));
+        Assert.NotNull(IdentityEmailRelayOptions.ParsePortalOrigin("https://portal.example.test", environment)); // https everywhere
+        Assert.Null(IdentityEmailRelayOptions.ParsePortalOrigin("http://portal.example.test", environment));     // never http non-loopback
     }
 
     [Fact]
     public void The_approved_relay_defaults_are_valid_and_unsafe_values_are_named()
     {
         var defaults = new IdentityEmailRelayOptions { PortalOrigin = "https://portal.example.test" };
-        Assert.Empty(defaults.Problems());
+        Assert.Empty(defaults.Problems("Production"));
         Assert.Equal((TimeSpan.FromMinutes(3), TimeSpan.FromSeconds(25), TimeSpan.FromMinutes(5)),
             (defaults.Lease, defaults.SubmissionBudget, defaults.MinimumRemainingValidity));
         Assert.Equal((TimeSpan.FromMinutes(1), TimeSpan.FromHours(2), TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(15)),
             (defaults.RetryBase, defaults.RetryCap, defaults.UnavailablePause, defaults.UnavailablePauseCap));
 
         // The lease must cover the submission budget, two worst-case statements and a margin.
-        Assert.Equal(["Lease"], new IdentityEmailRelayOptions { PortalOrigin = "https://p.example.test", Lease = TimeSpan.FromSeconds(138) }.Problems());
-        Assert.Empty(new IdentityEmailRelayOptions { PortalOrigin = "https://p.example.test", Lease = TimeSpan.FromSeconds(139) }.Problems());
+        Assert.Equal(["Lease"], new IdentityEmailRelayOptions { PortalOrigin = "https://p.example.test", Lease = TimeSpan.FromSeconds(138) }.Problems("Production"));
+        Assert.Empty(new IdentityEmailRelayOptions { PortalOrigin = "https://p.example.test", Lease = TimeSpan.FromSeconds(139) }.Problems("Production"));
         Assert.Equal(["PortalOrigin", "RetryCap", "UnavailablePauseCap"], new IdentityEmailRelayOptions
         {
             RetryBase = TimeSpan.FromMinutes(5), RetryCap = TimeSpan.FromMinutes(1),
             UnavailablePause = TimeSpan.FromMinutes(1), UnavailablePauseCap = TimeSpan.FromSeconds(1),
-        }.Problems());
+        }.Problems("Production"));
     }
 
     private static SmtpOptions Valid() => new()
@@ -134,18 +152,48 @@ public sealed class EmailDeliveryUnitTests
         plain.Host = "127.0.0.1";
         Assert.Contains("Security", plain.Problems("Production")); // switch missing
         plain.AllowUnencryptedLoopback = true;
-        Assert.Empty(plain.Problems("Production"));
+        Assert.Empty(plain.Problems("Testing"));
         plain.Host = "localhost"; // a name that could be remapped
-        Assert.Contains("Security", plain.Problems("Production"));
+        Assert.Contains("Security", plain.Problems("Testing"));
         plain.Host = "::1";
-        Assert.Empty(plain.Problems("Production"));
+        Assert.Empty(plain.Problems("Development"));
 
         plain.UserName = "relay";
         plain.Password = "synthetic-not-a-secret";
-        Assert.Contains("UserName", plain.Problems("Production"));
+        Assert.Contains("UserName", plain.Problems("Testing"));
         var mismatched = Valid();
         mismatched.UserName = "relay"; // a user without a password
         Assert.Contains("UserName", mismatched.Problems("Production"));
+    }
+
+    /// <summary>
+    /// Owner disposition (ADR-015 A7.5): even the approved loopback plaintext setup is refused outside Development and
+    /// Testing; every other environment, unknown and empty names included, needs implicit TLS or STARTTLS.
+    /// </summary>
+    [Theory]
+    [InlineData("Production", false)]
+    [InlineData("Staging", false)]
+    [InlineData("QA", false)]
+    [InlineData("", false)]
+    [InlineData("Development", true)]
+    [InlineData("development", true)]
+    [InlineData("Testing", true)]
+    [InlineData("testing", true)]
+    public void A4_plaintext_smtp_is_accepted_only_in_development_and_testing(string environment, bool allowed)
+    {
+        var plain = Valid();
+        plain.Host = "127.0.0.1";
+        plain.Security = SmtpSecurity.None;
+        plain.AllowUnencryptedLoopback = true;
+
+        Assert.Equal(!allowed, plain.Problems(environment).Contains("Security"));
+        Assert.Equal(allowed, SmtpOptions.IsLocalEnvironment(environment));
+
+        foreach (var tls in new[] { SmtpSecurity.StartTls, SmtpSecurity.SslOnConnect })
+        {
+            plain.Security = tls; // TLS is accepted everywhere
+            Assert.DoesNotContain("Security", plain.Problems(environment));
+        }
     }
 
     [Fact]

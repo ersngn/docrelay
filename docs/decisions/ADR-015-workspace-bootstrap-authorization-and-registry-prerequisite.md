@@ -1603,6 +1603,17 @@ row lock or pooled connection is held across SMTP.
 - Invalid or missing SMTP, mailer connection, relay settings or key ring leave the relay not ready. Only setting
   names are logged, never values, addresses, tokens, links or bodies.
 - Mailpit v1.34.1 (pinned digest) is for development and tests only.
+- **Environment refinement (owner disposition, 2026-12-08):**
+  - Plaintext SMTP (`Security: None`) is accepted only in the Development and Testing environments, and only for the
+    approved loopback setup: a loopback IP literal plus `AllowUnencryptedLoopback`.
+  - Every other environment requires implicit TLS or STARTTLS, with strict certificate validation and no downgrade.
+  - An http `PortalOrigin` is accepted only in Development and Testing, and only for a loopback IP address; every
+    other environment requires https.
+  - Environment names compare case-insensitively. Unknown and empty names count as non-development.
+  - The disabled-by-default configuration is unchanged. The check uses the existing validators (`SmtpOptions.Problems`,
+    `IdentityEmailRelayOptions.Problems`); an invalid combination keeps the relay not ready (event 43002, Error).
+- **MailKit upgrades:** any MailKit version change requires the certificate-validation and TLS regression tests
+  (contract tests A2 and A3, and reproduction R-2 of the default validation) before it is accepted.
 
 **A7.6 Correction of §3: terminal rows need a mailer SELECT policy.**
 - **The invalid assumption.** §3 says "Mailer completion statements have no RETURNING. A row updated to `sent` or

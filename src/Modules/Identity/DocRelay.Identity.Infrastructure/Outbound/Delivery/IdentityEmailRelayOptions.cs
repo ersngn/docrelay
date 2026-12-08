@@ -1,4 +1,5 @@
 using System.Net;
+using DocRelay.BuildingBlocks.Infrastructure.Email;
 
 namespace DocRelay.Identity.Infrastructure.Outbound.Delivery;
 
@@ -49,10 +50,10 @@ public sealed class IdentityEmailRelayOptions
 
     public TimeSpan KeyRingCheckInterval { get; set; } = TimeSpan.FromMinutes(1);
 
-    public IReadOnlyList<string> Problems()
+    public IReadOnlyList<string> Problems(string environmentName)
     {
         var problems = new List<string>();
-        if (ParsePortalOrigin(PortalOrigin) is null)
+        if (ParsePortalOrigin(PortalOrigin, environmentName) is null)
         {
             problems.Add(nameof(PortalOrigin));
         }
@@ -100,8 +101,11 @@ public sealed class IdentityEmailRelayOptions
         return problems;
     }
 
-    /// <summary>An origin only (no path, query, fragment or credentials); https, or http for a loopback IP address.</summary>
-    public static Uri? ParsePortalOrigin(string? value)
+    /// <summary>
+    /// An origin only (no path, query, fragment or credentials). https everywhere; http only for a loopback IP address in
+    /// Development or Testing (owner disposition, ADR-015 A7.5). Unknown and empty environment names require https.
+    /// </summary>
+    public static Uri? ParsePortalOrigin(string? value, string environmentName)
     {
         if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.GetLeftPart(UriPartial.Authority) + "/" != uri.AbsoluteUri
             || !string.IsNullOrEmpty(uri.UserInfo))
@@ -110,6 +114,9 @@ public sealed class IdentityEmailRelayOptions
         }
 
         var loopback = IPAddress.TryParse(uri.Host.Trim('[', ']'), out var address) && IPAddress.IsLoopback(address);
-        return uri.Scheme == Uri.UriSchemeHttps || (uri.Scheme == Uri.UriSchemeHttp && loopback) ? uri : null;
+        return uri.Scheme == Uri.UriSchemeHttps
+               || (uri.Scheme == Uri.UriSchemeHttp && loopback && SmtpOptions.IsLocalEnvironment(environmentName))
+            ? uri
+            : null;
     }
 }

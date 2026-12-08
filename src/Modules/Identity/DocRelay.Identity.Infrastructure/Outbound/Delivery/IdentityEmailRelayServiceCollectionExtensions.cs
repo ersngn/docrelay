@@ -24,7 +24,7 @@ public static class IdentityEmailRelayServiceCollectionExtensions
         services.AddEmailSender(configuration.GetSection(SmtpOptions.SectionName).Get<SmtpOptions>() ?? new SmtpOptions(), environmentName);
 
         var options = configuration.GetSection(IdentityEmailRelayOptions.SectionName).Get<IdentityEmailRelayOptions>() ?? new IdentityEmailRelayOptions();
-        var problems = options.Problems();
+        var problems = options.Problems(environmentName);
         var mailerConnection = configuration.GetConnectionString(MailerDataSource.ConnectionStringName);
         var keyRing = configuration.GetSection(OutboundProtectionOptions.SectionName).Get<OutboundProtectionOptions>() ?? new OutboundProtectionOptions();
 
@@ -41,7 +41,7 @@ public static class IdentityEmailRelayServiceCollectionExtensions
         services.AddSingleton(sp => new OutboundPayloadReader(sp.GetRequiredService<OutboundMessageProtector>()));
         services.AddSingleton(sp =>
         {
-            var origin = IdentityEmailRelayOptions.ParsePortalOrigin(options.PortalOrigin);
+            var origin = IdentityEmailRelayOptions.ParsePortalOrigin(options.PortalOrigin, environmentName);
             return new IdentityEmailRelay(
                 sp.GetRequiredService<IEmailSender>(),
                 sp.GetService<IOutboundMessageQueue>(),
