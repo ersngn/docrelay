@@ -7,12 +7,14 @@
 # Synthetic accounts only; nothing leaves the machine. Never point it at a shared or production database.
 #
 # Usage: scripts/timing/run_characterization.sh <work-dir> <label> [--apis N] [--gateway] [--samples n] [--warmup n]
-#        [--limits relaxed|approved] [--rotate-client-address]
+#        [--limits relaxed|approved] [--rotate-client-address] [--enforcement]
+# --enforcement: approved limits; every operation limit + 5 times per synthetic client across the API processes; the
+# shared quota must admit exactly the limit per client (written to <label>.csv.truth).
 # Output: <work-dir>/<label>.csv (one row per request) and the process logs under <work-dir>/logs.
 set -euo pipefail
 
 work="${1:?work directory}"; label="${2:?label}"; shift 2
-apis=1; gateway=0; samples=1000; warmup=200; limits=relaxed; rotate=""
+apis=1; gateway=0; samples=1000; warmup=200; limits=relaxed; rotate=""; enforcement=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --apis) apis="$2"; shift 2 ;;
@@ -21,6 +23,7 @@ while [ $# -gt 0 ]; do
     --warmup) warmup="$2"; shift 2 ;;
     --limits) limits="$2"; shift 2 ;;
     --rotate-client-address) rotate="--rotate-client-address"; shift ;;
+    --enforcement) enforcement="--enforcement"; limits=approved; shift ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
 done
@@ -30,7 +33,8 @@ mkdir -p "$work/logs"
 umask 077
 run="$(openssl rand -hex 4)"
 container="docrelay-timing-$run"
-pgport="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'; }
+pgport="$(free_port)"
 pids=()
 
 cleanup() {
@@ -96,29 +100,41 @@ SETTINGS
 
 PGPASSFILE="$secrets/app.pgpass" dotnet "$repo/src/Hosts/DocRelay.Migrator/bin/Release/net10.0/DocRelay.Migrator.dll" > "$work/logs/$label-migrator.log" 2>&1
 
-origin="http://127.0.0.1:3291"
+portalport="$(free_port)"
+origin="http://127.0.0.1:$portalport"
 export Api__Csrf__AllowedOrigins__0="$origin"
+# Free ports only, and every listener must be the process this run started (another local API, such as a manual-test
+# instance, must never receive these requests).
+expect_listener() {
+  for _ in $(seq 1 60); do curl -fsS "http://127.0.0.1:$1$3" > /dev/null 2>&1 && break; sleep 1; done
+  local listener; listener="$(lsof -ti "tcp:$1" -sTCP:LISTEN 2>/dev/null | head -1)"
+  if [ "$listener" != "$2" ] && [ "$(ps -o ppid= -p "${listener:-0}" 2>/dev/null | tr -d ' ')" != "$2" ]; then
+    echo "port $1 is not served by the process this run started; refusing to run" >&2; exit 2
+  fi
+}
 targets=()
+apiports=()
 for i in $(seq 1 "$apis"); do
-  port=$((5180 + i))
+  port="$(free_port)"
   (cd "$repo/src/Hosts/DocRelay.Api/bin/Release/net10.0" && PGPASSFILE="$secrets/app.pgpass" ASPNETCORE_URLS="http://127.0.0.1:$port" \
     exec dotnet DocRelay.Api.dll) > "$work/logs/$label-api-$i.log" 2>&1 &
   pids+=("$!")
+  apiports+=("$port")
   targets+=(--target "api$i=http://127.0.0.1:$port")
 done
 for i in $(seq 1 "$apis"); do
-  for _ in $(seq 1 60); do curl -fsS "http://127.0.0.1:$((5180 + i))/health/live" > /dev/null 2>&1 && break; sleep 1; done
+  expect_listener "${apiports[$((i - 1))]}" "${pids[$((i - 1))]}" /health/live
 done
 
 if [ "$gateway" = 1 ]; then
-  (cd "$repo/apps/portal" && DOCRELAY_API_ORIGIN="http://127.0.0.1:5181" DOCRELAY_TERMS_VERSION=synthetic-terms-1 \
-    exec pnpm exec next start --port 3291 --hostname 127.0.0.1) > "$work/logs/$label-portal.log" 2>&1 &
+  (cd "$repo/apps/portal" && DOCRELAY_API_ORIGIN="http://127.0.0.1:${apiports[0]}" DOCRELAY_TERMS_VERSION=synthetic-terms-1 \
+    exec node ./node_modules/next/dist/bin/next start --port "$portalport" --hostname 127.0.0.1) > "$work/logs/$label-portal.log" 2>&1 &
   pids+=("$!")
-  for _ in $(seq 1 60); do curl -fsS "$origin/en" > /dev/null 2>&1 && break; sleep 1; done
+  expect_listener "$portalport" "${pids[${#pids[@]}-1]}" /en
   targets=(--target "gateway=$origin")
 fi
 
 PGPASSFILE="$secrets/admin.pgpass" DOCRELAY_E2E_THROWAWAY_DATABASE=yes \
   ConnectionStrings__DocRelayE2EAdmin="Host=127.0.0.1;Port=$pgport;Database=docrelay;Username=docrelay_admin" \
   dotnet "$repo/tests/DocRelay.TimingCharacterization/bin/Release/net10.0/DocRelay.TimingCharacterization.dll" \
-  "${targets[@]}" --origin "$origin" --samples "$samples" --warmup "$warmup" --out "$work/$label.csv" --label "$label" $rotate
+  "${targets[@]}" --origin "$origin" --samples "$samples" --warmup "$warmup" --out "$work/$label.csv" --label "$label" $rotate $enforcement

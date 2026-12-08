@@ -15,7 +15,7 @@ using Npgsql;
 //   ConnectionStrings__DocRelayE2EAdmin   administrator of the throwaway database (reads verification links)
 //   DOCRELAY_E2E_THROWAWAY_DATABASE=yes   the caller's statement that the database is a throwaway one
 // Arguments: --target name=url (repeatable) --origin <allowed origin> --samples n --warmup n --out file.csv
-//            --label text [--seed n] [--rotate-client-address]
+//            --label text [--seed n] [--rotate-client-address] [--enforcement [--clients n]]
 // Every address is synthetic (@example.test); passwords are random per run and never printed.
 var configuration = new ConfigurationBuilder().AddEnvironmentVariables().Build();
 if (configuration["DOCRELAY_E2E_THROWAWAY_DATABASE"] != "yes")
@@ -54,6 +54,11 @@ var browsers = new List<Browser>();
 foreach (var (name, url) in options.Targets)
 {
     browsers.Add(await Browser.StartAsync(name, url, options.Origin));
+}
+
+if (options.Enforcement)
+{
+    return await EnforcementAsync();
 }
 
 var prep = browsers[0];
@@ -166,6 +171,49 @@ return mislabels.Count == 0 ? 0 : 3;
 
 string Pick(IReadOnlyList<string> addresses) => addresses[random.Next(addresses.Count)];
 
+// Enforcement mode (approved limits): per synthetic client address (X-Forwarded-For from the trusted loopback proxy),
+// every operation is sent limit + 5 times, alternating between the API processes. The shared quota must admit exactly the
+// limit per client and operation in total, whichever process answers; everything else is 429. Latencies are recorded.
+async Task<int> EnforcementAsync()
+{
+    var limits = new (string Name, string Path, int Limit, Func<string, object> Body)[]
+    {
+        ("register_new", "/api/v1/auth/register", 5, _ => new { email = $"t{runId}-enf-{Guid.NewGuid():N}@example.test", locale = "en" }),
+        ("resend_unknown", "/api/v1/auth/email/resend", 5, _ => new { email = $"t{runId}-enf-{Guid.NewGuid():N}@example.test", locale = "en" }),
+        ("verify_invalid", "/api/v1/auth/email/verify", 10, _ => new VerifyBody(new string('A', 64), "Synthetic Timing", $"Tc!{Guid.NewGuid():N}Aa1", AcceptTerms: true, termsVersion, "en")),
+    };
+    var lines = new StringBuilder("label,block,warmup,class,target,status,ms,client\n");
+    var violations = new List<string>();
+    for (var client = 1; client <= options.Clients; client++)
+    {
+        var address = $"198.51.100.{client}";
+        foreach (var (name, path, limit, body) in limits)
+        {
+            var admitted = 0;
+            for (var attempt = 0; attempt < limit + 5; attempt++)
+            {
+                var browser = browsers[attempt % browsers.Count];
+                var (status, elapsed) = await browser.TimedPostAsync(path, body(address), address);
+                admitted += status == 429 ? 0 : 1;
+                lines.Append(CultureInfo.InvariantCulture, $"{options.Label},{attempt},0,{name},{browser.Name},{status},{elapsed.TotalMilliseconds:F4},{address}\n");
+            }
+
+            if (admitted != limit)
+            {
+                violations.Add($"{name} {address}: {admitted} admitted, limit {limit}");
+            }
+        }
+    }
+
+    await File.WriteAllTextAsync(options.Output, lines.ToString());
+    var result = violations.Count == 0
+        ? $"enforcement: every client admitted exactly its limit per operation across {browsers.Count} process(es) ({options.Clients} clients)"
+        : "enforcement: VIOLATION " + string.Join("; ", violations);
+    await File.WriteAllTextAsync(options.Output + ".truth", result + "\n");
+    Console.Error.WriteLine($"[{options.Label}] {result}");
+    return violations.Count == 0 ? 0 : 3;
+}
+
 async Task<IReadOnlyList<string>> PrepareAsync(string kind, int count, Func<string, Task> prepare)
 {
     var addresses = Enumerable.Range(0, count).Select(i => $"t{runId}-{kind}-{i}@example.test").ToList();
@@ -224,7 +272,8 @@ static int Fail(string reason)
 
 /// <summary>The command line of one run.</summary>
 internal sealed record RunOptions(
-    IReadOnlyList<(string Name, Uri Url)> Targets, string Origin, int Samples, int Warmup, string Output, string Label, int Seed, bool RotateClientAddress)
+    IReadOnlyList<(string Name, Uri Url)> Targets, string Origin, int Samples, int Warmup, string Output, string Label, int Seed, bool RotateClientAddress,
+    bool Enforcement, int Clients)
 {
     public static RunOptions? Parse(string[] args)
     {
@@ -232,6 +281,8 @@ internal sealed record RunOptions(
         string? origin = null, output = null, label = null;
         int samples = 1000, warmup = 200, seed = 20261208;
         var rotate = false;
+        var enforcement = false;
+        var clients = 20;
         for (var i = 0; i < args.Length; i++)
         {
             string Next() => i + 1 < args.Length ? args[++i] : throw new ArgumentException($"{args[i]} needs a value");
@@ -248,12 +299,14 @@ internal sealed record RunOptions(
                 case "--label": label = Next(); break;
                 case "--seed": seed = int.Parse(Next(), CultureInfo.InvariantCulture); break;
                 case "--rotate-client-address": rotate = true; break;
+                case "--enforcement": enforcement = true; break;
+                case "--clients": clients = int.Parse(Next(), CultureInfo.InvariantCulture); break;
                 default: return null;
             }
         }
 
         return targets.Count > 0 && origin is not null && output is not null && label is not null
-            ? new RunOptions(targets, origin, samples, warmup, output, label, seed, rotate)
+            ? new RunOptions(targets, origin, samples, warmup, output, label, seed, rotate, enforcement, clients)
             : null;
     }
 }
