@@ -217,7 +217,8 @@ for (const locale of LOCALES) {
     await fillCompletion(page, locale);
     await page.getByRole("button", { name: copy.completion.submit }).click();
     await expect(page.getByRole("heading", { level: 1, name: copy.activated.title })).toBeFocused();
-    await expect(page.getByText(copy.activated.signInUnavailable)).toBeVisible();
+    await expect(page.getByText(copy.activated.next)).toBeVisible();
+    await expect(page.getByRole("link", { name: copy.activated.signIn })).toHaveAttribute("href", `/${locale}/login`);
     await expect(page.getByRole("textbox")).toHaveCount(0);
 
     const [verify] = api.mutations();

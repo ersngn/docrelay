@@ -15,10 +15,20 @@ export const THEMES = ["light", "dark"] as const;
 export const WIDTHS = [320, 390, 768, 1440] as const;
 export type PortalLocale = (typeof LOCALES)[number];
 
-/** Every distinct page state the portal can render today (guards fail closed until Identity exists). */
+/**
+ * A synthetic business session cookie. These tests configure no API origin, so the portal cannot verify it and a
+ * business route fails closed as "unavailable" (the state with a cookie the API cannot check). Without any cookie a
+ * business route redirects to sign-in (I02-T03; e2e/signin.spec.ts).
+ */
+export async function presentBusinessCookie(page: Page) {
+  // Chromium treats 127.0.0.1 as a secure context, so it stores and sends a Secure (__Host-) cookie over plain HTTP.
+  await page.context().addCookies([{ name: "__Host-dr-business", value: "synthetic-unverifiable-session", domain: "127.0.0.1", path: "/", secure: true, httpOnly: true, sameSite: "Lax" }]);
+}
+
+/** Every distinct page state the portal can render today (workspace membership fails closed until W01 exists). */
 export const PAGES = [
   { name: "entry", path: (l: PortalLocale) => `/${l}`, status: 200, localized: true },
-  { name: "business denied", path: (l: PortalLocale) => `/${l}/w/${WS}`, status: 200, localized: true },
+  { name: "business denied", path: (l: PortalLocale) => `/${l}/w/${WS}`, status: 200, localized: true, businessCookie: true },
   { name: "recipient session denied", path: (l: PortalLocale) => `/${l}/r/request`, status: 200, localized: true },
   { name: "recipient token landing", path: (l: PortalLocale) => `/${l}/r/${TOKEN}`, status: 200, localized: true },
   { name: "ops denied", path: (l: PortalLocale) => `/${l}/ops`, status: 200, localized: true },
@@ -29,10 +39,19 @@ export const PAGES = [
   { name: "sign-up", path: (l: PortalLocale) => `/${l}/signup`, status: 200, localized: true },
   { name: "verification without a link", path: (l: PortalLocale) => `/${l}/verify-email`, status: 200, localized: true },
   { name: "account completion", path: (l: PortalLocale) => `/${l}/verify-email#token=${TOKEN}`, status: 200, localized: true },
+  // I02: sign-in, plain and with each notice.
+  { name: "sign-in", path: (l: PortalLocale) => `/${l}/login`, status: 200, localized: true },
+  { name: "sign-in after expiry", path: (l: PortalLocale) => `/${l}/login?reason=expired&returnTo=%2F${l}%2Fw%2F${WS}`, status: 200, localized: true },
+  { name: "sign-in after sign-out", path: (l: PortalLocale) => `/${l}/login?reason=signedOut`, status: 200, localized: true },
 ] as const;
 
 /** Opens a page at a viewport, theme and (if the page is localized) locale; waits for hydration. */
-export async function open(page: Page, path: string, { width = 1440, theme = "light" }: { width?: number; theme?: "light" | "dark" } = {}) {
+export async function open(
+  page: Page,
+  path: string,
+  { width = 1440, theme = "light", businessCookie = false }: { width?: number; theme?: "light" | "dark"; businessCookie?: boolean } = {},
+) {
+  if (businessCookie) await presentBusinessCookie(page);
   await page.setViewportSize({ width, height: width < 768 ? 844 : 900 });
   const res = await page.goto(path);
   await page.getByRole("heading", { level: 1 }).first().waitFor();

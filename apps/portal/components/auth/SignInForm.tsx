@@ -1,0 +1,148 @@
+"use client";
+
+import { Banner } from "@docrelay/ui/banner";
+import { Button } from "@docrelay/ui/button";
+import { Checkbox } from "@docrelay/ui/checkbox";
+import { Link } from "@docrelay/ui/link";
+import { TextField } from "@docrelay/ui/text-field";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { useRef, useState, type FormEvent } from "react";
+import { Controller, useForm } from "react-hook-form";
+
+import { failureText, fieldErrorKey } from "../../lib/auth/failureText.ts";
+import { createIdentityApi, type IdentityFailure } from "../../lib/auth/identityApi.ts";
+import { signInSchema, type SignInValues } from "../../lib/auth/rules.ts";
+import type { Locale } from "../../lib/i18n/locales.ts";
+import type { AuthMessages } from "../../lib/i18n/messages/auth.ts";
+import { PasswordField } from "./PasswordField.tsx";
+
+type Copy = Pick<AuthMessages, "signIn" | "fieldError" | "formError">;
+type FieldErrorKey = keyof AuthMessages["fieldError"];
+type FormFailure = Exclude<IdentityFailure, { kind: "validation" }>;
+
+/*
+ * AUTH-01 sign-in (I02-T02). The address and password go once, in the body of POST /api/v1/auth/session through the
+ * portal's own origin; the session cookie is HttpOnly and set by the API. Neither value is put in a URL, in storage
+ * or in a log, and the password is cleared after every answer that is not a success.
+ *
+ * One answer for every refusal of the credentials (unknown address, wrong password, account not activated, second
+ * factor required): "the email address or password is incorrect". After a success the browser loads the
+ * destination (the validated `returnTo`, or the portal entry) in full, so every server-side guard runs with the new
+ * session and no state of the signed-out page survives.
+ *
+ * Deviations from the AUTH-01 frame (owner decisions Q10 and Q12, recorded in docs/evidence/I02.md): there is no
+ * "forgot password" link (no reset flow exists yet), and the typed address is not carried over a language switch.
+ */
+export function SignInForm({
+  locale,
+  copy,
+  destination,
+  notice,
+  signUpHref,
+}: {
+  locale: Locale;
+  copy: Copy;
+  /** Already validated on the server (lib/auth/returnTo.ts). */
+  destination: string;
+  notice: "expired" | "signedOut" | null;
+  signUpHref: string;
+}) {
+  const [api] = useState(() => createIdentityApi());
+  const [failure, setFailure] = useState<FormFailure | null>(null);
+  const [succeeded, setSucceeded] = useState(false);
+  const inFlight = useRef(false);
+  const form = useForm<SignInValues>({ resolver: zodResolver(signInSchema), defaultValues: { email: "", password: "", rememberMe: false } });
+  const errors = form.formState.errors;
+  const errorText = (name: "email" | "password") => {
+    const key = errors[name]?.message as FieldErrorKey | undefined;
+    return key && copy.fieldError[key];
+  };
+
+  async function signIn({ email, password, rememberMe }: SignInValues) {
+    setFailure(null);
+    const result = await api.signIn(email, password, rememberMe, locale);
+    if (result.ok) {
+      setSucceeded(true);
+      window.location.assign(destination);
+      return;
+    }
+    form.resetField("password");
+    if (result.failure.kind === "validation") {
+      const emailFailure = result.failure.fields.find(({ field }) => field === "email");
+      if (emailFailure) form.setError("email", { message: fieldErrorKey(emailFailure) }, { shouldFocus: true });
+      else setFailure({ kind: "invalidCredentials" });
+    } else {
+      setFailure(result.failure);
+    }
+    if (result.failure.kind !== "validation") form.setFocus(result.failure.kind === "invalidCredentials" ? "password" : "email");
+  }
+
+  /** One request at a time: a second submit while one is running is ignored. */
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (inFlight.current || succeeded) return;
+    inFlight.current = true;
+    try {
+      await form.handleSubmit(signIn)(event);
+    } finally {
+      inFlight.current = false;
+    }
+  }
+
+  const failureMessage =
+    failure === null ? null : failure.kind === "invalidCredentials" ? copy.signIn.invalidCredentials : failureText(failure, copy.formError);
+
+  return (
+    <div className="flex flex-col gap-5">
+      <h1 className="type-page [overflow-wrap:anywhere]">{copy.signIn.title}</h1>
+      {notice === "expired" && failure === null && <Banner tone="warning" title={copy.signIn.sessionEnded} />}
+      {notice === "signedOut" && failure === null && <Banner tone="success" title={copy.signIn.signedOut} />}
+      <form noValidate onSubmit={submit} className="flex flex-col gap-5" data-sign-in-form>
+        {failureMessage !== null && (
+          <Banner tone="error" title={copy.formError.title}>
+            {failureMessage}
+          </Banner>
+        )}
+        <TextField
+          label={copy.signIn.emailLabel}
+          type="email"
+          inputMode="email"
+          autoComplete="username"
+          autoCapitalize="none"
+          spellCheck={false}
+          required
+          error={errorText("email")}
+          {...form.register("email")}
+        />
+        <PasswordField
+          label={copy.signIn.passwordLabel}
+          autoComplete="current-password"
+          required
+          error={errorText("password")}
+          showLabel={copy.signIn.showPassword}
+          hideLabel={copy.signIn.hidePassword}
+          {...form.register("password")}
+        />
+        <Controller
+          control={form.control}
+          name="rememberMe"
+          render={({ field }) => (
+            <Checkbox
+              checked={field.value}
+              onCheckedChange={(checked) => field.onChange(checked === true)}
+              label={copy.signIn.rememberMe}
+              hint={copy.signIn.rememberMeHint}
+            />
+          )}
+        />
+        <Button type="submit" loading={form.formState.isSubmitting || succeeded} className="w-full">
+          {copy.signIn.submit}
+        </Button>
+      </form>
+      <p className="type-body text-dr-muted">{copy.signIn.pendingHint}</p>
+      <p className="type-body text-dr-muted">
+        {copy.signIn.noAccount} <Link href={signUpHref}>{copy.signIn.createAccount}</Link>
+      </p>
+    </div>
+  );
+}

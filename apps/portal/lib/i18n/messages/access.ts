@@ -12,7 +12,12 @@ type SurfaceDenials = Record<Exclude<DenialReason, "not-found">, DenialCopy>;
 const en = {
   entry: {
     title: "DocRelay portal",
-    body: "Sign-in isn't available yet. This portal is still in development.",
+    body: "Sign in to continue. This portal is still in development.",
+    signIn: "Sign in",
+    signedInTitle: "You're signed in",
+    signedInBody: "Workspaces arrive in a later release. There is nothing to show here yet.",
+    signOut: "Sign out",
+    signOutFailed: "We couldn't sign you out. Try again.",
   },
   placeholder: {
     workspaceTitle: "Workspace",
@@ -49,7 +54,12 @@ export type AccessMessages = typeof en;
 const tr: AccessMessages = {
   entry: {
     title: "DocRelay portalı",
-    body: "Oturum açma henüz kullanılamıyor. Bu portal geliştirme aşamasındadır.",
+    body: "Devam etmek için giriş yapın. Bu portal geliştirme aşamasındadır.",
+    signIn: "Giriş yap",
+    signedInTitle: "Giriş yaptınız",
+    signedInBody: "Çalışma alanları sonraki bir sürümde gelecek. Burada henüz gösterilecek bir şey yok.",
+    signOut: "Oturumu kapat",
+    signOutFailed: "Oturumunuz kapatılamadı. Tekrar deneyin.",
   },
   placeholder: {
     workspaceTitle: "Çalışma alanı",

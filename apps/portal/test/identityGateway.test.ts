@@ -1,9 +1,9 @@
-// I01-T02: the portal's same-origin gateway to the Identity API. Exercises the real forwarding function
+// I01-T02 and I02: the portal's same-origin gateway to the Identity API. Exercises the real forwarding function
 // with a stand-in for the API's fetch; synthetic values only.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { CSRF_COOKIE, forwardIdentityRequest, identityOperationPath, parseApiOrigin } from "../lib/api/identityGateway.ts";
+import { BUSINESS_COOKIE, CSRF_COOKIE, forwardIdentityRequest, identityOperationPath, parseApiOrigin } from "../lib/api/identityGateway.ts";
 
 const API = "http://api.internal.test:5080";
 type Sent = { url: string; init: RequestInit };
@@ -19,8 +19,11 @@ function apiAnswering(response: () => Response, sent: Sent[] = []) {
 const post = (operation: string, headers: Record<string, string> = {}, body = '{"email":"owner@example.test","locale":"en"}') =>
   new Request(`https://portal.test/api/v1/auth/${operation}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body });
 
-test("only the four Identity operations are forwarded, each with its own method", () => {
+test("only the allow-listed Identity operations are forwarded, each with its own method", () => {
   assert.equal(identityOperationPath("GET", ["csrf"]), "/api/v1/auth/csrf");
+  assert.equal(identityOperationPath("POST", ["session"]), "/api/v1/auth/session");
+  assert.equal(identityOperationPath("DELETE", ["session"]), "/api/v1/auth/session");
+  assert.equal(identityOperationPath("GET", ["session"]), "/api/v1/auth/session");
   assert.equal(identityOperationPath("POST", ["register"]), "/api/v1/auth/register");
   assert.equal(identityOperationPath("POST", ["email", "verify"]), "/api/v1/auth/email/verify");
   assert.equal(identityOperationPath("POST", ["email", "resend"]), "/api/v1/auth/email/resend");
@@ -31,6 +34,9 @@ test("only the four Identity operations are forwarded, each with its own method"
     ["POST", ["email", "verify", "extra"]],
     ["POST", ["..", "health"]],
     ["DELETE", ["register"]],
+    ["PUT", ["session"]],
+    ["POST", ["session", "x"]],
+    ["GET", ["sessions"]],
     ["POST", []],
   ] as const) {
     assert.equal(identityOperationPath(method, segments), null, `${method} ${segments.join("/")}`);
@@ -56,7 +62,7 @@ test("without a valid API origin the gateway answers 503 (fail closed)", async (
   assert.equal(parseApiOrigin("https://api.test:8443/"), "https://api.test:8443");
 });
 
-test("only the headers the API needs and only its CSRF cookie are forwarded", async () => {
+test("only the headers the API needs and only its two cookies are forwarded", async () => {
   const { send, sent } = apiAnswering(() => new Response("{}", { status: 200, headers: { "content-type": "application/json" } }));
   await forwardIdentityRequest(
     post("register", {
@@ -65,7 +71,7 @@ test("only the headers the API needs and only its CSRF cookie are forwarded", as
       "x-csrf-token": "synthetic-request-token",
       "x-forwarded-for": "203.0.113.7",
       "x-forwarded-proto": "https",
-      cookie: `dr_locale=tr; ${CSRF_COOKIE}=synthetic-cookie-token; other=1`,
+      cookie: `dr_locale=tr; ${CSRF_COOKIE}=synthetic-cookie-token; other=1; ${BUSINESS_COOKIE}=synthetic-session; __Host-dr-recipient=nope`,
       authorization: "Bearer must-not-pass",
       "x-internal": "must-not-pass",
     }),
@@ -79,17 +85,19 @@ test("only the headers the API needs and only its CSRF cookie are forwarded", as
     [...headers.keys()].sort(),
     ["accept-language", "content-type", "cookie", "origin", "x-csrf-token", "x-forwarded-for", "x-forwarded-proto"],
   );
-  assert.equal(headers.get("cookie"), `${CSRF_COOKIE}=synthetic-cookie-token`);
+  assert.equal(headers.get("cookie"), `${CSRF_COOKIE}=synthetic-cookie-token; ${BUSINESS_COOKIE}=synthetic-session`);
   assert.equal(sent[0]!.init.method, "POST");
   assert.equal(sent[0]!.init.redirect, "manual");
   assert.equal(new TextDecoder().decode(sent[0]!.init.body as Uint8Array), '{"email":"owner@example.test","locale":"en"}');
 });
 
-test("the API's status, body, Retry-After and CSRF cookie come back; nothing else does; never cached", async () => {
+test("the API's status, body, Retry-After and its two cookies come back; nothing else does; never cached", async () => {
   const { send } = apiAnswering(() => {
     const headers = new Headers({ "content-type": "application/problem+json", "retry-after": "120", "x-powered-by": "must-not-pass", "cache-control": "public, max-age=60" });
     headers.append("set-cookie", `${CSRF_COOKIE}=synthetic; Path=/; Secure; HttpOnly; SameSite=Strict`);
     headers.append("set-cookie", "other=1; Path=/");
+    headers.append("set-cookie", `${BUSINESS_COOKIE}=synthetic-session; path=/; secure; samesite=lax; httponly`);
+    headers.append("set-cookie", "__Host-dr-recipient=nope; Path=/");
     return new Response('{"code":"RATE_LIMITED"}', { status: 429, headers });
   });
   const res = await forwardIdentityRequest(post("register"), ["register"], { apiOrigin: API, fetch: send });
@@ -97,7 +105,10 @@ test("the API's status, body, Retry-After and CSRF cookie come back; nothing els
   assert.equal(res.headers.get("retry-after"), "120");
   assert.equal(res.headers.get("cache-control"), "no-store");
   assert.equal(res.headers.get("x-powered-by"), null);
-  assert.deepEqual(res.headers.getSetCookie(), [`${CSRF_COOKIE}=synthetic; Path=/; Secure; HttpOnly; SameSite=Strict`]);
+  assert.deepEqual(res.headers.getSetCookie(), [
+    `${CSRF_COOKIE}=synthetic; Path=/; Secure; HttpOnly; SameSite=Strict`,
+    `${BUSINESS_COOKIE}=synthetic-session; path=/; secure; samesite=lax; httponly`,
+  ]);
   assert.equal((await res.json()).code, "RATE_LIMITED");
 });
 
@@ -242,4 +253,32 @@ test("no gateway outcome writes anything to the console", async () => {
     for (const [name, original] of saved) console[name] = original;
   }
   assert.deepEqual(calls, []);
+});
+
+test("sign-out is a DELETE without a body, and the session cookie's deletion comes back unchanged", async () => {
+  const api = apiAnswering(() => {
+    const headers = new Headers();
+    headers.append("set-cookie", `${BUSINESS_COOKIE}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; secure; samesite=lax; httponly`);
+    return new Response(null, { status: 204, headers });
+  });
+  const request = new Request("https://portal.test/api/v1/auth/session", {
+    method: "DELETE",
+    headers: { cookie: `${BUSINESS_COOKIE}=CfDJ8_session; ${CSRF_COOKIE}=CfDJ8_token`, "x-csrf-token": "t", origin: "https://portal.test" },
+  });
+
+  const res = await forwardIdentityRequest(request, ["session"], { apiOrigin: API, fetch: api.send });
+
+  assert.equal(res.status, 204);
+  assert.equal(api.sent[0]!.init.method, "DELETE");
+  assert.equal(api.sent[0]!.init.body, undefined);
+  assert.equal(new Headers(api.sent[0]!.init.headers).get("cookie"), `${CSRF_COOKIE}=CfDJ8_token; ${BUSINESS_COOKIE}=CfDJ8_session`);
+  assert.deepEqual(res.headers.getSetCookie(), [`${BUSINESS_COOKIE}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; secure; samesite=lax; httponly`]);
+});
+
+test("a session cookie whose value is not the API's format (or is chunked) is not forwarded", async () => {
+  const api = apiAnswering(() => new Response("{}"));
+  for (const cookie of [`${BUSINESS_COOKIE}=chunks-2`, `${BUSINESS_COOKIE}=a b`, `${BUSINESS_COOKIE}=`, `${BUSINESS_COOKIE}C1=part`]) {
+    await forwardIdentityRequest(new Request("https://portal.test/api/v1/auth/session", { headers: { cookie } }), ["session"], { apiOrigin: API, fetch: api.send });
+  }
+  assert.deepEqual(api.sent.map((s) => new Headers(s.init.headers).get("cookie")), [`${BUSINESS_COOKIE}=chunks-2`, null, null, null]);
 });

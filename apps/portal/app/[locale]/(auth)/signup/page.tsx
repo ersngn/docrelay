@@ -30,8 +30,7 @@ export default async function SignupPage({ params }: Props) {
           locale={locale}
           copy={{ signup: auth.signup, acknowledgement: auth.acknowledgement, fieldError: auth.fieldError, formError: auth.formError }}
           privacyNoticeUrl={config.privacyNoticeUrl}
-          // Sign-in (AUTH-01) is a later story; the portal entry says so honestly.
-          signInHref={`/${locale}`}
+          signInHref={`/${locale}/login`}
           newTabLabel={common.newTab}
         />
       ) : (

@@ -22,7 +22,7 @@ test("capture", async ({ page }) => {
     for (const locale of p.localized ? LOCALES : (["en"] as const)) {
       for (const theme of THEMES) {
         for (const width of WIDTHS) {
-          await open(page, p.path(locale), { width, theme });
+          await open(page, p.path(locale), { businessCookie: "businessCookie" in p, width, theme });
           const slug = p.name.replace(/[^a-z0-9]+/gi, "-").replace(/-+$/, "");
           await page.screenshot({ path: join(OUT, `${slug}--${locale}-${theme}-${width}.png`), fullPage: true, animations: "disabled", caret: "hide" });
         }

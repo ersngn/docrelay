@@ -10,13 +10,15 @@ import { negotiateLocale } from "./lib/i18n/negotiation.ts";
  *
  *  - "/": negotiate (saved preference > Accept-Language > en) and redirect to one of two fixed
  *    paths. Nothing from the request is echoed.
- *  - /{unsupported}/(w|r|ops)/…: stays a 404 and is never redirected to a "nearest" locale. It is
+ *  - /{unsupported}/(w|r|ops)/… and /{unsupported}/login (I02; a per-request page): stays a 404 and is never redirected to a "nearest" locale. It is
  *    rewritten to a path that matches no route, so the bilingual app/global-not-found.tsx renders
  *    (otherwise the [locale] root layout's notFound() has no boundary above it and Next.js shows its
  *    unstyled default page without a lang attribute). The URL in the address bar is unchanged.
  */
 const UNSUPPORTED_LOCALE_PATH = "/unsupported-locale";
 const GUARDED_AREAS = new Set(["w", "r", "ops"]);
+/** Areas whose unsupported-locale URLs are rewritten to the bilingual 404 (I02 adds the sign-in page). */
+const REWRITTEN_AREAS = new Set([...GUARDED_AREAS, "login"]);
 
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
@@ -32,10 +34,10 @@ export function proxy(request: NextRequest) {
     return response;
   }
   const [, locale, area] = pathname.split("/");
-  if (!isLocale(locale) && GUARDED_AREAS.has(area ?? "")) {
+  if (!isLocale(locale) && REWRITTEN_AREAS.has(area ?? "")) {
     return NextResponse.rewrite(new URL(UNSUPPORTED_LOCALE_PATH, request.nextUrl.origin));
   }
   return NextResponse.next();
 }
 
-export const config = { matcher: ["/", "/:locale/:area(w|r|ops)/:path*"] };
+export const config = { matcher: ["/", "/:locale/:area(w|r|ops)/:path*", "/:locale/login"] };

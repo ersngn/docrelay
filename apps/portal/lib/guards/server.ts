@@ -1,6 +1,7 @@
 import { cache } from "react";
 
 import { decideOpsAccess, decideRecipientAccess, decideWorkspaceAccess } from "./decisions.ts";
+import { currentBusinessSession } from "../auth/session.ts";
 import { productionPorts } from "./ports.ts";
 
 /*
@@ -12,6 +13,6 @@ import { productionPorts } from "./ports.ts";
  * no new data is served. The Identity integration should force a full reload on 401/403 from the BFF.
  * Server-only (a `server-only` import marker is proposed; it needs dependency approval).
  */
-export const requireWorkspaceAccess = cache((workspaceId: string) => decideWorkspaceAccess(productionPorts().business, workspaceId));
-export const requireRecipientAccess = cache(() => decideRecipientAccess(productionPorts().recipient));
-export const requireOpsAccess = cache((permission?: string) => decideOpsAccess(productionPorts().ops, permission));
+export const requireWorkspaceAccess = cache((workspaceId: string) => decideWorkspaceAccess(productionPorts(currentBusinessSession).business, workspaceId));
+export const requireRecipientAccess = cache(() => decideRecipientAccess(productionPorts(currentBusinessSession).recipient));
+export const requireOpsAccess = cache((permission?: string) => decideOpsAccess(productionPorts(currentBusinessSession).ops, permission));

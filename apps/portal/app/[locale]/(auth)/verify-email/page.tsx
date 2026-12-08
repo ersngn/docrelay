@@ -55,7 +55,7 @@ export default async function VerifyEmailPage({ params }: Props) {
             formError: auth.formError,
           }}
           documents={documents}
-          homeHref={`/${locale}`}
+          signInHref={`/${locale}/login`}
           newTabLabel={common.newTab}
         />
       </AuthFrame>

@@ -92,7 +92,7 @@ test.describe("not-found and authorization states in both languages", () => {
   for (const locale of ["tr", "en"] as const) {
     test(`${locale}: denied states are expected outcomes, not runtime errors`, async ({ page }) => {
       for (const [surface, path] of [["business", `/${locale}/w/${WS}`], ["recipient", `/${locale}/r/request`], ["ops", `/${locale}/ops`]] as const) {
-        const res = await open(page, path);
+        const res = await open(page, path, { businessCookie: surface === "business" });
         expect(res?.status(), path).toBe(200);
         await expect(page.getByRole("heading", { level: 1 })).toHaveText(DENIED[locale][surface]);
         await expect(page.locator("[data-access-state=unavailable]")).toBeVisible();

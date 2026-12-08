@@ -4,8 +4,10 @@
  * first-party and its CSRF check (HTTPS, exact Origin, X-CSRF-Token) applies unchanged.
  *
  * Server-only. Nothing here is a general proxy:
- *  - only the four operations below are forwarded; anything else under /api/v1/auth is a 404;
- *  - only the request headers the API needs are passed on, and only its CSRF cookie;
+ *  - only the operations below are forwarded (the four I01 pre-authentication operations and, since I02, sign-in,
+ *    sign-out and the session state); anything else under /api/v1/auth is a 404;
+ *  - only the request headers the API needs are passed on, and only its two cookies (CSRF and business session),
+ *    each only when its value has the API's shape; Set-Cookie comes back only for those two names;
  *  - the API origin comes from server configuration and is never sent to the browser;
  *  - a request is forwarded once: no retry, so a mutation is never repeated behind the user's back.
  *
@@ -20,18 +22,27 @@ const IDENTITY_OPERATIONS: ReadonlyMap<string, string> = new Map([
   ["POST register", "/api/v1/auth/register"],
   ["POST email/verify", "/api/v1/auth/email/verify"],
   ["POST email/resend", "/api/v1/auth/email/resend"],
+  ["POST session", "/api/v1/auth/session"],
+  ["DELETE session", "/api/v1/auth/session"],
+  ["GET session", "/api/v1/auth/session"],
 ]);
 
-/** The API's antiforgery cookie (ApiSecurity.cs); no other cookie is forwarded. */
+/** The API's antiforgery cookie (ApiSecurity.cs). */
 export const CSRF_COOKIE = "__Host-dr-csrf";
+
+/** The API's business session cookie (I02, ADR-015 A8.1): HttpOnly, never readable by the page. */
+export const BUSINESS_COOKIE = "__Host-dr-business";
+
+/** The only cookies the gateway forwards, in both directions; no other browser cookie reaches the API. */
+const API_COOKIES = [CSRF_COOKIE, BUSINESS_COOKIE] as const;
 
 const REQUEST_HEADERS = ["accept", "accept-language", "content-type", "origin", "x-csrf-token", "x-forwarded-for", "x-forwarded-proto"];
 const RESPONSE_HEADERS = ["content-type", "content-language", "retry-after"];
 const MAX_BODY_BYTES = 8 * 1024;
 const UPSTREAM_TIMEOUT_MS = 10_000;
 const JSON_BODY = /^application\/json(?:\s*;.*)?$/i;
-/** The API's antiforgery cookie value (base64url text); anything else is not forwarded. */
-const CSRF_COOKIE_VALUE = /^[A-Za-z0-9_-]{1,4096}$/;
+/** The API cookies' values (Data Protection base64url text); anything else — chunked cookies included — is not forwarded. */
+const API_COOKIE_VALUE = /^[A-Za-z0-9_-]{1,4096}$/;
 
 /** The upstream path of an allow-listed operation, or null. */
 export function identityOperationPath(method: string, segments: readonly string[]): string | null {
@@ -58,11 +69,12 @@ export function forwardedRequestHeaders(incoming: Headers): Headers {
     const value = incoming.get(name);
     if (value !== null) headers.set(name, value);
   }
-  const csrfCookie = (incoming.get("cookie") ?? "")
-    .split(";")
-    .map((pair) => pair.trim())
-    .find((pair) => pair.startsWith(`${CSRF_COOKIE}=`));
-  if (csrfCookie && CSRF_COOKIE_VALUE.test(csrfCookie.slice(CSRF_COOKIE.length + 1))) headers.set("cookie", csrfCookie);
+  const pairs = (incoming.get("cookie") ?? "").split(";").map((pair) => pair.trim());
+  const forwarded = API_COOKIES.flatMap((name) => {
+    const pair = pairs.find((candidate) => candidate.startsWith(`${name}=`));
+    return pair !== undefined && API_COOKIE_VALUE.test(pair.slice(name.length + 1)) ? [pair] : [];
+  });
+  if (forwarded.length > 0) headers.set("cookie", forwarded.join("; "));
   return headers;
 }
 
@@ -73,7 +85,7 @@ export function forwardedResponseHeaders(upstream: Headers): Headers {
     if (value !== null) headers.set(name, value);
   }
   for (const cookie of upstream.getSetCookie()) {
-    if (cookie.startsWith(`${CSRF_COOKIE}=`)) headers.append("set-cookie", cookie);
+    if (API_COOKIES.some((name) => cookie.startsWith(`${name}=`))) headers.append("set-cookie", cookie);
   }
   return headers;
 }

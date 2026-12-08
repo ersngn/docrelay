@@ -43,13 +43,13 @@ export function AccountCompletionForm({
   locale,
   copy,
   documents,
-  homeHref,
+  signInHref,
   newTabLabel,
 }: {
   locale: Locale;
   copy: Copy;
   documents: RegistrationDocuments;
-  homeHref: string;
+  signInHref: string;
   newTabLabel: string;
 }) {
   const { link, discard } = useVerificationLink();
@@ -154,10 +154,10 @@ export function AccountCompletionForm({
       <div className="flex flex-col gap-5">
         <StateHeading>{copy.activated.title}</StateHeading>
         <Banner tone="success" title={copy.activated.body}>
-          {copy.activated.signInUnavailable}
+          {copy.activated.next}
         </Banner>
         <Link asChild variant="standalone">
-          <NextLink href={homeHref}>{copy.activated.home}</NextLink>
+          <NextLink href={signInHref}>{copy.activated.signIn}</NextLink>
         </Link>
       </div>
     );
