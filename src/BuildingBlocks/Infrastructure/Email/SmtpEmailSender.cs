@@ -39,7 +39,8 @@ public sealed partial class SmtpEmailSender : IEmailSender
         _fromAddress = options.FromAddress ?? throw new ArgumentException("The sender address is not configured.", nameof(options));
         _trustedRoot = string.IsNullOrEmpty(options.TrustedCertificateAuthorityPath)
             ? null
-            : X509Certificate2.CreateFromPemFile(options.TrustedCertificateAuthorityPath);
+            : SmtpOptions.LoadTrustAnchor(options.TrustedCertificateAuthorityPath)
+              ?? throw new ArgumentException("The trust anchor is not a readable PEM certificate.", nameof(options));
     }
 
     public bool IsConfigured => true;
@@ -53,7 +54,7 @@ public sealed partial class SmtpEmailSender : IEmailSender
         }
 
         var mime = Compose(message, recipient);
-        if (await MeasureAsync(mime, cancellationToken).ConfigureAwait(false) > _options.MaxMessageBytes)
+        if (await MeasureAsync(mime).ConfigureAwait(false) > _options.MaxMessageBytes)
         {
             return SendOutcome.Permanent("message_too_large");
         }
@@ -112,10 +113,12 @@ public sealed partial class SmtpEmailSender : IEmailSender
         return mime;
     }
 
-    private static async Task<long> MeasureAsync(MimeMessage mime, CancellationToken cancellationToken)
+    /// <summary>In memory and bounded by the composed message; not cancellable, so cancellation is always a classified
+    /// outcome of the connect or send stage, never an exception.</summary>
+    private static async Task<long> MeasureAsync(MimeMessage mime)
     {
         using var stream = new MimeKit.IO.MeasuringStream();
-        await mime.WriteToAsync(stream, cancellationToken).ConfigureAwait(false);
+        await mime.WriteToAsync(stream, CancellationToken.None).ConfigureAwait(false);
         return stream.Length;
     }
 

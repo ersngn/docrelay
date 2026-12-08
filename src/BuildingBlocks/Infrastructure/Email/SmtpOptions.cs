@@ -56,6 +56,20 @@ public sealed class SmtpOptions
 
     public override string ToString() => $"{nameof(SmtpOptions)} {{ redacted }}";
 
+    /// <summary>The trust anchor as a certificate (PEM, certificate only), or null when the file is missing or not one.</summary>
+    internal static System.Security.Cryptography.X509Certificates.X509Certificate2? LoadTrustAnchor(string path)
+    {
+        try
+        {
+            return System.Security.Cryptography.X509Certificates.X509Certificate2.CreateFromPem(File.ReadAllText(path));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException
+                                          or ArgumentException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>
     /// The names of the settings that make this configuration unusable (empty when it is valid). Never a value: the result
     /// is safe to log.
@@ -100,7 +114,7 @@ public sealed class SmtpOptions
 
         if (!string.IsNullOrEmpty(TrustedCertificateAuthorityPath)
             && (environmentName is not ("Development" or "Testing")
-                || !Path.IsPathFullyQualified(TrustedCertificateAuthorityPath) || !File.Exists(TrustedCertificateAuthorityPath)))
+                || !Path.IsPathFullyQualified(TrustedCertificateAuthorityPath) || LoadTrustAnchor(TrustedCertificateAuthorityPath) is null))
         {
             problems.Add(nameof(TrustedCertificateAuthorityPath));
         }
