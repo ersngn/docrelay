@@ -68,6 +68,7 @@ public static class ApiPipeline
         services.TryAddSingleton<ICursorProtector, DataProtectionCursorProtector>();
 
         // Rate limits are attached per endpoint (ApiRateLimiting); rejections are Problem Details with Retry-After.
+        services.TryAddSingleton<UnattributedRequestLog>();
         services.AddRateLimiter(static options =>
         {
             options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;

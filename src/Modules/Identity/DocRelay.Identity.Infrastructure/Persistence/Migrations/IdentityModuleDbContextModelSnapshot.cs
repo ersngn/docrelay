@@ -23,6 +23,45 @@ namespace DocRelay.Identity.Infrastructure.Persistence.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("DocRelay.Identity.Infrastructure.Abuse.RequestQuotaWindow", b =>
+                {
+                    b.Property<string>("Operation")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("operation")
+                        .HasColumnOrder(0);
+
+                    b.Property<byte[]>("PartitionHash")
+                        .HasColumnType("bytea")
+                        .HasColumnName("partition_hash")
+                        .HasColumnOrder(1);
+
+                    b.Property<int>("PermitsUsed")
+                        .HasColumnType("integer")
+                        .HasColumnName("permits_used")
+                        .HasColumnOrder(3);
+
+                    b.Property<DateTimeOffset>("WindowEndsAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("window_ends_at")
+                        .HasColumnOrder(2);
+
+                    b.HasKey("Operation", "PartitionHash")
+                        .HasName("pk_request_quotas");
+
+                    b.HasIndex("WindowEndsAt")
+                        .HasDatabaseName("ix_request_quotas_window_ends_at");
+
+                    b.ToTable("request_quotas", "identity", t =>
+                        {
+                            t.HasCheckConstraint("ck_request_quotas_operation", "\"operation\" IN ('register', 'verify_email', 'resend_verification')");
+
+                            t.HasCheckConstraint("ck_request_quotas_partition_hash", "octet_length(\"partition_hash\") = 32");
+
+                            t.HasCheckConstraint("ck_request_quotas_permits_used", "\"permits_used\" BETWEEN 1 AND 1000001");
+                        });
+                });
+
             modelBuilder.Entity("DocRelay.Identity.Infrastructure.Accounts.DocRelayUser", b =>
                 {
                     b.Property<Guid>("Id")

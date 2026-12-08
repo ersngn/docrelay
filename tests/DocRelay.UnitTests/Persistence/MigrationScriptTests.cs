@@ -46,6 +46,7 @@ public sealed class MigrationScriptTests
         ["Identity/Migrations/20261202201055_IdentityAccounts/030_schema_access.up.sql"] = "c61c6f720eb3164f1915f0546ca3b763f187c26bde5404467cf6b082c198dd54",
         ["Identity/Migrations/20261202201055_IdentityAccounts/040_grants.up.sql"] = "36685bfaa5873fb33c8e9d82f360e929bd498733539700859bcf52b576c2d2be",
         ["Identity/Migrations/20261207121538_ConsentRecords/010_grants.up.sql"] = "2eb5dbdfc3909b4bb7b250d6f877bd77fa6c44830195d54b4a615c534a1fc3b5",
+        ["Identity/Migrations/20261208072055_RequestQuotas/010_grants.up.sql"] = "35bbf9b9a8ab86d785a7cf64c3126a5def84a82a548463da29e768ca634348fd",
         ["Messaging/Migrations/20261129190027_MessagingSchema/010_module_schema.down.sql"] = "95194968b862e8268f2b25a75b7db7aaf761ec882e92dd1ef8916b470a428f4d",
         ["Messaging/Migrations/20261129190027_MessagingSchema/010_module_schema.up.sql"] = "e313a68dd2e0bbba001acae2f73b348537f1dc8451ffdbc3bea264c1be73ed16",
         ["Messaging/Migrations/20261129190027_MessagingSchema/020_outbox_messages_row_level_security.up.sql"] = "46a7288b07b7096628ca69146bdc9875e1314982e350025a269da2d8ef365d73",

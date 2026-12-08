@@ -20,6 +20,9 @@ internal static class IdentityCatalogExpectation
     /// <summary>ADR-015 Amendment A5: append-only consent evidence; a global Identity table without RLS.</summary>
     public const string ConsentRecords = "consent_records";
 
+    /// <summary>ADR-015 Amendment A6: shared per-client quota windows (keyed hashes only); a global Identity table without RLS.</summary>
+    public const string RequestQuotas = "request_quotas";
+
     /// <summary>Every column: <c>table|position|name|type|not null|default</c> (PostgreSQL deparse).</summary>
     public static IReadOnlySet<string> Columns { get; } = new HashSet<string>(StringComparer.Ordinal)
     {
@@ -47,6 +50,10 @@ internal static class IdentityCatalogExpectation
         "outbound_messages|15|sent_at|timestamp with time zone|f|",
         "outbound_messages|16|expires_at|timestamp with time zone|t|",
         "outbound_messages|17|created_at|timestamp with time zone|t|now()",
+        "request_quotas|1|operation|character varying(32)|t|",
+        "request_quotas|2|partition_hash|bytea|t|",
+        "request_quotas|3|window_ends_at|timestamp with time zone|t|",
+        "request_quotas|4|permits_used|integer|t|",
         "user_tokens|1|user_id|uuid|t|",
         "user_tokens|2|login_provider|character varying(128)|t|",
         "user_tokens|3|name|character varying(128)|t|",
@@ -90,6 +97,10 @@ internal static class IdentityCatalogExpectation
         "outbound_messages|ck_outbound_messages_status|CHECK (((status)::text = ANY ((ARRAY['queued'::character varying, 'sending'::character varying, 'sent'::character varying, 'dead'::character varying])::text[])))",
         "outbound_messages|fk_outbound_messages_users|FOREIGN KEY (user_id) REFERENCES identity.users(id) ON DELETE RESTRICT",
         "outbound_messages|pk_outbound_messages|PRIMARY KEY (id)",
+        "request_quotas|ck_request_quotas_operation|CHECK (((operation)::text = ANY ((ARRAY['register'::character varying, 'verify_email'::character varying, 'resend_verification'::character varying])::text[])))",
+        "request_quotas|ck_request_quotas_partition_hash|CHECK ((octet_length(partition_hash) = 32))",
+        "request_quotas|ck_request_quotas_permits_used|CHECK (((permits_used >= 1) AND (permits_used <= 1000001)))",
+        "request_quotas|pk_request_quotas|PRIMARY KEY (operation, partition_hash)",
         "user_tokens|fk_user_tokens_users|FOREIGN KEY (user_id) REFERENCES identity.users(id) ON DELETE RESTRICT",
         "user_tokens|pk_user_tokens|PRIMARY KEY (user_id, login_provider, name)",
         "users|ck_users_activation_state|CHECK (((email_confirmed AND (password_hash IS NOT NULL) AND (password_hash <> ''::text) AND (display_name IS NOT NULL) AND (btrim((display_name)::text) <> ''::text)) OR ((NOT email_confirmed) AND (password_hash IS NULL) AND (display_name IS NULL))))",
@@ -103,6 +114,8 @@ internal static class IdentityCatalogExpectation
         "outbound_messages|ix_outbound_messages_queued|CREATE INDEX ix_outbound_messages_queued ON identity.outbound_messages USING btree (available_at, id) WHERE ((status)::text = 'queued'::text)",
         "outbound_messages|ix_outbound_messages_sending|CREATE INDEX ix_outbound_messages_sending ON identity.outbound_messages USING btree (lease_until, id) WHERE ((status)::text = 'sending'::text)",
         "outbound_messages|pk_outbound_messages|CREATE UNIQUE INDEX pk_outbound_messages ON identity.outbound_messages USING btree (id)",
+        "request_quotas|ix_request_quotas_window_ends_at|CREATE INDEX ix_request_quotas_window_ends_at ON identity.request_quotas USING btree (window_ends_at)",
+        "request_quotas|pk_request_quotas|CREATE UNIQUE INDEX pk_request_quotas ON identity.request_quotas USING btree (operation, partition_hash)",
         "user_tokens|pk_user_tokens|CREATE UNIQUE INDEX pk_user_tokens ON identity.user_tokens USING btree (user_id, login_provider, name)",
         "users|pk_users|CREATE UNIQUE INDEX pk_users ON identity.users USING btree (id)",
         "users|ux_users_normalized_email|CREATE UNIQUE INDEX ux_users_normalized_email ON identity.users USING btree (normalized_email)",
@@ -161,6 +174,14 @@ internal static class IdentityCatalogExpectation
             [ConsentRecords] = new Dictionary<string, string[]>(StringComparer.Ordinal)
             {
                 ["INSERT"] = ["id", "user_id", "document", "version", "decision", "locale"],
+            },
+            // The atomic upsert (SELECT for the conflict target and RETURNING); plus table-level DELETE for the purge,
+            // the one reviewed table-level grant in the schema (CatalogInvariants).
+            [RequestQuotas] = new Dictionary<string, string[]>(StringComparer.Ordinal)
+            {
+                ["SELECT"] = ["operation", "partition_hash", "window_ends_at", "permits_used"],
+                ["INSERT"] = ["operation", "partition_hash", "window_ends_at", "permits_used"],
+                ["UPDATE"] = ["window_ends_at", "permits_used"],
             },
         };
 

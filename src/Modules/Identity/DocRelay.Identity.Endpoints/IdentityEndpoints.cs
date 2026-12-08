@@ -4,6 +4,7 @@ using DocRelay.BuildingBlocks.Endpoints.Http;
 using DocRelay.BuildingBlocks.Endpoints.Modules;
 using DocRelay.BuildingBlocks.Endpoints.Problems;
 using DocRelay.BuildingBlocks.Endpoints.Security;
+using DocRelay.Identity.Application.Abuse;
 using DocRelay.Identity.Application.Accounts;
 using DocRelay.Identity.Application.Accounts.Register;
 using DocRelay.Identity.Application.Accounts.ResendVerification;
@@ -57,7 +58,8 @@ public sealed record CsrfTokenResponse(string Token);
 /// <summary>
 /// The I01-T01 Identity routes under /api/v1 (GetBusinessCsrf, Register, VerifyEmail, ResendVerification). All are
 /// public (anonymous) yet CSRF-protected mutations (the pipeline's CsrfProtectionMiddleware: HTTPS, exact Origin,
-/// <c>X-CSRF-Token</c>), rate limited per client address, and enumeration-safe: Register and ResendVerification
+/// <c>X-CSRF-Token</c>), rate limited per client address (per replica for all four; the three mutations also consume a
+/// shared quota across replicas, ADR-015 Amendment A6), and enumeration-safe: Register and ResendVerification
 /// always answer with the same localized acknowledgement, which never contains an account id, token, existence or
 /// confirmation state. No route signs anyone in or creates a session or workspace.
 /// </summary>
@@ -84,20 +86,32 @@ public sealed class IdentityEndpoints : IEndpointModule
                 TypedResults.Ok(new CsrfTokenResponse(antiforgery.GetAndStoreTokens(http).RequestToken!)))
             .RequireClientRateLimit("GetBusinessCsrf", Limit("GetBusinessCsrf", 30, TimeSpan.FromMinutes(1)));
 
+        MapAccountMutations(auth, Limit);
+    }
+
+    /// <summary>The three anonymous mutations: per-replica limit first, then the shared per-client quota (same numbers).</summary>
+    private static void MapAccountMutations(RouteGroupBuilder auth, Func<string, int, TimeSpan, ClientRateLimit> limit)
+    {
+        var register = limit("Register", 5, TimeSpan.FromMinutes(15));
         auth.MapPost("/register", static async (RegisterRequest body, HttpContext http, IDispatcher dispatcher, CancellationToken ct) =>
                 (await dispatcher.SendAsync(new RegisterCommand(body.Email?.Trim(), body.Locale), ct).ConfigureAwait(false))
                     .ToHttpResult(_ => TypedResults.Ok(Acknowledged(http))))
-            .RequireClientRateLimit("Register", Limit("Register", 5, TimeSpan.FromMinutes(15)));
+            .RequireClientRateLimit("Register", register)
+            .RequireSharedClientQuota(RequestQuotaOperation.Register, register);
 
+        var verify = limit("VerifyEmail", 10, TimeSpan.FromMinutes(1));
         auth.MapPost("/email/verify", static async (VerifyEmailRequest body, IDispatcher dispatcher, CancellationToken ct) =>
                 (await dispatcher.SendAsync(body.ToCommand(), ct).ConfigureAwait(false))
                     .ToHttpResult(static _ => TypedResults.NoContent()))
-            .RequireClientRateLimit("VerifyEmail", Limit("VerifyEmail", 10, TimeSpan.FromMinutes(1)));
+            .RequireClientRateLimit("VerifyEmail", verify)
+            .RequireSharedClientQuota(RequestQuotaOperation.VerifyEmail, verify);
 
+        var resend = limit("ResendVerification", 5, TimeSpan.FromMinutes(15));
         auth.MapPost("/email/resend", static async (EmailRequest body, HttpContext http, IDispatcher dispatcher, CancellationToken ct) =>
                 (await dispatcher.SendAsync(new ResendVerificationCommand(body.Email?.Trim(), body.Locale), ct).ConfigureAwait(false))
                     .ToHttpResult(_ => TypedResults.Ok(Acknowledged(http))))
-            .RequireClientRateLimit("ResendVerification", Limit("ResendVerification", 5, TimeSpan.FromMinutes(15)));
+            .RequireClientRateLimit("ResendVerification", resend)
+            .RequireSharedClientQuota(RequestQuotaOperation.ResendVerification, resend);
     }
 
     /// <summary>The generic acknowledgement in the negotiated request language (independent of any account).</summary>
