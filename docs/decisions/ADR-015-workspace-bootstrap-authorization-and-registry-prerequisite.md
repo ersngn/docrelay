@@ -1522,8 +1522,8 @@ no address. The production edge must overwrite XFF/XFP; that and its smoke check
 
 **A6.6 A4.13 position (owner decision D2).** The HTTP-level characterization (I01-T03 evidence §8.3: single and two
 instances, through the portal gateway, ground truth, A/A controls, jitter sensitivity) shows that one register request
-distinguishes a new from an existing address with 0.94–0.97 balanced accuracy at loopback, and one resend request an
-eligible pending account with 0.91–0.93; pending states differ weakly (≈ 0.01–0.04 ms) from unknown and confirmed
+distinguishes a new from an existing address with 0.93–0.97 balanced accuracy at loopback (before and after the
+quota), and one resend request an eligible pending account with 0.87–0.93; pending states differ weakly (≈ 0.01–0.04 ms) from unknown and confirmed
 ones. This is a **material security concern**. It is accepted **temporarily, for continued MVP development only**
 (TM-5). **A4.13 stays OPEN as a mandatory production launch gate:** before public registration is enabled the owner
 decides again, on production-representative security evidence. The channel is **not** eliminated. The A4.13
