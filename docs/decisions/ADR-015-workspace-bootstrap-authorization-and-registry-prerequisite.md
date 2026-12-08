@@ -1470,3 +1470,77 @@ record (the A2.3 residual). The check is not a defence against that credential.
 **A5.6 Defaults that wait for the legal review.** Declining marketing writes no row; no IP address or user agent is
 stored; `ON DELETE RESTRICT` (erasing an account requires the records to be removed or anonymised first). Also open:
 the re-acceptance policy when a version changes, the withdrawal path, and notice and retention for pending accounts.
+
+## Amendment A6 — Shared per-client quotas, client attribution and the A4.13 timing position (owner-approved 2026-12-08)
+
+**Status:** owner-approved design (I01-T03 consolidated decision of 2026-12-08; design note `docs/evidence/I01-T03.md`
+revision 3 at `2d7ec40`, baseline main `7ae35b4`, architect review rounds 1 and 2 in its §13), implemented in the
+I01-T03 PR.
+
+**A6.1 Shared quota.** Register, VerifyEmail and ResendVerification consume one permit of a fixed window per operation
+and client partition in `identity.request_quotas` **before** the use case runs, after the CSRF check and model binding.
+The numbers are the D7 values (register and resend 5 per 15 minutes, verification 10 per minute), now enforced across
+all replicas per client; the per-replica built-in limiter stays in front with the same numbers as a flood shield.
+GetBusinessCsrf keeps the per-replica limit only (no side effect; a shared quota would turn each GET into a database
+write).
+- **Mechanism:** one unscoped committed control-plane transaction (the executor of A4.6, unchanged), an atomic
+  `INSERT … ON CONFLICT DO UPDATE` (RS-26) whose window expiry is judged by `statement_timestamp()`, then a bounded purge
+  (RS-27: at most 8 expired rows of other partitions, `SKIP LOCKED`, never the caller's row; no lock cycle). The count
+  saturates at limit + 1; configured limits are bounded (1–1,000,000 permits, 1 s–1 day).
+- **Outcomes:** a body that did not bind passes through without consuming a permit (the framework answers 400); allowed
+  → the use case; over the limit → 429 `RATE_LIMITED` with `Retry-After` ∈ [1, window];
+  operation not ready (its own readiness) → 503 before the store is touched; any store or commit fault → the pipeline's
+  500 (backend standard §10), the use case never runs, an ambiguous commit may have consumed the permit (errs toward
+  limiting). No outcome depends on an account.
+- **Layering:** `RequestQuota` (Application) owns the transaction; `RequestQuotaStore` and `QuotaPartitionKey`
+  (Infrastructure); the endpoint filter maps outcomes only. The three mutations carry the filter (endpoint-metadata
+  test). **Convention, not enforcement:** a future anonymous mutation (I02 sign-in, recovery) must attach it.
+
+**A6.2 No plaintext address.** `partition_hash = HMAC-SHA256(K, operation ‖ 0x00 ‖ partition)` with
+`K = HKDF-SHA256(active verification-token key, info "DocRelay.Identity.RequestQuota.v1")` (owner decision D1: no new
+secret). A change of the active key starts one fresh window per partition, and a rolling deployment with mixed active
+keys allows up to 2 × limit while both serve — **accepted for development only**; safe production key rotation and
+synchronized replica configuration are production-readiness requirements. Hashes of client partitions are
+**pseudonymous, not anonymous**. A verification-key entry without material now makes the key ring not ready (503) instead
+of throwing (a pre-existing defect found by the I01-T03 equivalence tests).
+
+**A6.3 Storage and grants.** `identity.request_quotas (operation, partition_hash, window_ends_at, permits_used)`, no
+RLS (no tenant or account data), owner `docrelay_migrator`; `docrelay_control` SELECT and INSERT on the four columns,
+UPDATE on `window_ends_at` and `permits_used`, and table-level DELETE (the one reviewed table-level grant in the
+schema); nothing for any other role. **Residual:** a compromised `docrelay_control` credential can reset quotas (it can
+already create accounts and issue tokens).
+
+**A6.4 Retention (owner decision D3).** The window ends at most one window after it starts; **physical retention is
+not bounded by it**: an expired row stays until a later quota request purges it. Under traffic expired rows cannot
+accumulate. No timer or background job. Production retention requirements, the legal review and any scheduled
+deletion stay open.
+
+**A6.5 Client attribution.** The ADR-014 boundary is unchanged (exact `KnownProxies`, `ForwardLimit = 1`, XFF and XFP
+only). A request whose address is still a configured proxy after forwarded-header processing (IPv4-mapped normalized)
+shares the partition `unattributed` in both limiter layers; event 42102 reports it at most once a minute per host, with
+no address. The production edge must overwrite XFF/XFP; that and its smoke check stay open (ADR-014 deferred row).
+
+**A6.6 A4.13 position (owner decision D2).** The HTTP-level characterization (I01-T03 evidence §8.3: single and two
+instances, through the portal gateway, ground truth, A/A controls, jitter sensitivity) shows that one register request
+distinguishes a new from an existing address with 0.93–0.97 balanced accuracy at loopback (before and after the
+quota), and one resend request an eligible pending account with 0.87–0.93; pending states differ weakly (≈ 0.01–0.04 ms) from unknown and confirmed
+ones. This is a **material security concern**. It is accepted **temporarily, for continued MVP development only**
+(TM-5). **A4.13 stays OPEN as a mandatory production launch gate:** before public registration is enabled the owner
+decides again, on production-representative security evidence. The channel is **not** eliminated. The A4.13
+prohibitions stay in force (no artificial delays, jitter, unnecessary hashing, dummy database operations or EF Core
+reversion). Deferred issuance (TM-1) is not part of this amendment; it would need its own design, ADR change and review.
+
+**A6.7 Logging.** The redaction guarantee is tested for the shipped log levels (`Microsoft.AspNetCore` at Warning or
+above; every other category captured at Trace in the test). Binding failures are a plain 400 in every environment
+(`RouteHandlerOptions.ThrowOnBadRequest = false`), so Development no longer logs the JSON reader's message, which can
+name a request member. An over-limit request logs event 42101 at Debug with the operation only. Production log levels
+per category remain a production-readiness item.
+- **Pending owner acceptance (not part of the approval above):** ASP.NET Core Hosting's own logging scope
+  (`RequestPath`, without the query string) carries the request path. No route of this API carries a secret in its path
+  (the verification token is in the body; the link's token is a fragment, never sent), and the shipped console logger
+  does not print scopes. A scope-printing provider (JSON console with scopes, OpenTelemetry) would record every path,
+  and a future route with a secret path segment would leak through it. The redaction test therefore exempts exactly
+  this scope entry for a path sentinel; design criterion A10 did not provide for that exemption.
+
+**Completion:** I01 and I01-T04 are **not** complete. The global abuse ceiling (bot defence), the production edge, the
+production key store and rotation, production retention and A4.13 remain open gates.

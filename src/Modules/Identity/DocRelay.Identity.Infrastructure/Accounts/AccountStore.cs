@@ -86,5 +86,8 @@ public sealed class AccountStore(IdentityModuleDbContext db, UserManager<DocRela
         return updated == 1;
     }
 
-    private sealed record LockedAccountRow(Guid Id, string Email, bool EmailConfirmed, string Locale, string? ConcurrencyStamp);
+    private sealed record LockedAccountRow(Guid Id, string Email, bool EmailConfirmed, string Locale, string? ConcurrencyStamp)
+    {
+        public override string ToString() => $"{nameof(LockedAccountRow)} {{ redacted }}";
+    }
 }

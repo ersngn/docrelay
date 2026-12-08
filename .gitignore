@@ -60,6 +60,7 @@ docs/evidence/MKT-01/screenshots/
 packages/ui/storybook-static/
 packages/ui/test-results/
 apps/portal/test-results/
+apps/portal/test-results-identity/
 apps/portal/playwright-report/
 packages/ui/playwright-report/
 .playwright-mcp/

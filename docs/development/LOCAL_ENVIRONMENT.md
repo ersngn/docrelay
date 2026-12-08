@@ -114,6 +114,25 @@ dotnet user-secrets --project src/Hosts/DocRelay.Worker set ConnectionStrings:Do
   'Host=127.0.0.1;Port=5432;Database=docrelay;Username=docrelay_scheduler;Password=<scheduler-password>'
 ```
 
+### Identity rate limits (I01-T03, ADR-015 Amendment A6)
+Register, VerifyEmail and ResendVerification count each client's requests twice: per API process (built-in limiter)
+and across all processes in `identity.request_quotas` (the same `Identity:RateLimits:{Operation}:PermitLimit` and
+`WindowSeconds`; PermitLimit 1–1,000,000, WindowSeconds 1–86,400). The shared count survives API restarts; to start a
+local database's windows again, delete its rows as the database administrator (never in a shared or production
+database). The client is the connection's address, or the `X-Forwarded-For` value appended by a proxy listed in
+`Api:ForwardedHeaders:KnownProxies`. A request from a listed proxy without a usable `X-Forwarded-For` (for example a
+browser on the same machine when `127.0.0.1` is listed) shares the partition `unattributed`, and event 42102 says so at
+most once a minute.
+
+### Timing characterization (I01-T03, ADR-015 A4.13)
+`scripts/timing/run_characterization.sh <work-dir> <label> [--apis N] [--gateway] [--samples n] [--warmup n]
+[--limits relaxed|approved] [--rotate-client-address] [--enforcement]` starts its own
+throwaway database container, the Migrator and API processes on free loopback ports (it refuses to run if a port is
+served by any other process; the database container uses a free port too), measures, and removes everything; the
+client refuses any target or database that is not on the loopback interface; `scripts/timing/analyze_timing.py` reports the
+statistics. Release builds of the API, the Migrator and `tests/DocRelay.TimingCharacterization` and, for `--gateway`,
+a production build of the portal are required. Synthetic data only; never point it at another database.
+
 ### Integration tests
 `tests/DocRelay.IntegrationTests` starts its own throwaway `postgres:17.8-alpine` through
 Testcontainers. It then runs the same bootstrap script and the Migrator with random per-run passwords,

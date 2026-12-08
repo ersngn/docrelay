@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    I01-T03 timing characterization client (test-only, ADR-015 A4.13). It prepares synthetic accounts through the real
+    API, then measures the HTTP latency of the registration and resend request classes against one or more running API
+    processes (or the portal gateway) and writes one CSV row per request. Run it only through
+    the local timing orchestration script (run_characterization.sh), against a throwaway local database. It reads verification links with the
+    database administrator of that database, the way tests/DocRelay.PortalE2E.Fixtures does. Never part of a host: no
+    src/ project references it, and it exposes nothing over the network. Synthetic data only.
+  -->
+  <PropertyGroup>
+    <IsTestProject>false</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Not an xUnit project: drop the implicit using that tests/Directory.Build.props adds for test projects. -->
+    <Using Remove="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Modules\Identity\DocRelay.Identity.Infrastructure\DocRelay.Identity.Infrastructure.csproj" />
+  </ItemGroup>
+
+</Project>

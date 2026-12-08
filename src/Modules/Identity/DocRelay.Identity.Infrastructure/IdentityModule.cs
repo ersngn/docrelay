@@ -2,6 +2,7 @@ using DocRelay.BuildingBlocks.Infrastructure.ControlPlane;
 using DocRelay.BuildingBlocks.Infrastructure.Cqrs;
 using DocRelay.BuildingBlocks.Infrastructure.Modules;
 using DocRelay.BuildingBlocks.Infrastructure.Validation;
+using DocRelay.Identity.Application.Abuse;
 using DocRelay.Identity.Application.Accounts;
 using DocRelay.Identity.Application.Accounts.Consent;
 using DocRelay.Identity.Application.Accounts.Register;
@@ -10,6 +11,7 @@ using DocRelay.Identity.Application.Accounts.VerifyEmail;
 using DocRelay.Identity.Application.Verification;
 using DocRelay.Identity.Domain.Accounts;
 using DocRelay.Identity.Domain.Verification;
+using DocRelay.Identity.Infrastructure.Abuse;
 using DocRelay.Identity.Infrastructure.Accounts;
 using DocRelay.Identity.Infrastructure.Consent;
 using DocRelay.Identity.Infrastructure.Outbound;
@@ -61,6 +63,11 @@ public sealed class IdentityModule : IModule
         services.AddSingleton<IConsentPolicy, ConsentPolicy>();
         services.AddSingleton<IConsentDriftLog, ConsentDriftLog>();
         services.AddScoped<IConsentRecorder, ConsentRecorder>();
+
+        // Shared per-client quotas of the anonymous operations (ADR-015 Amendment A6).
+        services.AddSingleton<QuotaPartitionKey>();
+        services.AddScoped<IRequestQuotaStore, RequestQuotaStore>();
+        services.AddScoped<RequestQuota>();
 
         // Accounts: ASP.NET Core Identity (user creation and password policy) behind the Application ports.
         services.AddScoped<IAccountStore, AccountStore>();

@@ -59,6 +59,21 @@ CREATE TABLE identity.consent_records (
   CHECK (locale IN ('tr','en'))
 );
 
+-- ADR-015 Amendment A6 (I01-T03): shared per-client quota windows of the anonymous Identity operations. The Identity
+-- migration RequestQuotas is the source; its grant script allows docrelay_control SELECT/INSERT on the four columns,
+-- UPDATE on window_ends_at and permits_used, and DELETE; nothing else. No RLS; keyed hashes only, never an address.
+CREATE TABLE identity.request_quotas (
+  operation varchar(32) NOT NULL,
+  partition_hash bytea NOT NULL,
+  window_ends_at timestamptz NOT NULL,
+  permits_used int NOT NULL,
+  PRIMARY KEY (operation, partition_hash),
+  CHECK (operation IN ('register','verify_email','resend_verification')),
+  CHECK (octet_length(partition_hash) = 32),
+  CHECK (permits_used BETWEEN 1 AND 1000001)
+);
+CREATE INDEX ix_request_quotas_window_ends_at ON identity.request_quotas (window_ends_at);
+
 CREATE TABLE workspace.workspaces (
   id uuid NOT NULL,
   name varchar(160) NOT NULL,

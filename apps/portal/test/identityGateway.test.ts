@@ -209,3 +209,37 @@ test("an unreachable API is a 503, and the request is sent exactly once (no retr
   assert.equal((await res.json()).code, "SERVICE_UNAVAILABLE");
   assert.equal(calls, 1);
 });
+
+// I01-T03 (design §7, A11): the gateway never writes to the console, whatever happens to the request, so no body,
+// token, cookie or address can reach the portal's server logs through it. Synthetic sentinels only.
+test("no gateway outcome writes anything to the console", async () => {
+  const sentinel = "SentinelGatewayValue7c2e";
+  const methods = ["log", "info", "warn", "error", "debug", "trace"] as const;
+  const calls: string[] = [];
+  const saved = methods.map((name) => [name, console[name]] as const);
+  for (const name of methods) console[name] = (...args: unknown[]) => void calls.push(`${name}: ${args.length}`);
+  try {
+    const secretHeaders = { cookie: `${CSRF_COOKIE}=${sentinel}`, "x-csrf-token": sentinel, "x-forwarded-for": "203.0.113.177" };
+    const body = JSON.stringify({ token: sentinel, password: sentinel, email: `${sentinel}@example.test` });
+    const outcomes: Array<Promise<Response>> = [
+      forwardIdentityRequest(post("email/verify", secretHeaders, body), ["email", "verify"], { apiOrigin: API, fetch: apiAnswering(() => new Response(null, { status: 204 })).send }),
+      forwardIdentityRequest(post("register", secretHeaders, body), ["register"], {
+        apiOrigin: API,
+        fetch: (async () => { throw new Error(sentinel); }) as typeof fetch,
+      }),
+      forwardIdentityRequest(post("register", secretHeaders, body), ["register"], {
+        apiOrigin: API,
+        fetch: (async () => { throw new DOMException(sentinel, "TimeoutError"); }) as typeof fetch,
+      }),
+      forwardIdentityRequest(post("register", { ...secretHeaders, "content-type": "text/plain" }, body), ["register"], { apiOrigin: API }),
+      forwardIdentityRequest(post("register", secretHeaders, "x".repeat(9000)), ["register"], { apiOrigin: API }),
+      forwardIdentityRequest(post("login", secretHeaders, body), ["login"], { apiOrigin: API }),
+      forwardIdentityRequest(post("register", secretHeaders, body), ["register"], { apiOrigin: `http://${sentinel}/path` }),
+    ];
+    const statuses = (await Promise.all(outcomes)).map((r) => r.status);
+    assert.deepEqual(statuses, [204, 503, 503, 415, 413, 404, 503]);
+  } finally {
+    for (const [name, original] of saved) console[name] = original;
+  }
+  assert.deepEqual(calls, []);
+});

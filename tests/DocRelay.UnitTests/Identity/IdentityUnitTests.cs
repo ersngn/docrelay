@@ -279,6 +279,18 @@ public sealed class IdentityUnitTests
         Assert.Equal(ready, new VerificationTokenKeys(Options.Create(options)).IsReady);
     }
 
+    /// <summary>I01-T03 (found by E3): an entry without material is malformed, so the ring is not ready (503), never a crash.</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public void A_key_entry_without_material_makes_the_ring_not_ready(string? material)
+    {
+        var options = new VerificationTokenKeyOptions { ActiveKeyVersion = 1 };
+        options.Keys["1"] = material!;
+
+        Assert.False(new VerificationTokenKeys(Options.Create(options)).IsReady);
+    }
+
     private static readonly OutboundBinding Bound = new(Guid.CreateVersion7(), "email_verification", "owner@example.test", "tr",
         DateTimeOffset.FromUnixTimeMilliseconds(1_800_000_000_123));
 

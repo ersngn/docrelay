@@ -1,4 +1,5 @@
 using DocRelay.BuildingBlocks.Infrastructure.Persistence;
+using DocRelay.Identity.Infrastructure.Abuse;
 using DocRelay.Identity.Infrastructure.Accounts;
 using DocRelay.Identity.Infrastructure.Consent;
 using DocRelay.Identity.Infrastructure.Outbound;
@@ -29,6 +30,8 @@ public sealed class IdentityModuleDbContext(DbContextOptions<IdentityModuleDbCon
 
     internal DbSet<ConsentRecord> ConsentRecords => Set<ConsentRecord>();
 
+    internal DbSet<RequestQuotaWindow> RequestQuotas => Set<RequestQuotaWindow>();
+
     /// <summary>
     /// No foreign-key index by convention: the approved schema indexes exactly what it reads (ADR-015 §8: outbound rows
     /// are read by status and lease, never by account; the token row's primary key already starts with its account id).
@@ -46,5 +49,6 @@ public sealed class IdentityModuleDbContext(DbContextOptions<IdentityModuleDbCon
         modelBuilder.ApplyConfiguration(new UserTokenConfiguration());
         modelBuilder.ApplyConfiguration(new OutboundMessageConfiguration());
         modelBuilder.ApplyConfiguration(new ConsentRecordConfiguration());
+        modelBuilder.ApplyConfiguration(new RequestQuotaWindowConfiguration());
     }
 }

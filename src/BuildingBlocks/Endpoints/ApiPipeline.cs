@@ -38,6 +38,9 @@ public static class ApiPipeline
         ArgumentNullException.ThrowIfNull(configuration);
 
         services.ConfigureHttpJsonOptions(static o => ApiJson.Configure(o.SerializerOptions));
+        // Binding failures are a plain 400 in every environment: Development would otherwise throw, and the exception
+        // handler would log the JSON reader's message, which can name a request member (I01-T03 redaction, A10).
+        services.Configure<RouteHandlerOptions>(static o => o.ThrowOnBadRequest = false);
         services.AddHttpContextAccessor();
         services.Replace(ServiceDescriptor.Scoped<ICurrentActor, HttpCurrentActor>());
 
@@ -68,6 +71,7 @@ public static class ApiPipeline
         services.TryAddSingleton<ICursorProtector, DataProtectionCursorProtector>();
 
         // Rate limits are attached per endpoint (ApiRateLimiting); rejections are Problem Details with Retry-After.
+        services.TryAddSingleton<UnattributedRequestLog>();
         services.AddRateLimiter(static options =>
         {
             options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;

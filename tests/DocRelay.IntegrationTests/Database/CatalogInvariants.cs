@@ -60,7 +60,7 @@ internal static class CatalogInvariants
     /// all; access is limited by the exact control-role column grants checked in <see cref="IdentityViolationsAsync"/>.
     /// </summary>
     public static readonly IReadOnlySet<string> GlobalIdentityTables =
-        new HashSet<string>(StringComparer.Ordinal) { "identity.users", "identity.user_tokens", "identity.consent_records" };
+        new HashSet<string>(StringComparer.Ordinal) { "identity.users", "identity.user_tokens", "identity.consent_records", "identity.request_quotas" };
 
     private const string AppSchemaFilter = "n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema'";
 
@@ -499,7 +499,7 @@ internal static class CatalogInvariants
         string[] tables =
         [
             IdentityCatalogExpectation.Users, IdentityCatalogExpectation.UserTokens, IdentityCatalogExpectation.OutboundMessages,
-            IdentityCatalogExpectation.ConsentRecords,
+            IdentityCatalogExpectation.ConsentRecords, IdentityCatalogExpectation.RequestQuotas,
         ];
         var none = new Dictionary<string, string[]>(StringComparer.Ordinal);
         foreach (var table in tables)
@@ -516,6 +516,8 @@ internal static class CatalogInvariants
             SELECT table_schema || '.' || table_name || ': ' || grantee || ' holds table-level ' || privilege_type
             FROM information_schema.role_table_grants
             WHERE table_schema = 'identity' AND grantee <> 'docrelay_migrator'
+              -- ADR-015 Amendment A6: the bounded purge of expired quota windows (DELETE has no column form).
+              AND NOT (table_name = 'request_quotas' AND grantee = 'docrelay_control' AND privilege_type = 'DELETE')
             """, connection, transaction))
         {
             violations.AddRange(await ReadStringsAsync(tableGrants));
@@ -525,7 +527,7 @@ internal static class CatalogInvariants
         // and creation_requests), the mailer only the outbound table; neither any other schema, sequence or view.
         foreach (var (role, allowed) in new[]
                  {
-                     (DatabaseRoles.Control, new[] { "identity.users", "identity.user_tokens", "identity.outbound_messages", "identity.consent_records" }),
+                     (DatabaseRoles.Control, new[] { "identity.users", "identity.user_tokens", "identity.outbound_messages", "identity.consent_records", "identity.request_quotas" }),
                      (DatabaseRoles.Mailer, new[] { "identity.outbound_messages" }),
                  })
         {
