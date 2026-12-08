@@ -1535,7 +1535,11 @@ above; every other category captured at Trace in the test). Binding failures are
 (`RouteHandlerOptions.ThrowOnBadRequest = false`), so Development no longer logs the JSON reader's message, which can
 name a request member. An over-limit request logs event 42101 at Debug with the operation only. Production log levels
 per category remain a production-readiness item.
-- **Pending owner acceptance (not part of the approval above):** ASP.NET Core Hosting's own logging scope
+- **Owner disposition (2026-12-08, PR #38 comment 7511408351): accepted for the shipped logging configuration and the
+  current routes only (development stage), not as a general exemption.** Before secret-bearing routes, scope-printing
+  providers, OpenTelemetry or a production logging configuration, it must be verified that raw tokens, sensitive paths
+  and PII cannot be exported (security and observability launch gates). The finding as reviewed:
+  ASP.NET Core Hosting's own logging scope
   (`RequestPath`, without the query string) carries the request path. No route of this API carries a secret in its path
   (the verification token is in the body; the link's token is a fragment, never sent), and the shipped console logger
   does not print scopes. A scope-printing provider (JSON console with scopes, OpenTelemetry) would record every path,
@@ -1544,3 +1548,6 @@ per category remain a production-readiness item.
 
 **Completion:** I01 and I01-T04 are **not** complete. The global abuse ceiling (bot defence), the production edge, the
 production key store and rotation, production retention and A4.13 remain open gates.
+
+**Merge record:** PR #38 merged by the owner on 2026-12-08 (`c9b3c78`), implementation head `50cab52` accepted for
+continued MVP development subject to the CI gate; no CI job ran on it (GitHub Actions billing). No production approval.
