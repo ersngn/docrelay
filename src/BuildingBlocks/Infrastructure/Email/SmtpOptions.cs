@@ -11,7 +11,10 @@ public enum SmtpSecurity
     /// <summary>STARTTLS required (port 587); a server without it is a failure, never a downgrade.</summary>
     StartTls,
 
-    /// <summary>No encryption: only for a loopback IP address and only when explicitly allowed (local Mailpit).</summary>
+    /// <summary>
+    /// No encryption: only in Development or Testing, for a loopback IP address and only when explicitly allowed (local
+    /// Mailpit; ADR-015 A7.5).
+    /// </summary>
     None,
 }
 

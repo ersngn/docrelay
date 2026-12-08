@@ -104,12 +104,18 @@ public sealed class EmailDeliveryUnitTests
     [InlineData("development", true)]
     [InlineData("Testing", true)]
     [InlineData("TESTING", true)]
+    [InlineData("  ", false)]
+    [InlineData(" Development", false)] // no trimming, prefix or substring matching
+    [InlineData("Testing ", false)]
+    [InlineData("Dev", false)]
+    [InlineData("DevelopmentX", false)]
     public void An_http_loopback_origin_is_accepted_only_in_development_and_testing(string environment, bool allowed)
     {
         Assert.Equal(allowed, IdentityEmailRelayOptions.ParsePortalOrigin("http://127.0.0.1:3000", environment) is not null);
         Assert.Equal(!allowed, new IdentityEmailRelayOptions { PortalOrigin = "http://127.0.0.1:3000" }.Problems(environment).Contains("PortalOrigin"));
         Assert.NotNull(IdentityEmailRelayOptions.ParsePortalOrigin("https://portal.example.test", environment)); // https everywhere
         Assert.Null(IdentityEmailRelayOptions.ParsePortalOrigin("http://portal.example.test", environment));     // never http non-loopback
+        Assert.Equal(allowed, IdentityEmailRelayOptions.ParsePortalOrigin("http://[::1]:3000", environment) is not null);
     }
 
     [Fact]
@@ -179,8 +185,14 @@ public sealed class EmailDeliveryUnitTests
     [InlineData("development", true)]
     [InlineData("Testing", true)]
     [InlineData("testing", true)]
+    [InlineData("  ", false)]
+    [InlineData(" Development", false)] // no trimming, prefix or substring matching
+    [InlineData("Testing ", false)]
+    [InlineData("Dev", false)]
+    [InlineData("DevelopmentX", false)]
     public void A4_plaintext_smtp_is_accepted_only_in_development_and_testing(string environment, bool allowed)
     {
+        Assert.False(SmtpOptions.IsLocalEnvironment(null));
         var plain = Valid();
         plain.Host = "127.0.0.1";
         plain.Security = SmtpSecurity.None;
@@ -188,6 +200,8 @@ public sealed class EmailDeliveryUnitTests
 
         Assert.Equal(!allowed, plain.Problems(environment).Contains("Security"));
         Assert.Equal(allowed, SmtpOptions.IsLocalEnvironment(environment));
+        plain.Host = "::1";
+        Assert.Equal(!allowed, plain.Problems(environment).Contains("Security"));
 
         foreach (var tls in new[] { SmtpSecurity.StartTls, SmtpSecurity.SslOnConnect })
         {
