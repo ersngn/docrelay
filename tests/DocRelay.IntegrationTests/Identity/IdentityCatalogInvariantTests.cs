@@ -107,6 +107,12 @@ public sealed class IdentityCatalogInvariantTests(PostgresFixture fixture) : IAs
         ALTER POLICY outbound_mailer_select ON identity.outbound_messages USING (status IN ('queued', 'sending'));
         """, "identity.outbound_messages: reviewed policy outbound_mailer_select is missing or altered")]
     [InlineData("""
+        ALTER POLICY outbound_mailer_terminal_select ON identity.outbound_messages USING (status IN ('sent', 'dead'));
+        """, "identity.outbound_messages: reviewed policy outbound_mailer_terminal_select is missing or altered")]
+    [InlineData("""
+        ALTER POLICY outbound_mailer_terminal_select ON identity.outbound_messages TO docrelay_mailer, docrelay_control;
+        """, "identity.outbound_messages: reviewed policy outbound_mailer_terminal_select is missing or altered")]
+    [InlineData("""
         ALTER POLICY outbound_self_select ON identity.outbound_messages TO docrelay_control, docrelay_mailer;
         """, "identity.outbound_messages: reviewed policy outbound_self_select is missing or altered")]
     [InlineData("""

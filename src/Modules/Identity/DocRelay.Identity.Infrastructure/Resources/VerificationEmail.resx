@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="Subject" xml:space="preserve">
+    <value>Confirm your email address for DocRelay</value>
+  </data>
+  <data name="Heading" xml:space="preserve">
+    <value>Complete your DocRelay account</value>
+  </data>
+  <data name="Intro" xml:space="preserve">
+    <value>Someone started creating a DocRelay account with this email address. If that was you, confirm the address and complete your account.</value>
+  </data>
+  <data name="Action" xml:space="preserve">
+    <value>Complete your account</value>
+  </data>
+  <data name="LinkFallback" xml:space="preserve">
+    <value>If the button does not work, copy this link into your browser:</value>
+  </data>
+  <data name="ValidityHours" xml:space="preserve">
+    <value>This link expires in {0} hours.</value>
+  </data>
+  <data name="ValidityOneHour" xml:space="preserve">
+    <value>This link expires in 1 hour.</value>
+  </data>
+  <data name="ValidityUnderHour" xml:space="preserve">
+    <value>This link expires in less than an hour.</value>
+  </data>
+  <data name="Ignore" xml:space="preserve">
+    <value>If you did not start this, you can ignore this email. The account is not activated without this step.</value>
+  </data>
+  <data name="Footer" xml:space="preserve">
+    <value>DocRelay sent this email because this address was entered on the DocRelay sign-up page.</value>
+  </data>
+</root>

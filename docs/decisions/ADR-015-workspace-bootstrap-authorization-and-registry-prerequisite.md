@@ -152,6 +152,7 @@ Every table below has ENABLE + FORCE RLS. All policies are PERMISSIVE. No policy
 | | `outbound_self_select` | SELECT | `docrelay_control` | `user_id = uid` | n/a |
 | | `outbound_mailer_select` | SELECT | `docrelay_mailer` | `status IN ('queued','sending') AND expires_at > now()` | n/a |
 | | `outbound_mailer_update` | UPDATE | `docrelay_mailer` | `status IN ('queued','sending') AND expires_at > now()` | `status IN ('queued','sending','sent','dead')` |
+| | `outbound_mailer_terminal_select` (A7.6) | SELECT | `docrelay_mailer` | `status IN ('sent','dead') AND expires_at > now()` | n/a |
 
 **Notes on the policies:**
 - **The directory subquery** on `workspace.memberships` runs with the invoking role's own policies, so for
@@ -162,6 +163,8 @@ Every table below has ENABLE + FORCE RLS. All policies are PERMISSIVE. No policy
   USING.
 - **Mailer completion statements have no RETURNING.** A row updated to `sent` or `dead` intentionally
   falls outside `outbound_mailer_select`.
+  **Superseded by Amendment A7.6:** that is not sufficient. A WHERE clause makes PostgreSQL check the new row
+  against the mailer's SELECT policies, so `outbound_mailer_terminal_select` admits unexpired terminal rows.
 
 **Grants** (column-level where shown; nothing else):
 
@@ -244,7 +247,8 @@ rows need a dead-letter sweep.
    - One affected row means it is fenced and done.
    - Zero rows means the lease was lost (re-claimed or swept) or the message expired. The worker records
      this and does not resend.
-   - There is no RETURNING, because the completed row is intentionally invisible afterwards.
+   - There is no RETURNING, because the completed row is intentionally invisible afterwards. **Amended by A7.6:** the
+     completed row stays readable by the mailer until it expires (the fenced WHERE needs it) and cannot be updated.
 4. **Retry** (a transient failure with an attempt left):
    ```sql
    UPDATE … SET status = 'queued', available_at = now() + $backoff, lease_token = NULL, lease_until = NULL,
@@ -528,7 +532,7 @@ evidence cites each test it owns.
 20. **Claim:** two concurrent mailer connections running the claim statement get **different** rows
     (`SKIP LOCKED`). Each claimed row has `status = 'sending'`, its own `lease_token`, and
     `attempt_count` incremented.
-21. **Completion:** with the right token it affects 1 row, and the row becomes invisible to the mailer.
+21. **Completion** (**amended by A7.7**)**:** with the right token it affects 1 row, and the row becomes invisible to the mailer.
     With a stale token it affects 0 rows. Completing an already `sent` row affects 0 rows.
 22. **Lease expiry:** after `lease_until` passes, a second mailer can re-claim the row with a new token,
     and the first worker's completion then affects 0 rows (fencing).
@@ -539,7 +543,8 @@ evidence cites each test it owns.
     - A retry or dead-letter update with a **stale** token affects 0 rows.
     - On the last attempt, the retry statement affects 0 rows and the fenced dead-letter update succeeds.
     - A queued row with `attempt_count = max_attempts` is rejected by the CHECK constraint.
-    - `dead` and `sent` rows are invisible.
+    - `dead` and `sent` rows are invisible. (**Amended by A7.7:** final, and visible to the mailer only until
+      `expires_at`.)
 25. **Denied columns and commands:**
     - UPDATE of `payload`, `recipient_email`, `user_id`, `kind` or `expires_at` → permission denied;
     - INSERT and DELETE → permission denied;
@@ -1535,7 +1540,11 @@ above; every other category captured at Trace in the test). Binding failures are
 (`RouteHandlerOptions.ThrowOnBadRequest = false`), so Development no longer logs the JSON reader's message, which can
 name a request member. An over-limit request logs event 42101 at Debug with the operation only. Production log levels
 per category remain a production-readiness item.
-- **Pending owner acceptance (not part of the approval above):** ASP.NET Core Hosting's own logging scope
+- **Owner disposition (2026-12-08, PR #38 comment 7511408351): accepted for the shipped logging configuration and the
+  current routes only (development stage), not as a general exemption.** Before secret-bearing routes, scope-printing
+  providers, OpenTelemetry or a production logging configuration, it must be verified that raw tokens, sensitive paths
+  and PII cannot be exported (security and observability launch gates). The finding as reviewed:
+  ASP.NET Core Hosting's own logging scope
   (`RequestPath`, without the query string) carries the request path. No route of this API carries a secret in its path
   (the verification token is in the body; the link's token is a fragment, never sent), and the shipped console logger
   does not print scopes. A scope-printing provider (JSON console with scopes, OpenTelemetry) would record every path,
@@ -1544,3 +1553,115 @@ per category remain a production-readiness item.
 
 **Completion:** I01 and I01-T04 are **not** complete. The global abuse ceiling (bot defence), the production edge, the
 production key store and rotation, production retention and A4.13 remain open gates.
+
+**Merge record:** PR #38 merged by the owner on 2026-12-08 (`c9b3c78`), implementation head `50cab52` accepted for
+continued MVP development subject to the CI gate; no CI job ran on it (GitHub Actions billing). No production approval.
+
+## Amendment A7 — Pre-workspace Identity email delivery and the terminal-row SELECT policy (owner-approved 2026-12-08)
+
+**Status:** owner-approved design (I01-T04 consolidated decisions D1–D7 of 2026-12-08; design note
+`docs/evidence/I01-T04.md` revision 3 at `8df2978`, architect review rounds 1 and 2 in its §14) and the owner's scoped
+RLS correction of 2026-12-08 (option A, A7.6), implemented in the I01-T04 PR.
+
+**A7.1 Components.** `IEmailSender`, `EmailMessage`, `SendOutcome`, the MailKit 5.0.0 SMTP adapter (the only MailKit
+reference in the solution) and `DisabledEmailSender` live in BuildingBlocks.Infrastructure; the role-verifying
+`MailerDataSource` (`docrelay_mailer`, pool 2, no transaction API) is the fourth role-specific factory. The Identity
+relay (`OutboundMessageQueue`, `OutboundPayloadReader`, `VerificationEmailComposer`, `IdentityEmailRelay`) lives in
+Identity.Infrastructure and runs only in the Worker. The API host never registers it.
+
+**A7.2 Queue protocol (§3, refined).** Single autocommit statements (raw-SQL inventory RS-28..RS-31); no transaction,
+row lock or pooled connection is held across SMTP.
+- The bounded dead-letter sweep runs first (exhausted rows with an expired lease, `LIMIT`, `SKIP LOCKED`).
+- The claim's candidate predicate includes the attempt cap and the supported kinds (`kind = ANY(...)`). RETURNING adds
+  `expires_at`, `lease_token`, `max_attempts` and `now()`.
+- The three finishes are fenced by id, lease token and `status = 'sending'` and have no RETURNING.
+- Every committed claim consumes one attempt. A zero-row finish is never followed by a resend.
+
+**A7.3 Delivery checks before SMTP.**
+- The payload binding is verified with the API's key ring, read-only in the Worker: the Worker never generates keys,
+  and an empty, missing or unusable ring is not ready.
+- A key id absent from the ring forces a readiness check (not ready → stop, otherwise a bounded retry); an integrity
+  failure dead-letters `payload_invalid`.
+- The remaining validity must be at least 5 minutes, measured from the claim's database time plus a monotonic
+  stopwatch started before the claim.
+- A row is superseded (fenced dead letter `superseded`) only when another live row of the same kind and recipient is
+  newer on both its UUIDv7 id and its `expires_at`.
+- The lease must still cover the submission budget and one worst-case statement.
+
+**A7.4 Outcomes (§8, this channel only).**
+- Classification is by stage. Accepted is final after the server's 250; MailKit never retries.
+- Transient outcomes retry with full-jitter backoff (base 1 minute, cap 2 hours). On the last attempt they
+  dead-letter. Permanent outcomes dead-letter.
+- Server-unavailable outcomes stop the cycle and pause the relay (30 s doubling to 15 minutes).
+- Values: lease 3 minutes, SMTP budget 25 s, 8 attempts (D4).
+- A bounded duplicate email is possible after an ambiguous submission or a lost lease. It is a development-accepted
+  risk, not an impossibility (design note §7.1).
+
+**A7.5 Content and configuration.**
+- TR/EN verification email: `{PortalOrigin}/{locale}/verify-email#token=…`. The origin comes from configuration only;
+  every dynamic value is HTML-encoded; no tracking.
+- Invalid or missing SMTP, mailer connection, relay settings or key ring leave the relay not ready. Only setting
+  names are logged, never values, addresses, tokens, links or bodies.
+- Mailpit v1.34.1 (pinned digest) is for development and tests only.
+- **Environment refinement (owner disposition, 2026-12-08):**
+  - Plaintext SMTP (`Security: None`) is accepted only in the Development and Testing environments, and only for the
+    approved loopback setup: a loopback IP literal plus `AllowUnencryptedLoopback`.
+  - Every other environment requires implicit TLS or STARTTLS, with strict certificate validation and no downgrade.
+  - An http `PortalOrigin` is accepted only in Development and Testing, and only for a loopback IP address; every
+    other environment requires https.
+  - Environment names compare case-insensitively. Unknown and empty names count as non-development.
+  - The disabled-by-default configuration is unchanged. The check uses the existing validators (`SmtpOptions.Problems`,
+    `IdentityEmailRelayOptions.Problems`); an invalid combination keeps the relay not ready (event 43002, Error).
+- **MailKit upgrades:** any MailKit version change requires the certificate-validation and TLS regression tests
+  (contract tests A2 and A3, and reproduction R-2 of the default validation) before it is accepted.
+
+**A7.6 Correction of §3: terminal rows need a mailer SELECT policy.**
+- **The invalid assumption.** §3 says "Mailer completion statements have no RETURNING. A row updated to `sent` or
+  `dead` intentionally falls outside `outbound_mailer_select`". That is insufficient. When an UPDATE reads the table
+  (a WHERE clause referencing its columns, which every fenced finish needs), PostgreSQL requires the **new** row to
+  pass the role's SELECT policies too, not only for RETURNING.
+- **Reproduction** (PostgreSQL 17.8, real `docrelay_mailer` credentials, merged I01-T01 policy set):
+  - the fenced complete (→ `sent`), the fenced dead letter (→ `dead`) and the sweep (→ `dead`) fail with SQLSTATE
+    **42501** ("new row violates row-level security policy");
+  - the fenced retry (→ `queued`) succeeds;
+  - the same complete without a WHERE clause succeeds.
+  Four §10 tests failed before the correction (§10.21, §10.22, §10.24, §10.40).
+- **Correction (owner option A).** The forward migration `20261208102951_OutboundMailerTerminalSelect` (frozen script,
+  SHA-256 pinned) adds one permissive policy:
+
+  | Table | Policy | Command | Roles | USING | WITH CHECK |
+  |---|---|---|---|---|---|
+  | `identity.outbound_messages` | `outbound_mailer_terminal_select` | SELECT | `docrelay_mailer` | `status IN ('sent','dead') AND expires_at > now()` | n/a |
+
+- **What is unchanged:**
+  - ENABLE and FORCE RLS;
+  - every grant (no UPDATE on `payload`);
+  - `outbound_mailer_update`, whose USING still admits only `queued`/`sending` unexpired rows, so terminal rows cannot
+    be updated (zero rows);
+  - every CHECK, the attempt cap, the fencing predicates and the claim;
+  - every other role and table.
+- **No** SECURITY DEFINER function, BYPASSRLS or new role. Options B (payload erasure) and C (definer functions) were
+  rejected for this task.
+- **Accepted development risk (owner, 2026-12-08):** the mailer can read the encrypted payload of a terminal row
+  until `expires_at`, and it holds the means to decrypt it. That is a real expansion of accessible data, not a
+  metadata change. Terminal payloads are **not** erased or inaccessible before expiry. Terminal-payload exposure,
+  retention, possible payload erasure and production key management remain production security requirements.
+- **Negative control:** a permanent test drops the policy in an isolated database and reproduces the 42501 failures.
+
+**A7.7 Acceptance criteria amended by A7.6** (§10 otherwise unchanged):
+- **§10.21 Completion:**
+  - with the right token it affects 1 row, setting `sent`, `sent_at` and clearing the lease;
+  - with a stale token it affects 0 rows;
+  - the completed row is final for the mailer: it cannot be claimed; completing, retrying or dead-lettering it again
+    affects 0 rows; any direct UPDATE affects 0 rows and changes nothing; updating `payload` is denied (42501);
+  - it is visible to the mailer until `expires_at` and invisible afterwards.
+- **§10.24 Retry and dead letter:**
+  - as before, except that "`dead` and `sent` rows are invisible" becomes "`dead` and `sent` rows are final as in
+    §10.21 and visible to the mailer only until `expires_at`";
+  - a fenced dead letter with an attempt left also succeeds and is final.
+- **Added:** expired terminal rows are invisible and unchangeable for the mailer, and the runtime, scheduler and
+  control roles gain no access to terminal rows.
+
+**Completion:** I01-T04 completion follows its evidence (`docs/evidence/I01-T04.md`); remote CI is required (D6). The
+production email provider, sender domain, production key store and rotation, retention, terminal-payload exposure and
+the global abuse ceiling remain open production gates.

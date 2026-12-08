@@ -22,6 +22,9 @@
   <ItemGroup Label="Validation (ADR-014: Infrastructure projects only)">
     <PackageVersion Include="FluentValidation" Version="12.2.0" />
   </ItemGroup>
+  <ItemGroup Label="Email transport (I01-T04, ADR-015 Amendment A7: BuildingBlocks.Infrastructure only; owner decision D2)">
+    <PackageVersion Include="MailKit" Version="5.0.0" />
+  </ItemGroup>
   <ItemGroup Label="Test tooling (ADR-012 Accepted; Testcontainers per SAD §16, ADR-013)">
     <PackageVersion Include="xunit.v3" Version="4.0.3" />
     <PackageVersion Include="Testcontainers.PostgreSql" Version="4.17.0" />

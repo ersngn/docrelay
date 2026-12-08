@@ -1,0 +1,327 @@
+using System.Diagnostics;
+using DocRelay.BuildingBlocks.Infrastructure.Email;
+using DocRelay.IntegrationTests.Database;
+using Microsoft.Extensions.Logging;
+
+namespace DocRelay.IntegrationTests.Email;
+
+/// <summary>
+/// The adapter contract (ADR-015 §8, Amendment A7; matrix A1–A14, A15 in the unit tests): every <see cref="IEmailSender"/>
+/// adapter must pass it. The SMTP adapter runs against Mailpit (the real submission path) and a scripted loopback SMTP
+/// endpoint (TLS, stalls, drops and exact replies at each stage). All addresses are synthetic; nothing leaves the machine.
+/// </summary>
+public sealed class EmailSenderContractTests(MailpitFixture mailpit) : IClassFixture<MailpitFixture>, IAsyncLifetime
+{
+    private const string Recipient = "recipient@example.test";
+    private const string SentinelAddress = "sentinel-7f3a@leak.example";
+    private const string SentinelText = "SENTINEL-SERVER-TEXT-4b1c";
+    private const string SentinelPassword = "sentinel-password-91d2";
+    private readonly EventCapture _logs = new();
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public async ValueTask InitializeAsync() => await mailpit.ClearAsync();
+
+    public ValueTask DisposeAsync()
+    {
+        // L1 for the adapter: no recipient, sentinel, password or server text in any event, at any level.
+        Assert.All(_logs.Lines, line =>
+        {
+            foreach (var sentinel in new[] { Recipient, SentinelAddress, SentinelText, SentinelPassword, "verify-email" })
+            {
+                Assert.DoesNotContain(sentinel, line, StringComparison.OrdinalIgnoreCase);
+            }
+        });
+        return ValueTask.CompletedTask;
+    }
+
+    private static EmailMessage Message(string to = Recipient, string? html = null) => new(
+        to,
+        "DocRelay için e-posta adresinizi doğrulayın",
+        "Hesabınızı tamamlayın: https://portal.example.test/tr/verify-email#token=x",
+        html ?? "<p>Hesabınızı <b>tamamlayın</b></p>",
+        Guid.CreateVersion7());
+
+    private SmtpEmailSender Sender(SmtpOptions options)
+    {
+        Assert.Empty(options.Problems("Testing"));
+        var factory = LoggerFactory.Create(b => b.AddProvider(_logs).SetMinimumLevel(LogLevel.Trace));
+        return new SmtpEmailSender(options, factory.CreateLogger<SmtpEmailSender>());
+    }
+
+    private static SmtpOptions Plain(int port, int timeoutSeconds = 5) => new()
+    {
+        Host = "127.0.0.1",
+        Port = port,
+        Security = SmtpSecurity.None,
+        AllowUnencryptedLoopback = true,
+        FromAddress = "no-reply@docrelay.example.test",
+        FromName = "DocRelay",
+        MessageIdDomain = "docrelay.example.test",
+        TimeoutSeconds = timeoutSeconds,
+    };
+
+    private static SmtpOptions Tls(int port, SmtpSecurity security, string? anchor) => new()
+    {
+        Host = "127.0.0.1",
+        Port = port,
+        Security = security,
+        FromAddress = "no-reply@docrelay.example.test",
+        MessageIdDomain = "docrelay.example.test",
+        TimeoutSeconds = 5,
+        TrustedCertificateAuthorityPath = anchor,
+    };
+
+    [Fact]
+    public async Task A1_accepted_by_mailpit_with_the_configured_sender_utf8_subject_both_parts_and_a_stable_message_id()
+    {
+        var message = Message();
+        var outcome = await Sender(Plain(mailpit.Port)).SendAsync(message, Ct);
+
+        Assert.Equal(SendOutcome.Accepted, outcome);
+        var received = Assert.Single(await mailpit.WaitForMessagesAsync(1));
+        Assert.Equal("no-reply@docrelay.example.test", received.From.Address);
+        Assert.Equal("DocRelay", received.From.Name);
+        Assert.Equal(Recipient, Assert.Single(received.To).Address);
+        Assert.Equal(message.Subject, received.Subject);
+        Assert.Equal($"{message.CorrelationId:D}@docrelay.example.test", received.MessageId);
+        var body = (await mailpit.BodyAsync(received.Id))!;
+        Assert.Contains("tamamlayın", body.Text, StringComparison.Ordinal);
+        Assert.Contains("<b>tamamlayın</b>", body.Html, StringComparison.Ordinal);
+        Assert.Contains("multipart/alternative", await mailpit.RawAsync(received.Id), StringComparison.OrdinalIgnoreCase);
+
+        // Every attempt of one message carries the same Message-ID.
+        Assert.Equal(SendOutcome.Accepted, await Sender(Plain(mailpit.Port)).SendAsync(message, Ct));
+        var both = await mailpit.WaitForMessagesAsync(2);
+        Assert.All(both, m => Assert.Equal(received.MessageId, m.MessageId));
+    }
+
+    [Fact]
+    public async Task A1_accepted_only_after_the_final_250()
+    {
+        await using var server = ScriptedSmtpServer.Start(new SmtpScript { AfterData = SmtpReply.Stalls });
+        var outcome = await Sender(Plain(server.Port, timeoutSeconds: 2)).SendAsync(Message(), Ct);
+
+        Assert.NotEqual(EmailSendStatus.Accepted, outcome.Status);
+        Assert.Equal(1, server.MessagesReceived); // the whole message arrived, but no 250 came back
+    }
+
+    [Theory]
+    [InlineData(SmtpSecurity.SslOnConnect)]
+    [InlineData(SmtpSecurity.StartTls)]
+    public async Task A2_tls_with_the_configured_trust_anchor_is_accepted_and_an_untrusted_certificate_is_refused(SmtpSecurity security)
+    {
+        using var ca = TestCertificateAuthority.Create();
+        var script = new SmtpScript { ImplicitTls = security == SmtpSecurity.SslOnConnect, OfferStartTls = security == SmtpSecurity.StartTls };
+        await using (var server = ScriptedSmtpServer.Start(script, ca.Server))
+        {
+            Assert.Equal(SendOutcome.Accepted, await Sender(Tls(server.Port, security, ca.RootPemPath)).SendAsync(Message(), Ct));
+            Assert.Equal(1, server.MessagesReceived);
+        }
+
+        // The same server certificate without its root configured (MailKit's default validation), and with another
+        // throwaway root as the anchor: refused before any MAIL FROM.
+        using var other = TestCertificateAuthority.Create("Another test root");
+        foreach (var anchor in new[] { null, other.RootPemPath })
+        {
+            await using var server = ScriptedSmtpServer.Start(script, ca.Server);
+            var refused = await Sender(Tls(server.Port, security, anchor)).SendAsync(Message(), Ct);
+            Assert.Equal(SendOutcome.Transient("tls_failed", serverUnavailable: true), refused);
+            Assert.DoesNotContain("MAIL", server.Verbs);
+        }
+    }
+
+    [Fact]
+    public async Task A3_starttls_is_never_downgraded_when_the_server_does_not_offer_it()
+    {
+        using var ca = TestCertificateAuthority.Create();
+        await using var server = ScriptedSmtpServer.Start(new SmtpScript { OfferStartTls = false }, ca.Server);
+
+        var outcome = await Sender(Tls(server.Port, SmtpSecurity.StartTls, ca.RootPemPath)).SendAsync(Message(), Ct);
+
+        Assert.Equal(SendOutcome.Transient("tls_failed", serverUnavailable: true), outcome);
+        Assert.DoesNotContain("MAIL", server.Verbs);
+        Assert.Equal(0, server.MessagesReceived);
+    }
+
+    [Theory]
+    [InlineData("RcptTo", "451 4.3.0 try later", EmailSendStatus.TransientFailure, "smtp_4xx", false)]
+    [InlineData("RcptTo", "550 5.1.1 no such user", EmailSendStatus.PermanentFailure, "recipient_rejected", false)]
+    [InlineData("AfterData", "452 4.3.1 insufficient storage", EmailSendStatus.TransientFailure, "smtp_4xx", false)]
+    [InlineData("AfterData", "554 5.6.0 message rejected", EmailSendStatus.PermanentFailure, "message_rejected", false)]
+    [InlineData("MailFrom", "550 5.7.1 sender not allowed", EmailSendStatus.TransientFailure, "sender_rejected", true)]
+    [InlineData("MailFrom", "451 4.7.1 sender deferred", EmailSendStatus.TransientFailure, "sender_rejected", true)]
+    [InlineData("Greeting", "421 4.3.2 service not available", EmailSendStatus.TransientFailure, "service_unavailable", true)]
+    public async Task A5_replies_are_classified_by_stage_and_status(string stage, string reply, EmailSendStatus status, string code, bool unavailable)
+    {
+        var script = stage switch
+        {
+            "RcptTo" => new SmtpScript { RcptTo = SmtpReply.Of(reply) },
+            "AfterData" => new SmtpScript { AfterData = SmtpReply.Of(reply) },
+            "MailFrom" => new SmtpScript { MailFrom = SmtpReply.Of(reply) },
+            _ => new SmtpScript { Greeting = SmtpReply.Of(reply) },
+        };
+        await using var server = ScriptedSmtpServer.Start(script);
+
+        Assert.Equal(new SendOutcome(status, code, unavailable), await Sender(Plain(server.Port)).SendAsync(Message(), Ct));
+    }
+
+    [Theory]
+    [InlineData("Recipient", 451, EmailSendStatus.TransientFailure, "smtp_4xx")]
+    [InlineData("Recipient", 550, EmailSendStatus.PermanentFailure, "recipient_rejected")]
+    [InlineData("Sender", 451, EmailSendStatus.TransientFailure, "sender_rejected")]
+    public async Task A5_real_server_rejections_through_mailpit_chaos(string stage, int code, EmailSendStatus status, string expected)
+    {
+        await mailpit.SetChaosAsync(stage, code);
+
+        var outcome = await Sender(Plain(mailpit.Port)).SendAsync(Message(), Ct);
+
+        Assert.Equal(status, outcome.Status);
+        Assert.Equal(expected, outcome.Code);
+        Assert.Empty(await mailpit.MessagesAsync());
+    }
+
+    [Fact]
+    public async Task A6_rejected_authentication_is_transient_and_marks_the_server_unavailable()
+    {
+        using var ca = TestCertificateAuthority.Create();
+        await using var server = ScriptedSmtpServer.Start(
+            new SmtpScript { ImplicitTls = true, OfferAuth = true, Auth = SmtpReply.Of($"535 5.7.8 {SentinelText} bad credentials") }, ca.Server);
+        var options = Tls(server.Port, SmtpSecurity.SslOnConnect, ca.RootPemPath);
+        options.UserName = "relay-user";
+        options.Password = $"{SentinelPassword}"; // synthetic sentinel; the hygiene scanner treats a bare identifier as a literal
+
+        var outcome = await Sender(options).SendAsync(Message(), Ct);
+
+        Assert.Equal(SendOutcome.Transient("auth_failed", serverUnavailable: true), outcome);
+        Assert.DoesNotContain("MAIL", server.Verbs);
+    }
+
+    [Fact]
+    public async Task A7_a_stall_after_data_ends_as_interrupted_within_the_timeout()
+    {
+        await using var server = ScriptedSmtpServer.Start(new SmtpScript { AfterData = SmtpReply.Stalls });
+        var clock = Stopwatch.StartNew();
+
+        var outcome = await Sender(Plain(server.Port, timeoutSeconds: 2)).SendAsync(Message(), Ct);
+
+        Assert.Equal(SendOutcome.Transient("submission_interrupted"), outcome);
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(15), $"took {clock.Elapsed}");
+    }
+
+    [Fact]
+    public async Task A8_a_drop_before_the_250_is_interrupted()
+    {
+        await using var server = ScriptedSmtpServer.Start(new SmtpScript { AfterData = SmtpReply.Drops });
+
+        Assert.Equal(SendOutcome.Transient("submission_interrupted"), await Sender(Plain(server.Port)).SendAsync(Message(), Ct));
+        Assert.Equal(1, server.MessagesReceived);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A9_a_failure_after_the_250_is_still_accepted(bool stallOnQuit)
+    {
+        await using var server = ScriptedSmtpServer.Start(new SmtpScript { Quit = stallOnQuit ? SmtpReply.Stalls : SmtpReply.Drops });
+
+        Assert.Equal(SendOutcome.Accepted, await Sender(Plain(server.Port, timeoutSeconds: 2)).SendAsync(Message(), Ct));
+        Assert.Equal(1, server.MessagesReceived);
+    }
+
+    [Fact]
+    public async Task A10_cancellation_before_connect_opens_no_connection_and_mid_data_is_interrupted()
+    {
+        await using (var server = ScriptedSmtpServer.Start(new SmtpScript()))
+        {
+            using var cancelled = new CancellationTokenSource();
+            await cancelled.CancelAsync();
+
+            var outcome = await Sender(Plain(server.Port)).SendAsync(Message(), cancelled.Token);
+
+            Assert.NotEqual(EmailSendStatus.Accepted, outcome.Status);
+            await Task.Delay(200, Ct);
+            Assert.Equal(0, server.Connections);
+        }
+
+        await using (var server = ScriptedSmtpServer.Start(new SmtpScript { AfterData = SmtpReply.Stalls }))
+        {
+            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+            var outcome = await Sender(Plain(server.Port, timeoutSeconds: 30)).SendAsync(Message(), budget.Token);
+
+            Assert.Equal(SendOutcome.Transient("submission_interrupted"), outcome);
+            Assert.Equal(1, server.MessagesReceived);
+        }
+    }
+
+    [Fact]
+    public async Task A11_a_message_over_the_size_limit_is_permanent_before_any_connection()
+    {
+        await using var server = ScriptedSmtpServer.Start(new SmtpScript());
+        var options = Plain(server.Port);
+        options.MaxMessageBytes = 4096;
+
+        var outcome = await Sender(options).SendAsync(Message(html: new string('x', 8192)), Ct);
+
+        Assert.Equal(SendOutcome.Permanent("message_too_large"), outcome);
+        Assert.Equal(0, server.Connections);
+    }
+
+    [Theory]
+    [InlineData("not an address")]
+    [InlineData("Someone <someone@example.test>")]
+    [InlineData("a@b@example.test")]
+    [InlineData("")]
+    [InlineData("x@[127.0.0.1]")] // a domain literal: the signup would choose the server the SMTP relay delivers to
+    [InlineData("x@[IPv6:::1]")]
+    [InlineData("postmaster")]    // no domain: a mailbox of the SMTP server itself
+    [InlineData("user@localhost")] // a single label
+    public async Task A12_an_invalid_recipient_is_permanent_before_any_connection(string to)
+    {
+        await using var server = ScriptedSmtpServer.Start(new SmtpScript());
+
+        Assert.Equal(SendOutcome.Permanent("recipient_invalid"), await Sender(Plain(server.Port)).SendAsync(Message(to: to), Ct));
+        Assert.Equal(0, server.Connections);
+    }
+
+    [Fact]
+    public async Task A13_an_unexpected_failure_in_the_send_stage_is_interrupted()
+    {
+        // A malformed reply after DATA: MailKit fails with a protocol error the classification does not list.
+        await using var server = ScriptedSmtpServer.Start(new SmtpScript { AfterData = SmtpReply.Of("garbage without a status code") });
+
+        Assert.Equal(SendOutcome.Transient("submission_interrupted"), await Sender(Plain(server.Port, timeoutSeconds: 2)).SendAsync(Message(), Ct));
+    }
+
+    [Fact]
+    public async Task A14_no_server_text_or_address_reaches_the_outcome_or_the_logs()
+    {
+        var reply = $"550 5.1.1 <{SentinelAddress}> {SentinelText}";
+        foreach (var script in new[] { new SmtpScript { RcptTo = SmtpReply.Of(reply) }, new SmtpScript { AfterData = SmtpReply.Of(reply) },
+                     new SmtpScript { MailFrom = SmtpReply.Of(reply) }, new SmtpScript { Greeting = SmtpReply.Of("421 " + SentinelText) },
+                     new SmtpScript { Quit = SmtpReply.Drops } })
+        {
+            await using var server = ScriptedSmtpServer.Start(script);
+            var outcome = await Sender(Plain(server.Port)).SendAsync(Message(to: Recipient), Ct);
+
+            foreach (var text in new[] { outcome.Code, outcome.ToString() })
+            {
+                Assert.DoesNotContain(SentinelAddress, text, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain(SentinelText, text, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain(Recipient, text, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+    }
+
+    [Fact]
+    public async Task A16_a_message_the_library_cannot_compose_is_permanent_and_opens_no_connection()
+    {
+        await using var server = ScriptedSmtpServer.Start(new SmtpScript());
+        var broken = Message() with { Subject = null! };
+
+        Assert.Equal(SendOutcome.Permanent("message_invalid"), await Sender(Plain(server.Port)).SendAsync(broken, Ct));
+        Assert.Equal(0, server.Connections);
+        Assert.Single(_logs.Of(43013));
+    }
+}

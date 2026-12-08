@@ -2,12 +2,14 @@ using DocRelay.BuildingBlocks.Infrastructure.Cqrs;
 using DocRelay.BuildingBlocks.Infrastructure.Jobs;
 using DocRelay.BuildingBlocks.Infrastructure.Modules;
 using DocRelay.BuildingBlocks.Infrastructure.Persistence;
+using DocRelay.Identity.Infrastructure.Outbound.Delivery;
 
 namespace DocRelay.Worker;
 
 /// <summary>
 /// Composition root for the background host: module composition, the CQRS pipeline, the messaging building
-/// block and the job runtime (F04, ADR-016). It is the only host that registers the System worker actor.
+/// block, the job runtime (F04, ADR-016) and the Identity email relay (I01-T04). It is the only host that registers the
+/// System worker actor.
 /// </summary>
 public static class WorkerHost
 {
@@ -42,6 +44,10 @@ public static class WorkerHost
         builder.Services.AddDocRelayMessaging(builder.Configuration, durableIdempotency: false);
         builder.Services.AddDocRelayJobRuntime(builder.Configuration);
         builder.Services.AddHostedService<JobOrchestratorService>();
+        // Identity email relay (I01-T04, ADR-015 Amendment A7): disabled and claiming nothing until SMTP, the mailer
+        // connection, the relay settings and the API's key ring are all present and valid.
+        builder.Services.AddIdentityEmailRelay(builder.Configuration, builder.Environment.EnvironmentName);
+        builder.Services.AddHostedService<IdentityEmailRelayService>();
 
         return builder;
     }

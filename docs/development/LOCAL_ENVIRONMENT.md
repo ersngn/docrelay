@@ -114,6 +114,70 @@ dotnet user-secrets --project src/Hosts/DocRelay.Worker set ConnectionStrings:Do
   'Host=127.0.0.1;Port=5432;Database=docrelay;Username=docrelay_scheduler;Password=<scheduler-password>'
 ```
 
+### Verification email (Worker relay and Mailpit, I01-T04, ADR-015 Amendment A7)
+The API queues verification emails in `identity.outbound_messages`. The Worker's relay sends them over SMTP. Locally
+the SMTP server is **Mailpit**: it keeps every message for viewing and relays nothing, so no email leaves the machine.
+Development and tests only; never configure a real provider or a real mailbox here.
+```sh
+docker compose -f infra/docker/compose.yaml --env-file infra/docker/local.env up -d --wait mailpit
+open http://127.0.0.1:8025    # the Mailpit inbox (DOCRELAY_MAILPIT_PORT); SMTP is 127.0.0.1:1025 (DOCRELAY_SMTP_PORT)
+```
+Both ports listen on loopback only. If 1025 or 8025 is taken, set `DOCRELAY_SMTP_PORT` and `DOCRELAY_MAILPIT_PORT` in
+`local.env` and use the same port below. Messages disappear when the container is removed (no volume).
+
+The API and the Worker must use **the same key directory**. The API creates the key; the Worker only reads it and
+never creates one. Set it in both hosts' user secrets; it must be an existing absolute directory outside the repository:
+```sh
+mkdir -p ~/.docrelay/outbound-keys
+for host in Api Worker; do
+  dotnet user-secrets --project src/Hosts/DocRelay.$host set Identity:OutboundProtection:KeyDirectory "$HOME/.docrelay/outbound-keys"
+done
+```
+User secrets are per machine and shared by every checkout of the repository. The same keys work as environment
+variables (`Email__Smtp__Host`, …) when a checkout needs its own values.
+Worker settings (user secrets or environment; `Email:Smtp:Password` only through a secret store, never committed):
+```sh
+w() { dotnet user-secrets --project src/Hosts/DocRelay.Worker set "$1" "$2"; }
+w ConnectionStrings:DocRelayMailer 'Host=127.0.0.1;Port=5432;Database=docrelay;Username=docrelay_mailer;Password=<mailer-password>'
+w Email:Smtp:Host 127.0.0.1
+w Email:Smtp:Port 1025
+w Email:Smtp:Security None
+w Email:Smtp:AllowUnencryptedLoopback true
+w Email:Smtp:FromAddress no-reply@docrelay.example.test
+w Email:Smtp:MessageIdDomain docrelay.example.test
+w Identity:EmailDelivery:PortalOrigin http://127.0.0.1:3000   # the portal you open in the browser
+```
+Start the Worker with `DOTNET_ENVIRONMENT=Development dotnet run --project src/Hosts/DocRelay.Worker` (without it the
+Worker runs as Production, reads no user secrets and refuses the plaintext Mailpit setup). It also needs its runtime and
+scheduler connections (above). Register in the portal, then open the email in Mailpit and follow its link.
+- **Rules the configuration enforces** (environment names compare case-insensitively; an unknown or empty name counts
+  as a non-development environment):
+  - plaintext SMTP (`Security: None`) only in `Development` or `Testing`, for a loopback IP address, with
+    `AllowUnencryptedLoopback`; every other environment needs implicit TLS or STARTTLS;
+  - never credentials without encryption;
+  - in `Development`, a non-loopback host also needs `AllowExternalHost`;
+  - `TrustedCertificateAuthorityPath` (an extra test root for local TLS) only in `Development` or `Testing`;
+  - `PortalOrigin` is an origin only: https, or http for a loopback IP address in `Development` or `Testing`.
+- **Not ready** (events name a check or settings, never a value; a not-ready relay claims nothing, and rows wait):
+  - event 43001, once: no `Email:Smtp:Host`, so delivery is off;
+  - event 43002 at Error, at most once a minute: `sender_disabled (invalid_configuration: …)` or
+    `relay_configuration_invalid (…)` names the invalid settings;
+  - event 43002 at Warning, at most once a minute: `mailer_connection_missing` means
+    `ConnectionStrings:DocRelayMailer` is not set, and `key_ring_unavailable` means the directory is missing, unreadable
+    or empty. It is empty when the API has not queued anything yet; the relay checks again every
+    `Identity:EmailDelivery:KeyRingCheckInterval`, default one minute.
+- **Delivery behaviour (owner decision D4):**
+  - up to 8 attempts, each counted when its row is claimed;
+  - transient failures retry after a random delay up to 1 min, 2 min, … capped at 2 h;
+  - an unreachable server pauses the relay for 30 s, doubling to 15 min;
+  - a message with less than 5 minutes of validity left is not sent (`expired`);
+  - an older message for the same address is not sent once a newer one exists (`superseded`).
+
+  A message whose submission outcome is unknown (connection lost after sending, Worker stopped mid-send) can be sent
+  twice. That is a bounded, accepted development risk. The same single-use link and Message-ID are reused.
+- **Inspecting rows** (local administrator only): `SELECT status, attempt_count, last_error_code FROM
+  identity.outbound_messages ORDER BY created_at DESC LIMIT 20;`. Never select or copy `payload`.
+
 ### Identity rate limits (I01-T03, ADR-015 Amendment A6)
 Register, VerifyEmail and ResendVerification count each client's requests twice: per API process (built-in limiter)
 and across all processes in `identity.request_quotas` (the same `Identity:RateLimits:{Operation}:PermitLimit` and
@@ -218,3 +282,4 @@ dotnet test --solution DocRelay.slnx -c Release --no-build
 | Portal (`pnpm --filter @docrelay/portal dev`) | 3000 |
 | Marketing (`pnpm --filter @docrelay/marketing dev`) | 3001 |
 | PostgreSQL | 5432 (loopback) |
+| Mailpit SMTP / inbox (compose, development and tests only) | 1025 / 8025 (loopback; `DOCRELAY_SMTP_PORT`, `DOCRELAY_MAILPIT_PORT`) |

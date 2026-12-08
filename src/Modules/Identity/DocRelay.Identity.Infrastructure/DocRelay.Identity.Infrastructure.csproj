@@ -17,11 +17,19 @@
                       LogicalName="Identity/Migrations/20261207121538_ConsentRecords/%(Filename)%(Extension)" />
     <EmbeddedResource Include="Persistence/Migrations/Sql/20261208072055_RequestQuotas/*.sql"
                       LogicalName="Identity/Migrations/20261208072055_RequestQuotas/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Persistence/Migrations/Sql/20261208102951_OutboundMailerTerminalSelect/*.sql"
+                      LogicalName="Identity/Migrations/20261208102951_OutboundMailerTerminalSelect/%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="../DocRelay.Identity.Application/DocRelay.Identity.Application.csproj" />
     <ProjectReference Include="../../../BuildingBlocks/Infrastructure/DocRelay.BuildingBlocks.Infrastructure.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The ADR-015 §10 mailer tests run the relay's reviewed statements inside an open transaction. -->
+    <InternalsVisibleTo Include="DocRelay.IntegrationTests" />
+    <InternalsVisibleTo Include="DocRelay.UnitTests" />
   </ItemGroup>
 
 </Project>

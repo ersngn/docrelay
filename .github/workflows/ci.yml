@@ -322,7 +322,9 @@ jobs:
     # and PostgreSQL. Everything is local to the job: a throwaway database container, the repository's role bootstrap,
     # the Migrator and the API on loopback. Passwords are generated per run and reach the processes only through a
     # PostgreSQL password file; the verification-token key is generated per run and masked. Verification links are
-    # read with the test-only fixtures tool (tests/DocRelay.PortalE2E.Fixtures); no email is sent. Synthetic data only.
+    # read with the test-only fixtures tool (tests/DocRelay.PortalE2E.Fixtures) and, since I01-T04, from the email the
+    # Worker's relay delivers to Mailpit (pinned digest, loopback only, relays nothing; ADR-015 A7, owner decision D7).
+    # Synthetic data only.
     name: Portal end-to-end with the Identity API (PostgreSQL, Playwright Chromium)
     needs: classify
     if: needs.classify.outputs.frontend == 'true'
@@ -341,6 +343,7 @@ jobs:
       ConnectionStrings__DocRelayMigrator: Host=127.0.0.1;Port=5432;Database=docrelay;Username=docrelay_migrator
       ConnectionStrings__DocRelayControl: Host=127.0.0.1;Port=5432;Database=docrelay;Username=docrelay_control
       ConnectionStrings__DocRelayRuntime: Host=127.0.0.1;Port=5432;Database=docrelay;Username=docrelay_app
+      DOCRELAY_E2E_MAILPIT_API: http://127.0.0.1:8025
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -354,9 +357,9 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       # CI=true makes every restore a locked restore (Directory.Build.props); warnings are errors.
-      - name: Build the API, the Migrator and the fixtures tool
+      - name: Build the API, the Worker, the Migrator and the fixtures tool
         run: |
-          for project in src/Hosts/DocRelay.Api src/Hosts/DocRelay.Migrator tests/DocRelay.PortalE2E.Fixtures; do
+          for project in src/Hosts/DocRelay.Api src/Hosts/DocRelay.Worker src/Hosts/DocRelay.Migrator tests/DocRelay.PortalE2E.Fixtures; do
             dotnet build "$project" -c Release
           done
       - name: Install (frozen lockfile)
@@ -417,6 +420,44 @@ jobs:
           echo "The API did not become live." >&2
           tail -n 50 "$RUNNER_TEMP/api.log" >&2
           exit 1
+      - name: Start Mailpit (development and test SMTP server; loopback only, no forwarding)
+        run: |
+          set -euo pipefail
+          docker run -d --name e2e-mailpit -p 127.0.0.1:1025:1025 -p 127.0.0.1:8025:8025 \
+            axllent/mailpit@sha256:1c0beb8db617aa61841cfcbb166529a6c246f606059038e3b0bf08d609fbfb3d
+          for _ in $(seq 1 60); do
+            curl -fsS http://127.0.0.1:8025/readyz > /dev/null && exit 0
+            sleep 1
+          done
+          echo "Mailpit did not become ready." >&2
+          exit 1
+      - name: Start the Worker (Identity email relay to Mailpit)
+        env:
+          # Plaintext loopback SMTP and an http loopback portal origin are accepted only in Development or Testing
+          # (ADR-015 A7.5); every other environment requires TLS and https.
+          DOTNET_ENVIRONMENT: Testing
+          PGPASSFILE: ${{ runner.temp }}/e2e.pgpass
+          ConnectionStrings__DocRelayScheduler: Host=127.0.0.1;Port=5432;Database=docrelay;Username=docrelay_scheduler
+          ConnectionStrings__DocRelayMailer: Host=127.0.0.1;Port=5432;Database=docrelay;Username=docrelay_mailer
+          Email__Smtp__Host: 127.0.0.1
+          Email__Smtp__Port: "1025"
+          Email__Smtp__Security: None
+          Email__Smtp__AllowUnencryptedLoopback: "true"
+          Email__Smtp__FromAddress: no-reply@docrelay.example.test
+          Email__Smtp__MessageIdDomain: docrelay.example.test
+          Identity__EmailDelivery__PortalOrigin: http://127.0.0.1:3202
+          Identity__EmailDelivery__PollInterval: "00:00:01"
+          Identity__EmailDelivery__KeyRingCheckInterval: "00:00:02"
+        run: |
+          set -euo pipefail
+          nohup dotnet run --project src/Hosts/DocRelay.Worker -c Release --no-build > "$RUNNER_TEMP/worker.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/worker.pid"
+          sleep 5
+          if ! kill -0 "$(cat "$RUNNER_TEMP/worker.pid")"; then
+            echo "The Worker exited." >&2
+            tail -n 50 "$RUNNER_TEMP/worker.log" >&2
+            exit 1
+          fi
       - name: Playwright registration and account completion against the API
         env:
           DOCRELAY_E2E_FIXTURES: ${{ github.workspace }}/tests/DocRelay.PortalE2E.Fixtures/bin/Release/net10.0/DocRelay.PortalE2E.Fixtures.dll
@@ -427,6 +468,9 @@ jobs:
       - name: API log on failure (synthetic data; the API never logs tokens, passwords or addresses)
         if: failure()
         run: tail -n 200 "$RUNNER_TEMP/api.log"
+      - name: Worker log on failure (synthetic data; the relay never logs tokens, links, addresses or bodies)
+        if: failure()
+        run: tail -n 200 "$RUNNER_TEMP/worker.log"
 
   ui-components:
     # @docrelay/ui component tooling: Storybook build, story tests with axe and keyboard play

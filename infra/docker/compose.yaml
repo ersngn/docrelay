@@ -25,6 +25,22 @@ services:
       timeout: 3s
       retries: 20
 
+  mailpit:
+    # Development SMTP server for the Worker's Identity email relay (I01-T04, ADR-015 Amendment A7, owner decision D2):
+    # Mailpit v1.34.1 pinned by its multi-arch index digest. It keeps every message for viewing and relays nothing (no
+    # MP_SMTP_RELAY_* settings), so no email leaves this machine. Both ports are loopback only; no volume (messages are
+    # gone when the container is removed); chaos is not enabled here (tests start their own instance).
+    image: axllent/mailpit:v1.34.1@sha256:1c0beb8db617aa61841cfcbb166529a6c246f606059038e3b0bf08d609fbfb3d
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${DOCRELAY_SMTP_PORT:-1025}:1025"
+      - "127.0.0.1:${DOCRELAY_MAILPIT_PORT:-8025}:8025"
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
   # Object storage: intentionally not provisioned yet. Provider/emulator choice is open decision D-02
   # (version pinning, content-length enforcement) and is delivered by spike D01. See
   # docs/development/LOCAL_ENVIRONMENT.md#object-storage.

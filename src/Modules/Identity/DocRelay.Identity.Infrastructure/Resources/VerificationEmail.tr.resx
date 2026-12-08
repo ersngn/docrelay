@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="Subject" xml:space="preserve">
+    <value>DocRelay için e-posta adresinizi doğrulayın</value>
+  </data>
+  <data name="Heading" xml:space="preserve">
+    <value>DocRelay hesabınızı tamamlayın</value>
+  </data>
+  <data name="Intro" xml:space="preserve">
+    <value>Bu e-posta adresiyle bir DocRelay hesabı oluşturma işlemi başlatıldı. Bu işlemi siz başlattıysanız adresinizi doğrulayıp hesabınızı tamamlayın.</value>
+  </data>
+  <data name="Action" xml:space="preserve">
+    <value>Hesabınızı tamamlayın</value>
+  </data>
+  <data name="LinkFallback" xml:space="preserve">
+    <value>Düğme çalışmazsa bu bağlantıyı tarayıcınıza kopyalayın:</value>
+  </data>
+  <data name="ValidityHours" xml:space="preserve">
+    <value>Bu bağlantının geçerlilik süresi {0} saat içinde dolar.</value>
+  </data>
+  <data name="ValidityOneHour" xml:space="preserve">
+    <value>Bu bağlantının geçerlilik süresi 1 saat içinde dolar.</value>
+  </data>
+  <data name="ValidityUnderHour" xml:space="preserve">
+    <value>Bu bağlantının geçerlilik süresi bir saatten kısa süre içinde dolar.</value>
+  </data>
+  <data name="Ignore" xml:space="preserve">
+    <value>Bu işlemi siz başlatmadıysanız bu e-postayı yok sayabilirsiniz. Bu adım tamamlanmadan hesap etkinleştirilmez.</value>
+  </data>
+  <data name="Footer" xml:space="preserve">
+    <value>Bu e-posta, bu adres DocRelay kayıt sayfasına girildiği için DocRelay tarafından gönderildi.</value>
+  </data>
+</root>

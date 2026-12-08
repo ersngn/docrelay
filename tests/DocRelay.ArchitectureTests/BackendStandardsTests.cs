@@ -308,12 +308,12 @@ public sealed partial class BackendStandardsTests
 
     /// <summary>
     /// P1-C: one role-verification mechanism. In production code only <c>RoleVerifyingDataSource.Build</c> creates a data
-    /// source (so none can exist without the forced settings and the role check), and only the three role-specific
+    /// source (so none can exist without the forced settings and the role check), and only the four role-specific
     /// factories call it (so each use carries a reviewed role, check statement and refusal). What this cannot see: a
     /// connection opened from a raw connection string without a data source (the Migrator and design time; reviewed).
     /// </summary>
     [Fact]
-    public void Only_the_role_verifying_builder_creates_data_sources_and_only_the_three_factories_use_it()
+    public void Only_the_role_verifying_builder_creates_data_sources_and_only_the_four_factories_use_it()
     {
         var sites = Assemblies.SelectMany(IlCalls.CallSites).ToList();
 
@@ -330,6 +330,7 @@ public sealed partial class BackendStandardsTests
         [
             "DocRelay.BuildingBlocks.Infrastructure.ControlPlane.ControlPlaneDataSource.Create",
             "DocRelay.BuildingBlocks.Infrastructure.Jobs.SchedulerDataSource.Create",
+            "DocRelay.BuildingBlocks.Infrastructure.Persistence.MailerDataSource.Create", // I01-T04, ADR-015 Amendment A7
             "DocRelay.BuildingBlocks.Infrastructure.Persistence.RuntimeDataSource.Create",
         ], users);
     }

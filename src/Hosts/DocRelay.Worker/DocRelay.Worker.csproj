@@ -25,4 +25,9 @@
     <ProjectReference Include="../../Modules/Reporting/DocRelay.Reporting.Infrastructure/DocRelay.Reporting.Infrastructure.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- The relay service's pause and not-ready reporting are tested on real PostgreSQL (I01-T04). -->
+    <InternalsVisibleTo Include="DocRelay.IntegrationTests" />
+  </ItemGroup>
+
 </Project>
