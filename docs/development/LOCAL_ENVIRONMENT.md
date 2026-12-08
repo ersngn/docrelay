@@ -153,12 +153,14 @@ connections (above). Register in the portal, then open the email in Mailpit and 
   `AllowUnencryptedLoopback`. Never credentials without encryption. In `Development`, a non-loopback host also needs
   `AllowExternalHost`. `TrustedCertificateAuthorityPath` (an extra test root for local TLS) only in `Development` or
   `Testing`. `PortalOrigin` is an origin only: https, or http for a loopback IP address.
-- **Not ready** (event 43001, at most once a minute, naming a check, never a value): `sender_disabled (not_configured)`
-  means there is no `Email:Smtp:Host`. `sender_disabled (invalid_configuration: …)` and `relay_configuration_invalid (…)`
-  (event 43010) name the invalid settings. `mailer_connection_missing` means `ConnectionStrings:DocRelayMailer` is not
-  set. `key_ring_unavailable` means the directory is missing, empty (the API has not queued anything yet; the relay
-  checks again every `Identity:EmailDelivery:KeyRingCheckInterval`, default one minute) or unreadable. A not-ready relay
-  claims nothing, and rows wait.
+- **Not ready** (events name a check or settings, never a value; a not-ready relay claims nothing, and rows wait):
+  - event 43001, once: no `Email:Smtp:Host`, so delivery is off;
+  - event 43002 at Error, at most once a minute: `sender_disabled (invalid_configuration: …)` or
+    `relay_configuration_invalid (…)` names the invalid settings;
+  - event 43002 at Warning, at most once a minute: `mailer_connection_missing` means
+    `ConnectionStrings:DocRelayMailer` is not set, and `key_ring_unavailable` means the directory is missing, unreadable
+    or empty. It is empty when the API has not queued anything yet; the relay checks again every
+    `Identity:EmailDelivery:KeyRingCheckInterval`, default one minute.
 - **Delivery behaviour (owner decision D4):**
   - up to 8 attempts, each counted when its row is claimed;
   - transient failures retry after a random delay up to 1 min, 2 min, … capped at 2 h;
