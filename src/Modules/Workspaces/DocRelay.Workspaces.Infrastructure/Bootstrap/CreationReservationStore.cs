@@ -73,7 +73,7 @@ internal sealed class CreationReservationStore(WorkspaceControlDbContext db) : I
             .ExecuteUpdateAsync(set => set.SetProperty(r => r.LeaseToken, leaseToken).SetProperty(r => r.LeaseUntil, leaseUntil), cancellationToken)
             .ConfigureAwait(false) == 1;
 
-    public async Task<bool> CompleteAsync(Guid reservationId, Guid userId, Guid? leaseToken, CancellationToken cancellationToken)
+    public async Task<bool> CompleteAsync(Guid reservationId, Guid userId, Guid? leaseToken, DateTimeOffset completedAt, CancellationToken cancellationToken)
     {
         var pending = db.CreationRequests.Where(r => r.Id == reservationId && r.UserId == userId && r.Status == "pending");
         if (leaseToken is { } token)
@@ -84,7 +84,7 @@ internal sealed class CreationReservationStore(WorkspaceControlDbContext db) : I
         return await pending.ExecuteUpdateAsync(set => set
                 .SetProperty(r => r.Status, "completed")
                 .SetProperty(r => r.StatusCode, (short?)201)
-                .SetProperty(r => r.CompletedAt, _ => DateTimeOffset.UtcNow)
+                .SetProperty(r => r.CompletedAt, completedAt)
                 .SetProperty(r => r.LeaseToken, (Guid?)null)
                 .SetProperty(r => r.LeaseUntil, (DateTimeOffset?)null), cancellationToken)
             .ConfigureAwait(false) == 1;

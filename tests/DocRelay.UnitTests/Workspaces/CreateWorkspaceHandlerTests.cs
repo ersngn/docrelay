@@ -81,9 +81,21 @@ public sealed class CreateWorkspaceHandlerTests
 
         public Task LockUserAsync(Guid userId, CancellationToken cancellationToken) => Task.CompletedTask;
 
-        public Task<ReservationRecord?> FindForUpdateAsync(Guid userId, string idempotencyKey, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public List<string> Calls { get; } = [];
 
-        public Task<DateTimeOffset> NowAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<ReservationRecord?> FindForUpdateAsync(Guid userId, string idempotencyKey, CancellationToken cancellationToken)
+        {
+            Calls.Add("lock");
+            return Task.FromResult<ReservationRecord?>(null);
+        }
+
+        public static readonly DateTimeOffset Clock = new(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+
+        public Task<DateTimeOffset> NowAsync(CancellationToken cancellationToken)
+        {
+            Calls.Add("clock");
+            return Task.FromResult(Clock);
+        }
 
         public Task<(int Count, DateTimeOffset? Oldest)> CountCreatedSinceAsync(Guid userId, DateTimeOffset since, CancellationToken cancellationToken) => throw new NotSupportedException();
 
@@ -91,8 +103,12 @@ public sealed class CreateWorkspaceHandlerTests
 
         public Task<bool> TakeOverAsync(Guid reservationId, Guid userId, Guid leaseToken, DateTimeOffset leaseUntil, CancellationToken cancellationToken) => throw new NotSupportedException();
 
-        public Task<bool> CompleteAsync(Guid reservationId, Guid userId, Guid? leaseToken, CancellationToken cancellationToken)
+        public List<DateTimeOffset> CompletedAt { get; } = [];
+
+        public Task<bool> CompleteAsync(Guid reservationId, Guid userId, Guid? leaseToken, DateTimeOffset completedAt, CancellationToken cancellationToken)
         {
+            Calls.Add("complete");
+            CompletedAt.Add(completedAt);
             Completions.Add(leaseToken);
             return Task.FromResult(true);
         }
@@ -147,6 +163,8 @@ public sealed class CreateWorkspaceHandlerTests
         Assert.True((await handler.HandleAsync(Command, CancellationToken.None)).IsSuccess);
         Assert.Equal(2, outbox.Events.Count);
         Assert.NotNull(Assert.Single(reservations.Completions)); // fenced by the lease token
+        Assert.Equal(["lock", "clock", "complete"], reservations.Calls); // row lock, then the database clock, then the update
+        Assert.Equal(Reservations.Clock, Assert.Single(reservations.CompletedAt));
     }
 
     [Fact]

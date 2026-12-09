@@ -141,7 +141,7 @@ public sealed class WorkspaceBootstrapAuthorizer(
             case ReservationDecision.Replay:
                 return TransactionOutcome.Rollback(new PhaseA(Verdict.Replay, existing.Id, existing.CreatedWorkspaceId));
             case ReservationDecision.RepairAndReplay:
-                await reservations.CompleteAsync(existing.Id, userId, leaseToken: null, ct).ConfigureAwait(false);
+                await reservations.CompleteAsync(existing.Id, userId, leaseToken: null, completedAt: now, ct).ConfigureAwait(false);
                 return TransactionOutcome.Commit(new PhaseA(Verdict.Replay, existing.Id, existing.CreatedWorkspaceId));
             case ReservationDecision.TakeOver:
                 var token = Guid.NewGuid();

@@ -135,9 +135,14 @@ class RepositoryExceptionTests(unittest.TestCase):
         manifests = sorted(folder.glob('*.json'))
         for path in manifests:
             value = compat.load_manifest(path)
-            # A small, reviewed set per manifest. W01 raised the cap from 3 to 4: CR-W01-01's four findings are one logical
-            # change (four fields of one list item that the control-plane grant cannot read; owner decision D-2).
-            self.assertLessEqual(len(value['allowedErrors']), 4, path.name)
+            # A small, reviewed set per manifest: at most three, unless the validator's pinned exemption names this exact
+            # manifest (only CR-W01-01, with exactly its four approved findings).
+            if value['id'] in compat.LIMIT_EXEMPTIONS:
+                self.assertEqual(compat.LIMIT_EXEMPTIONS[value['id']][2], tuple(value['allowedErrors']), path.name)
+            else:
+                self.assertLessEqual(len(value['allowedErrors']), compat.MAX_ALLOWED_ERRORS, path.name)
+        self.assertEqual(3, compat.MAX_ALLOWED_ERRORS)
+        self.assertEqual(['CR-W01-01'], sorted(compat.LIMIT_EXEMPTIONS))
         # Exactly the owner-approved exceptions, each with exactly its approved findings. CR-I01-05 (PR #23) and CR-I01-08
         # (ADR-015 Amendment A5, PR #37) ended with their merges and were removed by the next contract change; CR-W01-01 is
         # ADR-015 Amendment A9.1 (W01, owner decision D-2).
@@ -147,6 +152,79 @@ class RepositoryExceptionTests(unittest.TestCase):
              for field in ('billingCountry', 'currency', 'timeZone', 'version')],
             compat.load_manifest(folder / 'CR-W01-01.json')['allowedErrors'])
 
+
+
+class NarrownessLimitTests(unittest.TestCase):
+    """The general limit stays three; four findings are allowed only for the exact, owner-approved CR-W01-01 comparison."""
+
+    CR = ROOT / 'docs/api/compatibility-exceptions/CR-W01-01.json'
+
+    def load(self, value):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'm.json'
+            path.write_text(json.dumps(value), encoding='utf-8')
+            return compat.load_manifest(path)
+
+    def approved(self):
+        return json.loads(self.CR.read_text(encoding='utf-8'))
+
+    def test_three_findings_load_and_four_are_refused_for_any_other_manifest(self):
+        lines = [f'POST /things added the new required request property `p{i}`' for i in range(4)]
+        self.assertEqual(lines[:3], self.load(manifest(allowedErrors=lines[:3]))['allowedErrors'])
+        with self.assertRaisesRegex(compat.ExceptionError, 'at most 3 allowedErrors'):
+            self.load(manifest(allowedErrors=lines))
+
+    def test_cr_w01_01_loads_with_exactly_its_four_approved_findings(self):
+        value = compat.load_manifest(self.CR)
+        self.assertEqual(4, len(value['allowedErrors']))
+        self.assertEqual(compat.LIMIT_EXEMPTIONS['CR-W01-01'],
+                         (value['baseSpecSha256'], value['candidateSpecSha256'], tuple(value['allowedErrors'])))
+
+    def test_an_unrelated_exception_cannot_use_the_four_finding_allowance(self):
+        for other_id in ('CR-W01-02', 'CR-X', 'cr-w01-01'):
+            with self.subTest(other_id), self.assertRaisesRegex(compat.ExceptionError, 'at most 3'):
+                self.load({**self.approved(), 'id': other_id})
+
+    def test_an_additional_or_changed_finding_fails(self):
+        approved = self.approved()
+        extra = 'GET /workspaces removed the required property `items/items/name` from the response with the `200` status'
+        variants = {
+            'one more': approved['allowedErrors'] + [extra],
+            'one replaced': approved['allowedErrors'][:3] + [extra],
+            'reordered': list(reversed(approved['allowedErrors'])),
+        }
+        for label, lines in variants.items():
+            with self.subTest(label), self.assertRaisesRegex(compat.ExceptionError, 'at most 3'):
+                self.load({**approved, 'allowedErrors': lines})
+
+    def test_a_changed_base_or_candidate_fingerprint_invalidates_the_exception(self):
+        approved = self.approved()
+        for key in ('baseSpecSha256', 'candidateSpecSha256'):
+            with self.subTest(key), self.assertRaisesRegex(compat.ExceptionError, 'at most 3'):
+                self.load({**approved, key: 'f' * 64})
+        # And select() never applies it to another comparison: a changed candidate spec, or any other base spec.
+        with tempfile.TemporaryDirectory() as folder:
+            changed = Path(folder) / 'candidate.yaml'
+            changed.write_bytes((ROOT / 'docs/api/openapi.yaml').read_bytes() + b'# changed\n')
+            other_base = Path(folder) / 'base.yaml'
+            other_base.write_text('openapi: 3.1.1\n', encoding='utf-8')
+            exceptions = str(ROOT / 'docs/api/compatibility-exceptions')
+            self.assertIsNone(compat.select(str(other_base), str(ROOT / 'docs/api/openapi.yaml'), exceptions))
+            self.assertIsNone(compat.select(str(other_base), str(changed), exceptions))
+
+    def test_an_unlisted_err_change_beside_the_approved_ones_is_never_ignored(self):
+        approved = compat.load_manifest(self.CR)
+        changes = [change(line.split(' ', 2)[2], operation='GET', path='/workspaces') for line in approved['allowedErrors']]
+        extra = change('removed the required property `items/items/name` from the response with the `200` status',
+                       operation='GET', path='/workspaces')
+        self.assertEqual(approved['allowedErrors'], compat.ignore_lines(approved, changes + [extra]))
+        self.assertFalse(any(compat.ignored_by(line, extra) for line in approved['allowedErrors']))
+
+    def test_create_and_get_workspace_are_untouched_by_the_exception(self):
+        for line in compat.load_manifest(self.CR)['allowedErrors']:
+            self.assertTrue(line.startswith('GET /workspaces removed the required property `items/items/'), line)
+            self.assertFalse(line.startswith('POST '), line)
+            self.assertNotIn('{workspaceId}', line)
 
 if __name__ == '__main__':
     unittest.main()

@@ -74,7 +74,7 @@ public sealed partial class WorkspaceBootstrapTests(PostgresFixture fixture) : I
         Assert.Equal("IDEMPOTENCY_CONFLICT", await CodeAsync(conflict));
         Assert.False(conflict.Headers.Contains("Retry-After")); // permanent: waiting does not help (D-23)
 
-        Assert.Equal((1L, 1L, 1L, 2L, 2L), await _kit.RowsOfAsync(id));
+        await _kit.AssertOneLogicalCreationAsync(id, owner.UserId); // TX-17 after the replay and the conflict
         Assert.Equal(1L, await Admin.CountAsync(_kit.Db, "workspace.workspaces"));
     }
 
@@ -127,6 +127,7 @@ public sealed partial class WorkspaceBootstrapTests(PostgresFixture fixture) : I
             // Every later same-key request replays the one workspace.
             using var replay = await CreateAsync(owner.Browser, key);
             Assert.Equal(id, await CreatedIdAsync(replay));
+            await _kit.AssertOneLogicalCreationAsync(id, owner.UserId); // TX-17 after 16 concurrent attempts and a replay
         }
         finally
         {
@@ -157,7 +158,7 @@ public sealed partial class WorkspaceBootstrapTests(PostgresFixture fixture) : I
         Assert.Equal(id, await CreatedIdAsync(replay));
         Assert.Equal("completed|201|false", await Admin.ScalarAsync<string>(_kit.Db,
             "SELECT status || '|' || status_code || '|' || (lease_token IS NOT NULL) FROM workspace.creation_requests WHERE user_id = $1", owner.UserId));
-        Assert.Equal((1L, 1L, 1L, 2L, 2L), await _kit.RowsOfAsync(id));
+        await _kit.AssertOneLogicalCreationAsync(id, owner.UserId); // TX-17 after the repair
     }
 
     // ---------- §10.32 and the phase B fault matrix ----------
@@ -195,7 +196,7 @@ public sealed partial class WorkspaceBootstrapTests(PostgresFixture fixture) : I
         await _kit.ExpireLeaseAsync(owner.UserId);
         using var taken = await CreateAsync(owner.Browser, key);
         Assert.Equal(reserved, await CreatedIdAsync(taken)); // the same server-generated UUIDv7
-        Assert.Equal((1L, 1L, 1L, 2L, 2L), await _kit.RowsOfAsync(reserved));
+        await _kit.AssertOneLogicalCreationAsync(reserved, owner.UserId); // TX-17 after a failed attempt and a takeover
         Assert.Equal(1L, await Admin.CountAsync(_kit.Db, "workspace.workspaces"));
     }
 
@@ -714,7 +715,7 @@ public sealed partial class WorkspaceBootstrapTests(PostgresFixture fixture) : I
             public Task<bool> TakeOverAsync(Guid reservationId, Guid userId, Guid leaseToken, DateTimeOffset leaseUntil, CancellationToken cancellationToken) =>
                 inner.TakeOverAsync(reservationId, userId, leaseToken, leaseUntil, cancellationToken);
 
-            public Task<bool> CompleteAsync(Guid reservationId, Guid userId, Guid? leaseToken, CancellationToken cancellationToken)
+            public Task<bool> CompleteAsync(Guid reservationId, Guid userId, Guid? leaseToken, DateTimeOffset completedAt, CancellationToken cancellationToken)
             {
                 if (leaseToken is not null)
                 {
@@ -722,7 +723,7 @@ public sealed partial class WorkspaceBootstrapTests(PostgresFixture fixture) : I
                     throw new InvalidOperationException("synthetic lost phase C");
                 }
 
-                return inner.CompleteAsync(reservationId, userId, leaseToken, cancellationToken);
+                return inner.CompleteAsync(reservationId, userId, leaseToken, completedAt, cancellationToken);
             }
         }
     }

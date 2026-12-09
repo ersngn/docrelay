@@ -58,7 +58,7 @@ public sealed class CreateWorkspaceHandler(
             return new Error(ErrorCodes.OperationInProgress);
         }
 
-        await CompleteReservationAsync().ConfigureAwait(false);
+        await CompleteReservationAsync(command.IdempotencyKey).ConfigureAwait(false);
         return new CreatedWorkspace(created);
     }
 
@@ -86,13 +86,19 @@ public sealed class CreateWorkspaceHandler(
         return TransactionOutcome.Commit<WorkspaceDetails?>(details);
     }
 
-    private async Task CompleteReservationAsync()
+    private async Task CompleteReservationAsync(string idempotencyKey)
     {
         try
         {
             var completed = await controlPlane.ExecuteAsync(ControlPlaneTransactionOptions.ForUser(state.UserId), async ct =>
-                TransactionOutcome.Commit(await reservations.CompleteAsync(state.ReservationId, state.UserId, state.LeaseToken, ct).ConfigureAwait(false)),
-                CancellationToken.None).ConfigureAwait(false);
+            {
+                // The row lock first, then the database clock: completed_at is the time of the completion itself, after
+                // any wait for a concurrent phase A (never the transaction start). The lease token still fences the update.
+                _ = await reservations.FindForUpdateAsync(state.UserId, idempotencyKey, ct).ConfigureAwait(false);
+                var now = await reservations.NowAsync(ct).ConfigureAwait(false);
+                return TransactionOutcome.Commit(
+                    await reservations.CompleteAsync(state.ReservationId, state.UserId, state.LeaseToken, now, ct).ConfigureAwait(false));
+            }, CancellationToken.None).ConfigureAwait(false);
             if (!completed)
             {
                 log.CompletionFenceMissed(state.ReservationId);

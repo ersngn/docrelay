@@ -242,7 +242,7 @@ internal sealed class SessionBrowser
         new() { ["email"] = email, ["password"] = passphrase, ["rememberMe"] = rememberMe };
 
     public async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, object? json, bool withCsrf = true, string? origin = TestApiHost.PortalOrigin,
-        IReadOnlyDictionary<string, string>? headers = null)
+        IReadOnlyDictionary<string, string>? headers = null, CancellationToken? cancellation = null)
     {
         using var request = new HttpRequestMessage(method, new Uri("https://localhost/api/v1" + path));
         foreach (var (name, value) in headers ?? new Dictionary<string, string>())
@@ -271,7 +271,7 @@ internal sealed class SessionBrowser
             request.Content = new StringContent(JsonSerializer.Serialize(json), Encoding.UTF8, "application/json");
         }
 
-        var response = await _host.CreateClient().SendAsync(request, Ct);
+        var response = await _host.CreateClient().SendAsync(request, cancellation ?? Ct); // a test may abort its own request
         if (response.Headers.TryGetValues("Set-Cookie", out var setCookies))
         {
             foreach (var header in setCookies)

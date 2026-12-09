@@ -67,9 +67,11 @@ public interface ICreationReservationStore
 
     /// <summary>
     /// Marks a pending reservation completed (201). With a <paramref name="leaseToken"/> the update is fenced by it (phase C);
-    /// without one it is the phase A repair, which runs only under the row lock after ownership was verified (R5).
+    /// without one it is the phase A repair, which runs only under the row lock after ownership was verified (R5). Both
+    /// callers hold the row lock and pass <paramref name="completedAt"/> from <see cref="NowAsync"/> read after it, so the
+    /// value is the database clock at the completion, not the transaction start.
     /// </summary>
-    Task<bool> CompleteAsync(Guid reservationId, Guid userId, Guid? leaseToken, CancellationToken cancellationToken);
+    Task<bool> CompleteAsync(Guid reservationId, Guid userId, Guid? leaseToken, DateTimeOffset completedAt, CancellationToken cancellationToken);
 }
 
 /// <summary>What the tenant plane returns for one workspace, read in its own scope (registry row + the caller's membership).</summary>

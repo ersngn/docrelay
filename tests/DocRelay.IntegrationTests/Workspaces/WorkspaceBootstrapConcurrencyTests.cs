@@ -1,6 +1,4 @@
-using System.Buffers.Binary;
 using System.Net;
-using System.Security.Cryptography;
 using DocRelay.BuildingBlocks.Application.Transactions;
 using DocRelay.IntegrationTests.Database;
 using DocRelay.IntegrationTests.Identity;
@@ -19,8 +17,7 @@ namespace DocRelay.IntegrationTests.Workspaces;
 public sealed class WorkspaceBootstrapConcurrencyTests(PostgresFixture fixture) : IAsyncLifetime
 {
     private const int Gate = 770_001;
-    private const int BootstrapLockNamespace = 0x57303142;
-    private WorkspaceTestKit _kit = null!;
+        private WorkspaceTestKit _kit = null!;
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -34,11 +31,11 @@ public sealed class WorkspaceBootstrapConcurrencyTests(PostgresFixture fixture) 
     {
         var host = await _kit.StartAsync();
         var owner = await _kit.SignedInUserAsync(host);
-        await using var admin = await OpenAdminAsync();
+        await using var admin = await _kit.OpenAdminAsync();
         await AdvisoryAsync(admin, "pg_advisory_lock", BootstrapLockNamespace, UserLockKey(owner.UserId)); // the user's bootstrap lock
 
         var creating = CreateAsync(owner.Browser, NewKey());
-        await WaitForLockWaitersAsync("advisory", 1);
+        await _kit.WaitForLockWaitersAsync("advisory", 1);
         await Task.Delay(1_500, Ct); // the measured wait
         await AdvisoryAsync(admin, "pg_advisory_unlock", BootstrapLockNamespace, UserLockKey(owner.UserId));
         using var created = await creating;
@@ -135,6 +132,82 @@ public sealed class WorkspaceBootstrapConcurrencyTests(PostgresFixture fixture) 
         Assert.Equal((1L, 1L, 1L, 2L, 2L), await _kit.RowsOfAsync(id));
     }
 
+    /// <summary>
+    /// The completion time of phase C is the database clock after its row lock, not its transaction start: phase C waits on a
+    /// row lock held by another session, and <c>completed_at</c> is not earlier than the moment that lock was released.
+    /// </summary>
+    [Fact]
+    public async Task Phase_C_completed_at_is_the_completion_time_after_its_row_lock_wait()
+    {
+        var host = await _kit.StartAsync();
+        var owner = await _kit.SignedInUserAsync(host);
+        await Admin.ExecAsync(_kit.Db, $"""
+            CREATE FUNCTION workspace.test_gate_commit() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$
+            BEGIN PERFORM pg_advisory_lock({Gate}); PERFORM pg_advisory_unlock({Gate}); RETURN NULL; END $$;
+            CREATE CONSTRAINT TRIGGER test_gate_commit AFTER INSERT ON workspace.settings
+              DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION workspace.test_gate_commit();
+            """);
+        await using var gate = await _kit.OpenAdminAsync();
+        await using var rowLock = await _kit.OpenAdminAsync();
+        await AdvisoryAsync(gate, "pg_advisory_lock", Gate);
+        var creating = CreateAsync(owner.Browser, NewKey());
+        await _kit.WaitForLockWaitersAsync("advisory", 1); // phase B is inside its COMMIT; phase A has committed
+
+        await using var hold = await rowLock.BeginTransactionAsync(Ct);
+        await using (var lockRow = new NpgsqlCommand("SELECT 1 FROM workspace.creation_requests WHERE user_id = $1 FOR UPDATE", rowLock, hold))
+        {
+            lockRow.Parameters.Add(new NpgsqlParameter { Value = owner.UserId });
+            await lockRow.ExecuteNonQueryAsync(Ct);
+        }
+
+        await AdvisoryAsync(gate, "pg_advisory_unlock", Gate); // phase B commits; phase C starts and waits on the row lock
+        await _kit.WaitForLockWaitersAsync("transactionid", 1, "docrelay_control");
+        await Task.Delay(1_500, Ct); // the measured wait
+        var released = await ClockAsync(rowLock);
+        await hold.CommitAsync(Ct);
+
+        using var created = await creating;
+        var id = await CreatedIdAsync(created);
+        var (status, completedAt) = await CompletionAsync(owner.UserId);
+        Assert.Equal("completed", status);
+        Assert.True(completedAt >= released, $"completed_at {completedAt:O} is before the row lock was released at {released:O}");
+        await _kit.AssertOneLogicalCreationAsync(id, owner.UserId);
+    }
+
+    /// <summary>The phase A repair writes the database clock read after the advisory and row locks, not its transaction start.</summary>
+    [Fact]
+    public async Task Phase_A_repair_completed_at_is_the_repair_time_after_its_lock_wait()
+    {
+        var host = await _kit.StartAsync();
+        var owner = await _kit.SignedInUserAsync(host);
+        var key = NewKey();
+        using (var created = await CreateAsync(owner.Browser, key))
+        {
+            await CreatedIdAsync(created);
+        }
+
+        await Admin.ExecAsync(_kit.Db, "UPDATE workspace.creation_requests SET status = 'pending', status_code = NULL, completed_at = NULL, lease_token = gen_random_uuid(), lease_until = now() + interval '1 minute' WHERE user_id = $1", owner.UserId);
+        await using var admin = await _kit.OpenAdminAsync();
+        await AdvisoryAsync(admin, "pg_advisory_lock", BootstrapLockNamespace, UserLockKey(owner.UserId));
+        var repairing = CreateAsync(owner.Browser, key);
+        await _kit.WaitForLockWaitersAsync("advisory", 1, "docrelay_control");
+        await Task.Delay(1_500, Ct);
+        var released = await ClockAsync(admin);
+        await AdvisoryAsync(admin, "pg_advisory_unlock", BootstrapLockNamespace, UserLockKey(owner.UserId));
+
+        using var replay = await repairing;
+        Assert.Equal(HttpStatusCode.Created, replay.StatusCode);
+        var (status, completedAt) = await CompletionAsync(owner.UserId);
+        Assert.Equal("completed", status);
+        Assert.True(completedAt >= released, $"completed_at {completedAt:O} is before the lock was released at {released:O}");
+    }
+
+    private async Task<(string Status, DateTimeOffset CompletedAt)> CompletionAsync(Guid user)
+    {
+        var status = await Admin.ScalarAsync<string>(_kit.Db, "SELECT status FROM workspace.creation_requests WHERE user_id = $1", user);
+        return (status, await Admin.ScalarAsync<DateTimeOffset>(_kit.Db, "SELECT completed_at FROM workspace.creation_requests WHERE user_id = $1", user));
+    }
+
     // ---------- helpers ----------
 
     private async Task<(Api.TestApiHost Host, SignedInUser Owner, string Key, Guid Reserved, Task<HttpResponseMessage> First, Task<HttpResponseMessage> Takeover)> RaceAsync(bool failFirstCommit)
@@ -156,15 +229,15 @@ public sealed class WorkspaceBootstrapConcurrencyTests(PostgresFixture fixture) 
               DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION workspace.test_gate_commit();
             """);
 
-        var admin = await OpenAdminAsync();
+        var admin = await _kit.OpenAdminAsync();
         await AdvisoryAsync(admin, "pg_advisory_lock", Gate);
         var first = CreateAsync(owner.Browser, key);
-        await WaitForLockWaitersAsync("advisory", 1); // the first attempt is blocked inside its COMMIT, registry row written
+        await _kit.WaitForLockWaitersAsync("advisory", 1); // the first attempt is blocked inside its COMMIT, registry row written
         var reserved = await Admin.ScalarAsync<Guid>(_kit.Db, "SELECT created_workspace_id FROM workspace.creation_requests WHERE user_id = $1", owner.UserId);
 
         await _kit.ExpireLeaseAsync(owner.UserId); // its lease runs out while the commit is still in flight
         var takeover = CreateAsync(owner.Browser, key);
-        await WaitForLockWaitersAsync("transactionid", 1); // the takeover's registry insert waits on the uncommitted key
+        await _kit.WaitForLockWaitersAsync("transactionid", 1); // the takeover's registry insert waits on the uncommitted key
         await AdvisoryAsync(admin, "pg_advisory_unlock", Gate);
         await admin.DisposeAsync();
         return (host, owner, key, reserved, first, takeover);
@@ -176,52 +249,6 @@ public sealed class WorkspaceBootstrapConcurrencyTests(PostgresFixture fixture) 
         var transaction = scope.ServiceProvider.GetRequiredService<IControlPlaneTransaction>();
         var store = scope.ServiceProvider.GetRequiredService<ICreationReservationStore>();
         return await transaction.ExecuteAsync(ControlPlaneTransactionOptions.ForUser(user), async ct =>
-            TransactionOutcome.Commit(await store.CompleteAsync(reservation, user, token, ct)), Ct);
-    }
-
-    private async Task<NpgsqlConnection> OpenAdminAsync()
-    {
-        var connection = new NpgsqlConnection(_kit.Db.AdminConnectionString);
-        await connection.OpenAsync(Ct);
-        return connection;
-    }
-
-    private static async Task AdvisoryAsync(NpgsqlConnection connection, string function, params int[] keys)
-    {
-#pragma warning disable CA2100 // test-only constant function names; values are bind parameters
-        await using var command = new NpgsqlCommand($"SELECT {function}({string.Join(", ", keys.Select((_, i) => $"${i + 1}"))})", connection);
-#pragma warning restore CA2100
-        foreach (var key in keys)
-        {
-            command.Parameters.Add(new NpgsqlParameter { Value = key });
-        }
-
-        await command.ExecuteNonQueryAsync(Ct);
-    }
-
-    private async Task WaitForLockWaitersAsync(string lockType, int count)
-    {
-        for (var attempt = 0; attempt < 600; attempt++)
-        {
-            if (await Admin.ScalarAsync<long>(_kit.Db, """
-                    SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
-                    WHERE NOT l.granted AND l.locktype = $1 AND a.datname = current_database()
-                    """, lockType) >= count)
-            {
-                return;
-            }
-
-            await Task.Delay(25, Ct);
-        }
-
-        Assert.Fail($"no session ever waited on a {lockType} lock");
-    }
-
-    /// <summary>The bootstrap's per-user lock key (CreationReservationStore.UserLockKey): SHA-256 of the big-endian id, first 4 bytes.</summary>
-    private static int UserLockKey(Guid userId)
-    {
-        Span<byte> id = stackalloc byte[16];
-        userId.TryWriteBytes(id, bigEndian: true, out _);
-        return BinaryPrimitives.ReadInt32BigEndian(SHA256.HashData(id));
+            TransactionOutcome.Commit(await store.CompleteAsync(reservation, user, token, await store.NowAsync(ct), ct)), Ct);
     }
 }

@@ -77,8 +77,12 @@ public sealed partial class WorkspaceGeneratedSqlTests(PostgresFixture fixture) 
         }
 
         // Phase C: the completion columns, fenced by the lease token; the repair (phase A, under the row lock) has no token.
-        Assert.Contains(updates, static u => u.Contains("c.lease_token = @token", StringComparison.Ordinal) && u.Contains("completed_at = now()", StringComparison.Ordinal));
-        Assert.Contains(updates, static u => !u.Contains("c.lease_token = @", StringComparison.Ordinal) && u.Contains("completed_at = now()", StringComparison.Ordinal));
+        // completed_at is a parameter: the database clock read after the row lock (RS-35), never now() (the transaction start).
+        Assert.Contains(updates, static u => u.Contains("c.lease_token = @token", StringComparison.Ordinal) && System.Text.RegularExpressions.Regex.IsMatch(u, @"completed_at = @\w+,"));
+        Assert.Contains(updates, static u => !u.Contains("c.lease_token = @", StringComparison.Ordinal) && System.Text.RegularExpressions.Regex.IsMatch(u, @"completed_at = @\w+,"));
+        Assert.DoesNotContain(updates, static u => u.Contains("now()", StringComparison.OrdinalIgnoreCase));
+        Assert.True(control.Count(static c => c.Contains("FOR UPDATE", StringComparison.Ordinal)) >= 4,
+            "phase A (create, repair, takeover) and phase C each lock the reservation row before reading the clock");
         Assert.Contains(control, static c => c.Contains("FOR UPDATE", StringComparison.Ordinal));
         Assert.Contains(control, static c => c.Contains("ON CONFLICT (user_id, idempotency_key) DO NOTHING", StringComparison.Ordinal));
         Assert.DoesNotContain(_control.Commands, static c => c.Contains("DELETE", StringComparison.OrdinalIgnoreCase));
