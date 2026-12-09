@@ -44,6 +44,7 @@ public sealed class WorkspaceBootstrapOptionsTests
 
         Assert.Throws<InvalidOperationException>(() => Resolve(new Dictionary<string, string?> { ["Workspaces:Bootstrap:MaxReservationsPerWindow"] = "0" }));
         Assert.Throws<InvalidOperationException>(() => Resolve(new Dictionary<string, string?> { ["Workspaces:Bootstrap:LeaseDuration"] = "-00:00:01" }));
+        Assert.Throws<InvalidOperationException>(() => Resolve(new Dictionary<string, string?> { ["Workspaces:Bootstrap:LeaseDuration"] = "00:00:05" })); // below the approved lease
     }
 
     private static WorkspaceBootstrapOptions Resolve(Dictionary<string, string?> settings)

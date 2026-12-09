@@ -8,4 +8,9 @@
     <ProjectReference Include="../../Audit/DocRelay.Audit.Contracts/DocRelay.Audit.Contracts.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Handler tests set the scoped bootstrap outcome directly (production: only the bootstrap authorizer, IL guardrail). -->
+    <InternalsVisibleTo Include="DocRelay.UnitTests" />
+  </ItemGroup>
+
 </Project>

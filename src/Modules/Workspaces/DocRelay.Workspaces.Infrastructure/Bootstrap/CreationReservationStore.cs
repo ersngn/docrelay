@@ -7,7 +7,7 @@ namespace DocRelay.Workspaces.Infrastructure.Bootstrap;
 
 /// <summary>
 /// <see cref="ICreationReservationStore"/> for <c>docrelay_control</c> (ADR-015 §3/§5, Amendment A9 R1). Raw SQL is used only
-/// for the advisory lock, the row lock and <c>ON CONFLICT DO NOTHING</c> (RAW_SQL_INVENTORY RS-W01-*); every statement is
+/// for the advisory lock, the row lock and <c>ON CONFLICT DO NOTHING</c> (RAW_SQL_INVENTORY RS-33–RS-36); every statement is
 /// parameterized. Updates are EF <c>ExecuteUpdate</c> (no RETURNING) within the control role's column grant.
 /// </summary>
 internal sealed class CreationReservationStore(WorkspaceControlDbContext db) : ICreationReservationStore
@@ -18,13 +18,13 @@ internal sealed class CreationReservationStore(WorkspaceControlDbContext db) : I
     public async Task LockUserAsync(Guid userId, CancellationToken cancellationToken)
     {
         var key = UserLockKey(userId);
-        // RS-W01-1: transaction-scoped, released at commit or rollback; pooled connections keep no lock.
+        // RS-33: transaction-scoped, released at commit or rollback; pooled connections keep no lock.
         await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({LockNamespace}, {key})", cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<ReservationRecord?> FindForUpdateAsync(Guid userId, string idempotencyKey, CancellationToken cancellationToken)
     {
-        // RS-W01-3: row lock on the caller's reservation; the policy admits only the transaction user's rows.
+        // RS-34: row lock on the caller's reservation; the policy admits only the transaction user's rows.
         var rows = await db.Database.SqlQuery<LockedReservation>($"""
                 SELECT id AS "Id", created_workspace_id AS "CreatedWorkspaceId", request_hash AS "RequestHash", status AS "Status",
                        lease_until AS "LeaseUntil", expires_at AS "ExpiresAt"
@@ -40,6 +40,7 @@ internal sealed class CreationReservationStore(WorkspaceControlDbContext db) : I
         };
     }
 
+    // RS-35: the database clock, read after the locks.
     public async Task<DateTimeOffset> NowAsync(CancellationToken cancellationToken) =>
         await db.Database.SqlQuery<DateTimeOffset>($"SELECT clock_timestamp() AS \"Value\"").SingleAsync(cancellationToken).ConfigureAwait(false);
 
@@ -54,7 +55,7 @@ internal sealed class CreationReservationStore(WorkspaceControlDbContext db) : I
     public async Task<bool> TryInsertAsync(NewReservation reservation, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(reservation);
-        // RS-W01-2: a duplicate (user, key) inserts nothing and leaves the transaction usable; any other conflict
+        // RS-36: a duplicate (user, key) inserts nothing and leaves the transaction usable; any other conflict
         // (for example a duplicate reserved workspace id) still raises.
         var inserted = await db.Database.ExecuteSqlAsync($"""
             INSERT INTO workspace.creation_requests

@@ -46,7 +46,7 @@ public enum ReservationDecision
 }
 
 /// <summary>
-/// Phase A's decision table for an existing reservation (ADR-015 §5 with Amendment A9; owner decisions D-8, D-9, D-20).
+/// Phase A's decision table for an existing reservation (ADR-015 §5 with Amendment A9; owner decisions D-8 and D-20; replay only for the current active owner, §5).
 /// A historical reservation is never authority: replay and repair need the caller to be the current active owner of an
 /// active workspace. A completed or failed reservation is never taken over.
 /// </summary>

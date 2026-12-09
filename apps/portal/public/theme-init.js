@@ -1,6 +1,7 @@
 /*
  * DocRelay theme before first paint (W01 D-14; F05 follow-up). Loaded synchronously from the portal's own origin in <head>,
- * so no inline script is needed (a future CSP keeps `script-src 'self'` for it). It reads only the non-sensitive `dr-theme`
+ * so it adds no inline script: a future CSP can allow this file with `script-src 'self'` (Next.js's own inline scripts
+ * still need G01-T02's nonces or hashes; this script decides nothing about that). It reads only the non-sensitive `dr-theme`
  * preference cookie (light | dark; absent = system) and the operating system's colour scheme, then sets data-theme on
  * <html>. Any error leaves the default light tokens. It reads and stores nothing else.
  */

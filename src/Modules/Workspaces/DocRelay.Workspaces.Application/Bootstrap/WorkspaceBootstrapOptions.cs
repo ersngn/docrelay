@@ -9,6 +9,9 @@ public sealed class WorkspaceBootstrapOptions
 {
     public const string SectionName = "Workspaces:Bootstrap";
 
+    /// <summary>The approved lease (D-8); configuration may lengthen it, never shorten it (a test pins it above the worst case).</summary>
+    public static readonly TimeSpan MinimumLeaseDuration = TimeSpan.FromSeconds(120);
+
     public TimeSpan LeaseDuration { get; set; } = TimeSpan.FromSeconds(120);
 
     public TimeSpan ReplayWindow { get; set; } = TimeSpan.FromHours(24);

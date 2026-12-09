@@ -75,7 +75,7 @@ export function keyFor(user: string, fingerprint: string, now: number = Date.now
   return key;
 }
 
-/** Ends the logical operation: after a confirmed creation, a definitive refusal, a sign-out or a change of user. */
+/** Ends the logical operation: after a confirmed creation, a definitive refusal, "start a new request", a sign-out or a change of user. */
 export function forgetRetry(storage: Store | null = store()): void {
   try {
     storage?.removeItem(STORAGE_KEY);

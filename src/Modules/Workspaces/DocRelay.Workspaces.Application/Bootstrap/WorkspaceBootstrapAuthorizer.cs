@@ -15,7 +15,7 @@ namespace DocRelay.Workspaces.Application.Bootstrap;
 /// request and it never counts against the limit.</item>
 /// <item>Per-user advisory lock, then the reservation row <c>FOR UPDATE</c>, then the database clock (R1).</item>
 /// <item>No row: the per-user limit (D-7), then a new reservation with a server-generated UUIDv7 and lease.</item>
-/// <item>A row: <see cref="ReservationResolution"/> decides; replay and repair need the current active owner (D-9, R5).</item>
+/// <item>A row: <see cref="ReservationResolution"/> decides; replay and repair need the current active owner of an active workspace (ADR-015 §5, A9 R5).</item>
 /// </list>
 /// This is the only authorizer that writes, and only the caller's own reservation; it is the only producer of
 /// <see cref="AuthorizationDecision.AllowWorkspaceBootstrap"/> and the only writer of <see cref="WorkspaceBootstrapState"/>.

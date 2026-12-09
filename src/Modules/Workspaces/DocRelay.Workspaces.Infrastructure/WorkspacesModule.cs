@@ -61,6 +61,11 @@ public sealed class WorkspacesModule : IModule
     {
         var options = new WorkspaceBootstrapOptions();
         options.LeaseDuration = Duration(section, nameof(options.LeaseDuration), options.LeaseDuration);
+        if (options.LeaseDuration < WorkspaceBootstrapOptions.MinimumLeaseDuration)
+        {
+            // The lease must cover the tenant plane's worst case (design §7.2); a shorter one only causes needless takeovers.
+            throw new InvalidOperationException($"{section.Path}:{nameof(options.LeaseDuration)} must be at least {WorkspaceBootstrapOptions.MinimumLeaseDuration}.");
+        }
         options.ReplayWindow = Duration(section, nameof(options.ReplayWindow), options.ReplayWindow);
         options.InProgressRetryAfter = Duration(section, nameof(options.InProgressRetryAfter), options.InProgressRetryAfter);
         if (section[nameof(options.MaxReservationsPerWindow)] is { } max)
