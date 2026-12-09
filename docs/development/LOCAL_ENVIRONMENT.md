@@ -195,7 +195,9 @@ The portal's sign-in page is `/tr/login` or `/en/login`. A successful sign-in se
 only for `localhost` and `127.0.0.1`; open the portal on one of those, not on a LAN address or another hostname.
 
 **The API's own key ring** (session cookie and antiforgery tokens; separate from the outbound-email ring above). It must
-be an existing absolute directory outside the repository. Without it the API fails closed:
+be an existing absolute directory outside the repository, and never the same directory as (or nested in or around)
+`Identity:OutboundProtection:KeyDirectory`: the two rings must not share key files (nothing checks this yet; it is a
+production gate). Without it the API fails closed:
 - `GET /auth/csrf` and `POST /auth/session` answer 503;
 - registration, account completion and sign-in stop working.
 ```sh
