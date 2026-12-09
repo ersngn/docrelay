@@ -325,13 +325,13 @@ export interface paths {
         };
         /**
          * List Workspaces
-         * @description Verified session; return live memberships only.
+         * @description Verified session; the caller's active memberships of active workspaces only, in creation order (control-plane directory, ADR-015 §4; CR-W01-01).
          */
         get: operations["listWorkspaces"];
         put?: never;
         /**
          * Create Workspace
-         * @description Resolve currency server-side; create owner and trial without duplicate. Slug generated; trial price selected by server; unverified country may start hosted verification; paid activation blocked until verified.
+         * @description Creates the workspace, its first active owner membership and default settings atomically (ADR-015 §5). Currency is a server-derived preview (TR → TRY, otherwise USD); the billing country stays unverified. The slug is generated server-side. Creates no subscription or trial (ADR-015 §7; trials are B01). Retry only with the same Idempotency-Key and payload; 409 OPERATION_IN_PROGRESS carries Retry-After.
          */
         post: operations["createWorkspace"];
         delete?: never;
@@ -4205,6 +4205,20 @@ export interface components {
             items: components["schemas"]["WorkspaceView"][];
             nextCursor: string | null;
         };
+        /** @description One entry of the caller's workspace directory (ADR-015 §3 directory columns plus the caller's role). */
+        WorkspaceDirectoryEntry: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            status: components["schemas"]["WorkspaceStatus"];
+            role: components["schemas"]["MembershipRole"];
+            /** @enum {string} */
+            locale: "tr" | "en";
+        };
+        WorkspaceDirectoryPage: {
+            items: components["schemas"]["WorkspaceDirectoryEntry"][];
+            nextCursor: string | null;
+        };
         MemberViewPage: {
             items: components["schemas"]["MemberView"][];
             nextCursor: string | null;
@@ -6611,7 +6625,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["WorkspaceViewPage"];
+                    "application/json": components["schemas"]["WorkspaceDirectoryPage"];
                 };
             };
             /** @description INVALID_CURSOR / VALIDATION_FAILED */
@@ -6810,6 +6824,8 @@ export interface operations {
             /** @description IDEMPOTENCY_CONFLICT / OPERATION_IN_PROGRESS / STATE_CONFLICT */
             409: {
                 headers: {
+                    /** @description Delay seconds; sent only with OPERATION_IN_PROGRESS (retry with the same Idempotency-Key and payload). */
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {

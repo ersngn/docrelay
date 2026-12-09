@@ -2642,7 +2642,8 @@ paths:
     get:
       operationId: listWorkspaces
       summary: List Workspaces
-      description: Verified session; return live memberships only.
+      description: Verified session; the caller's active memberships of active workspaces only, in creation order
+        (control-plane directory, ADR-015 §4; CR-W01-01).
       tags:
       - Workspaces
       security:
@@ -2671,7 +2672,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/WorkspaceViewPage'
+                $ref: '#/components/schemas/WorkspaceDirectoryPage'
         '400':
           description: INVALID_CURSOR / VALIDATION_FAILED
           content:
@@ -2789,9 +2790,10 @@ paths:
     post:
       operationId: createWorkspace
       summary: Create Workspace
-      description: Resolve currency server-side; create owner and trial without duplicate. Slug generated;
-        trial price selected by server; unverified country may start hosted verification; paid activation blocked
-        until verified.
+      description: Creates the workspace, its first active owner membership and default settings atomically (ADR-015
+        §5). Currency is a server-derived preview (TR → TRY, otherwise USD); the billing country stays unverified.
+        The slug is generated server-side. Creates no subscription or trial (ADR-015 §7; trials are B01). Retry only
+        with the same Idempotency-Key and payload; 409 OPERATION_IN_PROGRESS carries Retry-After.
       tags:
       - Workspaces
       security:
@@ -2906,6 +2908,11 @@ paths:
                       - IDEMPOTENCY_CONFLICT
                       - OPERATION_IN_PROGRESS
                       - STATE_CONFLICT
+          headers:
+            Retry-After:
+              schema:
+                type: string
+              description: Delay seconds; sent only with OPERATION_IN_PROGRESS (retry with the same Idempotency-Key and payload).
         '422':
           description: DOMAIN_VALIDATION_FAILED
           content:
@@ -2978,7 +2985,9 @@ paths:
       x-db-tables:
       - workspace.workspaces
       - workspace.memberships
-      - billing.subscriptions
+      - workspace.settings
+      - workspace.creation_requests
+      - messaging.outbox_messages
       x-step-up-required: false
       x-surface: business
       requestBody:
@@ -35207,6 +35216,52 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/WorkspaceView'
+          minItems: 0
+          maxItems: 100
+        nextCursor:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 2048
+          - type: 'null'
+      required:
+      - items
+      - nextCursor
+      additionalProperties: false
+    WorkspaceDirectoryEntry:
+      type: object
+      description: One entry of the caller's workspace directory (ADR-015 §3 directory columns plus the caller's role).
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          minLength: 1
+          maxLength: 160
+        status:
+          $ref: '#/components/schemas/WorkspaceStatus'
+        role:
+          $ref: '#/components/schemas/MembershipRole'
+        locale:
+          type: string
+          enum:
+          - tr
+          - en
+      required:
+      - id
+      - name
+      - status
+      - role
+      - locale
+      additionalProperties: false
+    WorkspaceDirectoryPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/WorkspaceDirectoryEntry'
           minItems: 0
           maxItems: 100
         nextCursor:
