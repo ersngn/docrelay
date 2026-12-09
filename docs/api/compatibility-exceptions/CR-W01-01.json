@@ -1,7 +1,7 @@
 {
   "id": "CR-W01-01",
   "story": "W01",
-  "pullRequest": null,
+  "pullRequest": 41,
   "approvedBy": "owner (W01 consolidated decisions, D-2: \"Approve the narrowly scoped OpenAPI compatibility exception CR-W01-01, because the previous list contract was not implemented\")",
   "approvedOn": "2026-12-09",
   "reason": "ListWorkspaces returns the control-plane directory entry (id, name, status, role, locale) instead of WorkspaceView: the docrelay_control directory grant (ADR-015 §3) cannot read time_zone, billing_country, currency or version, and neither broader grants nor entering several tenant scopes is allowed. The operation has never been implemented and has no client; the portal's first client ships in the same pull request. CreateWorkspace and GetWorkspace keep WorkspaceView.",
