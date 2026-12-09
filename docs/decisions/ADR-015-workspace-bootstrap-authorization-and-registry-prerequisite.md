@@ -1863,7 +1863,9 @@ entry, nothing remembered). D-13: the workspace home shows the real name and rol
 lists only implemented destinations. D-19: creation retry metadata (opaque key, payload fingerprint, user, time) lives in
 tab-scoped `sessionStorage` only, bound to the user, cleared on success, cancellation, sign-out or user change, expiring
 with the replay window. D-14: Light/Dark/System (default System) as a first-party `dr-theme` cookie applied before first
-paint by a same-origin script (no inline script); a browser preference only. D-16: the development `RequestPath`
+paint by a same-origin script (no inline script); a browser preference only. Error pages that Next.js renders only in the
+browser (after a server-render failure; `global-error`) cannot run that script, so the shared error boundary applies the
+stored theme at hydration. Elsewhere a failed script still means light. D-16: the development `RequestPath`
 disposition of A6 is extended only to `/api/v1/workspaces` and `/api/v1/workspaces/{workspaceId}` (a tenant-associated,
 non-secret identifier); production route-template logging, identifier minimization, retention and telemetry review stay
 open.
@@ -1880,7 +1882,12 @@ relies on the I02 session invariant for the confirmed email, valid only while no
 verification without invalidating the session's authorization: before email-address change, de-verification or any other
 lifecycle that affects it, the owning story must enforce and verify the confirmed-email requirement at creation; the
 Identity BFF's pre-existing automatic OPTIONS 204 (no upstream call) stays; the OpenAPI narrowness limit stays three
-findings, with one exemption pinned in the validator to CR-W01-01's exact comparison and four findings.
+findings, with one exemption pinned in the validator to CR-W01-01's exact comparison and four findings. Gitleaks history
+findings of the W01 branch, accepted by fingerprint as synthetic: three in the closeout (`fa42de0…:apps/portal/test/workspaces.test.ts:generic-api-key:16`,
+`54d2603…:tests/…/WorkspaceDatabaseSecurityTests.cs:generic-api-key:304`, `39511d4…:src/…/20261209170844_WorkspaceOnboarding.cs:generic-api-key:150`),
+and one conditionally in the final disposition, verified synthetic (`e0aa4e8…:tests/…/WorkspaceRedactionTests.cs:generic-api-key:23`,
+the D-16 sentinel idempotency key). Full fingerprints and verification are in `docs/evidence/W01.md` §16.9. No allowlist,
+ignore file or rule change; the final working tree has no finding.
 
 **Completion:** W01 completion requires the I01, I01-T04 and I02 completion records, green automatic CI on the exact
 revision (D6) and its evidence; the development exception D-1 waives none of these. Production gates stay open.
