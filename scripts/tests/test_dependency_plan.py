@@ -206,9 +206,35 @@ class DependencyPlanTests(unittest.TestCase):
                                  "F04": {"evidence": self.evidence_file("registry FK checked")}},
                    "blocked": {"F04": "hold"}}
         errors = plan.check(self.baseline, self.amendments, without, self.empty, self.gated, merged)
-        self.assertTrue(any("W01 evidence lacks required statements ['§10.11 WITH CHECK']" in e for e in errors), errors)
+        self.assertTrue(any("W01 evidence lacks required statements ['§10.11 WITH CHECK', '§10.37 W01 part']" in e for e in errors), errors)
         self.assertTrue(any("F04 evidence lacks required statements ['ON DELETE RESTRICT']" in e for e in errors), errors)
-        self.assertEqual([], plan.missing_evidence_phrases("W01", Path(self.evidence_file(w01_tests + " §10.11 WITH CHECK"))))
+        self.assertEqual(["§10.37 W01 part"], plan.missing_evidence_phrases("W01", Path(self.evidence_file(w01_tests + " §10.11 WITH CHECK"))))
+        self.assertEqual([], plan.missing_evidence_phrases("W01", Path(self.evidence_file(w01_tests + " §10.11 WITH CHECK §10.37 W01 part"))))
+
+    def test_section_10_37_is_split_between_w01_and_ent_00_and_neither_part_can_be_skipped(self):
+        # ADR-015 A9 (owner decision D-11): W01 keeps §10.37 (its part) and ENT-00 must prove the PLAN_RESTRICTED part.
+        self.assertIn(37, plan.REQUIRED_SECURITY_TESTS["W01"])
+        self.assertIn("§10.37 W01 part", plan.REQUIRED_EVIDENCE_PHRASES["W01"])
+        self.assertEqual(["§10.37 PLAN_RESTRICTED"], plan.missing_evidence_phrases("ENT-00", Path(self.evidence_file("NoEntitlementQuery answers None"))))
+        self.assertEqual([], plan.missing_evidence_phrases("ENT-00", Path(self.evidence_file("§10.37 PLAN_RESTRICTED proven by a gated probe"))))
+        self.assertEqual(["§10.37 W01 part"], plan.missing_evidence_phrases("W01", Path(self.evidence_file("§10.37 §10.11 WITH CHECK"))))
+
+    def test_amendment_item_completion_must_carry_its_required_statements(self):
+        amendments, record = self.with_accepted_gate()
+        done = self.w00_done(record, evidence=self.evidence_file("§10.5 §10.11 §10.12 §10.14"))
+        original = dict(plan.REQUIRED_EVIDENCE_PHRASES)
+        try:
+            plan.REQUIRED_EVIDENCE_PHRASES["W00"] = ["a required W00 statement"]
+            errors = self.run_check(amendments, amendment_progress=done)
+            self.assertTrue(any("completed W00 evidence lacks required statements ['a required W00 statement']" in e for e in errors), errors)
+        finally:
+            plan.REQUIRED_EVIDENCE_PHRASES.clear()
+            plan.REQUIRED_EVIDENCE_PHRASES.update(original)
+
+    def test_b01_must_depend_on_the_entitlement_port(self):
+        amendments = [a for a in self.amendments if not (a["id"] == "B01" and "ENT-00" in a.get("depends_on", ""))]
+        errors = self.run_check(amendments=amendments)
+        self.assertTrue(any("B01 must depend on ENT-00" in e for e in errors), errors)
 
     # ---------- scope ----------
 

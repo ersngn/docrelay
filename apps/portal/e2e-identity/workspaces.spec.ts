@@ -122,6 +122,10 @@ for (const locale of ["tr", "en"] as const) {
     await fillOnboarding(page, locale, locale === "tr" ? "Çağrı Mali Müşavirlik" : "Northwind Studio", "TR");
     await expect(page.locator("[data-currency-preview]")).toContainText("TRY");
     await shot(page, testInfo, `${locale}-onboarding-filled`);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await shot(page, testInfo, `${locale}-onboarding-mobile`);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.setViewportSize({ width: 1280, height: 720 });
     await select(page, copy.countryLabel, countryName(locale, "US"));
     await expect(page.locator("[data-currency-preview]")).toContainText("USD");
     await select(page, copy.countryLabel, countryName(locale, "TR"));
@@ -168,7 +172,7 @@ test("W2: a second workspace, the list, switching A → B → A, refresh, back/f
   await switcher(page).locator(`[data-switch-to="${a}"]`).click(); // B → A
   await page.waitForURL(`${PORTAL}/en/w/${a}`);
   await expect(page.getByRole("heading", { level: 1, name: "Alpha Analytics" })).toBeVisible();
-  await expect(page.getByText("Beta Bureau")).toHaveCount(0); // B's content does not survive the switch
+  await expect(page.locator("main")).not.toContainText("Beta Bureau"); // B's content does not survive the switch (the switcher lists it)
   await switcher(page).getByRole("button").click();
   await switcher(page).locator(`[data-switch-to="${b}"]`).click(); // A → B
   await page.waitForURL(`${PORTAL}/en/w/${b}`);

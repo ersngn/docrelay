@@ -9,6 +9,7 @@ import { expect, test, type BrowserContext, type Page, type TestInfo } from "@pl
 
 import { access } from "../lib/i18n/messages/access.ts";
 import { auth } from "../lib/i18n/messages/auth.ts";
+import { errors } from "../lib/i18n/messages/errors.ts";
 
 const MAILPIT = process.env.DOCRELAY_E2E_MAILPIT_API ?? "";
 const PORTAL = "http://127.0.0.1:3202";
@@ -160,13 +161,15 @@ test("J4: signing out in one tab ends the session in the other; returnTo brings 
   await asClient(context, testInfo);
   const address = await activatedAccount(page, "en");
 
-  // returnTo: a business route without a session → sign-in → back to that route (W01 decides membership later).
+  // returnTo: a business route without a session → sign-in → back to that route; W01 then decides membership: this
+  // id is not the user's, so it is the non-disclosing not-found page, never workspace data.
   await page.goto(`/en/w/${WS}`);
   await page.waitForURL((url) => url.pathname === "/en/login");
   expect(new URL(page.url()).searchParams.get("reason")).toBeNull();
   await signIn(page, "en", address);
   await page.waitForURL(`${PORTAL}/en/w/${WS}`);
-  await expect(page.locator("[data-access-state=unavailable]")).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: errors.en.notFound.title })).toBeVisible();
+  await expect(page.locator("[data-current-workspace]")).toHaveCount(0);
 
   const other = await context.newPage();
   await other.goto("/en");
