@@ -12,4 +12,5 @@ async function forward(request: Request, { params }: RouteContext): Promise<Resp
   return forwardWorkspacesRequest(request, (await params).path ?? [], { apiOrigin: process.env.DOCRELAY_API_ORIGIN });
 }
 
-export { forward as GET, forward as POST, forward as DELETE, forward as PUT, forward as PATCH };
+// OPTIONS is exported too, so the gateway answers it with the same 404 instead of Next.js's automatic 204 (design §10.5).
+export { forward as GET, forward as POST, forward as DELETE, forward as PUT, forward as PATCH, forward as OPTIONS };

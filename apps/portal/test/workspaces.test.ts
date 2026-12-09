@@ -78,6 +78,7 @@ test("the gateway refuses a missing or malformed key, a wrong media type and an 
   assert.equal((await forwardWorkspacesRequest(post({ "content-type": "application/json", "idempotency-key": "has space in it 0123" }), [], { apiOrigin: API, fetch: upstream.send })).status, 400);
   assert.equal((await forwardWorkspacesRequest(post({ "content-type": "text/plain", "idempotency-key": SAMPLE_OPERATION }), [], { apiOrigin: API, fetch: upstream.send })).status, 415);
   assert.equal((await forwardWorkspacesRequest(new Request("https://portal.test/api/v1/workspaces/x/members"), ["x", "members"], { apiOrigin: API, fetch: upstream.send })).status, 404);
+  assert.equal((await forwardWorkspacesRequest(new Request("https://portal.test/api/v1/workspaces", { method: "OPTIONS" }), [], { apiOrigin: API, fetch: upstream.send })).status, 404);
   assert.equal((await forwardWorkspacesRequest(new Request("https://portal.test/api/v1/workspaces"), [], { apiOrigin: "not an origin", fetch: upstream.send })).status, 503);
   assert.equal(upstream.sent.length, 0);
 });

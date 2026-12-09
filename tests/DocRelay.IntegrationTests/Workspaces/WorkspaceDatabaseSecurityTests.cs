@@ -30,7 +30,7 @@ public sealed class WorkspaceDatabaseSecurityTests(PostgresFixture fixture) : IA
         _b = await WorkspaceFixtures.SeedUserAsync(db, "b");
         _wa = await WorkspaceFixtures.SeedWorkspaceAsync(db, _a);
         _wb = await WorkspaceFixtures.SeedWorkspaceAsync(db, _b);
-        await WorkspaceFixtures.SeedReservationAsync(db, _b, "b-key-0123456789abcdef", _wb, "completed");
+        await WorkspaceFixtures.SeedReservationAsync(db, _b, "b-key-0123456789abcdef", Guid.CreateVersion7(), "pending");
     }
 
     public ValueTask DisposeAsync() => TestCleanup.DisposeAllAsync(db);
@@ -259,7 +259,9 @@ public sealed class WorkspaceDatabaseSecurityTests(PostgresFixture fixture) : IA
             user: _a, values: [_b]));
         await RoleSql.AssertDeniedAsync(Control, WorkspaceFixtures.InsertReservation, user: _a, values: WorkspaceFixtures.Reservation(_b, "a-forged-key-0123456789", Guid.CreateVersion7(), "pending"));
         await RoleSql.AssertDeniedAsync(Control, WorkspaceFixtures.InsertReservation, user: _a, values: WorkspaceFixtures.Reservation(_a, "a-done-key-0123456789", Guid.CreateVersion7(), "completed"));
-        Assert.Equal("completed", await Admin.ScalarAsync<string>(db, "SELECT status FROM workspace.creation_requests WHERE user_id = $1", _b));
+        // B's pending reservation is untouched: a forged completion would have changed the status and set completed_at.
+        Assert.Equal("pending|", await Admin.ScalarAsync<string>(db,
+            "SELECT status || '|' || coalesce(completed_at::text, '') FROM workspace.creation_requests WHERE user_id = $1", _b));
     }
 
     [Fact]

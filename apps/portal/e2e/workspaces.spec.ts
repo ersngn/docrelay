@@ -28,6 +28,7 @@ for (const locale of LOCALES) {
 test("the workspaces gateway is an allow-list: other methods, paths and query keys are 404 without an upstream call", async ({ request }) => {
   for (const [method, path] of [
     ["DELETE", "/api/v1/workspaces"],
+    ["OPTIONS", "/api/v1/workspaces"],
     ["GET", "/api/v1/workspaces?other=1"],
     ["GET", "/api/v1/workspaces?limit=1e2"],
     ["GET", "/api/v1/workspaces/not-a-uuid"],
