@@ -89,4 +89,15 @@ public sealed class WorkspaceBootstrapGuardrailTests
         Assert.Equal(["CreationRequestRow", "DirectoryMembershipRow", "DirectoryWorkspaceRow"],
             workspace.Model.GetEntityTypes().Select(static e => e.ClrType.Name).Order(StringComparer.Ordinal));
     }
+
+    /// <summary>§10.36 / I-13 (ADR-015 §7): the Workspaces module references no Billing assembly, so W01 cannot provision a trial.</summary>
+    [Fact]
+    public void Workspaces_reference_no_billing_assembly()
+    {
+        var offenders = Assemblies.Where(static a => a.GetName().Name!.StartsWith("DocRelay.Workspaces.", StringComparison.Ordinal))
+            .SelectMany(static a => a.GetReferencedAssemblies().Select(r => $"{a.GetName().Name} -> {r.Name}"))
+            .Where(static r => r.Contains("-> DocRelay.Billing.", StringComparison.Ordinal))
+            .ToList();
+        Assert.Empty(offenders);
+    }
 }

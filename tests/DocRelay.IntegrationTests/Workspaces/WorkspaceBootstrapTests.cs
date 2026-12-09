@@ -479,6 +479,32 @@ public sealed partial class WorkspaceBootstrapTests(PostgresFixture fixture) : I
         Assert.Equal(HttpStatusCode.Created, independent.StatusCode);
     }
 
+    /// <summary>
+    /// B8 (D-7, ADR-015 A9 R1): concurrent requests with different keys can never exceed the limit, because the per-user
+    /// advisory lock serializes the count and the insert; other users are unaffected.
+    /// </summary>
+    [Fact]
+    public async Task D7_concurrent_new_keys_never_exceed_the_per_user_limit()
+    {
+        var host = await _kit.StartAsync(new Dictionary<string, string?> { ["Workspaces:Bootstrap:MaxReservationsPerWindow"] = "3" });
+        var owner = await _kit.SignedInUserAsync(host);
+        var responses = await Task.WhenAll(Enumerable.Range(0, 10).Select(i => CreateAsync(owner.Browser, NewKey(), Body(name: $"Parallel {i}"))));
+        try
+        {
+            Assert.Equal(3, responses.Count(static r => r.StatusCode == HttpStatusCode.Created));
+            Assert.Equal(7, responses.Count(static r => r.StatusCode == HttpStatusCode.TooManyRequests));
+            Assert.Equal(3L, await Admin.ScalarAsync<long>(_kit.Db, "SELECT count(*) FROM workspace.creation_requests WHERE user_id = $1", owner.UserId));
+            Assert.Equal(3L, await Admin.CountAsync(_kit.Db, "workspace.workspaces"));
+        }
+        finally
+        {
+            foreach (var response in responses)
+            {
+                response.Dispose();
+            }
+        }
+    }
+
     [Fact]
     public async Task D8_a_spent_or_failed_key_is_a_permanent_409_and_never_creates_or_takes_over()
     {
