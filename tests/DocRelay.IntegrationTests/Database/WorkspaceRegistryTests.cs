@@ -43,7 +43,7 @@ public sealed class WorkspaceRegistryTests(PostgresFixture db) : IAsyncLifetime
         await using var connection = await AdminAsync();
         await using var command = new NpgsqlCommand("""
             SELECT policyname, permissive, cmd, roles::text[], qual, with_check
-            FROM pg_policies WHERE schemaname = 'workspace' AND tablename = 'workspaces'
+            FROM pg_policies WHERE schemaname = 'workspace' AND tablename = 'workspaces' AND policyname = 'tenant_scope'
             """, connection);
         await using var reader = await command.ExecuteReaderAsync(Ct);
 
@@ -54,7 +54,7 @@ public sealed class WorkspaceRegistryTests(PostgresFixture db) : IAsyncLifetime
         Assert.Equal([DatabaseRoles.Runtime], reader.GetFieldValue<string[]>(3));
         var qual = reader.GetString(4);
         var check = reader.GetString(5);
-        Assert.False(await reader.ReadAsync(Ct), "exactly one policy expected on workspace.workspaces");
+        Assert.False(await reader.ReadAsync(Ct), "exactly one tenant_scope policy expected on workspace.workspaces");
         await reader.DisposeAsync();
 
         // Exact expression: PostgreSQL's deparse of the canonical registry expression, taken from the F02
@@ -68,7 +68,7 @@ public sealed class WorkspaceRegistryTests(PostgresFixture db) : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Registry_has_enable_and_force_rls_and_a_select_only_runtime_grant()
+    public async Task Registry_has_enable_and_force_rls_and_no_table_level_runtime_write_grant()
     {
         await using var connection = await AdminAsync();
         await using var command = new NpgsqlCommand("""
@@ -93,6 +93,17 @@ public sealed class WorkspaceRegistryTests(PostgresFixture db) : IAsyncLifetime
         }
 
         Assert.Equal(DatabaseRoles.Migrator, reader.GetString(10));
+        await reader.DisposeAsync();
+
+        // W01 (ADR-015 A9 R6): INSERT exactly on the creation columns; never on the verification time, version or timestamps.
+        await using var columns = new NpgsqlCommand("""
+            SELECT string_agg(a.attname, ',' ORDER BY a.attnum)
+            FROM pg_attribute a
+            WHERE a.attrelid = 'workspace.workspaces'::regclass AND a.attnum > 0 AND NOT a.attisdropped
+              AND has_column_privilege($1, a.attrelid, a.attnum, 'INSERT')
+            """, connection);
+        columns.Parameters.Add(new NpgsqlParameter { Value = DatabaseRoles.Runtime });
+        Assert.Equal("id,name,slug,status,locale,time_zone,billing_country,currency,region_code", (string?)await columns.ExecuteScalarAsync(Ct));
     }
 
     // ---------- §10.11: runtime role sees only its scope; writes are denied ----------
@@ -105,12 +116,12 @@ public sealed class WorkspaceRegistryTests(PostgresFixture db) : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData("INSERT INTO workspace.workspaces (id, name, slug, locale, time_zone, billing_country, currency, region_code) VALUES ($1, 'x', $2, 'en', 'UTC', 'TR', 'TRY', 'eu')")]
     [InlineData("UPDATE workspace.workspaces SET name = 'changed' WHERE id = $1")]
     [InlineData("DELETE FROM workspace.workspaces WHERE id = $1")]
-    public async Task S10_11_runtime_role_cannot_write_the_registry_in_w00(string sql)
+    public async Task S10_11_runtime_role_cannot_update_or_delete_the_registry(string sql)
     {
-        // W00 grants SELECT only. The WITH CHECK half of §10.11 becomes testable in W01, when INSERT is granted.
+        // W00 granted SELECT only; W01 adds the column-level INSERT of the creation columns (ADR-015 A9 R6), whose WITH CHECK
+        // half of §10.11 is tested in WorkspaceDatabaseSecurityTests. UPDATE belongs to W02; DELETE to no runtime role.
         await using var connection = new NpgsqlConnection(db.RuntimeConnectionString);
         await connection.OpenAsync(Ct);
         await using var transaction = await connection.BeginTransactionAsync(Ct);
@@ -118,11 +129,7 @@ public sealed class WorkspaceRegistryTests(PostgresFixture db) : IAsyncLifetime
 #pragma warning disable CA2100 // test-only constant SQL; values are bind parameters
         await using var command = new NpgsqlCommand(sql, connection, transaction);
 #pragma warning restore CA2100
-        command.Parameters.Add(new NpgsqlParameter { Value = sql.StartsWith("INSERT", StringComparison.Ordinal) ? Guid.CreateVersion7() : _wa });
-        if (sql.Contains("$2", StringComparison.Ordinal))
-        {
-            command.Parameters.Add(new NpgsqlParameter { Value = "slug-" + Guid.NewGuid().ToString("N") });
-        }
+        command.Parameters.Add(new NpgsqlParameter { Value = _wa });
 
         var error = await Assert.ThrowsAsync<PostgresException>(() => command.ExecuteNonQueryAsync(Ct));
         Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, error.SqlState);

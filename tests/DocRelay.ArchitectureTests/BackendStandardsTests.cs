@@ -361,6 +361,8 @@ public sealed partial class BackendStandardsTests
             "DocRelay.BuildingBlocks.Infrastructure.Persistence.TenantUnitOfWork",
             "DocRelay.Identity.Infrastructure.Accounts.IdentityUserStore",
             "DocRelay.Identity.Infrastructure.Verification.VerificationTokenStore",
+            // W01 phase B: inside ExecuteInTenantTransactionAsync work of the bootstrap handler's tenant unit of work.
+            "DocRelay.Workspaces.Infrastructure.Persistence.WorkspaceStore",
         ], owners);
     }
 
@@ -414,6 +416,12 @@ public sealed partial class BackendStandardsTests
         [
             "DocRelay.Identity.Application.Accounts.Register.RegisterHandler.HandleAsync",
             "DocRelay.Identity.Application.Verification.VerificationReissue.ReissueAsync",
+            // W01 (ADR-015 A9 R7, owner decision D-21): exactly the four reviewed Workspaces use cases, each for the verified
+            // business subject (WorkspaceActor.BusinessUserId), never a request value.
+            "DocRelay.Workspaces.Application.Bootstrap.CreateWorkspaceHandler.CompleteReservationAsync",
+            "DocRelay.Workspaces.Application.Bootstrap.WorkspaceBootstrapAuthorizer.AuthorizeAsync",
+            "DocRelay.Workspaces.Application.Directory.ListWorkspacesHandler.HandleAsync",
+            "DocRelay.Workspaces.Application.Workspaces.WorkspaceMemberAuthorizer.AuthorizeAsync",
         ], callers);
     }
 

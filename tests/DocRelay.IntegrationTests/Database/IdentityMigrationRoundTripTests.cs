@@ -29,6 +29,13 @@ public sealed class IdentityMigrationRoundTripTests(PostgresFixture db)
             await MigrationRunner.MigrateAllAsync(migrator, NullLogger.Instance, Ct);
             Assert.Equal(1L, await CountAsync(database, "SELECT count(*) FROM pg_class WHERE oid = to_regclass('identity.outbound_messages')"));
 
+            // W01's memberships and creation_requests reference identity.users (ON DELETE RESTRICT), so the Workspaces
+            // module is first rolled back to the W00 registry, in reverse migration order.
+            await using (var workspaces = MigrationRunner.Modules.Single(static m => m.Module == "Workspaces").CreateContext(migrator))
+            {
+                await workspaces.GetService<IMigrator>().MigrateAsync("20261129121732_WorkspaceRegistry", cancellationToken: Ct);
+            }
+
             await using (var identity = Identity(migrator))
             {
                 var initial = identity.Database.GetMigrations().First();
