@@ -1,3 +1,5 @@
+using DocRelay.Audit.Contracts;
+using DocRelay.BuildingBlocks.Infrastructure.Messaging;
 using DocRelay.BuildingBlocks.Infrastructure.Modules;
 using DocRelay.BuildingBlocks.Infrastructure.Persistence;
 using DocRelay.Audit.Infrastructure.Persistence;
@@ -6,7 +8,10 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace DocRelay.Audit.Infrastructure;
 
-/// <summary>Service registration for the Audit module. Handlers and entities arrive with their stories.</summary>
+/// <summary>
+/// Service registration for the Audit module. It owns the <see cref="AuditRequested"/> event contract (registered here once for
+/// every producer); its consumer, handlers and entities arrive with U01.
+/// </summary>
 public sealed class AuditModule : IModule
 {
     public string Name => "Audit";
@@ -18,5 +23,6 @@ public sealed class AuditModule : IModule
 
         services.AddDocRelayPersistence(configuration);
         services.AddTenantDbContext<AuditDbContext>(AuditDbContext.SchemaName);
+        services.AddIntegrationEvent<AuditRequested>(AuditRequested.Name, AuditRequested.SchemaVersion);
     }
 }

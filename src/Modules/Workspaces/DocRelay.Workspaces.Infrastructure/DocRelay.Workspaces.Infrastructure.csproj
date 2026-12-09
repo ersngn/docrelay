@@ -12,6 +12,8 @@
                       LogicalName="Workspaces/Migrations/20261128213517_InitialSchema/%(Filename)%(Extension)" />
     <EmbeddedResource Include="Persistence/Migrations/Sql/20261129121732_WorkspaceRegistry/*.sql"
                       LogicalName="Workspaces/Migrations/20261129121732_WorkspaceRegistry/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Persistence/Migrations/Sql/20261209170844_WorkspaceOnboarding/*.sql"
+                      LogicalName="Workspaces/Migrations/20261209170844_WorkspaceOnboarding/%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

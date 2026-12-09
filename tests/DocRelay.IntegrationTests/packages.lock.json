@@ -968,6 +968,7 @@
       "docrelay.workspaces.application": {
         "type": "Project",
         "dependencies": {
+          "DocRelay.Audit.Contracts": "[1.0.0, )",
           "DocRelay.BuildingBlocks.Application": "[1.0.0, )",
           "DocRelay.Workspaces.Contracts": "[1.0.0, )",
           "DocRelay.Workspaces.Domain": "[1.0.0, )"

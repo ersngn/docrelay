@@ -1,12 +1,29 @@
+using DocRelay.BuildingBlocks.Infrastructure.ControlPlane;
+using DocRelay.BuildingBlocks.Infrastructure.Cqrs;
+using DocRelay.BuildingBlocks.Infrastructure.Messaging;
 using DocRelay.BuildingBlocks.Infrastructure.Modules;
 using DocRelay.BuildingBlocks.Infrastructure.Persistence;
+using DocRelay.BuildingBlocks.Infrastructure.Validation;
+using DocRelay.Workspaces.Application;
+using DocRelay.Workspaces.Application.Bootstrap;
+using DocRelay.Workspaces.Application.Directory;
+using DocRelay.Workspaces.Application.Workspaces;
+using DocRelay.Workspaces.Contracts;
+using DocRelay.Workspaces.Infrastructure.Bootstrap;
+using DocRelay.Workspaces.Infrastructure.Directory;
 using DocRelay.Workspaces.Infrastructure.Persistence;
+using DocRelay.Workspaces.Infrastructure.Validation;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using System.Globalization;
 
 namespace DocRelay.Workspaces.Infrastructure;
 
-/// <summary>Service registration for the Workspaces module. Handlers and entities arrive with their stories.</summary>
+/// <summary>
+/// Composition of the Workspaces module: the tenant context (registry, memberships, settings), the control-plane context
+/// (directory and reservations, ADR-015 §5), the W01 use cases with their ports, and the <see cref="WorkspaceCreated"/>
+/// event contract. Nothing connects at startup.
+/// </summary>
 public sealed class WorkspacesModule : IModule
 {
     public string Name => "Workspaces";
@@ -18,5 +35,48 @@ public sealed class WorkspacesModule : IModule
 
         services.AddDocRelayPersistence(configuration);
         services.AddTenantDbContext<WorkspacesDbContext>(WorkspacesDbContext.SchemaName);
+        services.AddDocRelayControlPlane(configuration);
+        services.AddControlPlaneDbContext<WorkspaceControlDbContext>(WorkspacesDbContext.SchemaName);
+
+        services.AddSingleton(ReadBootstrapOptions(configuration.GetSection(WorkspaceBootstrapOptions.SectionName)));
+
+        services.AddScoped<IMembershipDirectory, MembershipDirectory>();
+        services.AddScoped<ICreationReservationStore, CreationReservationStore>();
+        services.AddScoped<IWorkspaceStore, WorkspaceStore>();
+        services.AddScoped<IWorkspaceBootstrapLog, WorkspaceBootstrapLog>();
+        services.AddScoped<WorkspaceBootstrapState>();
+        services.AddIntegrationEvent<WorkspaceCreated>(WorkspaceCreated.Name, WorkspaceCreated.SchemaVersion);
+
+        services.AddQueryHandler<ListWorkspacesQuery, BuildingBlocks.Application.Pagination.Page<DirectoryEntry>, ListWorkspacesHandler>();
+        services.AddRequestAuthorizer<ListWorkspacesQuery, ListWorkspacesAuthorizer>();
+        services.AddQueryHandler<GetWorkspaceQuery, WorkspaceDetails, GetWorkspaceHandler>();
+        services.AddRequestAuthorizer<GetWorkspaceQuery, WorkspaceMemberAuthorizer>();
+        services.AddCommandHandler<CreateWorkspaceCommand, CreatedWorkspace, CreateWorkspaceHandler>();
+        services.AddRequestAuthorizer<CreateWorkspaceCommand, WorkspaceBootstrapAuthorizer>();
+        services.AddRequestValidator<CreateWorkspaceCommand, CreateWorkspaceCommandValidator>();
     }
+
+    /// <summary>Reads the bootstrap limits (absent values keep the approved defaults); invalid values fail at startup.</summary>
+    internal static WorkspaceBootstrapOptions ReadBootstrapOptions(IConfigurationSection section)
+    {
+        var options = new WorkspaceBootstrapOptions();
+        options.LeaseDuration = Duration(section, nameof(options.LeaseDuration), options.LeaseDuration);
+        options.ReplayWindow = Duration(section, nameof(options.ReplayWindow), options.ReplayWindow);
+        options.InProgressRetryAfter = Duration(section, nameof(options.InProgressRetryAfter), options.InProgressRetryAfter);
+        if (section[nameof(options.MaxReservationsPerWindow)] is { } max)
+        {
+            options.MaxReservationsPerWindow = int.TryParse(max, NumberStyles.None, CultureInfo.InvariantCulture, out var value) && value > 0
+                ? value
+                : throw new InvalidOperationException($"{section.Path}:{nameof(options.MaxReservationsPerWindow)} must be a positive integer.");
+        }
+
+        return options;
+    }
+
+    private static TimeSpan Duration(IConfigurationSection section, string key, TimeSpan fallback) =>
+        section[key] is not { } raw
+            ? fallback
+            : TimeSpan.TryParse(raw, CultureInfo.InvariantCulture, out var value) && value > TimeSpan.Zero
+                ? value
+                : throw new InvalidOperationException($"{section.Path}:{key} must be a positive time span.");
 }

@@ -1,5 +1,6 @@
 using DocRelay.BuildingBlocks.Application.Cqrs;
 using DocRelay.BuildingBlocks.Application.Results;
+using DocRelay.BuildingBlocks.Application.Security;
 using DocRelay.BuildingBlocks.Application.Tenancy;
 
 namespace DocRelay.BuildingBlocks.Application.Transactions;
@@ -59,7 +60,9 @@ public sealed class TransactionBehavior<TRequest, TResult>(ITenantUnitOfWork uni
     {
         ArgumentNullException.ThrowIfNull(next);
 
-        if (!IsCommand || !workspaceScope.HasWorkspace)
+        // The workspace bootstrap request owns its boundaries (ADR-015 A9, D-21): phase B in its own tenant transaction and
+        // phase C only after that commit is verified. It is the only request type this behavior ever skips.
+        if (!IsCommand || !workspaceScope.HasWorkspace || request is IWorkspaceBootstrapRequest)
         {
             return await next(cancellationToken).ConfigureAwait(false);
         }

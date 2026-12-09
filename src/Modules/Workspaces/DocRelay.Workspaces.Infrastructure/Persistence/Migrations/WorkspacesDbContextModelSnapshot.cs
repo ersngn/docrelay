@@ -23,6 +23,259 @@ namespace DocRelay.Workspaces.Infrastructure.Persistence.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("DocRelay.Workspaces.Infrastructure.Persistence.CreationRequestRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("completed_at");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<Guid>("CreatedWorkspaceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_workspace_id");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at");
+
+                    b.Property<string>("IdempotencyKey")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)")
+                        .HasColumnName("idempotency_key");
+
+                    b.Property<Guid?>("LeaseToken")
+                        .HasColumnType("uuid")
+                        .HasColumnName("lease_token");
+
+                    b.Property<DateTimeOffset?>("LeaseUntil")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("lease_until");
+
+                    b.Property<byte[]>("RequestHash")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("request_hash");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("status")
+                        .HasDefaultValueSql("'pending'");
+
+                    b.Property<short?>("StatusCode")
+                        .HasColumnType("smallint")
+                        .HasColumnName("status_code");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id")
+                        .HasName("pk_creation_requests");
+
+                    b.HasAlternateKey("CreatedWorkspaceId")
+                        .HasName("uq_creation_requests_created_workspace_id");
+
+                    b.HasAlternateKey("UserId", "IdempotencyKey")
+                        .HasName("uq_creation_requests_user_key");
+
+                    b.HasIndex("UserId", "CreatedAt")
+                        .HasDatabaseName("ix_creation_requests_user_created_at");
+
+                    b.ToTable("creation_requests", "workspace", t =>
+                        {
+                            t.HasCheckConstraint("ck_creation_requests_completed", "status <> 'completed' OR (status_code = 201 AND completed_at IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_creation_requests_created_workspace_id_uuidv7", "COALESCE(uuid_extract_version(created_workspace_id), 0) = 7");
+
+                            t.HasCheckConstraint("ck_creation_requests_id_uuidv7", "COALESCE(uuid_extract_version(id), 0) = 7");
+
+                            t.HasCheckConstraint("ck_creation_requests_idempotency_key", "char_length(idempotency_key) BETWEEN 16 AND 120");
+
+                            t.HasCheckConstraint("ck_creation_requests_lease", "status <> 'pending' OR (lease_token IS NOT NULL AND lease_until IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_creation_requests_request_hash", "octet_length(request_hash) = 32");
+
+                            t.HasCheckConstraint("ck_creation_requests_status", "status IN ('pending', 'completed', 'failed')");
+                        });
+                });
+
+            modelBuilder.Entity("DocRelay.Workspaces.Infrastructure.Persistence.MembershipRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<bool>("CanDownload")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("can_download");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasMaxLength(48)
+                        .HasColumnType("character varying(48)")
+                        .HasColumnName("role");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(48)
+                        .HasColumnType("character varying(48)")
+                        .HasColumnName("status")
+                        .HasDefaultValueSql("'active'");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.Property<long>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(1L)
+                        .HasColumnName("version");
+
+                    b.Property<Guid>("WorkspaceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("workspace_id");
+
+                    b.HasKey("Id")
+                        .HasName("pk_memberships");
+
+                    b.HasAlternateKey("WorkspaceId", "Id")
+                        .HasName("uq_memberships_workspace_id");
+
+                    b.HasAlternateKey("WorkspaceId", "UserId")
+                        .HasName("uq_memberships_workspace_user");
+
+                    b.HasIndex("UserId", "Status")
+                        .HasDatabaseName("ix_memberships_user_status");
+
+                    b.HasIndex("WorkspaceId", "Role", "Status")
+                        .HasDatabaseName("ix_memberships_workspace_role_status");
+
+                    b.ToTable("memberships", "workspace", t =>
+                        {
+                            t.HasCheckConstraint("ck_memberships_id_not_empty", "id <> '00000000-0000-0000-0000-000000000000'::uuid");
+
+                            t.HasCheckConstraint("ck_memberships_id_uuidv7", "COALESCE(uuid_extract_version(id), 0) = 7");
+
+                            t.HasCheckConstraint("ck_memberships_role", "role IN ('owner', 'admin', 'member', 'viewer')");
+
+                            t.HasCheckConstraint("ck_memberships_status", "status IN ('active', 'suspended', 'removed')");
+
+                            t.HasCheckConstraint("ck_memberships_version", "version > 0");
+                        });
+                });
+
+            modelBuilder.Entity("DocRelay.Workspaces.Infrastructure.Persistence.SettingsRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<string>("DefaultAccessPolicy")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(48)
+                        .HasColumnType("character varying(48)")
+                        .HasColumnName("default_access_policy")
+                        .HasDefaultValueSql("'link_only'");
+
+                    b.Property<int?>("LinkTtlHours")
+                        .HasColumnType("integer")
+                        .HasColumnName("link_ttl_hours");
+
+                    b.Property<string>("Locale")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasColumnName("locale");
+
+                    b.Property<bool>("OwnerMfaRequired")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("owner_mfa_required");
+
+                    b.Property<int?>("RetentionDays")
+                        .HasColumnType("integer")
+                        .HasColumnName("retention_days");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<long>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(1L)
+                        .HasColumnName("version");
+
+                    b.Property<Guid>("WorkspaceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("workspace_id");
+
+                    b.HasKey("Id")
+                        .HasName("pk_settings");
+
+                    b.HasAlternateKey("WorkspaceId")
+                        .HasName("uq_settings_workspace");
+
+                    b.HasAlternateKey("WorkspaceId", "Id")
+                        .HasName("uq_settings_workspace_id");
+
+                    b.ToTable("settings", "workspace", t =>
+                        {
+                            t.HasCheckConstraint("ck_settings_default_access_policy", "default_access_policy IN ('link_only', 'email_otp')");
+
+                            t.HasCheckConstraint("ck_settings_id_not_empty", "id <> '00000000-0000-0000-0000-000000000000'::uuid");
+
+                            t.HasCheckConstraint("ck_settings_id_uuidv7", "COALESCE(uuid_extract_version(id), 0) = 7");
+
+                            t.HasCheckConstraint("ck_settings_link_ttl_hours", "link_ttl_hours IS NULL OR link_ttl_hours > 0");
+
+                            t.HasCheckConstraint("ck_settings_retention_days", "retention_days IS NULL OR retention_days > 0");
+
+                            t.HasCheckConstraint("ck_settings_version", "version > 0");
+                        });
+                });
+
             modelBuilder.Entity("DocRelay.Workspaces.Infrastructure.Persistence.WorkspaceRegistryRow", b =>
                 {
                     b.Property<Guid>("Id")
