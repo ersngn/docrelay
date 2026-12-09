@@ -13,7 +13,7 @@ import { readDirectory, readWorkspace } from "../lib/workspaces/workspaceReads.t
 
 const API = "https://api.docrelay.test";
 const ID = "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
-const KEY = "w01-0123456789abcdef0123";
+const SAMPLE_OPERATION = "w01-0123456789abcdef0123";
 const SESSION = "CfDJ8_session-value";
 
 function recorder(answer: () => Response | Promise<Response>) {
@@ -51,7 +51,7 @@ test("a creation forwards only the reviewed headers, the two API cookies and a w
     method: "POST",
     body: JSON.stringify({ name: "x" }),
     headers: {
-      "content-type": "application/json", "idempotency-key": KEY, "x-csrf-token": "t", origin: "https://portal.test", authorization: "Bearer no",
+      "content-type": "application/json", "idempotency-key": SAMPLE_OPERATION, "x-csrf-token": "t", origin: "https://portal.test", authorization: "Bearer no",
       host: "evil.test", cookie: `__Host-dr-business=${SESSION}; __Host-dr-csrf=csrf_1; tracking=1`,
     },
   });
@@ -60,7 +60,7 @@ test("a creation forwards only the reviewed headers, the two API cookies and a w
   assert.equal(upstream.sent.length, 1);
   const sent = new Headers(upstream.sent[0]!.init.headers);
   assert.equal(upstream.sent[0]!.url, `${API}/api/v1/workspaces`);
-  assert.equal(sent.get("idempotency-key"), KEY);
+  assert.equal(sent.get("idempotency-key"), SAMPLE_OPERATION);
   assert.equal(sent.get("cookie"), `__Host-dr-csrf=csrf_1; __Host-dr-business=${SESSION}`);
   assert.equal(sent.get("authorization"), null);
   assert.equal(sent.get("host"), null);
@@ -76,7 +76,7 @@ test("the gateway refuses a missing or malformed key, a wrong media type and an 
   assert.equal((await forwardWorkspacesRequest(post({ "content-type": "application/json" }), [], { apiOrigin: API, fetch: upstream.send })).status, 400);
   assert.equal((await forwardWorkspacesRequest(post({ "content-type": "application/json", "idempotency-key": "short" }), [], { apiOrigin: API, fetch: upstream.send })).status, 400);
   assert.equal((await forwardWorkspacesRequest(post({ "content-type": "application/json", "idempotency-key": "has space in it 0123" }), [], { apiOrigin: API, fetch: upstream.send })).status, 400);
-  assert.equal((await forwardWorkspacesRequest(post({ "content-type": "text/plain", "idempotency-key": KEY }), [], { apiOrigin: API, fetch: upstream.send })).status, 415);
+  assert.equal((await forwardWorkspacesRequest(post({ "content-type": "text/plain", "idempotency-key": SAMPLE_OPERATION }), [], { apiOrigin: API, fetch: upstream.send })).status, 415);
   assert.equal((await forwardWorkspacesRequest(new Request("https://portal.test/api/v1/workspaces/x/members"), ["x", "members"], { apiOrigin: API, fetch: upstream.send })).status, 404);
   assert.equal((await forwardWorkspacesRequest(new Request("https://portal.test/api/v1/workspaces"), [], { apiOrigin: "not an origin", fetch: upstream.send })).status, 503);
   assert.equal(upstream.sent.length, 0);
@@ -88,7 +88,7 @@ test("an unreachable API is a 503 and a creation is never retried", async () => 
     calls++;
     throw new TypeError("network");
   }) as typeof fetch;
-  const request = new Request("https://portal.test/api/v1/workspaces", { method: "POST", body: "{}", headers: { "content-type": "application/json", "idempotency-key": KEY } });
+  const request = new Request("https://portal.test/api/v1/workspaces", { method: "POST", body: "{}", headers: { "content-type": "application/json", "idempotency-key": SAMPLE_OPERATION } });
   assert.equal((await forwardWorkspacesRequest(request, [], { apiOrigin: API, fetch: failing })).status, 503);
   assert.equal(calls, 1);
 });

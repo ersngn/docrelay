@@ -301,7 +301,7 @@ public sealed class WorkspaceDatabaseSecurityTests(PostgresFixture fixture) : IA
     [Fact]
     public async Task S10_19_reservation_uniqueness_one_row_per_user_and_key_independent_users_and_one_owner_per_reserved_id()
     {
-        const string key = "same-key-0123456789abcdef";
+        const string sameOperation = "same-operation-0123456789";
 
         // Two concurrent transactions of A insert the same key: the second waits on the unique index, then fails.
         await using var first = new NpgsqlConnection(Control);
@@ -312,20 +312,20 @@ public sealed class WorkspaceDatabaseSecurityTests(PostgresFixture fixture) : IA
         await using var t2 = await second.BeginTransactionAsync(Ct);
         await RoleSql.SetOnAsync(first, t1, _a, null);
         await RoleSql.SetOnAsync(second, t2, _a, null);
-        await RoleSql.RunOnAsync(first, t1, WorkspaceFixtures.InsertReservation, WorkspaceFixtures.Reservation(_a, key, Guid.CreateVersion7(), "pending"));
-        var racing = RoleSql.RunOnAsync(second, t2, WorkspaceFixtures.InsertReservation, WorkspaceFixtures.Reservation(_a, key, Guid.CreateVersion7(), "pending"));
+        await RoleSql.RunOnAsync(first, t1, WorkspaceFixtures.InsertReservation, WorkspaceFixtures.Reservation(_a, sameOperation, Guid.CreateVersion7(), "pending"));
+        var racing = RoleSql.RunOnAsync(second, t2, WorkspaceFixtures.InsertReservation, WorkspaceFixtures.Reservation(_a, sameOperation, Guid.CreateVersion7(), "pending"));
         await WorkspaceFixtures.WaitUntilBlockedAsync(db, second.ProcessID);
         await t1.CommitAsync(Ct);
         var raced = await Assert.ThrowsAsync<PostgresException>(() => racing);
         Assert.Equal(UniqueViolation, raced.SqlState);
-        Assert.Equal(1L, await Admin.ScalarAsync<long>(db, "SELECT count(*) FROM workspace.creation_requests WHERE user_id = $1 AND idempotency_key = $2", _a, key));
+        Assert.Equal(1L, await Admin.ScalarAsync<long>(db, "SELECT count(*) FROM workspace.creation_requests WHERE user_id = $1 AND idempotency_key = $2", _a, sameOperation));
 
         // The same key for B is an independent reservation.
-        Assert.Equal(1L, await RoleSql.ExecAsync(Control, WorkspaceFixtures.InsertReservation, user: _b, values: WorkspaceFixtures.Reservation(_b, key, Guid.CreateVersion7(), "pending")));
-        Assert.Equal(2L, await Admin.ScalarAsync<long>(db, "SELECT count(*) FROM workspace.creation_requests WHERE idempotency_key = $1", key));
+        Assert.Equal(1L, await RoleSql.ExecAsync(Control, WorkspaceFixtures.InsertReservation, user: _b, values: WorkspaceFixtures.Reservation(_b, sameOperation, Guid.CreateVersion7(), "pending")));
+        Assert.Equal(2L, await Admin.ScalarAsync<long>(db, "SELECT count(*) FROM workspace.creation_requests WHERE idempotency_key = $1", sameOperation));
 
         // A reserved workspace id is owned by one reservation only, even across users.
-        var reserved = await Admin.ScalarAsync<Guid>(db, "SELECT created_workspace_id FROM workspace.creation_requests WHERE user_id = $1 AND idempotency_key = $2", _a, key);
+        var reserved = await Admin.ScalarAsync<Guid>(db, "SELECT created_workspace_id FROM workspace.creation_requests WHERE user_id = $1 AND idempotency_key = $2", _a, sameOperation);
         var duplicate = await Assert.ThrowsAsync<PostgresException>(() =>
             RoleSql.ExecAsync(Control, WorkspaceFixtures.InsertReservation, user: _b, values: WorkspaceFixtures.Reservation(_b, "other-key-0123456789abc", reserved, "pending")));
         Assert.Equal(UniqueViolation, duplicate.SqlState);

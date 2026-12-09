@@ -135,15 +135,17 @@ class RepositoryExceptionTests(unittest.TestCase):
         manifests = sorted(folder.glob('*.json'))
         for path in manifests:
             value = compat.load_manifest(path)
-            self.assertLessEqual(len(value['allowedErrors']), 3, path.name)
-        # Exactly the owner-approved exceptions, each with exactly its approved findings. CR-I01-05 (PR #23) ended
-        # with its merge and was removed by the next contract change; CR-I01-08 is ADR-015 Amendment A5 (PR #37).
-        self.assertEqual(['CR-I01-08.json'], [p.name for p in manifests])
+            # A small, reviewed set per manifest. W01 raised the cap from 3 to 4: CR-W01-01's four findings are one logical
+            # change (four fields of one list item that the control-plane grant cannot read; owner decision D-2).
+            self.assertLessEqual(len(value['allowedErrors']), 4, path.name)
+        # Exactly the owner-approved exceptions, each with exactly its approved findings. CR-I01-05 (PR #23) and CR-I01-08
+        # (ADR-015 Amendment A5, PR #37) ended with their merges and were removed by the next contract change; CR-W01-01 is
+        # ADR-015 Amendment A9.1 (W01, owner decision D-2).
+        self.assertEqual(['CR-W01-01.json'], [p.name for p in manifests])
         self.assertEqual(
-            ['POST /auth/email/verify added the new required request property `acceptTerms`',
-             'POST /auth/email/verify added the new required request property `locale`',
-             'POST /auth/email/verify added the new required request property `termsVersion`'],
-            compat.load_manifest(folder / 'CR-I01-08.json')['allowedErrors'])
+            [f'GET /workspaces removed the required property `items/items/{field}` from the response with the `200` status'
+             for field in ('billingCountry', 'currency', 'timeZone', 'version')],
+            compat.load_manifest(folder / 'CR-W01-01.json')['allowedErrors'])
 
 
 if __name__ == '__main__':

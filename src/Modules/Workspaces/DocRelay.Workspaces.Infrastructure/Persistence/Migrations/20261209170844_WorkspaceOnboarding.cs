@@ -147,7 +147,7 @@ public partial class WorkspaceOnboarding : Migration
     protected override void Down(MigrationBuilder migrationBuilder)
     {
         ArgumentNullException.ThrowIfNull(migrationBuilder);
-        migrationBuilder.Sql(Script("090_registry_access.down.sql", "41bdcc17857753ca7405eb0eaf65ebc36b5dcc7e6c2524ece197bf11c1d15f71"));
+        migrationBuilder.Sql(Script("090_restore_w00_state.down.sql", "41bdcc17857753ca7405eb0eaf65ebc36b5dcc7e6c2524ece197bf11c1d15f71"));
 
         migrationBuilder.DropTable(
             name: "creation_requests",

@@ -79,7 +79,7 @@ public sealed class MigrationScriptTests
         ["Workspaces/Migrations/20261209170844_WorkspaceOnboarding/010_row_level_security.up.sql"] = "f2a04b26c6d27ca91dbdc5e0d6d3f754b1295e0dfdd37d7a71c437bf5dde48e2",
         ["Workspaces/Migrations/20261209170844_WorkspaceOnboarding/011_grants.up.sql"] = "923ef7b35e5aeb9074fb53e11c1663731cd473c5fc352f490ba7cffee6323a5e",
         ["Workspaces/Migrations/20261209170844_WorkspaceOnboarding/012_foreign_keys.up.sql"] = "88ba2a0c33a36e2683f24acdf1a5cc2843dbb4db6552c460feb1e3bc1abede03",
-        ["Workspaces/Migrations/20261209170844_WorkspaceOnboarding/090_registry_access.down.sql"] = "41bdcc17857753ca7405eb0eaf65ebc36b5dcc7e6c2524ece197bf11c1d15f71",
+        ["Workspaces/Migrations/20261209170844_WorkspaceOnboarding/090_restore_w00_state.down.sql"] = "41bdcc17857753ca7405eb0eaf65ebc36b5dcc7e6c2524ece197bf11c1d15f71",
     };
 
     [Fact]

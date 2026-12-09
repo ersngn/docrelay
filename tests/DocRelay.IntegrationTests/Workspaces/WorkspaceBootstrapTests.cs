@@ -383,7 +383,7 @@ public sealed partial class WorkspaceBootstrapTests(PostgresFixture fixture) : I
 
     /// <summary>
     /// §10.37, W01 part (ADR-015 A9, owner decision D-11): creating a workspace makes no plan-gated operation reachable. Every
-    /// operation the API Specification lists with <c>PLAN_RESTRICTED</c> or <c>QUOTA_EXCEEDED</c> is unrouted (404) for the
+    /// operation whose OpenAPI responses list <c>PLAN_RESTRICTED</c> or <c>QUOTA_EXCEEDED</c> is unrouted (404) for the
     /// new owner. The <c>409 PLAN_RESTRICTED</c> part belongs to ENT-00 and each gated story; it is not claimed here.
     /// </summary>
     [Fact]
@@ -395,7 +395,8 @@ public sealed partial class WorkspaceBootstrapTests(PostgresFixture fixture) : I
         var id = await CreatedIdAsync(created);
 
         var gated = PlanGatedOperations();
-        Assert.True(gated.Count >= 9, $"expected the ADR-015 §7 list, found {gated.Count}");
+        Assert.Equal(["acceptInvitation", "createBatch", "createCheckout", "createCollectionDraft", "initializeUpload", "inviteMember", "reopenCollection",
+            "retryBatchItems", "sendCollection"], gated.Select(static g => g.Name).Order(StringComparer.Ordinal)); // the ADR-015 §7 list
         foreach (var (name, method, path) in gated)
         {
             var concrete = Placeholder().Replace(path, m => m.Value == "{workspaceId}" ? id.ToString() : Guid.CreateVersion7().ToString());
@@ -405,22 +406,48 @@ public sealed partial class WorkspaceBootstrapTests(PostgresFixture fixture) : I
         }
     }
 
+    /// <summary>Operations whose OpenAPI responses list PLAN_RESTRICTED or QUOTA_EXCEEDED (the ADR-015 §7 derivation).</summary>
     private static List<(string Name, string Method, string Path)> PlanGatedOperations()
     {
-        var spec = File.ReadAllLines(Path.Combine(RepositoryRoot(), "docs", "api", "API_Specification.md"));
         var result = new List<(string, string, string)>();
-        (string Name, string Method, string Path)? current = null;
-        foreach (var line in spec)
+        string? path = null, method = null, name = null;
+        var gated = false;
+        void Flush()
         {
-            var heading = OperationHeading().Match(line);
-            if (heading.Success)
+            if (gated && path is not null && method is not null && name is not null)
             {
-                current = (heading.Groups[1].Value, heading.Groups[2].Value, heading.Groups[3].Value);
+                result.Add((name, method.ToUpperInvariant(), path));
             }
-            else if (current is { } op && line.StartsWith("- Errors:", StringComparison.Ordinal)
-                     && (line.Contains("PLAN_RESTRICTED", StringComparison.Ordinal) || line.Contains("QUOTA_EXCEEDED", StringComparison.Ordinal)))
+
+            gated = false;
+            name = null;
+        }
+
+        foreach (var line in File.ReadLines(Path.Combine(RepositoryRoot(), "docs", "api", "openapi.yaml")))
+        {
+            if (OpenApiPath().Match(line) is { Success: true } p)
             {
-                result.Add(op);
+                Flush();
+                path = p.Groups[1].Value;
+                method = null;
+            }
+            else if (OpenApiMethod().Match(line) is { Success: true } m)
+            {
+                Flush();
+                method = m.Groups[1].Value;
+            }
+            else if (OpenApiOperationId().Match(line) is { Success: true } o)
+            {
+                name = o.Groups[1].Value;
+            }
+            else if (method is not null && GatedCode().IsMatch(line))
+            {
+                gated = true;
+            }
+            else if (line.StartsWith("components:", StringComparison.Ordinal))
+            {
+                Flush();
+                break;
             }
         }
 
@@ -438,8 +465,17 @@ public sealed partial class WorkspaceBootstrapTests(PostgresFixture fixture) : I
         return directory?.FullName ?? throw new InvalidOperationException("Repository root not found.");
     }
 
-    [GeneratedRegex(@"^#### (\w+) — (GET|POST|PUT|PATCH|DELETE) `([^`]+)`")]
-    private static partial Regex OperationHeading();
+    [GeneratedRegex(@"^  (/\S*):$")]
+    private static partial Regex OpenApiPath();
+
+    [GeneratedRegex(@"^    (get|post|put|patch|delete):$")]
+    private static partial Regex OpenApiMethod();
+
+    [GeneratedRegex(@"^      operationId: (\w+)$")]
+    private static partial Regex OpenApiOperationId();
+
+    [GeneratedRegex(@"^\s+- (PLAN_RESTRICTED|QUOTA_EXCEEDED)$")]
+    private static partial Regex GatedCode();
 
     [GeneratedRegex(@"\{[A-Za-z]+\}")]
     private static partial Regex Placeholder();
