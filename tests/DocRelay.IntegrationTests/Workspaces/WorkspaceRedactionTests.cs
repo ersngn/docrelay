@@ -20,7 +20,7 @@ public sealed partial class WorkspaceRedactionTests(PostgresFixture fixture) : I
 {
     private const string Name = "Sentinel Workspace 7c1e";
     private const string OtherName = "Sentinel Other 4a9d";
-    private const string Key = "w01-sentinel-key-5b2f8e";
+    private const string Operation = "w01-sentinel-op-5b2f8e0c";
     private const string Cursor = "SentinelCursor3e8a";
     private const string Zone = "Sentinel/Zone9d2a";
     private const string FaultName = "Sentinel Fault 1d6b";
@@ -46,17 +46,17 @@ public sealed partial class WorkspaceRedactionTests(PostgresFixture fixture) : I
         var browser = owner.Browser;
 
         Guid id;
-        using (var created = await CreateAsync(browser, Key, Body(Name)))
+        using (var created = await CreateAsync(browser, Operation, Body(Name)))
         {
             id = await CreatedIdAsync(created);
         }
 
-        using (var replay = await CreateAsync(browser, Key, Body(Name)))
+        using (var replay = await CreateAsync(browser, Operation, Body(Name)))
         {
             Assert.Equal(id, await CreatedIdAsync(replay));
         }
 
-        using (var conflict = await CreateAsync(browser, Key, Body(OtherName)))
+        using (var conflict = await CreateAsync(browser, Operation, Body(OtherName)))
         {
             Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
         }
@@ -97,7 +97,7 @@ public sealed partial class WorkspaceRedactionTests(PostgresFixture fixture) : I
             Assert.Equal(HttpStatusCode.InternalServerError, fault.StatusCode);
         }
 
-        var secrets = new[] { Name, OtherName, Key, Cursor, Zone, FaultName, browser.SessionCookie!, browser.CsrfToken! };
+        var secrets = new[] { Name, OtherName, Operation, Cursor, Zone, FaultName, browser.SessionCookie!, browser.CsrfToken! };
         var texts = _kit.Session.Logs.Events
             .SelectMany(static e => new[] { e.Message, e.Exception?.ToString() ?? "" }.Concat(e.Fields.Values).Select(t => (Where: $"{e.Category} ({e.EventId})", Text: t)))
             .Concat(_scopes.States.Select(static s => (Where: "scope", Text: s)))
