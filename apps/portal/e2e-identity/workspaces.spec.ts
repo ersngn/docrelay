@@ -12,6 +12,7 @@ import { expect, test, type BrowserContext, type Page, type TestInfo } from "@pl
 import { auth } from "../lib/i18n/messages/auth.ts";
 import { shell } from "../lib/i18n/messages/shell.ts";
 import { workspaces } from "../lib/i18n/messages/workspaces.ts";
+import { runAxe } from "../e2e/support.ts";
 
 const MAILPIT = process.env.DOCRELAY_E2E_MAILPIT_API ?? "";
 const FIXTURES = process.env.DOCRELAY_E2E_FIXTURES ?? "";
@@ -92,9 +93,11 @@ async function createWorkspace(page: Page, locale: Locale, name: string, country
   return new URL(page.url()).pathname.split("/").at(-1)!;
 }
 
+// Every recorded state is also an accessibility check (WCAG 2.2 AA tags, the stubbed suite's axe configuration).
 async function shot(page: Page, testInfo: TestInfo, name: string) {
   await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== "running"));
   await page.screenshot({ path: testInfo.outputPath(`${name}.png`), fullPage: true });
+  expect(await runAxe(page), `axe violations in ${name}`).toEqual([]);
 }
 
 const switcher = (page: Page) => page.locator("[data-workspace-switcher]");
