@@ -528,6 +528,84 @@
       ],
       "rules": "En az bir aktif owner; transfer workspace row lock altında."
     },
+    "workspace.creation_requests": {
+      "scope": "C",
+      "desc": "Çalışma alanı oluşturma rezervasyonu (ADR-015 §3/§5, W01); kontrol düzlemi",
+      "fields": [
+        [
+          "id",
+          "uuid",
+          "Uygulamada üretilen UUIDv7; PK"
+        ],
+        [
+          "user_id",
+          "uuid",
+          "Doğrulanmış oturum öznesi (FK, RESTRICT)"
+        ],
+        [
+          "idempotency_key",
+          "varchar(120)",
+          "İstemcinin anahtarı"
+        ],
+        [
+          "request_hash",
+          "bytea",
+          "Kanonik istek parmak izi (SHA-256)"
+        ],
+        [
+          "created_workspace_id",
+          "uuid",
+          "Sunucunun ayırdığı UUIDv7; registry FK yok"
+        ],
+        [
+          "status",
+          "varchar(16)='pending'",
+          "pending / completed / failed"
+        ],
+        [
+          "status_code",
+          "smallint?",
+          "completed için 201"
+        ],
+        [
+          "lease_token",
+          "uuid?",
+          "Kiralama çiti"
+        ],
+        [
+          "lease_until",
+          "timestamptz?",
+          "Kiralama sonu"
+        ],
+        [
+          "expires_at",
+          "timestamptz",
+          "Yeniden oynatma penceresi sonu (24 sa)"
+        ],
+        [
+          "completed_at",
+          "timestamptz?",
+          "Tamamlanma zamanı"
+        ],
+        [
+          "created_at",
+          "timestamptz=now()",
+          "Oluşturma zamanı (UTC)"
+        ]
+      ],
+      "keys": [
+        "UNIQUE(user_id,idempotency_key)",
+        "UNIQUE(created_workspace_id)",
+        "CHECK (status IN ('pending','completed','failed'))"
+      ],
+      "indexes": [
+        "user_id,created_at"
+      ],
+      "refs": [
+        "user_id>identity.users.id"
+      ],
+      "rules": "RLS: docrelay_control yalnız kendi satırları (self select/insert/update); DELETE yok; runtime ve mailer erişemez (ADR-015 §3, A9)"
+    },
     "workspace.invitations": {
       "scope": "T",
       "desc": "Üye daveti",
@@ -625,13 +703,13 @@
         ],
         [
           "retention_days",
-          "integer",
-          "Onaylı saklama politikası"
+          "integer?",
+          "Onaylı saklama politikası; NULL = yapılandırılmadı (D-03; ADR-015 A9.2)"
         ],
         [
           "link_ttl_hours",
-          "integer",
-          "Link geçerliliği"
+          "integer?",
+          "Link geçerliliği; NULL = yapılandırılmadı (D-03; ADR-015 A9.2)"
         ],
         [
           "locale",
@@ -656,7 +734,8 @@
       ],
       "keys": [
         "UNIQUE(workspace_id)",
-        "CHECK (retention_days > 0 AND link_ttl_hours > 0)"
+        "CHECK (retention_days IS NULL OR retention_days > 0)",
+        "CHECK (link_ttl_hours IS NULL OR link_ttl_hours > 0)"
       ],
       "indexes": [],
       "refs": [],

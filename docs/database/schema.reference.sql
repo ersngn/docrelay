@@ -117,6 +117,30 @@ CREATE TABLE workspace.memberships (
   UNIQUE(workspace_id,user_id)
 );
 
+-- W01 (ADR-015 §3/§5, A9): control-plane reservation of a workspace creation; not a tenant row (no workspace_id).
+CREATE TABLE workspace.creation_requests (
+  id uuid NOT NULL,
+  user_id uuid NOT NULL,
+  idempotency_key varchar(120) NOT NULL,
+  request_hash bytea NOT NULL,
+  created_workspace_id uuid NOT NULL,
+  status varchar(16) NOT NULL DEFAULT 'pending',
+  status_code smallint,
+  lease_token uuid,
+  lease_until timestamptz,
+  expires_at timestamptz NOT NULL,
+  completed_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (id),
+  UNIQUE (user_id, idempotency_key),
+  UNIQUE (created_workspace_id),
+  CHECK (status IN ('pending', 'completed', 'failed')),
+  CHECK (status <> 'completed' OR (status_code = 201 AND completed_at IS NOT NULL)),
+  CHECK (status <> 'pending' OR (lease_token IS NOT NULL AND lease_until IS NOT NULL)),
+  CHECK (char_length(idempotency_key) BETWEEN 16 AND 120),
+  CHECK (octet_length(request_hash) = 32)
+);
+
 CREATE TABLE workspace.invitations (
   id uuid NOT NULL,
   workspace_id uuid NOT NULL,
@@ -141,8 +165,8 @@ CREATE TABLE workspace.settings (
   workspace_id uuid NOT NULL,
   default_access_policy varchar(48) NOT NULL DEFAULT 'link_only',
   owner_mfa_required boolean NOT NULL DEFAULT false,
-  retention_days integer NOT NULL,
-  link_ttl_hours integer NOT NULL,
+  retention_days integer,
+  link_ttl_hours integer,
   locale varchar(10) NOT NULL,
   version bigint NOT NULL DEFAULT 1,
   updated_at timestamptz NOT NULL DEFAULT now(),
@@ -152,7 +176,8 @@ CREATE TABLE workspace.settings (
   CHECK (default_access_policy IN ('link_only', 'email_otp')),
   CHECK (version>0),
   UNIQUE(workspace_id),
-  CHECK (retention_days > 0 AND link_ttl_hours > 0)
+  CHECK (retention_days IS NULL OR retention_days > 0),
+  CHECK (link_ttl_hours IS NULL OR link_ttl_hours > 0)
 );
 
 CREATE TABLE workspace.privacy_requests (
