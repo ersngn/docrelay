@@ -7,6 +7,7 @@ import { LOCALES } from "../lib/i18n/locales.ts";
 import { common } from "../lib/i18n/messages/common.ts";
 import { errors } from "../lib/i18n/messages/errors.ts";
 import "./globals.css";
+import { ThemeInitScript } from "../components/ThemeInitScript.tsx";
 
 /*
  * 404 for URLs that match no route, including unsupported locale prefixes (/de/…, /TR/…) and paths
@@ -21,7 +22,10 @@ export const metadata: Metadata = {
 
 export default function GlobalNotFound() {
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
+      <head>
+        <ThemeInitScript />
+      </head>
       <body>
         <div className="flex min-h-dvh flex-col bg-dr-canvas text-dr-text">
           <SkipLink href="#main-content">{common.en.skip}</SkipLink>

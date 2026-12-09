@@ -4,6 +4,7 @@ import { auth } from "./auth.ts";
 import { common } from "./common.ts";
 import { errors } from "./errors.ts";
 import { shell } from "./shell.ts";
+import { workspaces } from "./workspaces.ts";
 
 /*
  * The portal's single translation catalog (resource keys, UX §09 "UI metinleri resource key ile
@@ -13,10 +14,10 @@ import { shell } from "./shell.ts";
  * namespaces), so the full catalog is never shipped to the browser. Business-authored content is
  * never passed through this catalog and is never translated.
  */
-export const CATALOG = { common, shell, access, errors, auth } as const;
+export const CATALOG = { common, shell, access, errors, auth, workspaces } as const;
 
 export type Messages = { [K in keyof typeof CATALOG]: (typeof CATALOG)[K][Locale] };
 
 export function getMessages(locale: Locale): Messages {
-  return { common: common[locale], shell: shell[locale], access: access[locale], errors: errors[locale], auth: auth[locale] };
+  return { common: common[locale], shell: shell[locale], access: access[locale], errors: errors[locale], auth: auth[locale], workspaces: workspaces[locale] };
 }

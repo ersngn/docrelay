@@ -12,26 +12,30 @@ const API = "http://api.internal.test:5080";
 const ID = "0f8fad5b-d9cb-469f-a165-70867728950e";
 const USER = "01937a4f-0c3e-7d55-8a9a-2f1d6c0b9e11";
 
-test("only the locale root and workspace routes are accepted as a return path", () => {
+test("only the locale root, workspace selection, onboarding and workspace routes are accepted as a return path", () => {
   assert.equal(safeReturnPath("/tr"), "/tr");
+  assert.equal(safeReturnPath("/tr/workspaces"), "/tr/workspaces");
+  assert.equal(safeReturnPath("/en/onboarding/"), "/en/onboarding");
   assert.equal(safeReturnPath("/en/"), "/en");
   assert.equal(safeReturnPath(`/en/w/${ID}`), `/en/w/${ID}`);
   assert.equal(safeReturnPath(`/tr/w/${ID.toUpperCase()}/collections`), `/tr/w/${ID}/collections`);
   for (const unsafe of [
     undefined, null, 42, ["/tr"], "", "tr", "https://evil.test/tr", "//evil.test", "///evil.test", "/\\evil.test", "\\\\evil.test",
     "/%2F%2Fevil.test", "/tr/%2e%2e", "/tr/w/../../x", `/tr/w/${ID}/..`, `/tr/w/${ID}/.`, "/de", "/tr/login", "/tr/signup",
-    "/tr/r/request", "/tr/ops", "/tr/w", "/tr/w/not-a-uuid", `/tr/w/${ID}?x=1`, `/tr/w/${ID}#x`, `/tr/w/${ID}/a b`,
+    "/tr/r/request", "/tr/ops", "/tr/w", "/tr/w/not-a-uuid", "/tr/workspaces/x", `/tr/onboarding/${ID}`, "/tr/workspaces?x=1", `/tr/w/${ID}?x=1`, `/tr/w/${ID}#x`, `/tr/w/${ID}/a b`,
     `/tr/w/${ID}/\u0000`, `/tr/w/${ID}/\n`, "/javascript:alert(1)", `/tr/w/${ID}/${"a".repeat(600)}`, `/tr/w/${ID}//x`,
   ]) {
     assert.equal(safeReturnPath(unsafe), null, String(unsafe));
   }
-  assert.equal(signInDestination("https://evil.test", "en"), "/en");
+  // W01 D-12: without a valid returnTo, sign-in continues to the workspace list.
+  assert.equal(signInDestination("https://evil.test", "en"), "/en/workspaces");
   assert.equal(signInDestination(`/tr/w/${ID}`, "en"), `/tr/w/${ID}`);
 });
 
 test("the sign-in URL carries only a safe return path and a known reason", () => {
   assert.equal(signInUrl("tr"), "/tr/login");
-  assert.equal(signInUrl("tr", "/tr"), "/tr/login");
+  assert.equal(signInUrl("tr", "/tr"), "/tr/login?returnTo=%2Ftr");
+  assert.equal(signInUrl("tr", "/tr/workspaces"), "/tr/login");
   assert.equal(signInUrl("en", `/en/w/${ID}`, "expired"), `/en/login?returnTo=%2Fen%2Fw%2F${ID}&reason=expired`);
   assert.equal(signInUrl("en", "//evil.test", "expired"), "/en/login?reason=expired");
 });

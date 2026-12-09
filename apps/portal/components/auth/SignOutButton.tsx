@@ -6,6 +6,7 @@ import { useRef, useState } from "react";
 
 import { createIdentityApi } from "../../lib/auth/identityApi.ts";
 import type { Locale } from "../../lib/i18n/locales.ts";
+import { forgetRetry } from "../../lib/workspaces/retryMemory.ts";
 
 /*
  * Sign-out (I02-T03): DELETE /api/v1/auth/session revokes the session on the server, then the sign-in page is loaded
@@ -26,6 +27,7 @@ export function SignOutButton({ locale, label, failedText, size = "md" }: { loca
     setFailed(false);
     const result = await api.signOut(locale);
     if (result.ok || result.failure.kind === "unauthenticated") {
+      forgetRetry(); // W01 D-19: no creation retry metadata outlives the session
       // A full load on purpose (not router.push): no signed-in render, client cache or layout survives sign-out.
       // eslint-disable-next-line @next/next/no-location-assign-relative-destination
       window.location.assign(`/${locale}/login?reason=signedOut`);

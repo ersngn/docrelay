@@ -15,6 +15,7 @@ const en = {
   signOutFailed: "We couldn't sign you out. Try again.",
   roles: { owner: "Owner", admin: "Admin", member: "Member", viewer: "Viewer" } satisfies Record<MembershipRole, string>,
   nav: {
+    home: "Home",
     dashboard: "Dashboard",
     collections: "Collections",
     reviews: "Reviews",
@@ -46,6 +47,7 @@ const tr: ShellMessages = {
   signOutFailed: "Oturumunuz kapatılamadı. Tekrar deneyin.",
   roles: { owner: "Sahip", admin: "Yönetici", member: "Üye", viewer: "Görüntüleyici" },
   nav: {
+    home: "Ana sayfa",
     dashboard: "Pano",
     collections: "Koleksiyonlar",
     reviews: "İncelemeler",

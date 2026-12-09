@@ -9,7 +9,12 @@ import { requireWorkspaceAccess } from "../../../../../lib/guards/server.ts";
 import { getMessages } from "../../../../../lib/i18n/messages/index.ts";
 import { localeParam } from "../../../../../lib/i18n/params.ts";
 
-/* Placeholder workspace home (BUS-01 Dashboard is a later story). Re-checks access: pages render in parallel with layouts and are re-rendered on navigation when the layout is not. */
+/*
+ * The minimal workspace home (W01, owner decision D-13): the real workspace name and the caller's role, from the server's
+ * membership check of this request. No figures, no trial and no feature that does not exist yet (BUS-01 Dashboard is a
+ * later story). Re-checks access: pages render in parallel with layouts and are re-rendered on navigation when the layout
+ * is not.
+ */
 export const dynamic = "force-dynamic";
 
 export default async function WorkspaceHome({ params }: { params: Promise<{ locale: string; workspaceId: string }> }) {
@@ -22,11 +27,15 @@ export default async function WorkspaceHome({ params }: { params: Promise<{ loca
     if (decision.reason === "unauthenticated") await redirectToSignIn(locale, `/${locale}/w/${workspaceId}`);
     return <AccessState locale={locale} surface="business" reason={decision.reason} embedded />;
   }
-  const copy = getMessages(locale).access;
+  const messages = getMessages(locale);
+  const copy = messages.workspaces.home;
   return (
     <>
-      <PageHeader title={copy.placeholder.workspaceTitle} />
-      <EmptyState variant="first-use" title={copy.placeholder.workspaceTitle} description={copy.placeholder.workspaceBody} headingLevel={2} />
+      <PageHeader title={decision.workspace.name} />
+      <p className="text-dr-muted" data-workspace-role={decision.workspace.role}>
+        {copy.roleLine.replace("{role}", messages.shell.roles[decision.workspace.role])}
+      </p>
+      <EmptyState variant="first-use" title={decision.workspace.name} description={copy.body} headingLevel={2} />
     </>
   );
 }

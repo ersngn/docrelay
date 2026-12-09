@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 
 import { isLocale, LOCALES } from "../../lib/i18n/locales.ts";
 import "../globals.css";
+import { ThemeInitScript } from "../../components/ThemeInitScript.tsx";
 
 /*
  * Portal root for /tr and /en (SAD §5: app/[locale]/(business|recipient|platform)). Only the two
@@ -24,7 +25,10 @@ export default async function LocaleLayout({ children, params }: { children: Rea
   const { locale } = await params;
   if (!isLocale(locale)) notFound();
   return (
-    <html lang={locale}>
+    <html lang={locale} suppressHydrationWarning>
+      <head>
+        <ThemeInitScript />
+      </head>
       <body>{children}</body>
     </html>
   );
