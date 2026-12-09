@@ -213,3 +213,36 @@ test("J6: the per-account-and-client limit answers 429 after ten attempts, and t
   await expect(errorBanner(page)).toContainText(/Too many attempts/);
   expect(await sessionCookie(context)).toBeUndefined();
 });
+
+test("J7 (T20): the portal's server-side session checks are limited per forwarded client, never collectively", async ({ page, context }, testInfo) => {
+  test.setTimeout(180_000);
+  await asClient(context, testInfo);
+  const address = await activatedAccount(page, "en");
+  await page.goto("/en/login");
+  await signIn(page, "en", address);
+  await page.waitForURL(`${PORTAL}/en`);
+  const cookie = (await sessionCookie(context))!;
+  await page.getByRole("button", { name: access.en.entry.signOut }).click();
+  await page.waitForURL(`${PORTAL}/en/login?reason=signedOut`);
+  const header = { cookie: `${SESSION_COOKIE}=${cookie.value}`, "X-Forwarded-Proto": "https" };
+
+  // 130 different users behind the portal (the API's session-state limit is 120 per client per minute): each check is
+  // answered for its own client, so every one sees its revoked session and is sent to sign-in.
+  const prefix = `198.18.${200 + testInfo.workerIndex}`;
+  const outcomes = new Map<string, number>();
+  for (let user = 0; user < 130; user++) {
+    const response = await page.request.get(`/en/w/${WS}`, { headers: { ...header, "X-Forwarded-For": `${prefix}.${user}` }, maxRedirects: 0 });
+    const key = String(response.status());
+    outcomes.set(key, (outcomes.get(key) ?? 0) + 1);
+  }
+  expect(Object.fromEntries(outcomes)).toEqual({ "307": 130 });
+
+  // The control: the same 130 checks from ONE client exceed its limit, and the portal fails closed ("unavailable",
+  // never a redirect that would suggest the session state is known).
+  let unavailable = 0;
+  for (let attempt = 0; attempt < 130; attempt++) {
+    const response = await page.request.get(`/en/w/${WS}`, { headers: { ...header, "X-Forwarded-For": "198.18.250.1" }, maxRedirects: 0 });
+    if (response.status() === 200 && (await response.text()).includes('data-access-state="unavailable"')) unavailable += 1;
+  }
+  expect(unavailable).toBeGreaterThan(0);
+});

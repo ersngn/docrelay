@@ -207,3 +207,19 @@ test("a second click while signing in sends one request", async ({ page }) => {
   await expect(errorBanner(page)).toBeVisible();
   expect(posts).toBe(1);
 });
+
+test.describe("without JavaScript (or before hydration)", () => {
+  test.use({ javaScriptEnabled: false });
+
+  test("the form cannot be submitted natively, so the address and password never reach a URL", async ({ page }) => {
+    await page.goto("/en/login");
+    await page.getByRole("textbox", { name: auth.en.signIn.emailLabel }).fill(OWNER);
+    await page.locator("input[autocomplete=current-password]").fill(PASSPHRASE);
+    await expect(page.locator("[data-sign-in-form] button[type=submit]")).toBeDisabled();
+    await expect(page.locator("[data-sign-in-form]")).toHaveAttribute("method", "post");
+    await page.locator("input[autocomplete=current-password]").press("Enter");
+    await page.waitForTimeout(500);
+    expect(new URL(page.url()).search).toBe("");
+    expect(page.url()).not.toContain("example.test");
+  });
+});

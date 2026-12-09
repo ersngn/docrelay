@@ -153,6 +153,10 @@ internal sealed class SessionBrowser
         return browser;
     }
 
+    /// <summary>A browser without a CSRF bootstrap (for a host whose key ring is not usable, so /auth/csrf answers 503).</summary>
+    public static Task<SessionBrowser> OpenUnreadyAsync(TestApiHost host, string? peer = null) =>
+        Task.FromResult(new SessionBrowser(host, peer ?? $"203.0.113.{Random.Shared.Next(1, 250)}"));
+
     /// <summary>The same cookies and token, sent to another host (another replica).</summary>
     public SessionBrowser On(TestApiHost host)
     {

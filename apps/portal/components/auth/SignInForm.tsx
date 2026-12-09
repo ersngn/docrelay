@@ -6,7 +6,7 @@ import { Checkbox } from "@docrelay/ui/checkbox";
 import { Link } from "@docrelay/ui/link";
 import { TextField } from "@docrelay/ui/text-field";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useRef, useState, type FormEvent } from "react";
+import { useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { Controller, useForm } from "react-hook-form";
 
 import { failureText, fieldErrorKey } from "../../lib/auth/failureText.ts";
@@ -20,6 +20,10 @@ type Copy = Pick<AuthMessages, "signIn" | "fieldError" | "formError">;
 type FieldErrorKey = keyof AuthMessages["fieldError"];
 type FormFailure = Exclude<IdentityFailure, { kind: "validation" }>;
 
+const noSubscription = () => () => {};
+/** False in the server render and until hydration, true afterwards (no effect, no extra render pass). */
+const useHydrated = () => useSyncExternalStore(noSubscription, () => true, () => false);
+
 /*
  * AUTH-01 sign-in (I02-T02). The address and password go once, in the body of POST /api/v1/auth/session through the
  * portal's own origin; the session cookie is HttpOnly and set by the API. Neither value is put in a URL, in storage
@@ -29,6 +33,10 @@ type FormFailure = Exclude<IdentityFailure, { kind: "validation" }>;
  * factor required): "the email address or password is incorrect". After a success the browser loads the
  * destination (the validated `returnTo`, or the portal entry) in full, so every server-side guard runs with the new
  * session and no state of the signed-out page survives.
+ *
+ * Before hydration the submit button is disabled, so neither a click nor Enter can make the browser submit the form
+ * natively (which would put the address and password into a URL); `method="post"` keeps any stray native submission
+ * out of the URL as well (I02 security review M-1).
  *
  * Deviations from the AUTH-01 frame (owner decisions Q10 and Q12, recorded in the I02 evidence): there is no
  * "forgot password" link (no reset flow exists yet), and the typed address is not carried over a language switch.
@@ -51,6 +59,7 @@ export function SignInForm({
   const [failure, setFailure] = useState<FormFailure | null>(null);
   const [succeeded, setSucceeded] = useState(false);
   const inFlight = useRef(false);
+  const hydrated = useHydrated();
   const form = useForm<SignInValues>({ resolver: zodResolver(signInSchema), defaultValues: { email: "", password: "", rememberMe: false } });
   const errors = form.formState.errors;
   const errorText = (name: "email" | "password") => {
@@ -97,7 +106,7 @@ export function SignInForm({
       <h1 className="type-page [overflow-wrap:anywhere]">{copy.signIn.title}</h1>
       {notice === "expired" && failure === null && <Banner tone="warning" title={copy.signIn.sessionEnded} />}
       {notice === "signedOut" && failure === null && <Banner tone="success" title={copy.signIn.signedOut} />}
-      <form noValidate onSubmit={submit} className="flex flex-col gap-5" data-sign-in-form>
+      <form noValidate method="post" onSubmit={submit} className="flex flex-col gap-5" data-sign-in-form>
         {failureMessage !== null && (
           <Banner tone="error" title={copy.formError.title}>
             {failureMessage}
@@ -135,7 +144,7 @@ export function SignInForm({
             />
           )}
         />
-        <Button type="submit" loading={form.formState.isSubmitting || succeeded} className="w-full">
+        <Button type="submit" disabled={!hydrated} loading={form.formState.isSubmitting || succeeded} className="w-full">
           {copy.signIn.submit}
         </Button>
       </form>

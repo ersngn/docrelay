@@ -1,4 +1,4 @@
-"""Unit tests of scripts/timing/analyze_timing.py (I01-T03 timing analysis). Synthetic numbers only."""
+"""Unit tests of scripts/timing/analyze_timing.py (I01-T03 timing analysis; I02 sign-in classes). Synthetic numbers only."""
 import contextlib
 import csv
 import io
@@ -57,6 +57,29 @@ class TimingAnalysisTests(unittest.TestCase):
             report = output.getvalue()
             self.assertIn("| register_new | 30 |", report)
             self.assertIn("synthetic warm-up: 1", report)
+            self.assertIn("synthetic status 429: 1", report)
+
+    def test_sign_in_refusals_count_with_their_expected_401_and_other_statuses_are_excluded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "run.csv")
+            with open(path, "w", newline="") as handle:
+                writer = csv.writer(handle)
+                writer.writerow(["label", "block", "warmup", "class", "target", "status", "ms"])
+                for i in range(30):
+                    writer.writerow(["synthetic", i, 0, "signin_unknown", "api1", 401, 60.0 + i / 100])
+                    writer.writerow(["synthetic", i, 0, "signin_wrong", "api1", 401, 60.5 + i / 100])
+                    writer.writerow(["synthetic", i, 0, "signin_success", "api1", 200, 63.0 + i / 100])
+                writer.writerow(["synthetic", 98, 0, "signin_wrong", "api1", 200, 1.0])  # mislabelled: excluded
+                writer.writerow(["synthetic", 99, 0, "signin_unknown", "api1", 429, 0.5])
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                analyze_timing.main([path, "--resamples", "200"])
+            report = output.getvalue()
+            self.assertIn("| signin_unknown | 30 |", report)
+            self.assertIn("| signin_wrong | 30 |", report)
+            self.assertIn("| signin_success | 30 |", report)
+            self.assertIn("| signin_unknown − signin_wrong |", report)
+            self.assertIn("synthetic status 200: 1", report)
             self.assertIn("synthetic status 429: 1", report)
 
 

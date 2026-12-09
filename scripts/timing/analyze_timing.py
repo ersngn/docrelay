@@ -15,6 +15,9 @@ Assumptions: requests are independent draws (the client interleaves the classes 
 every class alike); the bootstrap needs no distributional assumption. A confidence interval that contains 0 does not
 prove equality.
 
+I02 (ADR-015 A8.4) adds the sign-in classes. Their refusals are answered 401 by design, so a row counts when its status
+is the one its class expects (EXPECTED_STATUS; every other class: any 2xx).
+
 Usage: analyze_timing.py file.csv [file.csv ...] [--seed n] [--resamples n]
 """
 import csv
@@ -37,11 +40,24 @@ COMPARISONS = [
     ("resend_unknown", "resend_confirmed"),  # both non-issuing
     ("resend_unknown", "resend_pending_capped"),  # both non-issuing
     ("resend_pending_cooldown", "resend_pending_capped"),  # both non-issuing
+    # I02 sign-in: does the answer time reveal whether an address has an active account? The unknown and pending paths
+    # verify against the synthetic hash; wrong-password and success verify the account's own hash.
+    ("signin_unknown", "signin_wrong"),
+    ("signin_pending", "signin_wrong"),
+    ("signin_unknown", "signin_pending"),  # both synthetic verification
+    ("signin_success", "signin_wrong"),  # the 200 already says it; shown for the cost of a session
 ]
+
+# The status a sample of a class must have to count (sign-in refusals are 401 by design); others: any 2xx.
+EXPECTED_STATUS = {"signin_unknown": "401", "signin_pending": "401", "signin_wrong": "401", "signin_success": "200"}
 
 # Jitter sensitivity: the issuing-versus-non-issuing pairs, with Gaussian network jitter of these standard deviations
 # (ms) added to every sample. Loopback figures are the attacker's best case; this shows how fast the advantage decays.
-JITTER_PAIRS = [("register_new", "register_confirmed"), ("resend_pending_eligible", "resend_confirmed")]
+JITTER_PAIRS = [
+    ("register_new", "register_confirmed"),
+    ("resend_pending_eligible", "resend_confirmed"),
+    ("signin_unknown", "signin_wrong"),
+]
 JITTER_SIGMAS = [0.0, 0.1, 0.5, 1.0, 2.0, 5.0]
 
 
@@ -100,6 +116,8 @@ def medians_of(values, k, rng, count):
 def repeatable(a, b):
     """A register probe of a new address is single-shot (it creates the account), and an eligible resend issues a real
     email at most 3 times per 15 minutes; only silent resend probes (cooldown, capped, unknown, confirmed) repeat freely."""
+    if a.startswith("signin_") and b.startswith("signin_"):
+        return True  # a refused sign-in can be repeated (up to the per-account-and-client limit, 10 per 15 min)
     return a.startswith("resend_") and b.startswith("resend_") and "resend_pending_eligible" not in (a, b)
 
 
@@ -134,7 +152,8 @@ def main(argv):
                 if row["warmup"] == "1":
                     excluded[(row["label"], "warm-up")] += 1
                     continue
-                if not row["status"].startswith("2"):
+                expected = EXPECTED_STATUS.get(row["class"])
+                if (row["status"] != expected) if expected else not row["status"].startswith("2"):
                     excluded[(row["label"], f"status {row['status']}")] += 1
                     continue
                 value = float(row["ms"])
@@ -173,7 +192,7 @@ def main(argv):
                 k3 = f"{acc[3]:.3f}" if 3 in acc else why
                 k5 = f"{acc[5]:.3f}" if 5 in acc else "n/a"
                 print(f"| {a} − {b} | {diff:+.3f} | [{low:+.3f}, {high:+.3f}] | {acc[1]:.3f} | {k3} | {k5} |")
-        for control in ("register_confirmed", "resend_confirmed"):
+        for control in ("register_confirmed", "resend_confirmed", "signin_wrong"):
             if control in classes and len(classes[control]) >= 20:
                 shuffled = classes[control][:]
                 rng.shuffle(shuffled)

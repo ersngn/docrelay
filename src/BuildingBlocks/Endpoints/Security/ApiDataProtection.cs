@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.DataProtection.Repositories;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 
 namespace DocRelay.BuildingBlocks.Endpoints.Security;
@@ -27,6 +28,25 @@ public sealed class ApiDataProtectionOptions
     public string? KeyDirectory { get; set; }
 
     public bool GenerateKeys { get; set; } = true;
+}
+
+/// <summary>
+/// Marks a request whose presented session cookie could not be read because the key ring is not usable
+/// (<see cref="IApiKeyRingReadiness"/>). Its authentication failed — it is neither authenticated nor treated as a
+/// missing session — and an authorization challenge answers 503 <c>SERVICE_UNAVAILABLE</c> instead of 401
+/// (<see cref="ProblemAuthorizationResultHandler"/>), like a database fault during validation is never anonymous.
+/// </summary>
+public static class ApiKeyRingUnavailable
+{
+    private const string Item = "docrelay:api_key_ring_unavailable";
+
+    public static void Mark(HttpContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        context.Items[Item] = true;
+    }
+
+    public static bool IsMarked(HttpContext context) => context?.Items.ContainsKey(Item) == true;
 }
 
 /// <summary>Whether the API key ring can be used now (checked per call, never cached).</summary>
@@ -54,11 +74,31 @@ internal sealed class FailClosedKeyRepository(string? directory, ILoggerFactory 
         : throw new InvalidOperationException("The API Data Protection key directory is not configured or does not exist.");
 }
 
-internal sealed class ApiKeyRingReadiness(ApiDataProtectionOptions options) : IApiKeyRingReadiness
+/// <remarks>
+/// A generating instance is ready when the directory is usable (it creates a key when it needs one). A non-generating
+/// instance is ready only when the ring holds a key it can protect with now — not revoked, activated, not expired — so an
+/// expired or revoked ring answers the designed 503 instead of failing inside the framework (I02 security review L-2).
+/// </remarks>
+internal sealed class ApiKeyRingReadiness(ApiDataProtectionOptions options, IKeyManager keys, TimeProvider clock) : IApiKeyRingReadiness
 {
-    public bool IsReady =>
-        FailClosedKeyRepository.IsUsable(options.KeyDirectory)
-        && (options.GenerateKeys || Directory.EnumerateFiles(options.KeyDirectory!, "key-*.xml").Any());
+    public bool IsReady
+    {
+        get
+        {
+            if (!FailClosedKeyRepository.IsUsable(options.KeyDirectory))
+            {
+                return false;
+            }
+
+            if (options.GenerateKeys)
+            {
+                return true;
+            }
+
+            var now = clock.GetUtcNow();
+            return keys.GetAllKeys().Any(key => !key.IsRevoked && key.ActivationDate <= now && key.ExpirationDate > now);
+        }
+    }
 }
 
 /// <summary>
@@ -85,6 +125,7 @@ public static class ApiDataProtection
         ArgumentNullException.ThrowIfNull(configuration);
         var options = configuration.GetSection(ApiDataProtectionOptions.SectionName).Get<ApiDataProtectionOptions>() ?? new ApiDataProtectionOptions();
         services.AddSingleton(options);
+        services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<IApiKeyRingReadiness, ApiKeyRingReadiness>();
         services.AddSingleton<IAntiforgeryAdditionalDataProvider, SessionBoundAntiforgeryData>();
         services.AddDataProtection().SetApplicationName(ApiDataProtectionOptions.ApplicationName);

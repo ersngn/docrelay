@@ -5,6 +5,7 @@ using DocRelay.Identity.Endpoints.Sessions;
 using DocRelay.IntegrationTests.Api;
 using DocRelay.IntegrationTests.Database;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.DataProtection.KeyManagement;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace DocRelay.IntegrationTests.Identity;
@@ -475,11 +476,57 @@ public sealed class BusinessSessionTests(PostgresFixture fixture) : IAsyncLifeti
             });
             using var followerCsrf = await follower.CreateClient().GetAsync(new Uri("/api/v1/auth/csrf", UriKind.Relative), Ct);
             Assert.Equal(HttpStatusCode.ServiceUnavailable, followerCsrf.StatusCode);
+
+            // A presented session cookie on that replica is unverifiable: 503 where a session is required, never a 500,
+            // never 401 (which would read as "signed out"), and anonymous endpoints keep their own 503.
+            var presenting = await SessionBrowser.OpenUnreadyAsync(follower);
+            presenting.SetCookie(SessionBrowser.SessionCookieName, "CfDJ8" + new string('b', 120));
+            using (var state = await presenting.SendAsync(HttpMethod.Get, "/auth/session", null, withCsrf: false))
+            {
+                Assert.Equal(HttpStatusCode.ServiceUnavailable, state.StatusCode);
+                Assert.Equal("SERVICE_UNAVAILABLE", (await state.Content.ReadFromJsonAsync<JsonElement>(Ct)).GetProperty("code").GetString());
+            }
+
+            using (var csrfWithCookie = await presenting.SendAsync(HttpMethod.Get, "/auth/csrf", null, withCsrf: false))
+            {
+                Assert.Equal(HttpStatusCode.ServiceUnavailable, csrfWithCookie.StatusCode);
+            }
+
             Assert.Empty(Directory.EnumerateFiles(empty));
         }
         finally
         {
             Directory.Delete(empty, recursive: true);
+        }
+
+        // A ring that holds only an expired key: the non-generating replica is not ready either (503, never a 500 from
+        // inside the framework; security review L-2).
+        var expired = Directory.CreateTempSubdirectory("docrelay-i02-expired-").FullName;
+        try
+        {
+            var services = new ServiceCollection();
+            services.AddDataProtection().SetApplicationName("DocRelay.Api").PersistKeysToFileSystem(new DirectoryInfo(expired)).DisableAutomaticKeyGeneration();
+            await using (var provider = services.BuildServiceProvider())
+            {
+                provider.GetRequiredService<IKeyManager>().CreateNewKey(DateTimeOffset.UtcNow.AddDays(-10), DateTimeOffset.UtcNow.AddDays(-1));
+            }
+
+            await using var stale = await _kit.StartAsync(new Dictionary<string, string?>
+            {
+                ["Api:DataProtection:KeyDirectory"] = expired,
+                ["Api:DataProtection:GenerateKeys"] = "false",
+            });
+            using var staleCsrf = await stale.CreateClient().GetAsync(new Uri("/api/v1/auth/csrf", UriKind.Relative), Ct);
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, staleCsrf.StatusCode);
+            var presenting = await SessionBrowser.OpenUnreadyAsync(stale);
+            presenting.SetCookie(SessionBrowser.SessionCookieName, "CfDJ8" + new string('b', 120));
+            using var state = await presenting.SendAsync(HttpMethod.Get, "/auth/session", null, withCsrf: false);
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, state.StatusCode);
+            Assert.Single(Directory.EnumerateFiles(expired)); // nothing generated
+        }
+        finally
+        {
+            Directory.Delete(expired, recursive: true);
         }
     }
 

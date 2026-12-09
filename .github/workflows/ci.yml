@@ -403,7 +403,7 @@ jobs:
           echo "Identity__VerificationTokens__Keys__1=$key" >> "$GITHUB_ENV"
           mkdir "$RUNNER_TEMP/e2e-outbound-keys"
           echo "Identity__OutboundProtection__KeyDirectory=$RUNNER_TEMP/e2e-outbound-keys" >> "$GITHUB_ENV"
-          # I02 (ADR-015 A8.4): the API's own Data Protection key ring (session cookie, antiforgery). It must exist
+          # I02 (ADR-015 A8.5): the API's own Data Protection key ring (session cookie, antiforgery). It must exist
           # before the API starts (fail closed); this single API instance generates its keys there.
           mkdir "$RUNNER_TEMP/e2e-api-keys"
           echo "Api__DataProtection__KeyDirectory=$RUNNER_TEMP/e2e-api-keys" >> "$GITHUB_ENV"

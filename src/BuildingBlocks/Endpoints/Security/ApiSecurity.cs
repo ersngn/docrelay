@@ -57,7 +57,8 @@ public sealed class ProblemAuthorizationResultHandler : IAuthorizationMiddleware
 
         if (authorizeResult.Challenged)
         {
-            return ApiProblem.WriteAsync(context, Error.AuthRequired);
+            // A presented session that could not be read for lack of the key ring is unverifiable, not absent (I02).
+            return ApiProblem.WriteAsync(context, ApiKeyRingUnavailable.IsMarked(context) ? new Error(ErrorCodes.ServiceUnavailable) : Error.AuthRequired);
         }
 
         if (authorizeResult.Forbidden)

@@ -1,5 +1,5 @@
 // Owner review screenshots for the new F05-T03 visuals (entry, language switch, 404s, error boundary,
-// denied states). Not a baseline suite: nothing is compared or committed (the hygiene guard keeps
+// denied states) and, since I02, the sign-in page, its error and the signed-in entry state. Not a baseline suite: nothing is compared or committed (the hygiene guard keeps
 // images out of git). Run with SCREENSHOTS=1; output goes to test-results/review (CI uploads it).
 // Ends with one contact sheet per theme so the whole set can be reviewed at a glance.
 import { mkdirSync, readFileSync, readdirSync } from "node:fs";
@@ -26,6 +26,34 @@ test("capture", async ({ page }) => {
           const slug = p.name.replace(/[^a-z0-9]+/gi, "-").replace(/-+$/, "");
           await page.screenshot({ path: join(OUT, `${slug}--${locale}-${theme}-${width}.png`), fullPage: true, animations: "disabled", caret: "hide" });
         }
+      }
+    }
+  }
+});
+
+// I02: states that need an API answer (stubbed at the browser's network layer; synthetic values only).
+test("capture sign-in states", async ({ page }) => {
+  test.setTimeout(180_000);
+  mkdirSync(OUT, { recursive: true });
+  const problem = (status: number, code: string) => JSON.stringify({ type: `urn:docrelay:problem:${code.toLowerCase()}`, title: code, status, code, traceId: "synthetic" });
+  await page.route("**/api/v1/auth/**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/csrf")) return route.fulfill({ status: 200, contentType: "application/json", body: '{"token":"synthetic-csrf-token"}' });
+    if (route.request().method() === "GET") return route.fulfill({ status: 200, contentType: "application/json", body: '{"userId":"01937a4f-0c3e-7d55-8a9a-2f1d6c0b9e11","expiresAt":"2026-12-08T20:00:00Z"}' });
+    return route.fulfill({ status: 401, contentType: "application/problem+json", body: problem(401, "INVALID_CREDENTIALS") });
+  });
+  for (const locale of LOCALES) {
+    for (const theme of THEMES) {
+      for (const width of WIDTHS) {
+        await open(page, `/${locale}/login`, { width, theme });
+        await page.locator("input[type=email]").fill("owner@example.test");
+        await page.locator("input[autocomplete=current-password]").fill("a long synthetic passphrase");
+        await page.locator("[data-sign-in-form] button[type=submit]").click();
+        await page.locator("[role=alert][data-tone=error]").waitFor();
+        await page.screenshot({ path: join(OUT, `sign-in-invalid-credentials--${locale}-${theme}-${width}.png`), fullPage: true, animations: "disabled", caret: "hide" });
+        await open(page, `/${locale}`, { width, theme });
+        await page.locator("[data-entry-state=signed-in]").waitFor();
+        await page.screenshot({ path: join(OUT, `entry-signed-in--${locale}-${theme}-${width}.png`), fullPage: true, animations: "disabled", caret: "hide" });
       }
     }
   }

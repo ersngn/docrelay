@@ -17,7 +17,8 @@ namespace DocRelay.Identity.Endpoints.Sessions;
 /// in the existing pipeline. It only authenticates: the protected handle from <see cref="BusinessSessionCookie"/> is
 /// validated against the database on every request (<see cref="ISessionValidator"/>; no cache, database clock). A missing,
 /// forged or invalid session is anonymous; a database fault propagates (the request fails, it is never anonymous). The
-/// principal carries exactly <c>sub</c>, <c>docrelay:aud=business</c> and <c>docrelay:sid</c>. Challenge and forbid
+/// principal carries exactly <c>sub</c>, <c>docrelay:aud=business</c> and <c>docrelay:sid</c>. A cookie presented while
+/// the API key ring is not usable fails authentication and is answered 503 where a session is required. Challenge and forbid
 /// write 401 <c>AUTH_REQUIRED</c> / 403 <c>FORBIDDEN</c> Problem Details themselves: the API never redirects.
 /// The framework cookie handler's session store is not used: it reuses a presented session key at sign-in (A8.1).
 /// </summary>
@@ -35,6 +36,15 @@ public sealed partial class BusinessSessionAuthenticationHandler(
         if (!Request.Cookies.ContainsKey(BusinessSessionCookie.Name))
         {
             return AuthenticateResult.NoResult();
+        }
+
+        // Without a usable key ring the cookie cannot be read; the ring is not touched (a non-generating replica would
+        // otherwise fail inside the framework). The request is neither authenticated nor "no session": see ApiKeyRingUnavailable.
+        if (!Context.RequestServices.GetRequiredService<IApiKeyRingReadiness>().IsReady)
+        {
+            ApiKeyRingUnavailable.Mark(Context);
+            LogRejected(Logger, "key_ring_unavailable");
+            return AuthenticateResult.Fail("The API key ring is not available.");
         }
 
         var handle = Context.RequestServices.GetRequiredService<BusinessSessionCookie>().ReadHandle(Request);

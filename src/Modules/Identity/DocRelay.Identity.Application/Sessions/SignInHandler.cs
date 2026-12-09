@@ -58,8 +58,8 @@ public sealed class SignInHandler(
             }
         }
 
-        var credential = (await transaction.ExecuteAsync(ControlPlaneTransactionOptions.UnscopedRollbackOnly, async ct =>
-            TransactionOutcome.Rollback(await credentials.FindAsync(email, ct).ConfigureAwait(false)), cancellationToken).ConfigureAwait(false));
+        var credential = await transaction.ExecuteAsync(ControlPlaneTransactionOptions.UnscopedRollbackOnly, async ct =>
+            TransactionOutcome.Rollback(await credentials.FindAsync(email, ct).ConfigureAwait(false)), cancellationToken).ConfigureAwait(false);
 
         // A pending account has no password; only a confirmed account's hash is ever verified for real.
         var usableHash = credential is { EmailConfirmed: true } ? credential.PasswordHash : null;
