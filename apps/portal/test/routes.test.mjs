@@ -48,8 +48,23 @@ test("locale prefixes set <html lang>; unknown locales are 404", async () => {
   assert.equal((await get(`/xx/ops`)).status, 404);
 });
 
-test("business workspace routes fail closed without verified identity and show no workspace data", async () => {
-  const res = await get(`/tr/w/${WS}`);
+test("business workspace routes without a session redirect to sign-in with only a safe return path (I02-T03)", async () => {
+  const res = await get(`/en/w/${WS}`);
+  assert.equal(res.status, 307);
+  const location = new URL(res.headers.get("location") ?? "", BASE);
+  assert.equal(location.origin, new URL(BASE).origin);
+  assert.equal(location.pathname, "/en/login");
+  assert.deepEqual([...location.searchParams.keys()], ["returnTo"]);
+  assert.equal(location.searchParams.get("returnTo"), `/en/w/${WS}`);
+  // A presented cookie the API no longer accepts says why (no API is configured here, so it cannot be verified:
+  // that is "unavailable", never a redirect and never access).
+  const unverifiable = await fetch(BASE + `/tr/w/${WS}`, { redirect: "manual", headers: { cookie: "__Host-dr-business=synthetic" } });
+  assert.equal(unverifiable.status, 200);
+  assert.match(await unverifiable.text(), /data-access-state="unavailable"/);
+});
+
+test("business workspace routes fail closed when the session cannot be verified and show no workspace data", async () => {
+  const res = await fetch(BASE + `/tr/w/${WS}`, { redirect: "manual", headers: { cookie: "__Host-dr-business=synthetic" } });
   assert.equal(res.status, 200);
   assert.match(res.headers.get("cache-control") ?? "", /no-store/);
   const html = await res.text();
@@ -169,11 +184,12 @@ test("not-found inside a locale is a 404 that echoes nothing and offers no retry
 });
 
 test("denied pages offer a language switch without echoing route data; token pages offer none", async () => {
+  const session = { headers: { cookie: "__Host-dr-business=synthetic" } };
   for (const path of [`/tr/w/${WS}`, `/en/r/request`, `/tr/ops`]) {
-    const html = await (await get(path)).text();
+    const html = await (await fetch(BASE + path, { redirect: "manual", ...session })).text();
     assert.match(markup(html), /<button[^>]*data-locale-switch=/, path);
   }
-  const ws = await (await get(`/tr/w/${WS}`)).text();
+  const ws = await (await fetch(BASE + `/tr/w/${WS}`, { redirect: "manual", ...session })).text();
   assert.doesNotMatch(ws, new RegExp(`=\\s*"[^"]*${WS}`), "switch carries no workspace id");
   const token = await (await get(`/tr/r/${TOKEN}`)).text();
   assert.doesNotMatch(markup(token), /data-locale-switch/, "no switch on recipient token routes");
@@ -190,4 +206,23 @@ test("static assets are served directly (the proxy does not touch them)", async 
   const res = await get(css);
   assert.equal(res.status, 200);
   assert.match(res.headers.get("content-type") ?? "", /text\/css/);
+});
+
+test("the sign-in page is never cached or indexed, and an unsupported locale is the bilingual 404 (I02)", async () => {
+  for (const locale of ["tr", "en"]) {
+    const res = await get(`/${locale}/login`);
+    assert.equal(res.status, 200, locale);
+    assert.match(res.headers.get("cache-control") ?? "", /no-store/);
+    assert.match(res.headers.get("x-robots-tag") ?? "", /noindex/);
+    const html = await res.text();
+    assert.match(html, /autocomplete="current-password"/i);
+    assert.doesNotMatch(html, /forgot|unuttum/i, "no forgot-password link (owner decision Q10)");
+  }
+  const unsafe = await (await get(`/en/login?returnTo=${encodeURIComponent("https://evil.test/")}`)).text();
+  // Next.js's own router state (inside <script>) records the requested URL; the page itself never renders it.
+  assert.doesNotMatch(markup(unsafe), /evil\.test/, "an unsafe returnTo is never rendered into the page");
+  assert.ok(!hrefs(unsafe).some((href) => href.includes("evil")), "no link carries it");
+  const unsupported = await get("/de/login");
+  assert.equal(unsupported.status, 404);
+  assert.match(await unsupported.text(), /Bu sayfa bulunamad/);
 });

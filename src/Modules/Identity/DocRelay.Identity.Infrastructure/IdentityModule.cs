@@ -8,6 +8,7 @@ using DocRelay.Identity.Application.Accounts.Consent;
 using DocRelay.Identity.Application.Accounts.Register;
 using DocRelay.Identity.Application.Accounts.ResendVerification;
 using DocRelay.Identity.Application.Accounts.VerifyEmail;
+using DocRelay.Identity.Application.Sessions;
 using DocRelay.Identity.Application.Verification;
 using DocRelay.Identity.Domain.Accounts;
 using DocRelay.Identity.Domain.Verification;
@@ -16,6 +17,7 @@ using DocRelay.Identity.Infrastructure.Accounts;
 using DocRelay.Identity.Infrastructure.Consent;
 using DocRelay.Identity.Infrastructure.Outbound;
 using DocRelay.Identity.Infrastructure.Persistence;
+using DocRelay.Identity.Infrastructure.Sessions;
 using DocRelay.Identity.Infrastructure.Validation;
 using DocRelay.Identity.Infrastructure.Verification;
 using Microsoft.Extensions.Configuration;
@@ -89,6 +91,15 @@ public sealed class IdentityModule : IModule
             })
             .AddUserStore<IdentityUserStore>();
 
+        // Business sessions (I02, ADR-015 A8): credential read, password verification, durable sessions, validation.
+        services.AddOptions<SessionOptions>().Bind(configuration.GetSection(SessionOptions.SectionName)).ValidateOnStart();
+        services.AddSingleton<IValidateOptions<SessionOptions>, SessionOptionsValidator>();
+        services.AddSingleton<SyntheticPasswordHash>();
+        services.AddScoped<ICredentialStore, CredentialStore>();
+        services.AddScoped<IPasswordVerifier, PasswordVerifier>();
+        services.AddScoped<ISessionStore, SessionStore>();
+        services.AddScoped<ISessionValidator, SessionValidator>();
+
         // Application use cases.
         services.AddScoped<VerificationIssuer>();
         services.AddScoped<VerificationReissue>();
@@ -98,5 +109,9 @@ public sealed class IdentityModule : IModule
         services.AddRequestValidator<RegisterCommand, RegisterCommandValidator>();
         services.AddRequestValidator<VerifyEmailCommand, VerifyEmailCommandValidator>();
         services.AddRequestValidator<ResendVerificationCommand, ResendVerificationCommandValidator>();
+        services.AddCommandHandler<SignInCommand, SignInOutcome, SignInHandler>();
+        services.AddRequestValidator<SignInCommand, SignInCommandValidator>();
+        services.AddCommandHandler<SignOutCommand, bool, SignOutHandler>();
+        services.AddRequestAuthorizer<SignOutCommand, SignOutAuthorizer>();
     }
 }

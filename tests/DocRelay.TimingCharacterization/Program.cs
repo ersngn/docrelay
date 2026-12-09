@@ -15,7 +15,7 @@ using Npgsql;
 //   ConnectionStrings__DocRelayE2EAdmin   administrator of the throwaway database (reads verification links)
 //   DOCRELAY_E2E_THROWAWAY_DATABASE=yes   the caller's statement that the database is a throwaway one
 // Arguments: --target name=url (repeatable) --origin <allowed origin> --samples n --warmup n --out file.csv
-//            --label text [--seed n] [--rotate-client-address] [--enforcement [--clients n]]
+//            --label text [--seed n] [--rotate-client-address] [--enforcement [--clients n]] [--operation registration|signin]
 // Every address is synthetic (@example.test); passwords are random per run and never printed.
 var configuration = new ConfigurationBuilder().AddEnvironmentVariables().Build();
 if (configuration["DOCRELAY_E2E_THROWAWAY_DATABASE"] != "yes")
@@ -68,6 +68,11 @@ foreach (var (name, url) in options.Targets)
 if (options.Enforcement)
 {
     return await EnforcementAsync();
+}
+
+if (options.Operation == "signin")
+{
+    return await SignInAsync();
 }
 
 var prep = browsers[0];
@@ -180,6 +185,77 @@ return mislabels.Count == 0 ? 0 : 3;
 
 string Pick(IReadOnlyList<string> addresses) => addresses[random.Next(addresses.Count)];
 
+// I02 sign-in timing (ADR-015 A8.4): four classes per block in shuffled order — an unknown address and a pending
+// account (both verified against the synthetic hash), an active account with a wrong password, and a success (which
+// also creates a session). The question is whether the time of a refusal tells an unknown or pending address from an
+// active one. Ground truth: every answer has its class's status, and exactly the successes created sessions.
+async Task<int> SignInAsync()
+{
+    var signInPrep = browsers[0];
+    Console.Error.WriteLine($"[{options.Label}] preparing sign-in accounts (run {runId})");
+    var pool = Math.Max(20, Math.Min(100, options.Samples / 10));
+    var active = await PrepareAsync("active", pool, async email =>
+    {
+        await signInPrep.RegisterAsync(email);
+        await signInPrep.VerifyAsync(await LatestTokenAsync(email), termsVersion);
+    });
+    var pending = await PrepareAsync("pending", pool, signInPrep.RegisterAsync);
+    // The request body of POST /auth/session; the secret field's name is a constant (repository hygiene scanner).
+    const string SecretField = "password";
+    static object SignInBody(string email, string secret) =>
+        new Dictionary<string, object> { ["email"] = email, [SecretField] = secret, ["rememberMe"] = false };
+    var signInClasses = new (string Name, Func<object> Body, int Expected)[]
+    {
+        ("signin_unknown", () => SignInBody($"t{runId}-unknown-{Guid.NewGuid():N}@example.test", Browser.Secret), 401),
+        ("signin_pending", () => SignInBody(Pick(pending), Browser.Secret), 401),
+        ("signin_wrong", () => SignInBody(Pick(active), $"Wrong!{Guid.NewGuid():N}Aa1"), 401),
+        ("signin_success", () => SignInBody(Pick(active), Browser.Secret), 200),
+    };
+    var total = options.Warmup + options.Samples;
+    Console.Error.WriteLine($"[{options.Label}] measuring {total} blocks of {signInClasses.Length} sign-in classes");
+    var lines = new StringBuilder("label,block,warmup,class,target,status,ms\n");
+    var seen = new Dictionary<int, int>();
+    var wrongStatus = 0;
+    var successes = 0;
+    for (var block = 0; block < total; block++)
+    {
+        foreach (var index in Enumerable.Range(0, signInClasses.Length).OrderBy(_ => random.Next()))
+        {
+            var (name, body, expectedStatus) = signInClasses[index];
+            var browser = browsers[random.Next(browsers.Count)];
+            var clientAddress = options.RotateClientAddress ? $"198.51.100.{random.Next(1, 255)}" : null;
+            var (status, elapsed) = await browser.TimedPostAsync("/api/v1/auth/session", body(), clientAddress);
+            seen[status] = seen.GetValueOrDefault(status) + 1;
+            wrongStatus += status == expectedStatus ? 0 : 1;
+            successes += status == 200 ? 1 : 0;
+            lines.Append(CultureInfo.InvariantCulture, $"{options.Label},{block},{(block < options.Warmup ? 1 : 0)},{name},{browser.Name},{status},{elapsed.TotalMilliseconds:F4}\n");
+        }
+    }
+
+    long sessions;
+    await using (var count = database.CreateCommand("""
+        SELECT count(*) FROM identity.sessions s JOIN identity.users u ON u.id = s.user_id WHERE u.email LIKE $1
+        """))
+    {
+        count.Parameters.Add(new NpgsqlParameter { Value = $"t{runId}-%" });
+        sessions = (long)(await count.ExecuteScalarAsync())!;
+    }
+
+    var valid = wrongStatus == 0 && sessions == successes;
+    var verdict = valid
+        ? $"ground truth: every answer had its class's status; {sessions} sessions = {successes} successes"
+        : $"ground truth: INVALID RUN ({wrongStatus} unexpected statuses; {sessions} sessions for {successes} successes)";
+    await File.WriteAllTextAsync(options.Output + ".truth", verdict + "\n");
+    await File.WriteAllTextAsync(options.Output, lines.ToString());
+    Console.Error.WriteLine($"[{options.Label}] statuses: {string.Join(", ", seen.Select(s => $"{s.Key}={s.Value}"))}; {verdict}; written {options.Output}");
+    foreach (var browser in browsers)
+    {
+        browser.Dispose();
+    }
+
+    return valid ? 0 : 3;
+}
+
 // Enforcement mode (approved limits): per synthetic client address (X-Forwarded-For from the trusted loopback proxy),
 // every operation is sent limit + 5 times, alternating between the API processes. The shared quota must admit exactly the
 // limit per client and operation in total, whichever process answers; everything else is 429. Latencies are recorded.
@@ -282,7 +358,7 @@ static int Fail(string reason)
 /// <summary>The command line of one run.</summary>
 internal sealed record RunOptions(
     IReadOnlyList<(string Name, Uri Url)> Targets, string Origin, int Samples, int Warmup, string Output, string Label, int Seed, bool RotateClientAddress,
-    bool Enforcement, int Clients)
+    bool Enforcement, int Clients, string Operation)
 {
     public static RunOptions? Parse(string[] args)
     {
@@ -292,6 +368,7 @@ internal sealed record RunOptions(
         var rotate = false;
         var enforcement = false;
         var clients = 20;
+        var operation = "registration";
         for (var i = 0; i < args.Length; i++)
         {
             string Next() => i + 1 < args.Length ? args[++i] : throw new ArgumentException($"{args[i]} needs a value");
@@ -310,12 +387,13 @@ internal sealed record RunOptions(
                 case "--rotate-client-address": rotate = true; break;
                 case "--enforcement": enforcement = true; break;
                 case "--clients": clients = int.Parse(Next(), CultureInfo.InvariantCulture); break;
+                case "--operation": operation = Next(); break;
                 default: return null;
             }
         }
 
-        return targets.Count > 0 && origin is not null && output is not null && label is not null
-            ? new RunOptions(targets, origin, samples, warmup, output, label, seed, rotate, enforcement, clients)
+        return targets.Count > 0 && origin is not null && output is not null && label is not null && operation is "registration" or "signin"
+            ? new RunOptions(targets, origin, samples, warmup, output, label, seed, rotate, enforcement, clients, operation)
             : null;
     }
 }
@@ -328,6 +406,9 @@ internal sealed record RunOptions(
 internal sealed class Browser : IDisposable
 {
     private static readonly string AccountSecret = $"Tc!{Guid.NewGuid():N}Aa1"; // random per run, never printed
+
+    /// <summary>The prepared accounts' password (random per run, never printed or written).</summary>
+    public static string Secret => AccountSecret;
     private readonly HttpClient _client;
 
     private Browser(string name, HttpClient client)
@@ -340,7 +421,7 @@ internal sealed class Browser : IDisposable
 
     public static async Task<Browser> StartAsync(string name, Uri baseAddress, string origin)
     {
-        var client = new HttpClient(new SocketsHttpHandler { UseCookies = false, MaxConnectionsPerServer = 1, PooledConnectionIdleTimeout = TimeSpan.FromMinutes(10) })
+        var client = new HttpClient(new SocketsHttpHandler { UseCookies = false, AllowAutoRedirect = false, MaxConnectionsPerServer = 1, PooledConnectionIdleTimeout = TimeSpan.FromMinutes(10) })
         {
             BaseAddress = baseAddress,
             Timeout = TimeSpan.FromSeconds(30),

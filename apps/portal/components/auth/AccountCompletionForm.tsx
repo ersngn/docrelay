@@ -23,6 +23,7 @@ import { PasswordField } from "./PasswordField.tsx";
 import { ResendVerification } from "./ResendVerification.tsx";
 import { StateHeading } from "./StateHeading.tsx";
 import { useFocusOnMount } from "./useFocusOnMount.ts";
+import { useHydrated } from "./useHydrated.ts";
 import { useVerificationLink } from "./VerificationLink.tsx";
 
 type Copy = Pick<AuthMessages, "completion" | "link" | "activated" | "acknowledgement" | "fieldError" | "formError">;
@@ -38,18 +39,22 @@ type FormFailure = Exclude<IdentityFailure, { kind: "validation" }>;
  *
  * A link that is missing, invalid, expired or already used gets one message and a way to request a new link.
  * A rejected field keeps the link usable, and the form says which field to change.
+ *
+ * Both forms here render only after hydration (the token is read from the address in an effect), and they also carry
+ * the guard of every authentication form: a POST form whose submit button is disabled until hydration, so no native
+ * submission can put a password, the address or other form data into a URL (owner Decision 2, I02).
  */
 export function AccountCompletionForm({
   locale,
   copy,
   documents,
-  homeHref,
+  signInHref,
   newTabLabel,
 }: {
   locale: Locale;
   copy: Copy;
   documents: RegistrationDocuments;
-  homeHref: string;
+  signInHref: string;
   newTabLabel: string;
 }) {
   const { link, discard } = useVerificationLink();
@@ -62,6 +67,7 @@ export function AccountCompletionForm({
   const [linkRejected, setLinkRejected] = useState(false);
   const [message, setMessage] = useState<FormMessage | null>(null);
   const inFlight = useRef(false);
+  const hydrated = useHydrated();
   const form = useForm<CompletionValues>({
     resolver: zodResolver(completionSchema),
     defaultValues: { displayName: "", password: "", acceptTerms: false, marketingConsent: false },
@@ -154,10 +160,10 @@ export function AccountCompletionForm({
       <div className="flex flex-col gap-5">
         <StateHeading>{copy.activated.title}</StateHeading>
         <Banner tone="success" title={copy.activated.body}>
-          {copy.activated.signInUnavailable}
+          {copy.activated.next}
         </Banner>
         <Link asChild variant="standalone">
-          <NextLink href={homeHref}>{copy.activated.home}</NextLink>
+          <NextLink href={signInHref}>{copy.activated.signIn}</NextLink>
         </Link>
       </div>
     );
@@ -182,7 +188,7 @@ export function AccountCompletionForm({
         <h1 className="type-page [overflow-wrap:anywhere]">{copy.completion.title}</h1>
         <p className="type-body text-dr-muted">{copy.completion.subtitle}</p>
       </div>
-      <form noValidate onSubmit={submit} className="flex flex-col gap-5">
+      <form noValidate method="post" onSubmit={submit} className="flex flex-col gap-5" data-completion-form>
         {message && (
           <Banner
             tone="error"
@@ -246,7 +252,7 @@ export function AccountCompletionForm({
         <p className="type-body text-dr-muted">
           <DocumentSentence sentence={copy.completion.privacy} linkText={copy.completion.privacyLink} href={documents.privacyNoticeUrl} newTabLabel={newTabLabel} />
         </p>
-        <Button type="submit" loading={form.formState.isSubmitting} disabled={isShowingCurrentTerms} className="w-full">
+        <Button type="submit" loading={form.formState.isSubmitting} disabled={!hydrated || isShowingCurrentTerms} className="w-full">
           {copy.completion.submit}
         </Button>
       </form>
@@ -262,6 +268,7 @@ function NewLinkRequest({ api, locale, copy, rejected }: { api: IdentityApi; loc
   const [sentTo, setSentTo] = useState<string | null>(null);
   const [failure, setFailure] = useState<FormFailure | null>(null);
   const inFlight = useRef(false);
+  const hydrated = useHydrated();
   const form = useForm<RegistrationValues>({ resolver: zodResolver(registrationSchema), defaultValues: { email: "" } });
   const emailError = form.formState.errors.email?.message as FieldErrorKey | undefined;
 
@@ -298,7 +305,7 @@ function NewLinkRequest({ api, locale, copy, rejected }: { api: IdentityApi; loc
         <p className="type-body text-dr-muted">{rejected ? copy.link.invalidBody : copy.link.missingBody}</p>
       </div>
       {sentTo === null ? (
-        <form noValidate onSubmit={submit} className="flex flex-col gap-5">
+        <form noValidate method="post" onSubmit={submit} className="flex flex-col gap-5" data-new-link-form>
           <h2 className="type-section [overflow-wrap:anywhere]">{copy.link.resendTitle}</h2>
           {failure && (
             <Banner tone="error" title={copy.formError.title}>
@@ -316,7 +323,7 @@ function NewLinkRequest({ api, locale, copy, rejected }: { api: IdentityApi; loc
             error={emailError && copy.fieldError[emailError]}
             {...form.register("email")}
           />
-          <Button type="submit" loading={form.formState.isSubmitting} className="w-full">
+          <Button type="submit" disabled={!hydrated} loading={form.formState.isSubmitting} className="w-full">
             {copy.link.resendSubmit}
           </Button>
         </form>

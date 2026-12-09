@@ -43,6 +43,8 @@ export function failureText(failure: Exclude<IdentityFailure, { kind: "validatio
       return copy.network;
     case "sessionExpired":
       return copy.sessionExpired;
+    case "invalidCredentials": // shown by the sign-in form itself (signIn.invalidCredentials)
+    case "unauthenticated":
     case "unexpected":
       return copy.unexpected;
   }

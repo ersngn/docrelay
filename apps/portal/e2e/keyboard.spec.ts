@@ -20,7 +20,7 @@ for (const [name, path, skip] of [
   ["not-found", "/tr/w/not-a-uuid", "Ana içeriğe geç"],
 ] as const) {
   test(`${name}: the skip link is the first tab stop, is visible and moves focus to main`, async ({ page }) => {
-    await open(page, path, { width: 390 });
+    await open(page, path, { width: 390, businessCookie: name === "business" });
     await page.keyboard.press("Tab");
     const link = page.getByRole("link", { name: skip });
     await expect(link).toBeFocused();
@@ -50,7 +50,7 @@ for (const theme of THEMES) {
 }
 
 test("the language switch is not hidden under the header and keeps a 44 px target at 320 px", async ({ page }) => {
-  await open(page, `/tr/w/${WS}`, { width: 320 });
+  await open(page, `/tr/w/${WS}`, { width: 320, businessCookie: true });
   const button = page.getByRole("button", { name: "English" });
   await expect(button).toBeInViewport();
   const box = await button.boundingBox();

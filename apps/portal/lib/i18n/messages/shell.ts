@@ -11,6 +11,8 @@ const en = {
   collapseMenu: "Collapse menu",
   expandMenu: "Expand menu",
   opsMarker: "Platform operations",
+  signOut: "Sign out",
+  signOutFailed: "We couldn't sign you out. Try again.",
   roles: { owner: "Owner", admin: "Admin", member: "Member", viewer: "Viewer" } satisfies Record<MembershipRole, string>,
   nav: {
     dashboard: "Dashboard",
@@ -40,6 +42,8 @@ const tr: ShellMessages = {
   collapseMenu: "Menüyü daralt",
   expandMenu: "Menüyü genişlet",
   opsMarker: "Platform operasyonları",
+  signOut: "Oturumu kapat",
+  signOutFailed: "Oturumunuz kapatılamadı. Tekrar deneyin.",
   roles: { owner: "Sahip", admin: "Yönetici", member: "Üye", viewer: "Görüntüleyici" },
   nav: {
     dashboard: "Pano",

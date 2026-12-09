@@ -18,6 +18,9 @@ public static class ActorClaims
     public const string Subject = "sub";
     public const string Audience = "docrelay:aud";
 
+    /// <summary>The business session id (I02): server-established, binds antiforgery tokens to one session.</summary>
+    public const string Session = "docrelay:sid";
+
     public static ActorAudience ParseAudience(string? value) => value switch
     {
         "business" => ActorAudience.Business,
@@ -54,7 +57,8 @@ public sealed class ProblemAuthorizationResultHandler : IAuthorizationMiddleware
 
         if (authorizeResult.Challenged)
         {
-            return ApiProblem.WriteAsync(context, Error.AuthRequired);
+            // A presented session that could not be read for lack of the key ring is unverifiable, not absent (I02).
+            return ApiProblem.WriteAsync(context, ApiKeyRingUnavailable.IsMarked(context) ? new Error(ErrorCodes.ServiceUnavailable) : Error.AuthRequired);
         }
 
         if (authorizeResult.Forbidden)

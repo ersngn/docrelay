@@ -40,7 +40,7 @@ test("the redirect target is a fixed path: no query or input echoed (no open red
 });
 
 test("any other path passes through untouched (prefixed routes, unknown locales, assets)", () => {
-  for (const path of ["/tr/ops", "/en/w/x", "/en/r/request", "/w/x", "/_next/static/chunk.js", "/favicon.ico", "/api/v1/me"]) {
+  for (const path of ["/tr/ops", "/en/w/x", "/en/r/request", "/en/login", "/w/x", "/_next/static/chunk.js", "/favicon.ico", "/api/v1/me"]) {
     const res = call(path, { "accept-language": "tr" });
     assert.equal(res.headers.get("location"), null, path);
     assert.equal(res.headers.get("x-middleware-next"), "1", path);
@@ -48,7 +48,7 @@ test("any other path passes through untouched (prefixed routes, unknown locales,
 });
 
 test("unsupported locales on guarded areas are rewritten (not redirected) to the bilingual 404", () => {
-  for (const path of ["/de/w/0f8fad5b-d9cb-469f-a165-70867728950e", "/xx/ops", "/TR/r/request", "/de/r/kX9-synthetic-opaque-token-7Qm2"]) {
+  for (const path of ["/de/w/0f8fad5b-d9cb-469f-a165-70867728950e", "/xx/ops", "/TR/r/request", "/de/r/kX9-synthetic-opaque-token-7Qm2", "/de/login"]) {
     const res = call(path, { "accept-language": "tr", cookie: "dr_locale=tr" });
     assert.equal(res.headers.get("location"), null, `${path}: never redirected to a valid locale`);
     const rewrite = new URL(res.headers.get("x-middleware-rewrite") ?? "", "http://portal.test");
@@ -57,6 +57,6 @@ test("unsupported locales on guarded areas are rewritten (not redirected) to the
   }
 });
 
-test("the proxy is only registered for '/' and the guarded areas", () => {
-  assert.deepEqual(config.matcher, ["/", "/:locale/:area(w|r|ops)/:path*"]);
+test("the proxy is only registered for '/', the guarded areas and the sign-in page", () => {
+  assert.deepEqual(config.matcher, ["/", "/:locale/:area(w|r|ops)/:path*", "/:locale/login"]);
 });

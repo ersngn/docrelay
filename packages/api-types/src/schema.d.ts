@@ -51,11 +51,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Get Sign-In State
+         * @description The caller's own business session (I02, ADR-015 A8.6) — the user id and the absolute expiry only; 401 without a valid session. No-store; never a handle, credential, stamp, profile or workspace data.
+         */
+        get: operations["getSignInState"];
         put?: never;
         /**
          * Sign In
-         * @description Enumeration-safe; rate limit; unverified cannot get full session; MFA challenge if enabled.
+         * @description Enumeration-safe; rate limit; unverified cannot get full session; MFA challenge if enabled. Before I03/I04 the state is always authenticated (pending and MFA-enabled accounts get 401 INVALID_CREDENTIALS; ADR-015 A8.6).
          */
         post: operations["signIn"];
         /**
@@ -3227,6 +3231,13 @@ export interface components {
             challengeId: string;
             code: string;
         };
+        /** @description The caller's own business session (I02); nothing else. */
+        SignInState: {
+            /** Format: uuid */
+            userId: string;
+            /** Format: date-time */
+            expiresAt: string;
+        };
         AuthResult: {
             /** @enum {string} */
             state: "authenticated" | "mfa_required" | "verification_required";
@@ -4509,6 +4520,87 @@ export interface operations {
                         status?: 503;
                         /** @enum {unknown} */
                         code?: "SERVICE_UNAVAILABLE";
+                    };
+                };
+            };
+        };
+    };
+    getSignInState: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Accept-Language"?: "tr" | "en";
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInState"];
+                };
+            };
+            /** @description AUTH_REQUIRED */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        status?: 401;
+                        /** @enum {unknown} */
+                        code?: "AUTH_REQUIRED";
+                    };
+                };
+            };
+            /** @description FORBIDDEN */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        status?: 403;
+                        /** @enum {unknown} */
+                        code?: "FORBIDDEN";
+                    };
+                };
+            };
+            /** @description RATE_LIMITED */
+            429: {
+                headers: {
+                    /** @description Delay seconds or HTTP-date where applicable. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        status?: 429;
+                        /** @enum {unknown} */
+                        code?: "RATE_LIMITED";
+                    };
+                };
+            };
+            /** @description INTERNAL_ERROR */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        status?: 500;
+                        /** @enum {unknown} */
+                        code?: "INTERNAL_ERROR";
                     };
                 };
             };

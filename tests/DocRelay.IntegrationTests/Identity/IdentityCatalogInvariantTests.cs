@@ -38,9 +38,22 @@ public sealed class IdentityCatalogInvariantTests(PostgresFixture fixture) : IAs
     [InlineData("""
         ALTER TABLE identity.outbound_messages NO FORCE ROW LEVEL SECURITY;
         """, "identity.outbound_messages: RLS must be ENABLED and FORCED")]
+    // password_hash is granted since I02 (ADR-015 A8.2); a lockout or profile column is not.
     [InlineData("""
-        GRANT SELECT (password_hash) ON identity.users TO docrelay_control;
+        GRANT SELECT (lockout_end) ON identity.users TO docrelay_control;
         """, "identity.users: docrelay_control SELECT columns")]
+    [InlineData("""
+        GRANT SELECT (password_hash) ON identity.users TO docrelay_mailer;
+        """, "identity.users: docrelay_mailer SELECT columns")]
+    [InlineData("""
+        GRANT DELETE ON identity.sessions TO docrelay_control;
+        """, "identity.sessions: docrelay_control holds table-level DELETE")]
+    [InlineData("""
+        GRANT UPDATE (expires_at) ON identity.sessions TO docrelay_control;
+        """, "identity.sessions: docrelay_control UPDATE columns")]
+    [InlineData("""
+        GRANT SELECT (secret_hash) ON identity.sessions TO docrelay_app;
+        """, "identity.sessions: docrelay_app SELECT columns")]
     [InlineData("""
         GRANT DELETE ON identity.user_tokens TO docrelay_control;
         """, "identity.user_tokens: docrelay_control holds table-level DELETE")]

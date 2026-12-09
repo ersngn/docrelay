@@ -22,8 +22,9 @@ public sealed partial class OpenApiRouteContractTests(WebApplicationFactory<ApiE
     {
         var operations = ContractOperations();
 
-        // API Specification header: 179 operations. Guards the parser against silently reading nothing.
-        Assert.Equal(179, operations.Count);
+        // API Specification header: 180 operations (179 + getSignInState, I02, ADR-015 A8.6). Guards the parser against
+        // silently reading nothing.
+        Assert.Equal(180, operations.Count);
         Assert.Contains("GET /auth/csrf", operations);
     }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# I01-T03 HTTP timing characterization (ADR-015 A4.13). Local and disposable only:
+# I01-T03 HTTP timing characterization (ADR-015 A4.13; I02 adds sign-in, A8.4). Local and disposable only:
 #  - a new PostgreSQL container (the test suite's image) on a free loopback port, removed on exit;
 #  - the repository's role bootstrap and the Migrator, with per-run passwords in password files;
 #  - N API processes (Release build, Kestrel on loopback) and optionally the portal (production build) in front;
@@ -7,14 +7,16 @@
 # Synthetic accounts only; nothing leaves the machine. Never point it at a shared or production database.
 #
 # Usage: scripts/timing/run_characterization.sh <work-dir> <label> [--apis N] [--gateway] [--samples n] [--warmup n]
-#        [--limits relaxed|approved] [--rotate-client-address] [--enforcement]
+#        [--limits relaxed|approved] [--rotate-client-address] [--enforcement] [--operation registration|signin]
+# --operation signin (I02): the four sign-in classes (unknown address, pending account, wrong password, success) instead
+# of registration and resend.
 # --enforcement: approved limits; every operation limit + 5 times per synthetic client across the API processes; the
 # shared quota must admit exactly the limit per client (written to <label>.csv.truth).
 # Output: <work-dir>/<label>.csv (one row per request) and the process logs under <work-dir>/logs.
 set -euo pipefail
 
 work="${1:?work directory}"; label="${2:?label}"; shift 2
-apis=1; gateway=0; samples=1000; warmup=200; limits=relaxed; rotate=""; enforcement=""
+apis=1; gateway=0; samples=1000; warmup=200; limits=relaxed; rotate=""; enforcement=""; operation=registration
 while [ $# -gt 0 ]; do
   case "$1" in
     --apis) apis="$2"; shift 2 ;;
@@ -24,6 +26,7 @@ while [ $# -gt 0 ]; do
     --limits) limits="$2"; shift 2 ;;
     --rotate-client-address) rotate="--rotate-client-address"; shift ;;
     --enforcement) enforcement="--enforcement"; limits=approved; shift ;;
+    --operation) operation="$2"; shift 2 ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
 done
@@ -45,7 +48,7 @@ cleanup() {
 trap cleanup EXIT
 
 secrets="$work/secrets-$run"
-mkdir -p "$secrets/outbound-keys"
+mkdir -p "$secrets/outbound-keys" "$secrets/api-keys"
 adminpw="$(openssl rand -hex 24)"
 printf 'POSTGRES_USER=docrelay_admin\nPOSTGRES_DB=docrelay\nPOSTGRES_PASSWORD=%s\n' "$adminpw" > "$secrets/postgres.env"
 printf '127.0.0.1:%s:docrelay:docrelay_admin:%s\n' "$pgport" "$adminpw" > "$secrets/admin.pgpass"
@@ -71,6 +74,9 @@ done
 export Identity__VerificationTokens__ActiveKeyVersion=1
 Identity__VerificationTokens__Keys__1="$(openssl rand -base64 32)"; export Identity__VerificationTokens__Keys__1
 export Identity__OutboundProtection__KeyDirectory="$secrets/outbound-keys"
+# I02 (ADR-015 A8.5): the API key ring (antiforgery, session cookie). Every API process of a run shares this directory;
+# the first one generates the key before the others start (they are started one at a time below).
+export Api__DataProtection__KeyDirectory="$secrets/api-keys"
 export Identity__Consent__TermsVersion=synthetic-terms-1
 export Identity__Consent__MarketingVersion=synthetic-marketing-1
 export Api__ForwardedHeaders__KnownProxies__0=127.0.0.1
@@ -79,7 +85,7 @@ export ConnectionStrings__DocRelayControl="Host=127.0.0.1;Port=$pgport;Database=
 export ConnectionStrings__DocRelayRuntime="Host=127.0.0.1;Port=$pgport;Database=docrelay;Username=docrelay_app"
 export Logging__LogLevel__Default=Warning
 if [ "$limits" = relaxed ]; then
-  for op in Register VerifyEmail ResendVerification GetBusinessCsrf; do
+  for op in Register VerifyEmail ResendVerification GetBusinessCsrf SignIn SignInAccount SignInAccountClient GetSignInState; do
     export "Identity__RateLimits__${op}__PermitLimit=1000000"
   done
 fi
@@ -96,6 +102,7 @@ database=postgres:17.8-alpine in Docker Desktop (local volume), one container
 log_level=Warning for every category (production log levels are not decided)
 issuance=approved defaults (24 h lifetime, 60 s cooldown, 3 per 15 min)
 samples=$samples per class after $warmup warm-up blocks
+operation=$operation
 SETTINGS
 
 PGPASSFILE="$secrets/app.pgpass" dotnet "$repo/src/Hosts/DocRelay.Migrator/bin/Release/net10.0/DocRelay.Migrator.dll" > "$work/logs/$label-migrator.log" 2>&1
@@ -114,16 +121,22 @@ expect_listener() {
 }
 targets=()
 apiports=()
+# One generating instance per deployment (ADR-015 A8.5): key generation is off by default, so the first API process opts
+# in explicitly and creates the key (its first antiforgery token does); only then do the others start, without the
+# opt-in.
 for i in $(seq 1 "$apis"); do
   port="$(free_port)"
+  generate=true; [ "$i" = 1 ] || generate=false
   (cd "$repo/src/Hosts/DocRelay.Api/bin/Release/net10.0" && PGPASSFILE="$secrets/app.pgpass" ASPNETCORE_URLS="http://127.0.0.1:$port" \
-    exec dotnet DocRelay.Api.dll) > "$work/logs/$label-api-$i.log" 2>&1 &
+    Api__DataProtection__GenerateKeys="$generate" exec dotnet DocRelay.Api.dll) > "$work/logs/$label-api-$i.log" 2>&1 &
   pids+=("$!")
   apiports+=("$port")
   targets+=(--target "api$i=http://127.0.0.1:$port")
-done
-for i in $(seq 1 "$apis"); do
-  expect_listener "${apiports[$((i - 1))]}" "${pids[$((i - 1))]}" /health/live
+  expect_listener "$port" "${pids[$((i - 1))]}" /health/live
+  if [ "$i" = 1 ]; then
+    curl -fsS -H "X-Forwarded-Proto: https" "http://127.0.0.1:$port/api/v1/auth/csrf" > /dev/null
+    ls "$secrets/api-keys"/key-*.xml > /dev/null
+  fi
 done
 
 if [ "$gateway" = 1 ]; then
@@ -137,4 +150,5 @@ fi
 PGPASSFILE="$secrets/admin.pgpass" DOCRELAY_E2E_THROWAWAY_DATABASE=yes \
   ConnectionStrings__DocRelayE2EAdmin="Host=127.0.0.1;Port=$pgport;Database=docrelay;Username=docrelay_admin" \
   dotnet "$repo/tests/DocRelay.TimingCharacterization/bin/Release/net10.0/DocRelay.TimingCharacterization.dll" \
-  "${targets[@]}" --origin "$origin" --samples "$samples" --warmup "$warmup" --out "$work/$label.csv" --label "$label" $rotate $enforcement
+  "${targets[@]}" --origin "$origin" --samples "$samples" --warmup "$warmup" --out "$work/$label.csv" --label "$label" $rotate $enforcement \
+  --operation "$operation"

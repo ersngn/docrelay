@@ -54,7 +54,7 @@ namespace DocRelay.Identity.Infrastructure.Persistence.Migrations
 
                     b.ToTable("request_quotas", "identity", t =>
                         {
-                            t.HasCheckConstraint("ck_request_quotas_operation", "\"operation\" IN ('register', 'verify_email', 'resend_verification')");
+                            t.HasCheckConstraint("ck_request_quotas_operation", "\"operation\" IN ('register', 'verify_email', 'resend_verification', 'sign_in', 'sign_in_account', 'sign_in_account_client')");
 
                             t.HasCheckConstraint("ck_request_quotas_partition_hash", "octet_length(\"partition_hash\") = 32");
 
@@ -364,6 +364,87 @@ namespace DocRelay.Identity.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("DocRelay.Identity.Infrastructure.Sessions.BusinessSession", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasColumnOrder(0);
+
+                    b.Property<string>("Audience")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("audience")
+                        .HasColumnOrder(2);
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasColumnOrder(6)
+                        .HasDefaultValueSql("clock_timestamp()");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at")
+                        .HasColumnOrder(8);
+
+                    b.Property<DateTimeOffset>("LastSeenAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_seen_at")
+                        .HasColumnOrder(7);
+
+                    b.Property<bool>("Persistent")
+                        .HasColumnType("boolean")
+                        .HasColumnName("persistent")
+                        .HasColumnOrder(5);
+
+                    b.Property<DateTimeOffset?>("RevokedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("revoked_at")
+                        .HasColumnOrder(9);
+
+                    b.Property<byte[]>("SecretHash")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("secret_hash")
+                        .HasColumnOrder(3);
+
+                    b.Property<byte[]>("SecurityStampHash")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("security_stamp_hash")
+                        .HasColumnOrder(4);
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id")
+                        .HasColumnOrder(1);
+
+                    b.HasKey("Id")
+                        .HasName("pk_sessions");
+
+                    b.HasIndex("SecretHash")
+                        .IsUnique()
+                        .HasDatabaseName("ux_sessions_secret_hash");
+
+                    b.HasIndex("UserId", "ExpiresAt")
+                        .HasDatabaseName("ix_sessions_user_id_expires_at");
+
+                    b.ToTable("sessions", "identity", t =>
+                        {
+                            t.HasCheckConstraint("ck_sessions_audience", "\"audience\" = 'business'");
+
+                            t.HasCheckConstraint("ck_sessions_id_uuidv7", "COALESCE(uuid_extract_version(\"id\"), 0) = 7");
+
+                            t.HasCheckConstraint("ck_sessions_secret_hash", "octet_length(\"secret_hash\") = 32");
+
+                            t.HasCheckConstraint("ck_sessions_security_stamp_hash", "octet_length(\"security_stamp_hash\") = 32");
+
+                            t.HasCheckConstraint("ck_sessions_times", "\"last_seen_at\" <= \"expires_at\" AND \"created_at\" < \"expires_at\"");
+                        });
+                });
+
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityUserToken<System.Guid>", b =>
                 {
                     b.Property<Guid>("UserId")
@@ -409,6 +490,16 @@ namespace DocRelay.Identity.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_outbound_messages_users");
+                });
+
+            modelBuilder.Entity("DocRelay.Identity.Infrastructure.Sessions.BusinessSession", b =>
+                {
+                    b.HasOne("DocRelay.Identity.Infrastructure.Accounts.DocRelayUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_sessions_users");
                 });
 
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityUserToken<System.Guid>", b =>

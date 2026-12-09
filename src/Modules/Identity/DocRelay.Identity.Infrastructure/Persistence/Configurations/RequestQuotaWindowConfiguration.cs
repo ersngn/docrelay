@@ -15,7 +15,7 @@ internal sealed class RequestQuotaWindowConfiguration : IEntityTypeConfiguration
     {
         window.ToTable("request_quotas", t =>
         {
-            t.HasCheckConstraint("ck_request_quotas_operation", "\"operation\" IN ('register', 'verify_email', 'resend_verification')");
+            t.HasCheckConstraint("ck_request_quotas_operation", "\"operation\" IN ('register', 'verify_email', 'resend_verification', 'sign_in', 'sign_in_account', 'sign_in_account_client')");
             t.HasCheckConstraint("ck_request_quotas_partition_hash", "octet_length(\"partition_hash\") = 32");
             t.HasCheckConstraint("ck_request_quotas_permits_used", "\"permits_used\" BETWEEN 1 AND 1000001");
         });

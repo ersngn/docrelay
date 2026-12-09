@@ -13,6 +13,7 @@ import type { Locale } from "../lib/i18n/locales.ts";
 import type { CommonMessages } from "../lib/i18n/messages/common.ts";
 import type { ShellMessages } from "../lib/i18n/messages/shell.ts";
 import { LocaleSwitch } from "./LocaleSwitch.tsx";
+import { SignOutButton } from "./auth/SignOutButton.tsx";
 
 const ICONS: Record<BusinessNavKey, ReactElement<SVGProps<SVGSVGElement>>> = {
   dashboard: <LayoutDashboard />,
@@ -45,7 +46,7 @@ export function BusinessShell({
 }: {
   locale: Locale;
   common: Pick<CommonMessages, "brand" | "skip">;
-  shell: Pick<ShellMessages, "workspaceNav" | "openMenu" | "closeMenu" | "collapseMenu" | "expandMenu" | "roles" | "nav">;
+  shell: Pick<ShellMessages, "workspaceNav" | "openMenu" | "closeMenu" | "collapseMenu" | "expandMenu" | "roles" | "nav" | "signOut" | "signOutFailed">;
   workspace: WorkspaceMembership;
   items: readonly BusinessNavItem[];
   children: ReactNode;
@@ -65,7 +66,12 @@ export function BusinessShell({
       collapseNavigationLabel={shell.collapseMenu}
       expandNavigationLabel={shell.expandMenu}
       brand={<span className="type-section">{common.brand}</span>}
-      headerContent={<LocaleSwitch locale={locale} />}
+      headerContent={
+        <div className="flex items-center gap-2">
+          <LocaleSwitch locale={locale} />
+          <SignOutButton locale={locale} label={shell.signOut} failedText={shell.signOutFailed} size="sm" />
+        </div>
+      }
       navigationHeader={
         // Workspace-switcher slot (W01 adds switching). Shows only the verified workspace.
         <div className="rounded-dr-md bg-dr-subtle px-3 py-2">

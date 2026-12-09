@@ -188,14 +188,100 @@ database). The client is the connection's address, or the `X-Forwarded-For` valu
 browser on the same machine when `127.0.0.1` is listed) shares the partition `unattributed`, and event 42102 says so at
 most once a minute.
 
+### Business sign-in and sessions (I02, ADR-015 Amendment A8)
+The portal's sign-in page is `/tr/login` or `/en/login`. A successful sign-in sets the business session cookie
+`__Host-dr-business` (HttpOnly, Secure, SameSite=Lax, host-only, path `/`). It is set through the portal's own origin
+(`/api/v1/auth/*`), never by calling the API directly from the browser. Browsers store a `Secure` cookie over plain HTTP
+only for `localhost` and `127.0.0.1`; open the portal on one of those, not on a LAN address or another hostname.
+
+**The API's own key ring** (session cookie and antiforgery tokens; separate from the outbound-email ring above). It must
+be an existing absolute directory outside the repository, and never the same directory as (or nested in or around)
+`Identity:OutboundProtection:KeyDirectory`: the two rings must not share key files (nothing checks this yet; it is a
+production gate). Without it the API fails closed:
+- `GET /auth/csrf` and `POST /auth/session` answer 503;
+- registration, account completion and sign-in stop working.
+```sh
+mkdir -p ~/.docrelay/api-keys
+dotnet user-secrets --project src/Hosts/DocRelay.Api set Api:DataProtection:KeyDirectory "$HOME/.docrelay/api-keys"
+dotnet user-secrets --project src/Hosts/DocRelay.Api set Api:DataProtection:GenerateKeys true
+```
+- **Key generation is off by default; opt in explicitly.** `Api:DataProtection:GenerateKeys` defaults to `false`, also
+  for a single local API. The one designated generating process sets it to `true` (the second command above). Without
+  it, an API on an empty directory never creates a key and answers 503 to `GET /auth/csrf` and sign-in, so
+  registration, account completion and sign-in stop working until a key exists. It never falls back to an ephemeral
+  key.
+- **Several API processes on one directory** (for example a timing run): exactly one sets `GenerateKeys=true`, and it
+  must have created its key (its first antiforgery token does) before the others start without the opt-in. A process
+  without the opt-in and without a usable key (none, or only expired or revoked ones) answers 503.
+- **An existing manual environment** started before this change keeps working only if its API sets the opt-in (or its
+  directory already holds a usable key).
+- **Deleting the directory** ends every session and every open form's CSRF token; users sign in again. Never copy, commit
+  or share its files. The Worker does not use this key ring.
+
+**Lifetimes** (`Identity:Sessions`, validated at start):
+
+| Setting | Default | Constraint |
+|---|---|---|
+| `IdleTimeout` | `00:30:00` | at least one minute, at most `AbsoluteLifetime` |
+| `AbsoluteLifetime` | `08:00:00` | at most 24 hours |
+| `LastSeenRefresh` | `00:01:00` | above zero, below `IdleTimeout` |
+
+"Keep me signed in" only makes the cookie persistent, up to the absolute lifetime. Activity never extends the absolute
+lifetime. Every request is checked against the database: revocation, idle and absolute expiry, account still active,
+security stamp. A revoked or expired cookie is refused at once on every API process.
+
+**Rate limits** (`Identity:RateLimits:{Operation}`, development values; owner decision Q7 — not accepted for
+production):
+
+| Operation | Limit | Partition |
+|---|---|---|
+| `SignIn` | 30 per 15 minutes | per client address |
+| `SignInAccountClient` | 10 per 15 minutes | per account and client address |
+| `SignInAccount` | 50 per 15 minutes | per account, across all clients |
+| `GetSignInState` | 120 per minute | per client address |
+
+The account limits apply before the password is checked, so a locked-out account refuses even the right password until
+its window ends. To reset a local database's windows, delete its `identity.request_quotas` rows as the database
+administrator (never in a shared database).
+
+**The portal** needs `DOCRELAY_API_ORIGIN`. It is used for its own server-side session check, as well as the gateway.
+Without it:
+- a business route with a session cookie shows "Access can't be verified right now";
+- without a cookie, the route still redirects to sign-in.
+
+Sign out from the entry page or the workspace header. Sign-out revokes the session, and the old cookie is refused
+afterwards.
+
+**Events** (no value is ever logged; only a session id):
+
+| Event | Level | Meaning |
+|---|---|---|
+| 44001 | Information | sign-in succeeded |
+| 44002 | Information | sign-in refused: invalid credentials (unknown address, wrong password or account not activated) |
+| 44003 | Warning | sign-in refused: the account has a second factor, which sign-in does not support yet |
+| 44004 | Information | signed out |
+| 44005 | Debug | a session cookie could not be read |
+| 44006 | Debug | refreshing a session's last activity failed (ignored) |
+
+**Inspecting sessions** (local administrator only):
+```sql
+SELECT id, user_id, persistent, created_at, last_seen_at, expires_at, revoked_at
+FROM identity.sessions ORDER BY created_at DESC LIMIT 20;
+```
+Never select or copy `secret_hash` or `security_stamp_hash`. To end every session of a local database:
+`UPDATE identity.sessions SET revoked_at = now() WHERE revoked_at IS NULL;` as the administrator.
+
 ### Timing characterization (I01-T03, ADR-015 A4.13)
 `scripts/timing/run_characterization.sh <work-dir> <label> [--apis N] [--gateway] [--samples n] [--warmup n]
-[--limits relaxed|approved] [--rotate-client-address] [--enforcement]` starts its own
+[--limits relaxed|approved] [--rotate-client-address] [--enforcement] [--operation registration|signin]` starts its own
 throwaway database container, the Migrator and API processes on free loopback ports (it refuses to run if a port is
 served by any other process; the database container uses a free port too), measures, and removes everything; the
 client refuses any target or database that is not on the loopback interface; `scripts/timing/analyze_timing.py` reports the
 statistics. Release builds of the API, the Migrator and `tests/DocRelay.TimingCharacterization` and, for `--gateway`,
 a production build of the portal are required. Synthetic data only; never point it at another database.
+`--operation signin` (I02) measures the four sign-in classes instead of registration and resend. These are an unknown
+address, a pending account, a wrong password and a success. With `--apis N` the first API process generates the key
+ring and the others start after it, with generation off.
 
 ### Integration tests
 `tests/DocRelay.IntegrationTests` starts its own throwaway `postgres:17.8-alpine` through

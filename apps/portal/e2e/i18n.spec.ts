@@ -30,7 +30,7 @@ test.describe("negotiation fallback", () => {
 });
 
 const SWITCHABLE = [
-  { surface: "business", from: `/tr/w/${WS}`, to: `/en/w/${WS}`, heading: "Access can't be verified right now" },
+  { surface: "business", from: `/tr/w/${WS}`, to: `/en/w/${WS}`, heading: "Access can't be verified right now", businessCookie: true },
   { surface: "recipient session", from: "/tr/r/request", to: "/en/r/request", heading: "Access can't be verified right now" },
   { surface: "ops", from: "/tr/ops", to: "/en/ops", heading: "Access can't be verified right now" },
   { surface: "entry", from: "/tr", to: "/en", heading: "DocRelay portal" },
@@ -38,7 +38,7 @@ const SWITCHABLE = [
 
 for (const s of SWITCHABLE) {
   test(`${s.surface}: the keyboard-operable switch keeps the route, updates lang and stores the choice`, async ({ page, context }) => {
-    await open(page, s.from);
+    await open(page, s.from, { businessCookie: "businessCookie" in s });
     const button = page.getByRole("button", { name: "English" });
     await expect(button).toHaveAttribute("lang", "en");
     await expect(button).toHaveAccessibleDescription("Change the interface language to English");
@@ -66,7 +66,7 @@ test("switching keeps the query and hash of the current route", async ({ page })
 });
 
 test("switching never grants access: the destination re-runs its guard and still fails closed", async ({ page }) => {
-  await open(page, `/tr/w/${WS}`);
+  await open(page, `/tr/w/${WS}`, { businessCookie: true });
   await page.getByRole("button", { name: "English" }).click();
   await expect(page.locator("[data-access-state=unavailable]")).toBeVisible();
   await expect(page.getByRole("navigation")).toHaveCount(0);
@@ -81,7 +81,7 @@ test("recipient token routes offer no switch and never put the token into the pa
 });
 
 test("no switch renders a workspace id into the page", async ({ page }) => {
-  await open(page, `/en/w/${WS}`);
+  await open(page, `/en/w/${WS}`, { businessCookie: true });
   const attrs = await page.evaluate((id) => [...document.querySelectorAll("*")].flatMap((el) => [...el.attributes].filter((a) => a.value.includes(id)).map((a) => `${el.tagName}.${a.name}`)), WS);
   expect(attrs).toEqual([]);
 });

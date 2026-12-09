@@ -217,7 +217,8 @@ for (const locale of LOCALES) {
     await fillCompletion(page, locale);
     await page.getByRole("button", { name: copy.completion.submit }).click();
     await expect(page.getByRole("heading", { level: 1, name: copy.activated.title })).toBeFocused();
-    await expect(page.getByText(copy.activated.signInUnavailable)).toBeVisible();
+    await expect(page.getByText(copy.activated.next)).toBeVisible();
+    await expect(page.getByRole("link", { name: copy.activated.signIn })).toHaveAttribute("href", `/${locale}/login`);
     await expect(page.getByRole("textbox")).toHaveCount(0);
 
     const [verify] = api.mutations();
@@ -570,3 +571,93 @@ for (const state of STATES) {
     }
   }
 }
+
+// ---------------------------------------------------------------- before hydration and without JavaScript (I02, owner Decision 2)
+//
+// Every authentication form is a POST form whose submit button is disabled until React has hydrated it, so a click
+// or Enter before hydration, or without JavaScript, can never submit natively: no address, password or token reaches a
+// URL and no mutation is sent. "Before hydration" is reproduced by refusing the page's JavaScript chunks: the server
+// render stays exactly as a user sees it before the scripts arrive.
+
+/** Every request the page makes (method and URL), so nothing is sent or navigated to unnoticed. */
+function requests(page: Page) {
+  const seen: { method: string; url: string; body: string | null }[] = [];
+  page.on("request", (request) => seen.push({ method: request.method(), url: request.url(), body: request.postData() }));
+  return seen;
+}
+
+const holdScripts = (page: Page) => page.route("**/_next/static/chunks/**", (route) => route.abort());
+
+for (const mode of ["before hydration", "without JavaScript"] as const) {
+  test.describe(mode, () => {
+    if (mode === "without JavaScript") test.use({ javaScriptEnabled: false });
+
+    test(`${mode}: registration cannot be submitted natively; the address never reaches a URL and nothing is registered`, async ({ page }) => {
+      if (mode === "before hydration") await holdScripts(page);
+      const seen = requests(page);
+      await page.goto("/en/signup");
+      const form = page.locator("[data-signup-form]");
+      await expect(form).toHaveAttribute("method", "post");
+      const submit = form.locator("button[type=submit]");
+      await expect(submit).toBeDisabled();
+      const email = page.getByRole("textbox", { name: auth.en.signup.emailLabel });
+      await email.fill(OWNER);
+      await email.press("Enter");
+      await submit.click({ force: true });
+      await page.waitForTimeout(500);
+
+      expect(page.url()).toBe(new URL("/en/signup", page.url()).href);
+      expect(seen.filter((r) => r.method !== "GET")).toEqual([]);
+      expect(seen.filter((r) => r.url.includes("example.test") || r.url.includes("/api/v1/auth/"))).toEqual([]);
+      await expect(email).toHaveValue(OWNER); // the page was not replaced by a native navigation
+    });
+
+    test(`${mode}: the completion link shows no form; the token stays in the fragment and is never sent`, async ({ page }) => {
+      if (mode === "before hydration") await holdScripts(page);
+      const seen = requests(page);
+      await page.goto(`/en/verify-email#token=${TOKEN}`);
+      await page.waitForTimeout(500);
+
+      await expect(page.locator("form, input")).toHaveCount(0);
+      expect(new URL(page.url()).search).toBe("");
+      expect(seen.filter((r) => r.method !== "GET")).toEqual([]);
+      expect(seen.filter((r) => r.url.includes(TOKEN) || (r.body ?? "").includes(TOKEN) || r.url.includes("/api/v1/auth/"))).toEqual([]);
+    });
+
+    test(`${mode}: a page without a link offers no submittable form before the scripts run`, async ({ page }) => {
+      if (mode === "before hydration") await holdScripts(page);
+      const seen = requests(page);
+      await page.goto("/en/verify-email");
+      await page.waitForTimeout(500);
+
+      await expect(page.locator("form button[type=submit]:enabled")).toHaveCount(0);
+      expect(seen.filter((r) => r.method !== "GET" || r.url.includes("/api/v1/auth/"))).toEqual([]);
+    });
+  });
+}
+
+test("the hydrated forms are enabled POST forms and submit only through the API", async ({ page }) => {
+  const api = await identityApi(page, { register: ok, "email/verify": activated, "email/resend": ok });
+  const seen = requests(page);
+  await open(page, "/en/signup");
+  await expect(page.locator("[data-signup-form] button[type=submit]")).toBeEnabled();
+  await page.getByRole("textbox", { name: auth.en.signup.emailLabel }).fill(OWNER);
+  await page.getByRole("button", { name: auth.en.signup.submit }).click();
+  await expect(page.getByRole("heading", { level: 1, name: auth.en.acknowledgement.title })).toBeFocused();
+
+  await open(page, `/en/verify-email#token=${TOKEN}`);
+  await expect(page.locator("[data-completion-form]")).toHaveAttribute("method", "post");
+  await fillCompletion(page);
+  await page.getByRole("button", { name: auth.en.completion.submit }).click();
+  await expect(page.getByRole("heading", { level: 1, name: auth.en.activated.title })).toBeFocused();
+
+  await open(page, "/en/verify-email");
+  const newLink = page.locator("[data-new-link-form]");
+  await expect(newLink).toHaveAttribute("method", "post");
+  await expect(newLink.locator("button[type=submit]")).toBeEnabled();
+
+  expect(api.mutations().map((m) => m.path)).toEqual(["register", "email/verify"]);
+  const navigations = seen.filter((r) => r.method !== "GET" && !r.url.includes("/api/v1/auth/"));
+  expect(navigations).toEqual([]);
+  expect(seen.filter((r) => r.url.includes("example.test") || r.url.includes(TOKEN) || r.url.includes("synthetic%20passphrase"))).toEqual([]);
+});

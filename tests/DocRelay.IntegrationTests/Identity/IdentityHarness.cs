@@ -162,6 +162,7 @@ internal sealed class IdentityHarness : IAsyncDisposable
         services.AddLogging(b => b.SetMinimumLevel(LogLevel.Trace).AddProvider(logs));
         services.AddSingleton<TimeProvider>(clock);
         new IdentityModule().AddServices(services, configuration);
+        PasswordHashStatementGuard.Install(services);
         services.AddDocRelayCqrs();
         services.Replace(ServiceDescriptor.Singleton<IPasswordHasher<DocRelayUser>>(hasher));
         var time = new VerificationTime();

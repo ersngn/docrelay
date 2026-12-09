@@ -240,10 +240,109 @@ paths:
             schema:
               $ref: '#/components/schemas/RegisterRequest'
   /auth/session:
+    get:
+      operationId: getSignInState
+      summary: Get Sign-In State
+      description: The caller's own business session (I02, ADR-015 A8.6) — the user id and the absolute expiry only; 401 without
+        a valid session. No-store; never a handle, credential, stamp, profile or workspace data.
+      tags:
+      - Identity
+      security:
+      - businessCookie: []
+      parameters:
+      - name: Accept-Language
+        in: header
+        required: false
+        schema:
+          type: string
+          enum:
+          - tr
+          - en
+      responses:
+        '200':
+          description: OK
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SignInState'
+        '401':
+          description: AUTH_REQUIRED
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/Problem'
+                - properties:
+                    status:
+                      const: 401
+                    code:
+                      enum:
+                      - AUTH_REQUIRED
+        '403':
+          description: FORBIDDEN
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/Problem'
+                - properties:
+                    status:
+                      const: 403
+                    code:
+                      enum:
+                      - FORBIDDEN
+        '429':
+          description: RATE_LIMITED
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/Problem'
+                - properties:
+                    status:
+                      const: 429
+                    code:
+                      enum:
+                      - RATE_LIMITED
+          headers:
+            Retry-After:
+              schema:
+                type: string
+              description: Delay seconds or HTTP-date where applicable.
+        '500':
+          description: INTERNAL_ERROR
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/Problem'
+                - properties:
+                    status:
+                      const: 500
+                    code:
+                      enum:
+                      - INTERNAL_ERROR
+      x-permission: session.self
+      x-screen-ids:
+      - AUTH-01
+      x-module: Identity
+      x-cqrs: GetSignInStateQuery
+      x-validator: Pipeline guards
+      x-release-phase: MVP
+      x-db-tables:
+      - identity.sessions
+      x-step-up-required: false
+      x-surface: business
     post:
       operationId: signIn
       summary: Sign In
-      description: Enumeration-safe; rate limit; unverified cannot get full session; MFA challenge if enabled.
+      description: Enumeration-safe; rate limit; unverified cannot get full session; MFA challenge if enabled. Before I03/I04 the
+        state is always authenticated (pending and MFA-enabled accounts get 401 INVALID_CREDENTIALS; ADR-015 A8.6).
       tags:
       - Identity
       security: []
@@ -32661,6 +32760,20 @@ components:
       required:
       - challengeId
       - code
+      additionalProperties: false
+    SignInState:
+      type: object
+      description: The caller's own business session (I02); nothing else.
+      properties:
+        userId:
+          type: string
+          format: uuid
+        expiresAt:
+          type: string
+          format: date-time
+      required:
+      - userId
+      - expiresAt
       additionalProperties: false
     AuthResult:
       type: object

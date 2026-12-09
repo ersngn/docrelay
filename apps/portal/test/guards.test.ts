@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { businessNavigation } from "../lib/guards/navigation.ts";
 import { decideOpsAccess, decideRecipientAccess, decideWorkspaceAccess } from "../lib/guards/decisions.ts";
 import { productionPorts } from "../lib/guards/ports.ts";
+import type { BusinessSession } from "../lib/auth/sessionCheck.ts";
 import type { BusinessIdentityPort, OpsSessionPort, PortResult, RecipientAccessPort, WorkspaceMembership } from "../lib/guards/types.ts";
 
 const WS_A = "0f8fad5b-d9cb-469f-a165-70867728950e";
@@ -97,7 +98,7 @@ test("ops: requires a platform session with MFA and the ops permission; business
 });
 
 test("contexts are separate: a workspace owner has no recipient or ops access through business identity", async () => {
-  const productionLike = productionPorts();
+  const productionLike = productionPorts(async () => ({ status: "signedIn", userId: "01937a4f-0c3e-7d55-8a9a-2f1d6c0b9e11", expiresAt: "2026-12-08T20:00:00Z" }));
   const owner = businessPort(ok({ userId: "u1" }), [{ ...memberOfA, role: "owner" }]);
   assert.equal((await decideWorkspaceAccess(owner.port, WS_A)).kind, "allowed");
   // Recipient and ops decisions only accept their own ports; with no recipient grant / platform session they deny.
@@ -105,12 +106,17 @@ test("contexts are separate: a workspace owner has no recipient or ops access th
   assert.equal((await decideOpsAccess(productionLike.ops)).kind, "denied");
 });
 
-test("production ports are unconfigured until Identity/Access/Platform exist: everything denies as unavailable", async () => {
+test("production ports: the business session comes from the API (I02); membership, recipient and ops stay unconfigured", async () => {
   const before = process.env.DOCRELAY_AUTH_FIXTURES;
   process.env.DOCRELAY_AUTH_FIXTURES = "1"; // no environment switch may turn on a permissive adapter
+  const signedIn: BusinessSession = { status: "signedIn", userId: "01937a4f-0c3e-7d55-8a9a-2f1d6c0b9e11", expiresAt: "2026-12-08T20:00:00Z" };
   try {
-    const p = productionPorts();
+    // A verified session is authentication only: without W01 membership every workspace is still unavailable.
+    const p = productionPorts(async () => signedIn);
     assert.deepEqual(await decideWorkspaceAccess(p.business, WS_A), { kind: "denied", reason: "unavailable" });
+    assert.deepEqual(await decideWorkspaceAccess(productionPorts(async () => ({ status: "signedOut", cookiePresented: true })).business, WS_A), { kind: "denied", reason: "unauthenticated" });
+    assert.deepEqual(await decideWorkspaceAccess(productionPorts(async () => ({ status: "unavailable" })).business, WS_A), { kind: "denied", reason: "unavailable" });
+    assert.deepEqual(await decideWorkspaceAccess(productionPorts(async () => { throw new Error("x"); }).business, WS_A), { kind: "denied", reason: "unavailable" });
     assert.deepEqual(await decideRecipientAccess(p.recipient), { kind: "denied", reason: "unavailable" });
     assert.deepEqual(await decideOpsAccess(p.ops), { kind: "denied", reason: "unavailable" });
   } finally {

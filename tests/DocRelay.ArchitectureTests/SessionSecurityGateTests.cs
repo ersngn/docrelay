@@ -1,0 +1,58 @@
+using System.Reflection;
+
+namespace DocRelay.ArchitectureTests;
+
+/// <summary>
+/// I02 programming contract (ADR-015 A8; design note I02 §4.14): who may touch <c>IdentityModuleDbContext.Users</c> (each
+/// reviewed to project its columns, so no query materializes <c>password_hash</c>), who may touch the session table, and
+/// that only the reviewed credential statement exists for the password hash. Application-level guardrails: they do not
+/// restrict SQL run with compromised database credentials.
+/// </summary>
+public sealed class SessionSecurityGateTests
+{
+    private const string Context = "DocRelay.Identity.Infrastructure.Persistence.IdentityModuleDbContext";
+    private static readonly List<Assembly> Assemblies = IlCalls.DocRelayAssemblies();
+
+    private static List<string> CallersOf(string getter) =>
+        [.. Assemblies.SelectMany(IlCalls.CallSites)
+            .Where(c => c.Callee.DeclaringType?.FullName == Context && c.Callee.Name == getter)
+            .Select(static c => c.Owner).Distinct().Order(StringComparer.Ordinal)];
+
+    [Fact]
+    public void Only_reviewed_methods_query_the_users_set_and_each_projects_its_columns()
+    {
+        Assert.Equal(
+        [
+            "DocRelay.Identity.Infrastructure.Accounts.AccountStore.ActivateAsync",
+            "DocRelay.Identity.Infrastructure.Accounts.AccountStore.FindByEmailAsync",
+            "DocRelay.Identity.Infrastructure.Accounts.IdentityUserStore.CreateAsync",
+            "DocRelay.Identity.Infrastructure.Accounts.IdentityUserStore.FindByEmailAsync",
+            "DocRelay.Identity.Infrastructure.Accounts.IdentityUserStore.FindByNameAsync",
+            "DocRelay.Identity.Infrastructure.Accounts.IdentityUserStore.FindUserAsync",
+            "DocRelay.Identity.Infrastructure.Sessions.SessionValidator.ValidateAsync",
+        ], CallersOf("get_Users"));
+        Assert.Empty(IlCalls.Unresolved);
+    }
+
+    [Fact]
+    public void Only_the_session_store_and_validator_touch_the_session_table()
+    {
+        Assert.Equal(
+        [
+            "DocRelay.Identity.Infrastructure.Sessions.SessionStore.CreateAsync",
+            "DocRelay.Identity.Infrastructure.Sessions.SessionStore.RevokeAsync",
+            "DocRelay.Identity.Infrastructure.Sessions.SessionValidator.RefreshLastSeenAsync",
+            "DocRelay.Identity.Infrastructure.Sessions.SessionValidator.ValidateAsync",
+        ], CallersOf("get_Sessions"));
+    }
+
+    [Fact]
+    public void The_password_hash_is_selected_only_by_the_reviewed_credential_statement()
+    {
+        var owners = Assemblies.SelectMany(IlCalls.StringLiterals)
+            .Where(static l => l.Text.Contains("password_hash", StringComparison.Ordinal) && l.Text.Contains("SELECT", StringComparison.OrdinalIgnoreCase))
+            .Select(static l => l.Owner).Distinct().Order(StringComparer.Ordinal).ToList();
+
+        Assert.Equal(["DocRelay.Identity.Infrastructure.Sessions.CredentialStore.FindAsync"], owners);
+    }
+}

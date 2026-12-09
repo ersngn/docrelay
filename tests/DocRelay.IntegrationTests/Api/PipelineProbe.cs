@@ -10,6 +10,7 @@ using DocRelay.BuildingBlocks.Application.Security;
 using DocRelay.BuildingBlocks.Application.Tenancy;
 using DocRelay.BuildingBlocks.Endpoints.Http;
 using DocRelay.BuildingBlocks.Endpoints.Modules;
+using DocRelay.BuildingBlocks.Endpoints.Problems;
 using DocRelay.BuildingBlocks.Endpoints.Security;
 using DocRelay.BuildingBlocks.Infrastructure.Cqrs;
 using DocRelay.BuildingBlocks.Infrastructure.Validation;
@@ -44,6 +45,11 @@ internal sealed class PipelineProbeEndpoints : IEndpointModule
             TypedResults.Ok(new { token = antiforgery.GetAndStoreTokens(context).RequestToken })).AllowAnonymous();
 
         probe.MapGet("/me", static (ICurrentActor actor) => TypedResults.Ok(new { subject = actor.SubjectId }));
+        // Audience-bound probes (I02, API-01 business half): stand-ins for recipient (A02) and platform (H03) endpoints.
+        probe.MapGet("/recipient-only", static (ICurrentActor actor) => actor.Audience == ActorAudience.Recipient
+            ? Results.Ok() : ApiProblem.Result(Error.Forbidden));
+        probe.MapGet("/platform-only", static (ICurrentActor actor) => actor.Audience == ActorAudience.Platform
+            ? Results.Ok() : ApiProblem.Result(Error.Forbidden));
         probe.MapGet("/admin", static () => TypedResults.Ok()).RequireAuthorization(static p => p.RequireClaim("role", "admin"));
         probe.MapPost("/anonymous-mutation", static () => TypedResults.NoContent()).AllowAnonymous();
         probe.MapPost("/webhook", static () => TypedResults.NoContent()).AllowAnonymous().DisableCsrf();

@@ -13,7 +13,7 @@ for (const p of PAGES) {
       for (const theme of THEMES) {
         for (const width of WIDTHS) {
           test(`${locale} ${theme} ${width}px: axe clean, no horizontal overflow`, async ({ page }) => {
-            const res = await open(page, p.path(locale), { width, theme });
+            const res = await open(page, p.path(locale), { businessCookie: "businessCookie" in p, width, theme });
             expect(res?.status()).toBe(p.status);
             expect(await horizontalOverflow(page), "horizontal overflow (px)").toBeLessThanOrEqual(0);
             expect(await runAxe(page), "axe violations").toEqual([]);
@@ -22,7 +22,7 @@ for (const p of PAGES) {
       }
 
       test(`${locale}: landmarks, one h1 and a gap-free heading outline`, async ({ page }) => {
-        await open(page, p.path(locale));
+        await open(page, p.path(locale), { businessCookie: "businessCookie" in p });
         await expect(page.getByRole("main")).toHaveCount(1);
         await expect(page.getByRole("banner")).toHaveCount(1);
         await expectHeadingOutline(page);
@@ -31,14 +31,14 @@ for (const p of PAGES) {
 
       for (const width of [320, 390] as const) {
         test(`${locale} ${width}px: interactive targets are at least 44x44`, async ({ page }) => {
-          await open(page, p.path(locale), { width });
+          await open(page, p.path(locale), { businessCookie: "businessCookie" in p, width });
           expect(await smallTargets(page)).toEqual([]);
         });
       }
 
       for (const width of [320, 768] as const) {
         test(`${locale} ${width}px at 200% text: reflows without overflow or clipped text`, async ({ page }) => {
-          await open(page, p.path(locale), { width });
+          await open(page, p.path(locale), { businessCookie: "businessCookie" in p, width });
           await setTextScale(page, 200);
           expect(await horizontalOverflow(page), "horizontal overflow at 200% text").toBeLessThanOrEqual(0);
           expect(await clippedText(page), "clipped text at 200%").toEqual([]);

@@ -60,7 +60,7 @@ internal static class CatalogInvariants
     /// all; access is limited by the exact control-role column grants checked in <see cref="IdentityViolationsAsync"/>.
     /// </summary>
     public static readonly IReadOnlySet<string> GlobalIdentityTables =
-        new HashSet<string>(StringComparer.Ordinal) { "identity.users", "identity.user_tokens", "identity.consent_records", "identity.request_quotas" };
+        new HashSet<string>(StringComparer.Ordinal) { "identity.users", "identity.user_tokens", "identity.consent_records", "identity.request_quotas", "identity.sessions" };
 
     private const string AppSchemaFilter = "n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema'";
 
@@ -499,7 +499,7 @@ internal static class CatalogInvariants
         string[] tables =
         [
             IdentityCatalogExpectation.Users, IdentityCatalogExpectation.UserTokens, IdentityCatalogExpectation.OutboundMessages,
-            IdentityCatalogExpectation.ConsentRecords, IdentityCatalogExpectation.RequestQuotas,
+            IdentityCatalogExpectation.ConsentRecords, IdentityCatalogExpectation.RequestQuotas, IdentityCatalogExpectation.Sessions,
         ];
         var none = new Dictionary<string, string[]>(StringComparer.Ordinal);
         foreach (var table in tables)
@@ -527,7 +527,7 @@ internal static class CatalogInvariants
         // and creation_requests), the mailer only the outbound table; neither any other schema, sequence or view.
         foreach (var (role, allowed) in new[]
                  {
-                     (DatabaseRoles.Control, new[] { "identity.users", "identity.user_tokens", "identity.outbound_messages", "identity.consent_records", "identity.request_quotas" }),
+                     (DatabaseRoles.Control, new[] { "identity.users", "identity.user_tokens", "identity.outbound_messages", "identity.consent_records", "identity.request_quotas", "identity.sessions" }),
                      (DatabaseRoles.Mailer, new[] { "identity.outbound_messages" }),
                  })
         {

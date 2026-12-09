@@ -64,3 +64,17 @@ export const completionSchema = z.object({
   marketingConsent: z.boolean(),
 });
 export type CompletionValues = z.infer<typeof completionSchema>;
+
+/**
+ * Sign-in (AUTH-01): the address must be well formed; the password is only required and bounded. The password
+ * policy is never applied here, so the form says nothing about an existing password beyond "incorrect".
+ */
+export const signInSchema = z.object({
+  email,
+  password: field([
+    [(value) => value.length === 0, "passwordRequired"],
+    [(value) => value.length > PASSWORD_MAX_LENGTH, "passwordTooLong"],
+  ]),
+  rememberMe: z.boolean(),
+});
+export type SignInValues = z.infer<typeof signInSchema>;

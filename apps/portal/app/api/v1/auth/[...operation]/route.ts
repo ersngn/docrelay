@@ -1,7 +1,8 @@
 import { forwardIdentityRequest } from "../../../../../lib/api/identityGateway.ts";
 
 /*
- * Same-origin route for the Identity API's pre-authentication operations (see lib/api/identityGateway.ts
+ * Same-origin route for the Identity API's operations: pre-authentication, sign-in, sign-out and the session state
+ * (see lib/api/identityGateway.ts
  * for what is forwarded and why). The API origin is server configuration (DOCRELAY_API_ORIGIN) and is
  * read per request, so one build runs in every environment. Never cached.
  */
@@ -13,4 +14,4 @@ async function forward(request: Request, { params }: RouteContext): Promise<Resp
   return forwardIdentityRequest(request, (await params).operation, { apiOrigin: process.env.DOCRELAY_API_ORIGIN });
 }
 
-export { forward as GET, forward as POST };
+export { forward as GET, forward as POST, forward as DELETE };

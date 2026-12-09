@@ -212,25 +212,31 @@ Anonim Identity işlemlerinin (kayıt, doğrulama, yeniden gönderme) replikalar
 
 #### `identity.sessions` — G
 
-Business/admin cookie session ticket store; ayrı audience
+Business session store (I02, ADR-015 Amendment A8.1): the browser holds a random 256-bit handle (Data Protection–protected in
+`__Host-dr-business`); this table holds only its SHA-256 and database-clock times. No ticket, claims or personal data.
+Platform sessions (H03) are not stored here yet.
 
 | Column | Type / NULL / default | Description |
 |---|---|---|
 | `id` | `uuid` | Uygulamada üretilen UUIDv7; PK |
-| `user_id` | `uuid` | Global user referansı |
-| `audience` | `varchar(16)` | business/admin |
-| `secret_hash` | `bytea` | Opaque handle HMAC |
-| `protected_ticket` | `bytea` | Data Protection ile korunan ticket |
-| `expires_at` | `timestamptz` | Absolute expiry |
-| `revoked_at` | `timestamptz?` | İptal |
-| `last_seen_at` | `timestamptz?` | Son aktivite |
-| `created_at` | `timestamptz=now()` | Oluşturma zamanı (UTC) |
+| `user_id` | `uuid` | Global user referansı (FK, ON DELETE RESTRICT) |
+| `audience` | `varchar(16)` | `business` |
+| `secret_hash` | `bytea` | SHA-256 of the handle (keyless hash of a 256-bit random value) |
+| `security_stamp_hash` | `bytea` | SHA-256 of the account security stamp at sign-in; a stamp change invalidates every session |
+| `persistent` | `bool` | Remember-me: persistent cookie only, never longer lifetimes |
+| `created_at` | `timestamptz=clock_timestamp()` | Oluşturma zamanı (UTC) |
+| `last_seen_at` | `timestamptz` | Son aktivite (idle expiry, 30 min; refreshed at most once a minute) |
+| `expires_at` | `timestamptz` | Absolute expiry (8 h) |
+| `revoked_at` | `timestamptz?` | İptal (rotation at sign-in, sign-out) |
 
-**Constraints:** `UNIQUE(secret_hash)`; `CHECK (audience IN ('business','admin'))`
+**Constraints:** `UNIQUE(secret_hash)`; `CHECK (audience = 'business')`; 32-byte hashes; `last_seen_at <= expires_at AND created_at < expires_at`
 
 **Indexes:** `user_id,expires_at`
 
 **References:** `user_id>identity.users.id`
+
+**Access:** `docrelay_control` SELECT all, INSERT (no `created_at`, `revoked_at`), UPDATE (`last_seen_at`, `revoked_at`); no DELETE,
+no RLS (global Identity table, column grants), no other role. Retention/purge is a production requirement (ADR-015 A8).
 
 #### `identity.platform_admins` — G
 

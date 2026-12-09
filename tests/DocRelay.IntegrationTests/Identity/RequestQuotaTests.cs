@@ -449,20 +449,29 @@ public sealed class RequestQuotaTests(PostgresFixture fixture) : IAsyncLifetime
         Assert.Equal(1, await PermitsUsedAsync("203.0.113.100")); // validation runs after the quota (documented)
     }
 
+    /// <summary>
+    /// The four anonymous mutations carry the shared client quota (I01-T03; sign-in since I02, ADR-015 A8.3); the token
+    /// bootstrap and the authenticated session routes do not.
+    /// </summary>
     [Fact]
-    public async Task Q13_exactly_the_three_anonymous_mutations_carry_the_shared_quota()
+    public async Task Q13_exactly_the_anonymous_mutations_carry_the_shared_quota()
     {
         await using var host = await StartAsync();
         var endpoints = host.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>()
             .Where(static e => e.RoutePattern.RawText?.StartsWith("/api/v1/auth", StringComparison.Ordinal) == true)
-            .ToDictionary(static e => e.RoutePattern.RawText!, static e => e.Metadata.GetMetadata<SharedClientQuotaMetadata>()?.Operation.ToString());
+            .ToDictionary(
+                static e => string.Join(",", e.Metadata.GetMetadata<Microsoft.AspNetCore.Routing.HttpMethodMetadata>()?.HttpMethods ?? []) + " " + e.RoutePattern.RawText,
+                static e => e.Metadata.GetMetadata<SharedClientQuotaMetadata>()?.Operation.ToString());
 
         Assert.Equal(new Dictionary<string, string?>
         {
-            ["/api/v1/auth/csrf"] = null,
-            ["/api/v1/auth/register"] = "Register",
-            ["/api/v1/auth/email/verify"] = "VerifyEmail",
-            ["/api/v1/auth/email/resend"] = "ResendVerification",
+            ["GET /api/v1/auth/csrf"] = null,
+            ["POST /api/v1/auth/register"] = "Register",
+            ["POST /api/v1/auth/email/verify"] = "VerifyEmail",
+            ["POST /api/v1/auth/email/resend"] = "ResendVerification",
+            ["POST /api/v1/auth/session"] = "SignIn",
+            ["DELETE /api/v1/auth/session"] = null,
+            ["GET /api/v1/auth/session"] = null,
         }, endpoints);
     }
 
