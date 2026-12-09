@@ -54,7 +54,7 @@ public sealed class ApiHostTests(WebApplicationFactory<ApiEntryPoint> factory) :
     {
         using var client = factory.CreateClient();
 
-        using var response = await client.GetAsync(new Uri("/api/v1/workspaces", UriKind.Relative), TestContext.Current.CancellationToken);
+        using var response = await client.GetAsync(new Uri("/api/v1/contacts", UriKind.Relative), TestContext.Current.CancellationToken);
 
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
         Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
@@ -62,11 +62,12 @@ public sealed class ApiHostTests(WebApplicationFactory<ApiEntryPoint> factory) :
     }
 
     /// <summary>
-    /// I01-T01 maps the first business routes: exactly the four public Identity operations. Still no authentication
+    /// I01-T01 maps the first business routes: exactly the four public Identity operations; I02 adds the session routes
+    /// and W01 the three Workspaces operations. Still no authentication
     /// scheme (sign-in is I02); every route is anonymous, rate limited and CSRF-protected (no exemption).
     /// </summary>
     [Fact]
-    public async Task Production_host_has_only_the_business_session_scheme_and_maps_only_the_identity_routes()
+    public async Task Production_host_has_only_the_business_session_scheme_and_maps_only_the_identity_and_workspaces_routes()
     {
         var schemes = (await factory.Services.GetRequiredService<Microsoft.AspNetCore.Authentication.IAuthenticationSchemeProvider>().GetAllSchemesAsync()).ToList();
         var defaultScheme = await factory.Services.GetRequiredService<Microsoft.AspNetCore.Authentication.IAuthenticationSchemeProvider>().GetDefaultAuthenticateSchemeAsync();
@@ -81,8 +82,10 @@ public sealed class ApiHostTests(WebApplicationFactory<ApiEntryPoint> factory) :
         Assert.Equal([global::DocRelay.Identity.Endpoints.Sessions.BusinessSessionAuthenticationHandler.SchemeName], schemes.Select(s => s.Name));
         Assert.Equal(global::DocRelay.Identity.Endpoints.Sessions.BusinessSessionAuthenticationHandler.SchemeName, defaultScheme?.Name);
         Assert.Equal(
-            ["DELETE /api/v1/auth/session", "GET /api/v1/auth/csrf", "GET /api/v1/auth/session", "POST /api/v1/auth/email/resend",
-             "POST /api/v1/auth/email/verify", "POST /api/v1/auth/register", "POST /api/v1/auth/session"],
+            // W01 adds the three Workspaces operations (authenticated: none is in the anonymous list below). Ordinal order.
+            ["DELETE /api/v1/auth/session", "GET /api/v1/auth/csrf", "GET /api/v1/auth/session", "GET /api/v1/workspaces/",
+             "GET /api/v1/workspaces/{workspaceId:guid}", "POST /api/v1/auth/email/resend", "POST /api/v1/auth/email/verify",
+             "POST /api/v1/auth/register", "POST /api/v1/auth/session", "POST /api/v1/workspaces/"],
             endpoints.Select(Route).Order(StringComparer.Ordinal));
         Assert.All(endpoints, e =>
         {

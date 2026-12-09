@@ -32,6 +32,23 @@ public sealed class WorkerHostTests
     }
 
     /// <summary>
+    /// W01: the Worker composes the list handlers but holds no API key ring, so its cursor protector issues and accepts
+    /// no cursor (never the API's Data Protection implementation).
+    /// </summary>
+    [Fact]
+    public void The_worker_cursor_protector_refuses_every_cursor()
+    {
+        using var host = WorkerHost.CreateBuilder(DevelopmentArgs).Build();
+        var cursors = host.Services.GetRequiredService<DocRelay.BuildingBlocks.Application.Pagination.ICursorProtector>();
+
+        Assert.Equal("NoCursorProtector", cursors.GetType().Name);
+        var binding = new DocRelay.BuildingBlocks.Application.Pagination.CursorBinding(
+            Guid.Empty, DocRelay.BuildingBlocks.Application.Security.ActorAudience.Business, "subject", "workspaces", "none", "name");
+        Assert.Throws<InvalidOperationException>(() => cursors.Protect(binding, new(DateTimeOffset.UtcNow, Guid.CreateVersion7())));
+        Assert.False(cursors.TryUnprotect("anything", binding, out _));
+    }
+
+    /// <summary>
     /// D3 (I01-T04): the Worker never creates outbound-payload keys. Its only <c>OutboundMessageProtector</c> is the
     /// relay-mode one, so even a Worker component that tried to protect a payload on an empty ring creates nothing.
     /// </summary>
