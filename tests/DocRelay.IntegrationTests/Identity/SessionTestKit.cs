@@ -52,6 +52,8 @@ internal sealed class SessionTestKit : IAsyncDisposable
             [$"{VerificationTokenKeyOptions.SectionName}:Keys:1"] = _tokenKey,
             [$"{OutboundProtectionOptions.SectionName}:KeyDirectory"] = OutboundKeys,
             [$"{ApiDataProtectionOptions.SectionName}:KeyDirectory"] = ApiKeys,
+            // The designated key-generating instance (explicit opt-in; replicas use StartReplicaAsync).
+            [$"{ApiDataProtectionOptions.SectionName}:GenerateKeys"] = "true",
             [IdentityHarness.TermsVersionSetting] = IdentityHarness.TermsVersion,
             [IdentityHarness.MarketingVersionSetting] = IdentityHarness.MarketingVersion,
             ["Identity:RateLimits:Register:PermitLimit"] = "1000",
@@ -74,6 +76,16 @@ internal sealed class SessionTestKit : IAsyncDisposable
     public Task<TestApiHost> StartAsync(IDictionary<string, string?>? overrides = null, Action<IServiceCollection>? afterComposition = null) =>
         TestApiHost.StartAsync(settings: Settings(overrides), configure: b => b.Logging.AddProvider(Logs), realAuthentication: true,
             afterComposition: afterComposition);
+
+    /// <summary>A replica on the same key ring that never generates keys (the production multi-instance shape).</summary>
+    public Task<TestApiHost> StartReplicaAsync(IDictionary<string, string?>? overrides = null)
+    {
+        var replica = new Dictionary<string, string?>(overrides ?? new Dictionary<string, string?>())
+        {
+            [$"{ApiDataProtectionOptions.SectionName}:GenerateKeys"] = "false",
+        };
+        return StartAsync(replica);
+    }
 
     /// <summary>Registers and activates an account through the HTTP API (the token is read from the queued email).</summary>
     public async Task<string> ActivatedAccountAsync(TestApiHost host, string? email = null, string passphrase = Passphrase)

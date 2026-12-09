@@ -201,10 +201,18 @@ be an existing absolute directory outside the repository. Without it the API fai
 ```sh
 mkdir -p ~/.docrelay/api-keys
 dotnet user-secrets --project src/Hosts/DocRelay.Api set Api:DataProtection:KeyDirectory "$HOME/.docrelay/api-keys"
+dotnet user-secrets --project src/Hosts/DocRelay.Api set Api:DataProtection:GenerateKeys true
 ```
-- **One generating instance.** `Api:DataProtection:GenerateKeys` defaults to `true`. With several API processes on one
-  directory, exactly one keeps it `true`. That process must have created its key (its first antiforgery token does)
-  before the others start with `false`. A process with `false` and no key in the directory answers 503.
+- **Key generation is off by default; opt in explicitly.** `Api:DataProtection:GenerateKeys` defaults to `false`, also
+  for a single local API. The one designated generating process sets it to `true` (the second command above). Without
+  it, an API on an empty directory never creates a key and answers 503 to `GET /auth/csrf` and sign-in, so
+  registration, account completion and sign-in stop working until a key exists. It never falls back to an ephemeral
+  key.
+- **Several API processes on one directory** (for example a timing run): exactly one sets `GenerateKeys=true`, and it
+  must have created its key (its first antiforgery token does) before the others start without the opt-in. A process
+  without the opt-in and without a usable key (none, or only expired or revoked ones) answers 503.
+- **An existing manual environment** started before this change keeps working only if its API sets the opt-in (or its
+  directory already holds a usable key).
 - **Deleting the directory** ends every session and every open form's CSRF token; users sign in again. Never copy, commit
   or share its files. The Worker does not use this key ring.
 

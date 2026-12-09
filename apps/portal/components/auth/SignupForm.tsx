@@ -16,13 +16,15 @@ import type { AuthMessages } from "../../lib/i18n/messages/auth.ts";
 import { DocumentSentence } from "./DocumentSentence.tsx";
 import { ResendVerification } from "./ResendVerification.tsx";
 import { StateHeading } from "./StateHeading.tsx";
+import { useHydrated } from "./useHydrated.ts";
 
 type FormFailure = Exclude<IdentityFailure, { kind: "validation" }>;
 
 /*
  * AUTH-02 registration: the email only (ADR-015 A2). The language is the route's; there is no language field.
  * After the request the same acknowledgement is shown for every address, in place, so neither the address nor
- * any state is put into a URL.
+ * any state is put into a URL. Before hydration (or without JavaScript) the submit button is disabled and the form is a
+ * POST, so a native submission can never put the address into a URL (owner Decision 2, I02).
  */
 export function SignupForm({
   locale,
@@ -43,6 +45,7 @@ export function SignupForm({
   const [returnsToForm, setReturnsToForm] = useState(0);
   const [failure, setFailure] = useState<FormFailure | null>(null);
   const inFlight = useRef(false);
+  const hydrated = useHydrated();
   const form = useForm<RegistrationValues>({ resolver: zodResolver(registrationSchema), defaultValues: { email: "" } });
   const emailError = form.formState.errors.email?.message as keyof AuthMessages["fieldError"] | undefined;
 
@@ -111,7 +114,7 @@ export function SignupForm({
         <h1 className="type-page [overflow-wrap:anywhere]">{copy.signup.title}</h1>
         <p className="type-body text-dr-muted">{copy.signup.subtitle}</p>
       </div>
-      <form noValidate onSubmit={submit} className="flex flex-col gap-5">
+      <form noValidate method="post" onSubmit={submit} className="flex flex-col gap-5" data-signup-form>
         {failure && (
           <Banner tone="error" title={copy.formError.title}>
             {failureText(failure, copy.formError)}
@@ -131,7 +134,7 @@ export function SignupForm({
         <p className="type-body text-dr-muted">
           <DocumentSentence sentence={copy.signup.privacy} linkText={copy.signup.privacyLink} href={privacyNoticeUrl} newTabLabel={newTabLabel} />
         </p>
-        <Button type="submit" loading={form.formState.isSubmitting} className="w-full">
+        <Button type="submit" disabled={!hydrated} loading={form.formState.isSubmitting} className="w-full">
           {copy.signup.submit}
         </Button>
       </form>

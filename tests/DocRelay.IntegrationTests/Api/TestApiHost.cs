@@ -74,7 +74,8 @@ internal sealed class TestApiHost : IAsyncDisposable
         }
 
         // Every host has a usable API key directory (I02, A8.5: without one CSRF and sign-in fail closed). A directory
-        // passed in the settings is shared; otherwise this host owns a fresh one.
+        // passed in the settings is shared and its generator is the caller's choice; otherwise this host owns a fresh one
+        // and, as its only instance, explicitly opts in to generating its keys (generation is off by default).
         string? ownedKeyDirectory = null;
         if (string.IsNullOrEmpty(builder.Configuration[$"{ApiDataProtectionOptions.SectionName}:KeyDirectory"]))
         {
@@ -82,6 +83,7 @@ internal sealed class TestApiHost : IAsyncDisposable
             builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 [$"{ApiDataProtectionOptions.SectionName}:KeyDirectory"] = ownedKeyDirectory,
+                [$"{ApiDataProtectionOptions.SectionName}:GenerateKeys"] = "true",
             });
         }
 

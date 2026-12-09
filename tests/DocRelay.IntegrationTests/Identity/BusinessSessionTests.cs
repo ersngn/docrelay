@@ -394,8 +394,8 @@ public sealed class BusinessSessionTests(PostgresFixture fixture) : IAsyncLifeti
     [Fact]
     public async Task T9_two_replicas_share_sessions_and_revocation_and_a_restart_changes_nothing()
     {
-        var hostA = await _kit.StartAsync();
-        await using var hostB = await _kit.StartAsync();
+        var hostA = await _kit.StartAsync(); // the designated key generator
+        await using var hostB = await _kit.StartReplicaAsync(); // never generates; uses A's keys from the shared ring
         var email = await _kit.ActivatedAccountAsync(hostA);
         var onA = await SessionBrowser.OpenAsync(hostA);
         using (var signIn = await onA.SignInAsync(email))
@@ -431,6 +431,8 @@ public sealed class BusinessSessionTests(PostgresFixture fixture) : IAsyncLifeti
         {
             Assert.Equal(HttpStatusCode.Unauthorized, replay.StatusCode);
         }
+
+        Assert.Single(Directory.EnumerateFiles(_kit.ApiKeys, "key-*.xml")); // one key, from the generator only
     }
 
     [Fact]
@@ -454,7 +456,7 @@ public sealed class BusinessSessionTests(PostgresFixture fixture) : IAsyncLifeti
     }
 
     [Fact]
-    public async Task T17_a_missing_key_directory_fails_closed_and_is_never_created()
+    public async Task T17_a_missing_key_directory_fails_closed_and_is_never_created_and_generation_needs_an_explicit_opt_in()
     {
         var missing = Path.Combine(Path.GetTempPath(), "docrelay-i02-missing-" + Guid.NewGuid().ToString("N"));
         await using var host = await _kit.StartAsync(new Dictionary<string, string?> { ["Api:DataProtection:KeyDirectory"] = missing });
@@ -497,6 +499,37 @@ public sealed class BusinessSessionTests(PostgresFixture fixture) : IAsyncLifeti
         finally
         {
             Directory.Delete(empty, recursive: true);
+        }
+
+        // Generation is off by default (owner Decision 1): an instance without the explicit opt-in, on a usable but empty
+        // directory, behaves as a replica — not ready, nothing generated. With the opt-in, the same setup is ready and
+        // generates exactly one key.
+        var unconfigured = Directory.CreateTempSubdirectory("docrelay-i02-default-").FullName;
+        try
+        {
+            await using (var byDefault = await _kit.StartAsync(new Dictionary<string, string?>
+            {
+                ["Api:DataProtection:KeyDirectory"] = unconfigured,
+                ["Api:DataProtection:GenerateKeys"] = null,
+            }))
+            {
+                using var defaultCsrf = await byDefault.CreateClient().GetAsync(new Uri("/api/v1/auth/csrf", UriKind.Relative), Ct);
+                Assert.Equal(HttpStatusCode.ServiceUnavailable, defaultCsrf.StatusCode);
+                Assert.Empty(Directory.EnumerateFiles(unconfigured));
+            }
+
+            await using var designated = await _kit.StartAsync(new Dictionary<string, string?>
+            {
+                ["Api:DataProtection:KeyDirectory"] = unconfigured,
+                ["Api:DataProtection:GenerateKeys"] = "true",
+            });
+            using var designatedCsrf = await designated.CreateClient().GetAsync(new Uri("/api/v1/auth/csrf", UriKind.Relative), Ct);
+            Assert.Equal(HttpStatusCode.OK, designatedCsrf.StatusCode);
+            Assert.Single(Directory.EnumerateFiles(unconfigured, "key-*.xml"));
+        }
+        finally
+        {
+            Directory.Delete(unconfigured, recursive: true);
         }
 
         // A ring that holds only an expired key: the non-generating replica is not ready either (503, never a 500 from
@@ -569,7 +602,7 @@ public sealed class BusinessSessionTests(PostgresFixture fixture) : IAsyncLifeti
             ["Identity:RateLimits:SignIn:PermitLimit"] = "1000",
         };
         await using var hostA = await _kit.StartAsync(limits);
-        await using var hostB = await _kit.StartAsync(limits);
+        await using var hostB = await _kit.StartReplicaAsync(limits);
         var email = await _kit.ActivatedAccountAsync(hostA);
 
         var statuses = new List<HttpStatusCode>();

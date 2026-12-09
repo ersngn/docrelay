@@ -1731,10 +1731,24 @@ keys (`Api:DataProtection:GenerateKeys`); the others never do and are not ready 
 `/auth/csrf` and sign-in answer 503 — I01 registration, verification and resend therefore also need the directory.
 Production key storage, encryption at rest, replica configuration, rotation and recovery remain launch gates.
 
+*Refinement (owner, I02 final security decisions, Decision 1, 2026-12-09).* Key generation is off by default
+(`GenerateKeys` defaults to `false`). The one designated generating instance opts in explicitly, also for a single local
+instance. Every other instance never generates and stays fail closed (503) until the ring holds a usable key — not
+revoked, activated and not expired. No replacement key is generated silently and there is no fallback to ephemeral keys.
+The outbound-email ring stays separate, and the Worker still cannot generate outbound-email keys. No coordination
+mechanism is added; production key provisioning, rotation, encryption at rest and coordination remain open.
+
 **A8.6 Contract.** `GET /api/v1/auth/session` (`getSignInState`): the caller's own user id and the absolute expiry, 401
 otherwise, no-store, 120 requests per minute per client. `signIn` returns only `authenticated` before I03/I04: pending and
 MFA-enabled accounts get `401 INVALID_CREDENTIALS` (the AUTH-01 flow "unverified account → AUTH-03" is unreachable because
 pending accounts have no password).
+
+**A8.7 Authentication forms before hydration (owner, I02 final security decisions, Decision 2, 2026-12-09).** Every
+portal authentication form (sign-in, registration, account completion, new-link request) is a POST form whose submit
+button is disabled until hydration. Before hydration, or without JavaScript, neither a click nor Enter submits it
+natively, so no address, password or verification token reaches a URL and no mutation is sent. This is a cross-story
+security correction of the I01 forms, carried in the I02 PR; API contracts, registration policy, consent and the
+verification-token lifecycle are unchanged.
 
 **Documents updated with it:** `Database_Design.md`, `model.json`, `schema.reference.sql`, `data_dictionary.csv`,
 `API_Specification.md` §1 and header, `openapi.yaml` and `@docrelay/api-types`, `endpoint_catalog.csv`,

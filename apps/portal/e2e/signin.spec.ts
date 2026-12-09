@@ -223,3 +223,20 @@ test.describe("without JavaScript (or before hydration)", () => {
     expect(page.url()).not.toContain("example.test");
   });
 });
+
+test("before hydration (scripts not yet loaded) the sign-in form cannot be submitted and nothing is sent", async ({ page }) => {
+  await page.route("**/_next/static/chunks/**", (route) => route.abort());
+  const seen: { method: string; url: string }[] = [];
+  page.on("request", (request) => seen.push({ method: request.method(), url: request.url() }));
+  await page.goto("/en/login");
+  const submit = page.locator("[data-sign-in-form] button[type=submit]");
+  await expect(submit).toBeDisabled();
+  await page.getByRole("textbox", { name: auth.en.signIn.emailLabel }).fill(OWNER);
+  await page.locator("input[autocomplete=current-password]").fill(PASSPHRASE);
+  await page.locator("input[autocomplete=current-password]").press("Enter");
+  await submit.click({ force: true });
+  await page.waitForTimeout(500);
+
+  expect(page.url()).toBe(new URL("/en/login", page.url()).href);
+  expect(seen.filter((r) => r.method !== "GET" || r.url.includes("example.test") || r.url.includes("/api/v1/auth/"))).toEqual([]);
+});

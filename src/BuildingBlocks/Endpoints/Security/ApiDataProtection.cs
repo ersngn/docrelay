@@ -15,9 +15,11 @@ namespace DocRelay.BuildingBlocks.Endpoints.Security;
 /// The API's persistent Data Protection key ring (I02, ADR-015 Amendment A8.5; owner decision Q5): section
 /// <c>Api:DataProtection</c>. One ring for all API replicas (application name <c>DocRelay.Api</c>) protecting the
 /// business session cookie, antiforgery tokens and pagination cursors, each under its own purpose; separate from the
-/// Identity outbound-email ring. <see cref="KeyDirectory"/> must already exist and be absolute; exactly one instance per
-/// deployment generates keys (<see cref="GenerateKeys"/>), the others never do. Production key storage, encryption at
-/// rest, rotation and recovery remain launch gates.
+/// Identity outbound-email ring. <see cref="KeyDirectory"/> must already exist and be absolute. Key generation is off by
+/// default (owner decision, I02 final security decisions, Decision 1): exactly one designated instance per deployment opts
+/// in with <see cref="GenerateKeys"/> — also a single local instance — and every other instance never generates a key and
+/// is not ready until a usable key exists. Production key storage, encryption at rest, rotation and recovery remain launch
+/// gates.
 /// </summary>
 public sealed class ApiDataProtectionOptions
 {
@@ -27,7 +29,7 @@ public sealed class ApiDataProtectionOptions
 
     public string? KeyDirectory { get; set; }
 
-    public bool GenerateKeys { get; set; } = true;
+    public bool GenerateKeys { get; set; }
 }
 
 /// <summary>

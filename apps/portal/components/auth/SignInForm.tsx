@@ -6,7 +6,7 @@ import { Checkbox } from "@docrelay/ui/checkbox";
 import { Link } from "@docrelay/ui/link";
 import { TextField } from "@docrelay/ui/text-field";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { Controller, useForm } from "react-hook-form";
 
 import { failureText, fieldErrorKey } from "../../lib/auth/failureText.ts";
@@ -15,14 +15,11 @@ import { signInSchema, type SignInValues } from "../../lib/auth/rules.ts";
 import type { Locale } from "../../lib/i18n/locales.ts";
 import type { AuthMessages } from "../../lib/i18n/messages/auth.ts";
 import { PasswordField } from "./PasswordField.tsx";
+import { useHydrated } from "./useHydrated.ts";
 
 type Copy = Pick<AuthMessages, "signIn" | "fieldError" | "formError">;
 type FieldErrorKey = keyof AuthMessages["fieldError"];
 type FormFailure = Exclude<IdentityFailure, { kind: "validation" }>;
-
-const noSubscription = () => () => {};
-/** False in the server render and until hydration, true afterwards (no effect, no extra render pass). */
-const useHydrated = () => useSyncExternalStore(noSubscription, () => true, () => false);
 
 /*
  * AUTH-01 sign-in (I02-T02). The address and password go once, in the body of POST /api/v1/auth/session through the

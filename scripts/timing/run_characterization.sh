@@ -121,8 +121,9 @@ expect_listener() {
 }
 targets=()
 apiports=()
-# One generating instance per deployment (ADR-015 A8.5): the first API process creates the key (its first antiforgery
-# token does), and only then do the others start, with key generation off.
+# One generating instance per deployment (ADR-015 A8.5): key generation is off by default, so the first API process opts
+# in explicitly and creates the key (its first antiforgery token does); only then do the others start, without the
+# opt-in.
 for i in $(seq 1 "$apis"); do
   port="$(free_port)"
   generate=true; [ "$i" = 1 ] || generate=false
