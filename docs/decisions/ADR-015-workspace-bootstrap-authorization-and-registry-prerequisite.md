@@ -1805,11 +1805,17 @@ policies exactly. Refinements:
   reserves and never counts against the limit.
 - **R3:** the decision is `AllowWorkspaceBootstrap(id)`; the lease token stays in the scoped `WorkspaceBootstrapState`,
   which only the bootstrap authorizer writes (IL guardrail). **Supersedes** the `(created_workspace_id, lease_token)`
-  signature in §5 step 4.
+  signature in §5 step 4. The handler may set one thing on that state, the retry delay (`AskToRetryAfter`, for the R8
+  409); it cannot set or change the workspace, actor, reservation, mode or lease token, which only `Record` (authorizer
+  only) writes, once.
 - **R4:** after `expires_at` (24 h) a key is spent: `409 IDEMPOTENCY_CONFLICT`, never taken over or re-created. A `failed`
   reservation is terminal the same way; W01 writes no `failed` row (D-8).
 - **R5:** when phase A finds a `pending` reservation whose workspace the caller currently owns (active membership, active
   workspace), it marks it completed (201) under the row lock and replays: a lost phase C is repaired.
+- **Completion time:** `completed_at` is the database clock at the completion itself. The repair writes the phase A
+  `clock_timestamp()` read after both locks; phase C takes the reservation row `FOR UPDATE`, then reads `clock_timestamp()`,
+  then runs its token-fenced update with that value (RS-34, RS-35; no new raw SQL). Never `now()`, which is the transaction
+  start and would precede any lock wait (owner closeout decision, 2026-12-09).
 - **D-9 as implemented:** a replay needs the caller to be the current active owner of an active workspace; a completed
   reservation is never authority (removed, suspended or demoted → 404).
 - **R8:** if the registry insert raises SQLSTATE 23505 (the same reserved id, or its slug, was committed by another
@@ -1865,6 +1871,16 @@ open.
 **Documents updated with it:** `Database_Design.md`, `schema.reference.sql`, `model.json`, `data_dictionary.csv`,
 `API_Specification.md`, `openapi.yaml` and `@docrelay/api-types`, `RAW_SQL_INVENTORY.md` (RS-33–RS-36),
 `LOCAL_ENVIRONMENT.md`, the catalog expectations, `dependency_amendments.csv` notes, `docs/evidence/W01.md`.
+
+**A9.8 Closeout dispositions (owner, 2026-12-09; development only).** Accepted: the Worker registers a stateless,
+fail-closed cursor protector (it issues and accepts no cursor; the Worker has no API key ring and no dependency on the
+Endpoints building block); reservation rows are not purged (the retention story owns it; no DELETE grant, no cleanup job);
+the missing API request-body limit is a mandatory production security requirement (the BFF's 8 KiB limit stays); creation
+relies on the I02 session invariant for the confirmed email, valid only while no supported operation can remove email
+verification without invalidating the session's authorization: before email-address change, de-verification or any other
+lifecycle that affects it, the owning story must enforce and verify the confirmed-email requirement at creation; the
+Identity BFF's pre-existing automatic OPTIONS 204 (no upstream call) stays; the OpenAPI narrowness limit stays three
+findings, with one exemption pinned in the validator to CR-W01-01's exact comparison and four findings.
 
 **Completion:** W01 completion requires the I01, I01-T04 and I02 completion records, green automatic CI on the exact
 revision (D6) and its evidence; the development exception D-1 waives none of these. Production gates stay open.
