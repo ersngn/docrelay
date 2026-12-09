@@ -45,6 +45,7 @@ public sealed class WorkspaceBootstrapFaultTests(PostgresFixture fixture) : IAsy
         var host = await _kit.StartAsync();
         var limits = host.Services.GetRequiredService<HostDatabaseLimits>();
         Assert.Same(HostDatabaseLimits.Api, limits); // the production API sizes, unchanged
+        Assert.Equal(10, limits.ControlPoolSize);
         var poolWait = DataSourceLimits.Pinned(limits.ControlPoolSize).ConnectTimeout;
         Assert.Equal(TimeSpan.FromSeconds(5), poolWait);
         var a = await _kit.SignedInUserAsync(host);
@@ -123,7 +124,7 @@ public sealed class WorkspaceBootstrapFaultTests(PostgresFixture fixture) : IAsy
         {
             clock.Stop();
             Assert.Equal(HttpStatusCode.InternalServerError, timedOut.StatusCode);
-            Assert.NotEqual("OPERATION_IN_PROGRESS", await CodeAsync(timedOut));
+            Assert.Equal("INTERNAL_ERROR", await CodeAsync(timedOut)); // never OPERATION_IN_PROGRESS
             Assert.Equal("application/problem+json", timedOut.Content.Headers.ContentType?.MediaType);
             Assert.False(timedOut.Headers.Contains("Retry-After"));
         }
@@ -160,12 +161,17 @@ public sealed class WorkspaceBootstrapFaultTests(PostgresFixture fixture) : IAsy
         var owner = await _kit.SignedInUserAsync(host);
         var key = "w01-commit-fail-" + Guid.NewGuid().ToString("N");
         await InstallReservationCommitHookAsync();
+        _kit.Session.Logs.Events.Clear();
 
         using (var failed = await CreateAsync(owner.Browser, key))
         {
             Assert.Equal(HttpStatusCode.InternalServerError, failed.StatusCode);
         }
 
+        // The executor classified it as a COMMIT the server rejected (a definite outcome), never as ambiguous.
+        var outcomes = _kit.Session.Logs.Of(EventCapture.ControlOutcome).ToList();
+        Assert.Contains(outcomes, static e => e.Fields["Outcome"] == "ServerRejectedCommit" && e.Fields["SqlState"] == "P0001");
+        Assert.DoesNotContain(outcomes, static e => e.Fields["Outcome"] == "AmbiguousCommit");
         Assert.Equal(0L, await Admin.CountAsync(_kit.Db, "workspace.creation_requests")); // a confirmed rollback
         Assert.Equal(0L, await Admin.CountAsync(_kit.Db, "workspace.workspaces"));
         Assert.Equal(0L, await Admin.CountAsync(_kit.Db, "workspace.memberships"));
@@ -211,7 +217,9 @@ public sealed class WorkspaceBootstrapFaultTests(PostgresFixture fixture) : IAsy
             Assert.Equal(HttpStatusCode.InternalServerError, lost.StatusCode);
         }
 
-        Assert.Contains(_kit.Session.Logs.Of(EventCapture.ControlOutcome), static e => e.Message.Contains("AmbiguousCommit", StringComparison.Ordinal));
+        var outcomes = _kit.Session.Logs.Of(EventCapture.ControlOutcome).ToList();
+        Assert.Contains(outcomes, static e => e.Fields["Outcome"] == "AmbiguousCommit"); // never classified as a rollback
+        Assert.DoesNotContain(outcomes, static e => e.Fields["Outcome"] == "ServerRejectedCommit");
         var reserved = await Admin.ScalarAsync<Guid>(_kit.Db, "SELECT created_workspace_id FROM workspace.creation_requests WHERE user_id = $1", owner.UserId);
         Assert.Equal((0L, 0L, 0L, 0L, 0L), await _kit.RowsOfAsync(reserved)); // no phase B ran
 

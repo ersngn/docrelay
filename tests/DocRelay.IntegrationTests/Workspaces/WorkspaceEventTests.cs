@@ -51,6 +51,14 @@ public sealed class WorkspaceEventTests(PostgresFixture fixture) : IAsyncLifetim
         Assert.Equal(created, JsonSerializer.Deserialize<WorkspaceCreated>(JsonSerializer.Serialize(created, options), options));
         Assert.Equal(audit, JsonSerializer.Deserialize<AuditRequested>(JsonSerializer.Serialize(audit, options), options));
 
+        // Exactly these two contracts in the W01-owned namespaces, in both hosts: no other workspace or audit event exists.
+        foreach (var services in new[] { api.Services, worker.Services })
+        {
+            Assert.Equal(["audit.audit_requested|1", "workspaces.workspace_created|1"], services.GetServices<EventRegistration>()
+                .Where(static e => e.Name.StartsWith("workspaces.", StringComparison.Ordinal) || e.Name.StartsWith("audit.", StringComparison.Ordinal))
+                .Select(static e => $"{e.Name}|{e.SchemaVersion}").Order(StringComparer.Ordinal));
+        }
+
         static void AssertContracts(IntegrationEventRegistry registry)
         {
             var workspaceCreated = registry.For(typeof(WorkspaceCreated));
