@@ -239,3 +239,15 @@ test("the portal's country and time-zone lists equal the server's pinned files e
   assert.deepEqual([...TIME_ZONES], read("time-zones"));
   assert.ok(COUNTRY_CODES.includes("TR") && TIME_ZONES.includes("Europe/Istanbul") && !TIME_ZONES.includes("Asia/Istanbul"));
 });
+
+test("every error boundary renders ErrorRecovery, which applies the stored theme itself (TH-15)", () => {
+  // global-error replaces the root layout only when the root layout itself fails, which no fixture can trigger, and Next.js
+  // renders it in the browser, where its <script> element never runs: like every boundary it relies on ErrorRecovery,
+  // whose effect the browser test exercises on the runtime error page (e2e/theme.spec.ts).
+  const recovery = readFileSync(new URL("../components/ErrorRecovery.tsx", import.meta.url), "utf8");
+  assert.match(recovery, /applyTheme\(parseThemeCookie\(document\.cookie\)\)/);
+  for (const file of ["../app/global-error.tsx", "../app/[locale]/error.tsx", "../app/[locale]/(business)/w/[workspaceId]/error.tsx",
+    "../app/[locale]/(recipient)/r/(session)/error.tsx", "../app/[locale]/(platform)/ops/error.tsx"]) {
+    assert.match(readFileSync(new URL(file, import.meta.url), "utf8"), /<ErrorRecovery\b/, file);
+  }
+});

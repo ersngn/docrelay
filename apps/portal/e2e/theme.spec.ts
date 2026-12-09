@@ -104,3 +104,24 @@ for (const locale of LOCALES) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
 }
+
+// TH-15: a page served by the runtime error boundary keeps the stored theme (fixture builds only, as in CI's e2e job).
+test("the runtime error boundary applies the stored theme", async ({ page }) => {
+  await page.context().addCookies([{ name: "dr-theme", value: "dark", domain: "127.0.0.1", path: "/" }]);
+  const response = await page.goto("/en/e2e-fixtures/error");
+  expect(response?.status()).toBe(500);
+  await expect(html(page)).toHaveAttribute("data-theme", "dark");
+});
+
+// TH-16: if the before-paint script cannot load, the page still renders, in the light default, without an error.
+test("a missing theme script leaves the light default and raises no page error", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.context().addCookies([{ name: "dr-theme", value: "dark", domain: "127.0.0.1", path: "/" }]);
+  await page.route("**/theme-init.js", (route) => route.abort());
+  await page.goto("/en");
+  await page.getByRole("heading", { level: 1 }).first().waitFor();
+  expect(await html(page).getAttribute("data-theme")).not.toBe("dark"); // nothing applied the stored choice before paint
+  expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).not.toBe("");
+  expect(errors).toEqual([]);
+});
