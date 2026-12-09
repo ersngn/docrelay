@@ -510,7 +510,7 @@ public sealed class BusinessSessionTests(PostgresFixture fixture) : IAsyncLifeti
             await using (var byDefault = await _kit.StartAsync(new Dictionary<string, string?>
             {
                 ["Api:DataProtection:KeyDirectory"] = unconfigured,
-                ["Api:DataProtection:GenerateKeys"] = null,
+                ["Api:DataProtection:GenerateKeys"] = SessionTestKit.Unset,
             }))
             {
                 using var defaultCsrf = await byDefault.CreateClient().GetAsync(new Uri("/api/v1/auth/csrf", UriKind.Relative), Ct);
@@ -655,5 +655,16 @@ public sealed class BusinessSessionTests(PostgresFixture fixture) : IAsyncLifeti
                 Assert.DoesNotContain(secret, line, StringComparison.OrdinalIgnoreCase);
             }
         }
+
+        // The raw handle inside the cookie is never known to the test, only its stored SHA-256: hash every
+        // handle-shaped token (43 base64url characters) in the log and compare with the stored hashes.
+        var stored = (await Admin.ScalarAsync<string>(_kit.Db, "SELECT string_agg(encode(secret_hash, 'hex'), ',') FROM identity.sessions")).Split(',');
+        Assert.NotEmpty(stored);
+        var logged = _kit.Logs.Lines
+            .SelectMany(line => System.Text.RegularExpressions.Regex.Matches(line, "[A-Za-z0-9_-]{43}").Select(match => match.Value))
+            .Select(DocRelay.Identity.Infrastructure.Sessions.SessionStore.HandleHash)
+            .OfType<byte[]>()
+            .Select(Convert.ToHexStringLower);
+        Assert.Empty(logged.Intersect(stored));
     }
 }

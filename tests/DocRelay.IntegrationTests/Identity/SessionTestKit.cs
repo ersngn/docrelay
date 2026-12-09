@@ -43,6 +43,9 @@ internal sealed class SessionTestKit : IAsyncDisposable
     public static async Task<SessionTestKit> CreateAsync(PostgresFixture fixture, string owner) =>
         new(await IsolatedDatabase.CreateAsync(fixture, owner));
 
+    /// <summary>An override value that removes the kit's own setting for that key instead of replacing it.</summary>
+    public static readonly string Unset = new('\0', 1);
+
     public Dictionary<string, string?> Settings(IDictionary<string, string?>? overrides = null)
     {
         var settings = new Dictionary<string, string?>
@@ -67,7 +70,14 @@ internal sealed class SessionTestKit : IAsyncDisposable
         };
         foreach (var (key, value) in overrides ?? new Dictionary<string, string?>())
         {
-            settings[key] = value;
+            if (ReferenceEquals(value, Unset))
+            {
+                settings.Remove(key); // absent, so the option keeps its code default (a null value would bind as false)
+            }
+            else
+            {
+                settings[key] = value;
+            }
         }
 
         return settings;
