@@ -618,7 +618,10 @@ for (const mode of ["before hydration", "without JavaScript"] as const) {
       await page.goto(`/en/verify-email#token=${TOKEN}`);
       await page.waitForTimeout(500);
 
-      await expect(page.locator("form, input")).toHaveCount(0);
+      // No form and no field to type into. The theme selector's radios (W01 D-14) are not a form, carry no token and are
+      // disabled before hydration; they are excluded by their own marker.
+      await expect(page.locator("form, input:not([data-theme-option])")).toHaveCount(0);
+      if (mode === "before hydration") await expect(page.locator("[data-theme-option]:enabled")).toHaveCount(0);
       expect(new URL(page.url()).search).toBe("");
       expect(seen.filter((r) => r.method !== "GET")).toEqual([]);
       expect(seen.filter((r) => r.url.includes(TOKEN) || (r.body ?? "").includes(TOKEN) || r.url.includes("/api/v1/auth/"))).toEqual([]);

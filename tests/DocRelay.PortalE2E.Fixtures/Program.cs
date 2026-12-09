@@ -13,6 +13,8 @@ using Npgsql;
 //   message-count <email>   how many verification messages were queued for the address
 //   expired-token <email>   replaces the pending account's token with a correctly signed one that expired an hour ago
 //   account <email>         the account's activation state and consent records, as JSON
+//   workspace-counts <email>   W01: rows of the account's workspaces (registry, memberships, settings, outbox events), as JSON
+//   remove-memberships <email> W01: marks the account's memberships removed (a stand-in for W04's removal, test data only)
 // Every value printed is synthetic test data; a command fails with exit code 1 and a short reason.
 var configuration = new ConfigurationBuilder().AddEnvironmentVariables().Build();
 // It reads and rewrites verification tokens: only ever against the throwaway database of a test run, which the caller
@@ -24,7 +26,7 @@ if (configuration["DOCRELAY_E2E_THROWAWAY_DATABASE"] != "yes")
 
 if (args is not [var command, var email])
 {
-    return Fail("usage: <latest-token|message-count|expired-token|account> <email>");
+    return Fail("usage: <latest-token|message-count|expired-token|account|workspace-counts|remove-memberships> <email>");
 }
 
 var admin = configuration.GetConnectionString("DocRelayE2EAdmin");
@@ -45,6 +47,11 @@ return command switch
         """, email)).ToString(CultureInfo.InvariantCulture)),
     "expired-token" => await ExpiredTokenAsync(),
     "account" => await AccountAsync(),
+    "workspace-counts" => await WorkspaceCountsAsync(),
+    "remove-memberships" => Print((await ExecuteAsync("""
+        UPDATE workspace.memberships SET status = 'removed', updated_at = now()
+        WHERE user_id = (SELECT id FROM identity.users WHERE normalized_email = upper($1))
+        """, email)).ToString(CultureInfo.InvariantCulture)),
     _ => Fail($"unknown command {command}"),
 };
 
@@ -119,6 +126,40 @@ async Task<int> AccountAsync()
         displayName = reader.IsDBNull(2) ? null : reader.GetString(2),
         consents = reader.GetFieldValue<string[]>(3),
     }));
+}
+
+async Task<int> WorkspaceCountsAsync()
+{
+    await using var query = new NpgsqlCommand("""
+        WITH mine AS (
+            SELECT m.workspace_id FROM workspace.memberships m JOIN identity.users u ON u.id = m.user_id
+            WHERE u.normalized_email = upper($1))
+        SELECT (SELECT count(*) FROM workspace.workspaces WHERE id IN (SELECT workspace_id FROM mine)),
+               (SELECT count(*) FROM workspace.memberships WHERE workspace_id IN (SELECT workspace_id FROM mine)),
+               (SELECT count(*) FROM workspace.settings WHERE workspace_id IN (SELECT workspace_id FROM mine)),
+               (SELECT count(*) FROM messaging.outbox_messages WHERE workspace_id IN (SELECT workspace_id FROM mine)),
+               (SELECT count(*) FROM workspace.creation_requests r JOIN identity.users u ON u.id = r.user_id WHERE u.normalized_email = upper($1))
+        """, connection);
+    query.Parameters.Add(new NpgsqlParameter { Value = email });
+    await using var reader = await query.ExecuteReaderAsync();
+    await reader.ReadAsync();
+    return Print(JsonSerializer.Serialize(new
+    {
+        workspaces = reader.GetInt64(0), memberships = reader.GetInt64(1), settings = reader.GetInt64(2), events = reader.GetInt64(3), reservations = reader.GetInt64(4),
+    }));
+}
+
+async Task<int> ExecuteAsync(string sql, params object[] values)
+{
+#pragma warning disable CA2100 // constant statements of this tool; values are bind parameters
+    await using var command = new NpgsqlCommand(sql, connection);
+#pragma warning restore CA2100
+    foreach (var value in values)
+    {
+        command.Parameters.Add(new NpgsqlParameter { Value = value });
+    }
+
+    return await command.ExecuteNonQueryAsync();
 }
 
 async Task<T> ScalarAsync<T>(string sql, params object[] values)
