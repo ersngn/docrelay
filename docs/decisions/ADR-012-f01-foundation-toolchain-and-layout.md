@@ -135,6 +135,26 @@ Verification evidence: `docs/evidence/F01.md`.
   ≥ 10.0.16.
 - **Evidence:** `docs/evidence/CVE-2026-128145.md`.
 
+## Servicing note (2026-12-10, .NET 10.0.16 lockstep; resolves the temporary exception above)
+
+- **Owner decision (2026-12-10):** restore §4 compliance now. The exception above is kept as the historical record of
+  why the CVE hotfix was narrower than §4. It is **resolved** by this servicing change.
+- **Packages (10.0.15 → 10.0.16):** every Microsoft first-party package in `Directory.Packages.props`
+  (`Microsoft.AspNetCore.Mvc.Testing`, `Microsoft.Extensions.Configuration.Abstractions`,
+  `Microsoft.Extensions.DependencyInjection.Abstractions`, `Microsoft.Extensions.Hosting`, `Microsoft.EntityFrameworkCore`,
+  `.Relational`, `.Design`), plus `dotnet-ef` in `.config/dotnet-tools.json`.
+- **Lockfiles:** regenerated. They change only the transitive Microsoft 10.0.x packages these pull in. No package was added
+  or removed.
+- **Unchanged:** `global.json` (10.0.405), `System.Formats.Cbor` 11.0.1, Npgsql 10.0.4 (its EF Core range
+  `[10.0.15, 11.0.0)` admits 10.0.16), and the frozen migrations.
+- **Cloud setup:** `scripts/cloud-setup.sh` now reads the SDK requirement from `global.json` and honours `rollForward`,
+  instead of accepting any 10.x SDK.
+- **Runtime minimum for deployment:** `global.json` does not enforce the deployed runtime. A framework-dependent host runs
+  on the runtime of its dotnet root. Every deployment of the API, Worker or Migrator must therefore provide
+  `Microsoft.NETCore.App` and `Microsoft.AspNetCore.App` **≥ 10.0.16**, or a later non-vulnerable .NET 10 servicing
+  release, and must verify it on the host (`dotnet --list-runtimes`). This is a production-readiness gate item.
+- **Evidence:** `docs/evidence/DOTNET-10.0.16-SERVICING.md`.
+
 ## Decisions that remain open (not decided by this ADR)
 - **D-01** cloud/region and the managed PostgreSQL major version (17 vs 18).
 - **D-02 / D01** object-storage provider and local emulator.

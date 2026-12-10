@@ -12,6 +12,17 @@ and never copy customer documents onto a development machine (`.claude/rules/dat
 | Docker Engine + Compose v2 | recent | `docker compose version` |
 | Python | 3.11+ (repository scripts) | `python3 --version` |
 
+**Runtime selection.** `global.json` selects the SDK only. Test executables, `dotnet run` and the hosts take their
+runtime from `DOTNET_ROOT`, or else from the global install location (for example `/usr/local/share/dotnet`). If that
+location still holds an older runtime such as 10.0.15, they run on it, even when the SDK in use is 10.0.405. Point
+`DOTNET_ROOT` and `PATH` at an install that has runtime ≥ 10.0.16, then check:
+
+```sh
+export DOTNET_ROOT="$HOME/.dotnet" PATH="$HOME/.dotnet:$PATH"   # any root with SDK 10.0.405+ and runtime 10.0.16+
+dotnet --version && dotnet --list-runtimes
+./tests/DocRelay.UnitTests/bin/Release/net10.0/DocRelay.UnitTests --help | head -1   # expect "64-bit .NET 10.0.16"
+```
+
 ## PostgreSQL
 ```sh
 cp infra/docker/local.env.example infra/docker/local.env   # git-ignored; set a local-only password
