@@ -71,7 +71,8 @@ Architecture tests stay **in-repo** (no NetArchTest/ArchUnitNET).
 | Tailwind CSS / ESLint | `4.3.5` / `9.39.5` + `eslint-config-next 16.4.6` | ESLint 10 deferred |
 | PostgreSQL (local) | `postgres:17.8-alpine` | SAD §02 allows 17 or 18; the final version follows D-01 |
 
-**Servicing policy:** on every .NET 10 servicing release, bump `global.json`, every Microsoft
+**Servicing policy** (the versions in the tables above are the F01 baseline; later servicing is recorded in the
+"Servicing note" sections below): on every .NET 10 servicing release, bump `global.json`, every Microsoft
 `10.0.x` package in `Directory.Packages.props` and the lockfiles together in one PR. Bump `.nvmrc`
 and `engines` with Node 26 security releases. Dependabot raises NuGet, npm and Actions updates;
 it does not update `global.json` or `.nvmrc`.
@@ -134,6 +135,32 @@ Verification evidence: `docs/evidence/F01.md`.
   active dotnet root (`DOTNET_ROOT` or the global install location), so every environment must also install runtime
   ≥ 10.0.16.
 - **Evidence:** `docs/evidence/CVE-2026-128145.md`.
+
+## Servicing note (2026-12-10, .NET 10.0.16 lockstep; resolves the temporary exception above)
+
+- **Owner decision (2026-12-10):** restore §4 compliance now. The exception above is kept as the historical record of
+  why the CVE hotfix was narrower than §4. It is **resolved** by this servicing change.
+- **Packages (10.0.15 → 10.0.16):** every Microsoft first-party package in `Directory.Packages.props`
+  (`Microsoft.AspNetCore.Mvc.Testing`, `Microsoft.Extensions.Configuration.Abstractions`,
+  `Microsoft.Extensions.DependencyInjection.Abstractions`, `Microsoft.Extensions.Hosting`, `Microsoft.EntityFrameworkCore`,
+  `.Relational`, `.Design`), plus `dotnet-ef` in `.config/dotnet-tools.json`.
+- **Lockfiles:** regenerated. They change only the transitive Microsoft 10.0.x packages these pull in. No package was added
+  or removed.
+- **Unchanged:** `global.json` (10.0.405), `System.Formats.Cbor` 11.0.1, Npgsql 10.0.4 (its EF Core range
+  `[10.0.15, 11.0.0)` admits 10.0.16), and the frozen migrations.
+- **Cloud setup:** `scripts/cloud-setup.sh` now reads the SDK requirement from `global.json` and honours `rollForward`,
+  instead of accepting any 10.x SDK.
+- **Runtime minimum for deployment:** `global.json` does not enforce the deployed runtime. A framework-dependent host runs
+  on the runtime of the root it resolves:
+  - started through `dotnet`: that `dotnet`'s own root;
+  - apphost started directly: `DOTNET_ROOT_<ARCH>`, then `DOTNET_ROOT`, then the registered install location, then the
+    default location (`LOCAL_ENVIRONMENT.md`, "Runtime selection").
+
+  Every deployment of the API, Worker or Migrator, however it is started, must therefore provide `Microsoft.NETCore.App`
+  (and `Microsoft.AspNetCore.App` where the host uses it) at **≥ 10.0.16**, or a later non-vulnerable .NET 10 servicing
+  release, and must verify it on the host (`dotnet --list-runtimes`). The requirement is tracked in the
+  production-readiness requirements of `docs/development/P1_FOUNDATION_REMEDIATION_PLAN.md`.
+- **Evidence:** `docs/evidence/DOTNET-10.0.16-SERVICING.md`.
 
 ## Decisions that remain open (not decided by this ADR)
 - **D-01** cloud/region and the managed PostgreSQL major version (17 vs 18).

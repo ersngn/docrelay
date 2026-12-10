@@ -158,6 +158,14 @@ P1-D.1 evidence §12; not implemented, not closed by any step above unless an ow
   the errata keep a trigger of their own. It is subject to the owner's confirmation.)
 - **I01-T03** (registration timing) stays open.
 
+**Production-readiness requirement recorded by the .NET 10.0.16 servicing** (2026-12-10; ADR-012 servicing note,
+`docs/evidence/DOTNET-10.0.16-SERVICING.md`). Recorded, not scheduled:
+- **Patched .NET runtime on every deployed host.** The API, Worker and Migrator are framework-dependent, and
+  `global.json` does not enforce their runtime. Every deployment must provide `Microsoft.NETCore.App`, plus
+  `Microsoft.AspNetCore.App` where the host uses it, at **≥ 10.0.16** (the fix for CVE-2026-128145) or a later
+  non-vulnerable .NET 10 servicing release. The same applies to a container base image or a self-contained publish, if
+  one is ever adopted. Verify it on the host itself.
+
 **Owner sequencing decision (2026-12-03, with the P1-D authorization):** P1-D moves directly after P1-E. The order is
 P1-E (merged) → P1-D → P1-C → P1-B → P1-A.1 → P1-A.2 → P1-A.3 → P1-H → P1-F → P1-G. Every dependency above still holds
 in this order (P1-E before P1-D; P1-D before P1-H; P1-B before P1-A; P1-H before P1-F). One small, independently
