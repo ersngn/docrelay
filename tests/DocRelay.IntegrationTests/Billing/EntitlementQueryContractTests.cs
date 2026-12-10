@@ -13,7 +13,8 @@ namespace DocRelay.IntegrationTests.Billing;
 /// ENT-00 T-02: the implementation contract of <see cref="IEntitlementQuery"/> (docs/evidence/ENT-00.md §6.1), on real
 /// PostgreSQL with the real tenant unit of work. Every provider passes it: <see cref="NoEntitlementQuery"/> now, B01's provider
 /// when it replaces the default (B01 implements the data-reading hooks and cases (e)–(g), which are N/A for a provider that
-/// reads no data).
+/// reads no data). The hooks throw unless overridden, so a data-reading provider that does not implement them fails these
+/// cases instead of passing them vacuously (code review M1, security review m3).
 /// <para>"Throws without opening a transaction" is observed: the host's runtime connections carry a unique application name,
 /// so a session opened by the provider would appear in <c>pg_stat_activity</c>; and the scope's unit of work never becomes
 /// active. Case (d) shows the observation is live (a unit of work does open a session).</para>
@@ -30,12 +31,17 @@ public abstract class EntitlementQueryContractTests(PostgresFixture fixture) : I
     /// <summary>False for a provider that reads no data: cases (e)–(g) are then not applicable.</summary>
     protected abstract bool ReadsData { get; }
 
-    /// <summary>(e)/(f) hook: grant <paramref name="dimension"/> to <paramref name="workspaceId"/> only (B01).</summary>
+    /// <summary>(e)/(f)/(h) hook: grant <paramref name="dimension"/> to <paramref name="workspaceId"/> only (B01).</summary>
     protected virtual Task GrantAsync(IServiceProvider services, Guid workspaceId, EntitlementDimension dimension) =>
-        throw new NotSupportedException();
+        throw new NotSupportedException("A data-reading provider must implement GrantAsync (ENT-00 T-02).");
 
-    /// <summary>(g) hook: make the provider's data access fail (B01).</summary>
-    protected virtual void InjectFault(IServiceCollection services) => throw new NotSupportedException();
+    /// <summary>(h) hook: withdraw that grant (B01).</summary>
+    protected virtual Task RevokeAsync(IServiceProvider services, Guid workspaceId, EntitlementDimension dimension) =>
+        throw new NotSupportedException("A data-reading provider must implement RevokeAsync (ENT-00 T-02).");
+
+    /// <summary>(g) hook: make the provider's data access fail, applied to a host's composition (B01).</summary>
+    protected virtual void InjectFault(IServiceCollection services) =>
+        throw new NotSupportedException("A data-reading provider must implement InjectFault (ENT-00 T-02).");
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -55,9 +61,9 @@ public abstract class EntitlementQueryContractTests(PostgresFixture fixture) : I
     private Task<long> SessionsAsync() => Admin.ScalarAsync<long>(_kit.Db,
         "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND application_name = $1", _application);
 
-    private (IServiceScope Scope, IEntitlementQuery Provider, ITenantUnitOfWork UnitOfWork) Scope(Guid? enter)
+    private (IServiceScope Scope, IEntitlementQuery Provider, ITenantUnitOfWork UnitOfWork) Scope(Guid? enter, TestApiHost? host = null)
     {
-        var scope = _host.Services.CreateScope();
+        var scope = (host ?? _host).Services.CreateScope();
         if (enter is { } id)
         {
             scope.ServiceProvider.GetRequiredService<WorkspaceScope>().Enter(id);
@@ -66,6 +72,10 @@ public abstract class EntitlementQueryContractTests(PostgresFixture fixture) : I
         return (scope, Create(scope.ServiceProvider), scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>());
     }
 
+    /// <summary>
+    /// (a) workspace entered, no unit of work; (b) nothing entered. A unit of work cannot be active without an entered workspace
+    /// (the executor refuses), so "active unit of work, no workspace" is proven at unit level (U-03) (code review M5).
+    /// </summary>
     [Fact]
     public async Task T_02_a_b_without_a_unit_of_work_or_without_a_workspace_it_throws_and_opens_nothing()
     {
@@ -143,10 +153,40 @@ public abstract class EntitlementQueryContractTests(PostgresFixture fixture) : I
     }
 
     [Fact]
-    public void T_02_g_a_data_access_failure_throws_and_is_never_Granted()
+    public async Task T_02_g_a_data_access_failure_throws_and_is_never_Granted()
     {
         Assert.SkipUnless(ReadsData, "N/A: this provider reads no data. Mandatory for B01's provider (ENT-00 T-02 (g)).");
-        InjectFault(new ServiceCollection()); // B01 replaces this case with its fault-injecting host
+        var faulty = await _kit.Workspaces.StartAsync(afterComposition: InjectFault, generateKeys: false, durableIdempotency: true);
+        await GrantAsync(faulty.Services, _kit.WorkspaceId, EntitlementDimension.InviteMember);
+        var (scope, provider, unitOfWork) = Scope(_kit.WorkspaceId, faulty);
+        using (scope)
+        {
+            var decision = (EntitlementDecision?)null;
+            await Assert.ThrowsAnyAsync<Exception>(async () => decision = await unitOfWork.ExecuteAsync(
+                async ct => TransactionOutcome.Rollback(await provider.CheckAsync(EntitlementDimension.InviteMember, ct)), Ct));
+            Assert.Null(decision); // never answered, so never Granted
+        }
+    }
+
+    [Fact]
+    public async Task T_02_h_no_result_is_cached_across_requests()
+    {
+        Assert.SkipUnless(ReadsData, "N/A: this provider reads no data. Mandatory for B01's provider (ENT-00 T-02 (h)).");
+        var dimension = EntitlementDimension.InviteMember;
+        await GrantAsync(_host.Services, _kit.WorkspaceId, dimension);
+        foreach (var expected in new[] { EntitlementDecision.Granted, EntitlementDecision.None })
+        {
+            if (expected == EntitlementDecision.None)
+            {
+                await RevokeAsync(_host.Services, _kit.WorkspaceId, dimension);
+            }
+
+            var (scope, provider, unitOfWork) = Scope(_kit.WorkspaceId);
+            using (scope)
+            {
+                Assert.Equal(expected, await unitOfWork.ExecuteAsync(async ct => TransactionOutcome.Rollback(await provider.CheckAsync(dimension, ct)), Ct));
+            }
+        }
     }
 }
 

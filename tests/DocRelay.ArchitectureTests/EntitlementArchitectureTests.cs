@@ -49,14 +49,20 @@ public sealed partial class EntitlementArchitectureTests
 
     /// <summary>
     /// ARCH-E3: a call of <see cref="IEntitlementQuery.CheckAsync"/> is allowed only in a module Application assembly, and only
-    /// if every caller chain reaching it inside that assembly starts at a command handler's <c>HandleAsync</c>. A chain from
-    /// <c>ReplayAsync</c>, an authorizer, a query handler, an integration-event handler or any other entry point is a violation;
-    /// a method reached only through an interface or a delegate has no resolvable caller and is itself a (rejected) entry point.
+    /// if every caller chain reaching it inside that assembly starts at a command handler's <c>HandleAsync</c> and passes through
+    /// no other interface implementation. Rejected anywhere in a chain (security review m2): <c>ReplayAsync</c>, an authorizer,
+    /// a query or integration-event handler, or any other interface method (externally dispatched even when it also has an
+    /// in-assembly caller). Rejected as a root: anything but a command <c>HandleAsync</c>, including the workspace bootstrap
+    /// request's handler (security review m1: it is the only command that runs outside <c>TransactionBehavior</c>'s joinable unit
+    /// of work, so a standalone transaction would satisfy the default provider's precondition). A method reached only through an
+    /// interface or a delegate has no resolvable caller and is itself a rejected root. Limitation: a delegate created inside
+    /// <c>HandleAsync</c> and invoked later is attributed to <c>HandleAsync</c> (convention, ENT-00 §6.8).
     /// </summary>
     internal static List<string> CallSiteViolations(IReadOnlyCollection<Type> types, Func<Type, bool> isModuleApplication)
     {
         var inSet = types.ToHashSet();
-        var calls = types.SelectMany(static t => IlCalls.CallSites(t.Assembly).Where(c => c.OwnerType == t)).ToList();
+        // Each assembly's IL is decoded once (code review M3), then restricted to the analysed types.
+        var calls = types.Select(static t => t.Assembly).Distinct().SelectMany(IlCalls.CallSites).Where(c => inSet.Contains(c.OwnerType)).ToList();
         var callers = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         var ownerTypes = new Dictionary<string, Type>(StringComparer.Ordinal);
         foreach (var call in calls)
@@ -89,6 +95,11 @@ public sealed partial class EntitlementArchitectureTests
                     continue;
                 }
 
+                if (ForbiddenInterfaceMember(current, ownerTypes) is { } forbidden)
+                {
+                    violations.Add($"{site}: reached through {current}, which implements {forbidden}");
+                }
+
                 if (callers.TryGetValue(current, out var up) && up.Count > 0)
                 {
                     foreach (var caller in up)
@@ -113,19 +124,53 @@ public sealed partial class EntitlementArchitectureTests
             return false;
         }
 
-        var generic = type.GetInterfaces().Where(static i => i.IsGenericType).Select(static i => i.GetGenericTypeDefinition()).ToList();
+        var interfaces = type.GetInterfaces().Where(static i => i.IsGenericType).ToList();
+        var generic = interfaces.Select(static i => i.GetGenericTypeDefinition()).ToList();
+        // The bootstrap request's handler owns its transactions (security review m1): never a gated entry point.
+        var bootstrap = interfaces.Where(static i => i.GetGenericTypeDefinition() == typeof(ICommandHandler<,>))
+            .Any(static i => typeof(IWorkspaceBootstrapRequest).IsAssignableFrom(i.GetGenericArguments()[0]));
         // A type that is also a query or event handler is ambiguous: its HandleAsync overloads share one owner name (fail closed).
         return generic.Contains(typeof(ICommandHandler<,>))
             && !generic.Contains(typeof(IQueryHandler<,>))
-            && !generic.Contains(typeof(IIntegrationEventHandler<>));
+            && !generic.Contains(typeof(IIntegrationEventHandler<>))
+            && !bootstrap;
     }
 
-    private static bool IsModuleApplicationAssembly(Type type) => ModuleApplication().IsMatch(type.Assembly.GetName().Name!);
+    /// <summary>The interface member <paramref name="owner"/> implements, unless it is <c>ICommandHandler.HandleAsync</c>.</summary>
+    private static string? ForbiddenInterfaceMember(string owner, Dictionary<string, Type> ownerTypes)
+    {
+        if (!ownerTypes.TryGetValue(owner, out var type) || type.IsInterface)
+        {
+            return null;
+        }
+
+        var member = owner[(owner.LastIndexOf('.') + 1)..];
+        foreach (var contract in type.GetInterfaces())
+        {
+            var map = type.GetInterfaceMap(contract);
+            if (!map.TargetMethods.Any(m => m.Name == member || m.Name.EndsWith("." + member, StringComparison.Ordinal)))
+            {
+                continue;
+            }
+
+            if (contract.IsGenericType && contract.GetGenericTypeDefinition() == typeof(ICommandHandler<,>) && member == "HandleAsync")
+            {
+                continue;
+            }
+
+            return $"{contract.Name}.{member}";
+        }
+
+        return null;
+    }
+
+    internal static bool IsModuleApplicationName(string assembly) => ModuleApplication().IsMatch(assembly);
+
+    private static bool IsModuleApplicationAssembly(Type type) => IsModuleApplicationName(type.Assembly.GetName().Name!);
 
     [Fact]
     public void ARCH_E3_production_calls_of_the_port_come_only_from_command_handling_in_module_application_assemblies()
     {
-        IlCalls.Unresolved.Clear();
         var violations = CallSiteViolations(Production.SelectMany(static a => a.GetTypes()).ToList(), IsModuleApplicationAssembly);
         Assert.Empty(violations);
         Assert.Empty(IlCalls.Unresolved);
@@ -146,16 +191,24 @@ public sealed partial class EntitlementArchitectureTests
             new[]
             {
                 Fx("Authorizer.AuthorizeAsync"),                // an authorizer
+                Fx("BootstrapHandler.HandleAsync"),             // the workspace bootstrap request's handler (m1)
+                Fx("CalledAuthorizer.AuthorizeAsync"),          // an authorizer that HandleAsync also calls (m2)
                 Fx("EventHandler.HandleAsync"),                 // an integration-event handler
                 Fx("Gate.GateAsync"),                           // reached only through an interface
                 Fx("InfrastructureGate.GateAsync"),             // not a module Application type
                 Fx("QueryHandler.HandleAsync"),                 // a query handler
+                Fx("ReplayViaHandleHandler.ReplayAsync"),       // a ReplayAsync that HandleAsync also calls (m2)
                 Fx("SharedGate.GateAsync"),                     // shared by HandleAsync and ReplayAsync
             }.Order(StringComparer.Ordinal),
             flagged);
         Assert.Contains(violations, v => v.StartsWith(Fx("SharedGate.GateAsync"), StringComparison.Ordinal)
             && v.Contains("ReplayAsync", StringComparison.Ordinal));
         // Accepted, so absent: DirectHandler.HandleAsync (direct) and HelperGate.GateAsync (reached only from HandleAsync).
+
+        // The classifier admits module Application assemblies only, never the BuildingBlocks one (code review M2).
+        Assert.True(IsModuleApplicationName("DocRelay.Contacts.Application"));
+        Assert.False(IsModuleApplicationName("DocRelay.BuildingBlocks.Application"));
+        Assert.False(IsModuleApplicationName("DocRelay.Contacts.Infrastructure"));
     }
 
     // ---------- ARCH-E4 / T-11: the dimension set equals the contract's gated operations ----------
@@ -238,13 +291,17 @@ public sealed partial class EntitlementArchitectureTests
     [Fact]
     public void ARCH_E6_no_production_assembly_or_endpoint_module_contains_a_test_probe()
     {
-        Assert.DoesNotContain(Production.SelectMany(static a => a.GetTypes()),
-            static t => t.Name.Contains("Probe", StringComparison.Ordinal) || t.Name.Contains("GrantingEntitlement", StringComparison.Ordinal));
+        string[] probeTypes =
+        [
+            "EntitlementProbeEndpoints", "GatedProbeCommand", "GatedProbeAuthorizer", "GatedProbeHandler", "GatedProbeBody",
+            "GatedProbeResult", "ControlledEntitlementQuery", "EntitlementControl", "EntitlementProbeRegistration",
+        ];
+        Assert.DoesNotContain(Production.SelectMany(static a => a.GetTypes()), t => probeTypes.Contains(t.Name, StringComparer.Ordinal));
         Assert.All(ApiModuleCatalog.Endpoints, static e =>
             Assert.DoesNotContain("Tests", e.GetType().Assembly.GetName().Name!, StringComparison.Ordinal));
     }
 
-    [GeneratedRegex(@"^DocRelay\.\w+\.Application$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^DocRelay\.(?!BuildingBlocks\.)\w+\.Application$", RegexOptions.CultureInvariant)]
     private static partial Regex ModuleApplication();
 
     [GeneratedRegex(@"#### (\w+) — \w+ `[^`]+`(.*?)(?=\n#### |\n## |\z)", RegexOptions.Singleline | RegexOptions.CultureInvariant)]

@@ -105,27 +105,31 @@ internal sealed class EntitlementTestKit : IAsyncDisposable
 
     /// <summary>
     /// The one effect counter of every probe test (T-03/P-01/P-02/T-04 share it): the probe's outbox events and its
-    /// idempotency rows for one workspace, and the number of business tables in schema <c>billing</c> (its EF migration
-    /// history excluded). Compared as a before/after delta,
-    /// because the W01 bootstrap already wrote other outbox rows for the workspace.
+    /// idempotency rows for one workspace, and the number of rows in every table of schema <c>billing</c> (its EF migration
+    /// history excluded; security review m4: rows, so a denial that writes a billing row is caught once B01 adds tables).
+    /// Compared as a before/after delta, because the W01 bootstrap already wrote other outbox rows for the workspace.
     /// </summary>
-    public async Task<(long Events, long Keys, long BillingTables)> EffectsAsync(Guid workspaceId) =>
+    public async Task<(long Events, long Keys, long BillingRows)> EffectsAsync(Guid workspaceId) =>
         (await Admin.ScalarAsync<long>(Db,
                 "SELECT count(*) FROM messaging.outbox_messages WHERE workspace_id = $1 AND payload->>'action' = $2",
                 workspaceId, GatedProbeHandler.Action),
             await Admin.ScalarAsync<long>(Db,
                 "SELECT count(*) FROM messaging.idempotency_requests WHERE workspace_id = $1 AND operation = $2",
                 workspaceId, EntitlementProbeEndpoints.Operation),
-            await Admin.ScalarAsync<long>(Db,
-                "SELECT count(*) FROM pg_tables WHERE schemaname = 'billing' AND tablename <> '__ef_migrations_history'"));
+            await Admin.ScalarAsync<long>(Db, """
+                SELECT coalesce(sum((xpath('/row/c/text()',
+                    query_to_xml(format('SELECT count(*) AS c FROM %I.%I', schemaname, tablename), false, true, '')))[1]::text::bigint), 0)::bigint
+                FROM pg_tables WHERE schemaname = 'billing' AND tablename <> '__ef_migrations_history'
+                """));
 
     /// <summary>T-13: the probe runs on the real path (durable store, real tenant unit of work, the intended provider).</summary>
-    public static void AssertRealPath(TestApiHost host, Type provider)
+    public static void AssertRealPath(TestApiHost host, Type? provider)
     {
         using var scope = host.Services.CreateScope();
         Assert.Equal("PostgresIdempotencyStore", scope.ServiceProvider.GetRequiredService<IIdempotencyStore>().GetType().Name);
         Assert.Equal("TenantUnitOfWork", scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>().GetType().Name);
-        Assert.Equal(provider, Assert.Single(scope.ServiceProvider.GetServices<IEntitlementQuery>()).GetType());
+        var providers = scope.ServiceProvider.GetServices<IEntitlementQuery>().Select(static p => p.GetType()).ToList();
+        Assert.Equal(provider is null ? [] : [provider], providers); // null: the composition has no port (T-08)
     }
 
     public static Task<JsonElement> JsonAsync(HttpResponseMessage response) => WorkspaceTestKit.JsonAsync(response);

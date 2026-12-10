@@ -45,7 +45,7 @@ public sealed class EntitlementGateTests(PostgresFixture fixture) : IAsyncLifeti
         Assert.Equal("Paket bu işlemi desteklemiyor.", (await JsonAsync(tr)).GetProperty("title").GetString());
 
         Assert.Equal(Nothing, Delta(await _kit.EffectsAsync(_kit.WorkspaceId), before)); // no outbox event, no reservation, no billing table
-        Assert.Equal(0, (await _kit.EffectsAsync(_kit.WorkspaceId)).BillingTables);
+        Assert.Equal(0, (await _kit.EffectsAsync(_kit.WorkspaceId)).BillingRows);
     }
 
     // ---------- P-02: positive control ----------
@@ -74,6 +74,7 @@ public sealed class EntitlementGateTests(PostgresFixture fixture) : IAsyncLifeti
     [Fact]
     public async Task T_03_an_effect_written_before_the_check_is_rolled_back_by_the_denial_and_kept_when_granted()
     {
+        AssertRealPath(_kit.Default, typeof(NoEntitlementQuery));
         var before = await _kit.EffectsAsync(_kit.WorkspaceId);
         using var denied = await ProbeAsync(_kit.Owner.Browser, _kit.WorkspaceId, "SendCollection", variant: "effectFirst");
         await AssertPlanRestrictedAsync(denied, "effectFirst on the default");
@@ -94,6 +95,7 @@ public sealed class EntitlementGateTests(PostgresFixture fixture) : IAsyncLifeti
     public async Task P_03_after_a_denial_the_same_key_is_a_new_request_and_succeeds_once_the_workspace_is_entitled()
     {
         var (host, control, owner, workspace) = await _kit.ControlledAsync(ControlMode.None);
+        AssertRealPath(host, typeof(ControlledEntitlementQuery));
         var before = await _kit.EffectsAsync(workspace);
         var key = NewKey();
         using (var first = await ProbeAsync(owner.Browser, workspace, "CreateBatch", key, note: "first"))
@@ -119,7 +121,8 @@ public sealed class EntitlementGateTests(PostgresFixture fixture) : IAsyncLifeti
     [Fact]
     public async Task T_04_concurrent_same_key_requests_while_denied_are_both_refused_and_leave_nothing()
     {
-        var (_, control, owner, workspace) = await _kit.ControlledAsync(ControlMode.Hold);
+        var (host, control, owner, workspace) = await _kit.ControlledAsync(ControlMode.Hold);
+        AssertRealPath(host, typeof(ControlledEntitlementQuery));
         var before = await _kit.EffectsAsync(workspace);
         var key = NewKey();
 
@@ -141,6 +144,7 @@ public sealed class EntitlementGateTests(PostgresFixture fixture) : IAsyncLifeti
     [Fact]
     public async Task P_04_anonymous_outsider_removed_member_and_viewer_are_refused_before_any_entitlement_check()
     {
+        AssertRealPath(_kit.Default, typeof(NoEntitlementQuery));
         var before = await _kit.EffectsAsync(_kit.WorkspaceId);
         var anonymous = await SessionBrowser.OpenAsync(_kit.Default); // a valid CSRF token, no session
         var outsider = await _kit.Workspaces.SignedInUserAsync(_kit.Default);
@@ -166,6 +170,7 @@ public sealed class EntitlementGateTests(PostgresFixture fixture) : IAsyncLifeti
     [Fact]
     public async Task T_05_an_owner_or_admin_only_operation_answers_403_to_a_member_and_409_to_an_admin()
     {
+        AssertRealPath(_kit.Default, typeof(NoEntitlementQuery));
         var member = await _kit.MemberAsync(_kit.Default, _kit.WorkspaceId, "member");
         var admin = await _kit.MemberAsync(_kit.Default, _kit.WorkspaceId, "admin");
         using (var asMember = await ProbeAsync(member.Browser, _kit.WorkspaceId, "InviteMember", variant: "adminOnly"))
@@ -182,6 +187,7 @@ public sealed class EntitlementGateTests(PostgresFixture fixture) : IAsyncLifeti
     [Fact]
     public async Task T_06_the_denial_body_carries_only_the_problem_fields_and_nothing_is_logged_as_an_error()
     {
+        AssertRealPath(_kit.Default, typeof(NoEntitlementQuery));
         var errorsBefore = _kit.Workspaces.Session.Logs.Events.Count(static e => e.Level >= LogLevel.Error);
         using var response = await ProbeAsync(_kit.Owner.Browser, _kit.WorkspaceId, "CreateCheckout");
         await AssertPlanRestrictedAsync(response, "default");
@@ -202,7 +208,9 @@ public sealed class EntitlementGateTests(PostgresFixture fixture) : IAsyncLifeti
     [Fact]
     public async Task P_05_T_09_a_provider_failure_is_500_without_detail_and_a_same_key_retry_runs_again()
     {
-        var (_, control, owner, workspace) = await _kit.ControlledAsync(ControlMode.Throw);
+        var (host, control, owner, workspace) = await _kit.ControlledAsync(ControlMode.Throw);
+        AssertRealPath(host, typeof(ControlledEntitlementQuery));
+        var errorsBefore = _kit.Workspaces.Session.Logs.Events.Count(static e => e.Level >= LogLevel.Error);
         var before = await _kit.EffectsAsync(workspace);
         var key = NewKey();
         using (var failed = await ProbeAsync(owner.Browser, workspace, "InitializeUpload", key))
@@ -214,6 +222,8 @@ public sealed class EntitlementGateTests(PostgresFixture fixture) : IAsyncLifeti
         }
 
         Assert.Equal(Nothing, Delta(await _kit.EffectsAsync(workspace), before));
+        // Positive control for T-06's log assertion: the capture is live, so an error is seen here.
+        Assert.True(_kit.Workspaces.Session.Logs.Events.Count(static e => e.Level >= LogLevel.Error) > errorsBefore);
         control.Mode = ControlMode.None;
         using var retried = await ProbeAsync(owner.Browser, workspace, "InitializeUpload", key);
         await AssertPlanRestrictedAsync(retried, "the retry reserves again (never OPERATION_IN_PROGRESS)");
@@ -224,7 +234,8 @@ public sealed class EntitlementGateTests(PostgresFixture fixture) : IAsyncLifeti
     [Fact]
     public async Task P_06_the_provider_is_called_inside_an_active_unit_of_work_for_the_route_workspace()
     {
-        var (_, control, owner, workspace) = await _kit.ControlledAsync(ControlMode.None);
+        var (host, control, owner, workspace) = await _kit.ControlledAsync(ControlMode.None);
+        AssertRealPath(host, typeof(ControlledEntitlementQuery));
         using var response = await ProbeAsync(owner.Browser, workspace, "AcceptInvitation");
         await AssertPlanRestrictedAsync(response, "none");
         var seen = Assert.Single(control.Seen);
@@ -234,7 +245,8 @@ public sealed class EntitlementGateTests(PostgresFixture fixture) : IAsyncLifeti
     [Fact]
     public async Task T_01_a_provider_reading_through_the_billing_context_shares_the_commands_transaction_and_scope()
     {
-        var (_, control, owner, workspace) = await _kit.ControlledAsync(ControlMode.TransactionProbe);
+        var (host, control, owner, workspace) = await _kit.ControlledAsync(ControlMode.TransactionProbe);
+        AssertRealPath(host, typeof(ControlledEntitlementQuery));
         using var response = await ProbeAsync(owner.Browser, workspace, "ReopenCollection");
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         // The probe's reservation is uncommitted while the provider runs: only the same transaction can see it.
@@ -246,6 +258,7 @@ public sealed class EntitlementGateTests(PostgresFixture fixture) : IAsyncLifeti
     public async Task P_09_a_member_of_one_workspace_cannot_make_the_provider_evaluate_another()
     {
         var (host, control, owner, workspace) = await _kit.ControlledAsync(ControlMode.Granted);
+        AssertRealPath(host, typeof(ControlledEntitlementQuery));
         var (_, other) = await EntitlementTestKit.OwnerWithWorkspaceAsync(_kit.Workspaces, host);
         using (var crossed = await ProbeAsync(owner.Browser, other, "CreateBatch"))
         {
@@ -263,7 +276,8 @@ public sealed class EntitlementGateTests(PostgresFixture fixture) : IAsyncLifeti
     [Fact]
     public async Task P_07_a_replay_after_the_entitlement_is_withdrawn_returns_the_original_resource_and_a_new_key_is_refused()
     {
-        var (_, control, owner, workspace) = await _kit.ControlledAsync(ControlMode.Granted);
+        var (host, control, owner, workspace) = await _kit.ControlledAsync(ControlMode.Granted);
+        AssertRealPath(host, typeof(ControlledEntitlementQuery));
         var key = NewKey();
         using var created = await ProbeAsync(owner.Browser, workspace, "SendCollection", key);
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
@@ -288,6 +302,7 @@ public sealed class EntitlementGateTests(PostgresFixture fixture) : IAsyncLifeti
     public async Task P_08_a_replay_by_a_removed_member_is_404_without_the_receipt()
     {
         var (host, _, _, workspace) = await _kit.ControlledAsync(ControlMode.Granted);
+        AssertRealPath(host, typeof(ControlledEntitlementQuery));
         var member = await _kit.MemberAsync(host, workspace, "member");
         var key = NewKey();
         using (var created = await ProbeAsync(member.Browser, workspace, "CreateCollectionDraft", key))
@@ -307,7 +322,8 @@ public sealed class EntitlementGateTests(PostgresFixture fixture) : IAsyncLifeti
     [Fact]
     public async Task P_10_an_undefined_decision_value_is_a_denial()
     {
-        var (_, _, owner, workspace) = await _kit.ControlledAsync(ControlMode.Undefined);
+        var (host, _, owner, workspace) = await _kit.ControlledAsync(ControlMode.Undefined);
+        AssertRealPath(host, typeof(ControlledEntitlementQuery));
         var before = await _kit.EffectsAsync(workspace);
         using var response = await ProbeAsync(owner.Browser, workspace, "InviteMember");
         await AssertPlanRestrictedAsync(response, "(EntitlementDecision)2");
@@ -320,6 +336,7 @@ public sealed class EntitlementGateTests(PostgresFixture fixture) : IAsyncLifeti
     public async Task T_08_without_a_registered_port_the_gated_handler_cannot_run_and_nothing_is_granted()
     {
         var host = await _kit.WithoutPortAsync();
+        AssertRealPath(host, null);
         var (owner, workspace) = await EntitlementTestKit.OwnerWithWorkspaceAsync(_kit.Workspaces, host);
         var outsider = await _kit.Workspaces.SignedInUserAsync(host);
         var anonymous = await SessionBrowser.OpenAsync(host);

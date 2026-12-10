@@ -106,3 +106,40 @@ internal sealed class InfrastructureHandler(InfrastructureGate gate) : ICommandH
     public async Task<Result<int>> HandleAsync(FxCommand command, CancellationToken cancellationToken) =>
         await gate.GateAsync(cancellationToken) ? 1 : 0;
 }
+
+/// <summary>Rejected (security review m2): a ReplayAsync that HandleAsync also calls; the pipeline dispatches it directly too.</summary>
+internal sealed class ReplayViaHandleHandler(IEntitlementQuery entitlements)
+    : ICommandHandler<FxCommand, int>, IIdempotentHandler<FxCommand, int>
+{
+    public Task<Result<int>> HandleAsync(FxCommand command, CancellationToken cancellationToken) =>
+        ReplayAsync(command, new IdempotencyReceipt(null, 201), cancellationToken);
+
+    public IdempotencyReceipt CreateReceipt(int result) => new(null, 201);
+
+    public async Task<Result<int>> ReplayAsync(FxCommand command, IdempotencyReceipt receipt, CancellationToken cancellationToken) =>
+        await entitlements.CheckAsync(EntitlementDimension.SendCollection, cancellationToken) is EntitlementDecision.Granted ? 1 : 0;
+}
+
+/// <summary>Rejected (security review m2): an authorizer that HandleAsync also calls; the pipeline runs it before the transaction.</summary>
+internal sealed class CalledAuthorizer(IEntitlementQuery entitlements) : IRequestAuthorizer<FxCommand>
+{
+    public async Task<AuthorizationDecision> AuthorizeAsync(FxCommand request, ICurrentActor actor, CancellationToken cancellationToken) =>
+        await entitlements.CheckAsync(EntitlementDimension.InviteMember, cancellationToken) is EntitlementDecision.Granted
+            ? AuthorizationDecision.Allow()
+            : AuthorizationDecision.Deny(Error.Forbidden);
+}
+
+internal sealed class AuthorizerViaHandleHandler(CalledAuthorizer authorizer, ICurrentActor actor) : ICommandHandler<FxCommand, int>
+{
+    public async Task<Result<int>> HandleAsync(FxCommand command, CancellationToken cancellationToken) =>
+        (await authorizer.AuthorizeAsync(command, actor, cancellationToken)).IsAllowed ? 1 : 0;
+}
+
+internal sealed record FxBootstrap : ICommand<int>, IWorkspaceBootstrapRequest;
+
+/// <summary>Rejected (security review m1): the bootstrap request's handler owns its (standalone) transactions.</summary>
+internal sealed class BootstrapHandler(IEntitlementQuery entitlements) : ICommandHandler<FxBootstrap, int>
+{
+    public async Task<Result<int>> HandleAsync(FxBootstrap command, CancellationToken cancellationToken) =>
+        await entitlements.CheckAsync(EntitlementDimension.CreateBatch, cancellationToken) is EntitlementDecision.Granted ? 1 : 0;
+}
