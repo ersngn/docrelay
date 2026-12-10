@@ -156,3 +156,13 @@ internal sealed class ViaBootstrapHandler(CalledBootstrapHandler bootstrap) : IC
     public Task<Result<int>> HandleAsync(FxCommand command, CancellationToken cancellationToken) =>
         bootstrap.HandleAsync(new FxBootstrap(), cancellationToken);
 }
+
+/// <summary>
+/// Rejected only by the root rule: a plain method with no caller and no interface (an entry point the analysis cannot place
+/// under a command HandleAsync). It keeps the root rule independently proven next to the interface-member rule.
+/// </summary>
+internal sealed class OrphanGate(IEntitlementQuery entitlements)
+{
+    public async Task<bool> GateAsync(CancellationToken cancellationToken) =>
+        await entitlements.CheckAsync(EntitlementDimension.AcceptInvitation, cancellationToken) is EntitlementDecision.Granted;
+}

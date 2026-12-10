@@ -200,6 +200,7 @@ public sealed partial class EntitlementArchitectureTests
                 Fx("EventHandler.HandleAsync"),                 // an integration-event handler
                 Fx("Gate.GateAsync"),                           // reached only through an interface
                 Fx("InfrastructureGate.GateAsync"),             // not a module Application type
+                Fx("OrphanGate.GateAsync"),                     // a root that is no command HandleAsync (root rule only)
                 Fx("QueryHandler.HandleAsync"),                 // a query handler
                 Fx("ReplayViaHandleHandler.ReplayAsync"),       // a ReplayAsync that HandleAsync also calls (m2)
                 Fx("SharedGate.GateAsync"),                     // shared by HandleAsync and ReplayAsync
