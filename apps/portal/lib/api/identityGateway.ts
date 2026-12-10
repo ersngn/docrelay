@@ -39,8 +39,8 @@ const API_COOKIES = [CSRF_COOKIE, BUSINESS_COOKIE] as const;
 const REQUEST_HEADERS = ["accept", "accept-language", "content-type", "origin", "x-csrf-token", "x-forwarded-for", "x-forwarded-proto"];
 const RESPONSE_HEADERS = ["content-type", "content-language", "retry-after"];
 const MAX_BODY_BYTES = 8 * 1024;
-const UPSTREAM_TIMEOUT_MS = 10_000;
-const JSON_BODY = /^application\/json(?:\s*;.*)?$/i;
+export const UPSTREAM_TIMEOUT_MS = 10_000;
+export const JSON_BODY = /^application\/json(?:\s*;.*)?$/i;
 /** The API cookies' values (Data Protection base64url text); anything else — chunked cookies included — is not forwarded. */
 const API_COOKIE_VALUE = /^[A-Za-z0-9_-]{1,4096}$/;
 
@@ -106,7 +106,7 @@ export function gatewayProblem(
  * Under the Node server the cancellation may end the connection instead of letting the 413 reach the client; either
  * way nothing is forwarded.
  */
-async function readLimitedBody(request: Request): Promise<Uint8Array<ArrayBuffer> | null> {
+export async function readLimitedBody(request: Request): Promise<Uint8Array<ArrayBuffer> | null> {
   if (Number(request.headers.get("content-length") ?? "0") > MAX_BODY_BYTES) return null;
   if (request.body === null) return new Uint8Array(0);
   const reader = request.body.getReader();

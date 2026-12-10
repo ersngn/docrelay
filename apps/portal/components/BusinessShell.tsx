@@ -2,7 +2,7 @@
 
 import { AppShell } from "@docrelay/ui/app-shell";
 import { SideNav } from "@docrelay/ui/side-nav";
-import { Activity, CreditCard, Database, Download, FileText, FolderOpen, HelpCircle, LayoutDashboard, ListChecks, Settings, UserRound, Users, Zap } from "lucide-react";
+import { Activity, CreditCard, Database, Download, FileText, FolderOpen, HelpCircle, House, LayoutDashboard, ListChecks, Settings, UserRound, Users, Zap } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactElement, ReactNode, SVGProps } from "react";
@@ -12,10 +12,14 @@ import type { WorkspaceMembership } from "../lib/guards/types.ts";
 import type { Locale } from "../lib/i18n/locales.ts";
 import type { CommonMessages } from "../lib/i18n/messages/common.ts";
 import type { ShellMessages } from "../lib/i18n/messages/shell.ts";
+import type { WorkspaceMessages } from "../lib/i18n/messages/workspaces.ts";
 import { LocaleSwitch } from "./LocaleSwitch.tsx";
+import { ThemeSelector } from "./ThemeSelector.tsx";
 import { SignOutButton } from "./auth/SignOutButton.tsx";
+import { WorkspaceSwitcher, type SwitcherEntry } from "./workspaces/WorkspaceSwitcher.tsx";
 
 const ICONS: Record<BusinessNavKey, ReactElement<SVGProps<SVGSVGElement>>> = {
+  home: <House />,
   dashboard: <LayoutDashboard />,
   collections: <FolderOpen />,
   reviews: <ListChecks />,
@@ -33,8 +37,9 @@ const ICONS: Record<BusinessNavKey, ReactElement<SVGProps<SVGSVGElement>>> = {
 
 /*
  * Business workspace shell. Receives only the verified membership of THIS workspace from the server
- * guard; navigation items were already filtered by role on the server (presentation only). Labels
- * come from the server as props, so the translation catalog is not bundled for the browser.
+ * guard and the caller's directory entries for the switcher (W01); navigation items were already filtered
+ * by role and implementation on the server (presentation only). Labels come from the server as props, so
+ * the translation catalog is not bundled for the browser.
  */
 export function BusinessShell({
   locale,
@@ -42,13 +47,15 @@ export function BusinessShell({
   shell,
   workspace,
   items,
+  switcher,
   children,
 }: {
   locale: Locale;
-  common: Pick<CommonMessages, "brand" | "skip">;
+  common: Pick<CommonMessages, "brand" | "skip" | "theme">;
   shell: Pick<ShellMessages, "workspaceNav" | "openMenu" | "closeMenu" | "collapseMenu" | "expandMenu" | "roles" | "nav" | "signOut" | "signOutFailed">;
   workspace: WorkspaceMembership;
   items: readonly BusinessNavItem[];
+  switcher: { entries: readonly SwitcherEntry[]; copy: WorkspaceMessages["switcher"] };
   children: ReactNode;
 }) {
   const pathname = usePathname();
@@ -69,15 +76,19 @@ export function BusinessShell({
       headerContent={
         <div className="flex items-center gap-2">
           <LocaleSwitch locale={locale} />
+          <ThemeSelector labels={common.theme} />
           <SignOutButton locale={locale} label={shell.signOut} failedText={shell.signOutFailed} size="sm" />
         </div>
       }
       navigationHeader={
-        // Workspace-switcher slot (W01 adds switching). Shows only the verified workspace.
-        <div className="rounded-dr-md bg-dr-subtle px-3 py-2">
-          <p className="type-label [overflow-wrap:anywhere]">{workspace.name}</p>
-          <p className="type-caption text-dr-muted">{shell.roles[workspace.role]}</p>
-        </div>
+        // W01 switcher: the verified workspace, and the caller's other workspaces as full-load links.
+        <WorkspaceSwitcher
+          locale={locale}
+          current={{ id: workspace.workspaceId, name: workspace.name }}
+          currentRoleLabel={shell.roles[workspace.role]}
+          entries={switcher.entries}
+          copy={switcher.copy}
+        />
       }
       navigation={<SideNav items={navItems} linkComponent={Link} />}
     >

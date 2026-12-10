@@ -37,6 +37,9 @@ export function EntrySession({ locale, copy }: { locale: Locale; copy: AccessMes
     return (
       <div className="flex flex-col gap-4" data-entry-state="signed-in">
         <EmptyState variant="first-use" title={copy.signedInTitle} description={copy.signedInBody} headingLevel={1} />
+        <Link variant="standalone" className="self-center" href={`/${locale}/workspaces`} data-entry-workspaces>
+          {copy.workspaces}
+        </Link>
         <div className="self-center">
           <SignOutButton locale={locale} label={copy.signOut} failedText={copy.signOutFailed} />
         </div>

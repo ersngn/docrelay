@@ -4,6 +4,13 @@
     <ProjectReference Include="../DocRelay.Workspaces.Domain/DocRelay.Workspaces.Domain.csproj" />
     <ProjectReference Include="../DocRelay.Workspaces.Contracts/DocRelay.Workspaces.Contracts.csproj" />
     <ProjectReference Include="../../../BuildingBlocks/Application/DocRelay.BuildingBlocks.Application.csproj" />
+    <!-- W01 produces AuditRequested(workspace.created) (ADR-015 §5/§6); a module may use another module's Contracts. -->
+    <ProjectReference Include="../../Audit/DocRelay.Audit.Contracts/DocRelay.Audit.Contracts.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Handler tests set the scoped bootstrap outcome directly (production: only the bootstrap authorizer, IL guardrail). -->
+    <InternalsVisibleTo Include="DocRelay.UnitTests" />
   </ItemGroup>
 
 </Project>

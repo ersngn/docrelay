@@ -32,8 +32,8 @@ const nextConfig = {
       })),
       { source: "/:locale(tr|en)/ops", headers: [{ key: "Cache-Control", value: "no-store" }] },
       // Registration and account completion (I01-T02): never cached, and no address or token kept by a cache.
-      // Sign-in (I02): never cached.
-      ...["signup", "verify-email", "login"].map((page) => ({
+      // Sign-in (I02): never cached. Workspace selection and onboarding (W01): per-user, never cached.
+      ...["signup", "verify-email", "login", "workspaces", "onboarding"].map((page) => ({
         source: `/:locale(tr|en)/${page}`,
         headers: [{ key: "Cache-Control", value: "no-store" }],
       })),

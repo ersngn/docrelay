@@ -271,6 +271,59 @@ FROM identity.sessions ORDER BY created_at DESC LIMIT 20;
 Never select or copy `secret_hash` or `security_stamp_hash`. To end every session of a local database:
 `UPDATE identity.sessions SET revoked_at = now() WHERE revoked_at IS NULL;` as the administrator.
 
+### Workspaces: onboarding, selection and switching (W01, ADR-015 Amendment A9)
+**Migrate first.** W01 adds the migration `20261209170844_WorkspaceOnboarding` (memberships, settings, creation
+requests, the control-plane directory policies and grants). Run the Migrator against the database before starting the
+new API; the API itself never migrates. An existing local database upgrades in place (existing registry rows are kept);
+the W01 security tests prove the upgrade and the rollback to the W00 state.
+
+**Use a separate environment for W01 testing.** Do not point a W01 build at a database or key directory another
+environment is using: give it its own PostgreSQL database (or container and port), its own API and outbound-email key
+directories (separate, not nested), free loopback ports, and its own Mailpit. Check what is listening before you start
+(`lsof -nP -iTCP:<port> -sTCP:LISTEN`). An existing manual environment needs its own connection settings checked (for
+example a changed PostgreSQL port) before it is used again; nothing here changes it.
+
+**Configuration.** No new connection string: the API already has `ConnectionStrings:DocRelayControl` (I01) and
+`ConnectionStrings:DocRelayRuntime`. The control role now also needs schema `USAGE` on `workspace`, which the migration
+grants. Optional limits (`Workspaces:Bootstrap`, validated at start; development values — not a final production abuse
+policy):
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `LeaseDuration` | `00:02:00` | how long an attempt holds its reservation (must cover the tenant transaction bound) |
+| `ReplayWindow` | `1.00:00:00` | how long a key replays the same workspace; afterwards it is spent (409) |
+| `MaxReservationsPerWindow` | `10` | new creation attempts per user per window (replays do not count); then 429 |
+| `InProgressRetryAfter` | `00:00:02` | the `Retry-After` of a retryable 409 |
+
+Per-client limits (`Workspaces:RateLimits:{ListWorkspaces|CreateWorkspace|GetWorkspace}:PermitLimit`, per replica): 120,
+20 and 240 per minute.
+
+**The flow in the portal** (`DOCRELAY_API_ORIGIN` set; the API, the Worker for verification email, Mailpit):
+1. Register, open the link from the delivered email, complete the account, sign in.
+2. Sign-in continues to `/{tr|en}/workspaces`; without a workspace it continues to `/{tr|en}/onboarding`.
+3. Create a workspace: name, billing country (not verified; it does not set the language), workspace language, time zone.
+   The currency is a preview only (TR → TRY, otherwise USD); no price, trial or billing is created.
+4. The workspace home shows its name and your role. The switcher lists your workspaces; switching is a full page load.
+5. Create another workspace from the switcher; `/{tr|en}/workspaces` lists both.
+6. The theme control (Light, Dark, System) is in every header; the choice is the `dr-theme` cookie of this browser only.
+
+**Inspecting a local database** (administrator only, synthetic data):
+```sql
+SELECT w.id, w.name, w.status, m.user_id, m.role, m.status
+FROM workspace.workspaces w JOIN workspace.memberships m ON m.workspace_id = w.id ORDER BY w.created_at DESC LIMIT 20;
+SELECT status, status_code, lease_until, expires_at, created_at FROM workspace.creation_requests ORDER BY created_at DESC LIMIT 20;
+```
+Never copy `request_hash`, `lease_token` or idempotency keys. `AuditRequested` and `WorkspaceCreated` outbox rows are
+marked `published` without a delivery until U01 and B01 add consumers; do not delete them (U01 backfills from them).
+
+**Events** (identifiers only):
+
+| Event | Level | Meaning |
+|---|---|---|
+| 45001 | Information | a reservation was not completed by its creator (its lease fence no longer matched) |
+| 45002 | Warning | marking a reservation completed failed after the workspace was created; a same-key retry repairs it |
+| 45003 | Information | the workspace was already created by another attempt of the same reservation (409 to the caller) |
+
 ### Timing characterization (I01-T03, ADR-015 A4.13)
 `scripts/timing/run_characterization.sh <work-dir> <label> [--apis N] [--gateway] [--samples n] [--warmup n]
 [--limits relaxed|approved] [--rotate-client-address] [--enforcement] [--operation registration|signin]` starts its own

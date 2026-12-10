@@ -44,9 +44,13 @@ REQUIRED_SECURITY_TESTS = {
 }
 # Requirements carried forward after W00 merged (ADR-015 implementation notes): the owning item's completion
 # evidence must contain these phrases.
+# ADR-015 Amendment A9 (W01 owner decision D-11) splits §10.37: W01 proves its part (no trial, subscription, entitlement or
+# billing row, and no plan-gated operation reachable) and cites it as "§10.37 W01 part"; ENT-00 proves the fail-closed
+# entitlement port (409 PLAN_RESTRICTED, no side effect) and cites "§10.37 PLAN_RESTRICTED". Both stay mandatory.
 REQUIRED_EVIDENCE_PHRASES = {
-    "W01": ["§10.11 WITH CHECK"],
+    "W01": ["§10.11 WITH CHECK", "§10.37 W01 part"],
     "F04": ["ON DELETE RESTRICT"],
+    "ENT-00": ["§10.37 PLAN_RESTRICTED"],
 }
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 SHA = re.compile(r"^[0-9a-f]{7,40}$")
@@ -205,6 +209,8 @@ def check_graph(baseline, amendments, gated_stories) -> tuple[list[str], dict[st
         errors.append("N01 must depend (transitively) on I01-T04, which owns the email-sender abstraction")
     if reaches(graph, "I01-T04", "N01"):
         errors.append("I01-T04 must not depend on N01 (ADR-015 revision 5)")
+    if not reaches(graph, "B01", "ENT-00"):
+        errors.append("B01 must depend on ENT-00 (it replaces the fail-closed entitlement default; ADR-015 §7, A9)")
     if reaches(graph, "W01", "B01"):
         errors.append("W01 must not depend on B01 (trial provisioning belongs to B01)")
     for story in sorted(gated_stories):
@@ -274,6 +280,9 @@ def check_progress(graph, amendments, progress, amendment_progress, is_merged: C
             continue
         if absent := missing_security_tests(item, evidence):
             errors.append(f"completed {item} evidence does not cite ADR-015 security tests {absent}")
+            continue
+        if missing_phrases := missing_evidence_phrases(item, evidence):
+            errors.append(f"completed {item} evidence lacks required statements {missing_phrases}")
             continue
         verified.add(item)
 

@@ -9,6 +9,7 @@ import { expect, test, type BrowserContext, type Page, type TestInfo } from "@pl
 
 import { access } from "../lib/i18n/messages/access.ts";
 import { auth } from "../lib/i18n/messages/auth.ts";
+import { errors } from "../lib/i18n/messages/errors.ts";
 
 const MAILPIT = process.env.DOCRELAY_E2E_MAILPIT_API ?? "";
 const PORTAL = "http://127.0.0.1:3202";
@@ -83,8 +84,10 @@ for (const locale of ["tr", "en"] as const) {
     await expect(page).toHaveURL(`${PORTAL}/${locale}/login`);
     await signIn(page, locale, address);
 
-    // Signed in: the entry page says so; the cookie is a host-only, HttpOnly, Secure, Lax session cookie.
-    await page.waitForURL(`${PORTAL}/${locale}`);
+    // Signed in: a new user has no workspace yet, so the list sends them on to onboarding (W01 D-12); the entry page says
+    // they are signed in. The cookie is a host-only, HttpOnly, Secure, Lax session cookie.
+    await page.waitForURL(`${PORTAL}/${locale}/onboarding`);
+    await page.goto(`/${locale}`);
     await expect(page.locator("[data-entry-state=signed-in]")).toBeVisible();
     await expect(page.getByRole("heading", { level: 1 })).toHaveText(access[locale].entry.signedInTitle);
     const cookie = await sessionCookie(context);
@@ -97,10 +100,11 @@ for (const locale of ["tr", "en"] as const) {
     expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0]);
     expect(page.url()).not.toContain("example.test");
 
-    // The session is authentication only: a workspace still needs W01 membership, so it is "unavailable" — not a
-    // redirect to sign-in and never workspace data.
-    await page.goto(`/${locale}/w/${WS}`);
-    await expect(page.locator("[data-access-state=unavailable]")).toBeVisible();
+    // The session is authentication only: a workspace needs a current membership (W01), so an unknown or foreign one is
+    // the non-disclosing 404 — not a redirect to sign-in and never workspace data.
+    const foreign = await page.goto(`/${locale}/w/${WS}`);
+    expect(foreign?.status()).toBe(404);
+    await expect(page.locator("[data-current-workspace]")).toHaveCount(0);
     expect(new URL(page.url()).pathname).toBe(`/${locale}/w/${WS}`);
 
     // Sign out from the entry page.
@@ -145,7 +149,7 @@ test("J3: remember me makes the cookie persistent until the absolute lifetime (8
   await page.goto("/en/login");
   const before = Date.now() / 1000;
   await signIn(page, "en", address, { remember: true });
-  await page.waitForURL(`${PORTAL}/en`);
+  await page.waitForURL(`${PORTAL}/en/onboarding`); // W01 D-12: a user without a workspace
   const cookie = await sessionCookie(context);
   expect(cookie).toBeDefined();
   const eightHours = 8 * 60 * 60;
@@ -157,13 +161,15 @@ test("J4: signing out in one tab ends the session in the other; returnTo brings 
   await asClient(context, testInfo);
   const address = await activatedAccount(page, "en");
 
-  // returnTo: a business route without a session → sign-in → back to that route (W01 decides membership later).
+  // returnTo: a business route without a session → sign-in → back to that route; W01 then decides membership: this
+  // id is not the user's, so it is the non-disclosing not-found page, never workspace data.
   await page.goto(`/en/w/${WS}`);
   await page.waitForURL((url) => url.pathname === "/en/login");
   expect(new URL(page.url()).searchParams.get("reason")).toBeNull();
   await signIn(page, "en", address);
   await page.waitForURL(`${PORTAL}/en/w/${WS}`);
-  await expect(page.locator("[data-access-state=unavailable]")).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: errors.en.notFound.title })).toBeVisible();
+  await expect(page.locator("[data-current-workspace]")).toHaveCount(0);
 
   const other = await context.newPage();
   await other.goto("/en");
@@ -193,7 +199,7 @@ test("J5: sign-in and sign-out need the session-bound CSRF token and the portal'
   // Signed in through the UI, the anonymous token no longer works for sign-out (it is bound to the session).
   await page.goto("/en/login");
   await signIn(page, "en", address);
-  await page.waitForURL(`${PORTAL}/en`);
+  await page.waitForURL(`${PORTAL}/en/onboarding`); // W01 D-12: a user without a workspace
   const stale = await page.request.delete("/api/v1/auth/session", { headers: { Origin: PORTAL, "X-CSRF-Token": token } });
   expect(stale.status()).toBe(403);
   expect((await page.request.get("/api/v1/auth/session")).status()).toBe(200);
@@ -220,7 +226,7 @@ test("J7 (T20): the portal's server-side session checks are limited per forwarde
   const address = await activatedAccount(page, "en");
   await page.goto("/en/login");
   await signIn(page, "en", address);
-  await page.waitForURL(`${PORTAL}/en`);
+  await page.waitForURL(`${PORTAL}/en/onboarding`); // W01 D-12: a user without a workspace
   const cookie = (await sessionCookie(context))!;
   await page.getByRole("button", { name: access.en.entry.signOut }).click();
   await page.waitForURL(`${PORTAL}/en/login?reason=signedOut`);

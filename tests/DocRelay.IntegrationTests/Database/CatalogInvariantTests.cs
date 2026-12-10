@@ -146,7 +146,16 @@ public sealed class CatalogInvariantTests(PostgresFixture db)
             "GRANT UPDATE (decision) ON identity.consent_records TO docrelay_control;",
             "GRANT INSERT (recorded_at) ON identity.consent_records TO docrelay_control;",
             "GRANT SELECT (id) ON identity.consent_records TO docrelay_mailer;",
-            "CREATE POLICY consent_open ON identity.consent_records USING (true);"),
+            "CREATE POLICY consent_open ON identity.consent_records USING (true);",
+            // 32. (ADR-015 §9, A9) W01's shared-table and reservation rules: tenant_scope widened to PUBLIC, the control policy
+            // widened to another role, schema access changed, reservation grants widened, a reservation policy opened.
+            "ALTER POLICY tenant_scope ON workspace.memberships TO PUBLIC;",
+            "ALTER POLICY membership_self ON workspace.memberships TO docrelay_control, docrelay_mailer;",
+            "GRANT USAGE ON SCHEMA workspace TO docrelay_mailer;",
+            "REVOKE USAGE ON SCHEMA workspace FROM docrelay_control;",
+            "GRANT DELETE ON workspace.creation_requests TO docrelay_control;",
+            "GRANT SELECT ON workspace.creation_requests TO docrelay_app;",
+            "ALTER POLICY creation_request_self_update ON workspace.creation_requests USING (true);"),
             connection, transaction))
         {
             await setup.ExecuteNonQueryAsync(Ct);
@@ -205,6 +214,17 @@ public sealed class CatalogInvariantTests(PostgresFixture db)
         Assert.Contains(violations, v => v == "identity.consent_records: docrelay_mailer SELECT columns are [id], expected []");
         Assert.Contains(violations, v => v == "role docrelay_mailer reaches identity.consent_records");
         Assert.Contains(violations, v => v.StartsWith("identity.consent_records: a global Identity table carries RLS or a policy", StringComparison.Ordinal));
+
+        // 32. W01 (ADR-015 §9, A9): each changed W01 rule fires.
+        bool Has(string fragment) => violations.Any(v => v.Contains(fragment, StringComparison.Ordinal));
+        Assert.True(Has("workspace.memberships: policy tenant_scope is not the canonical tenant_scope policy"), "memberships tenant_scope TO PUBLIC");
+        Assert.True(Has("workspace.memberships: TO PUBLIC policy tenant_scope is reachable by role docrelay_control"), "rule 4 on memberships");
+        Assert.True(Has("workspace.memberships: must carry exactly one PERMISSIVE SELECT policy membership_self for docrelay_control"), "control policy widened");
+        Assert.True(Has("role docrelay_mailer has USAGE or CREATE on schema workspace"), "mailer schema usage");
+        Assert.True(Has("workspace|docrelay_control|USAGE"), "control schema usage revoked");
+        Assert.True(Has("creation_requests|docrelay_control|DELETE"), "reservation DELETE granted");
+        Assert.True(Has("creation_requests|docrelay_app|SELECT"), "reservations granted to the runtime role");
+        Assert.True(Has("creation_requests|creation_request_self_update|"), "reservation update policy opened");
         Expect("parent_ok", "role docrelay_probe_reach holds TRUNCATE");
         Assert.Equal([$"{bad}.parent_ok: role docrelay_probe_reach holds TRUNCATE"],
             violations.Where(v => v.StartsWith($"{bad}.parent_ok:", StringComparison.Ordinal)));

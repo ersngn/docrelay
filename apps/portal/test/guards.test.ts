@@ -125,14 +125,10 @@ test("production ports: the business session comes from the API (I02); membershi
   }
 });
 
-test("navigation visibility follows the UX role column (presentation only, not authorization)", () => {
+test("navigation shows only implemented destinations, filtered by role (presentation only, not authorization; W01 D-13)", () => {
   const keys = (role: WorkspaceMembership["role"]) => businessNavigation(role).map((i) => i.key);
-  const everyone = ["dashboard", "collections", "reviews", "contacts", "templates", "automation", "activity", "exports", "team", "settings", "help"];
-  assert.deepEqual(keys("owner"), [...everyone.slice(0, 9), "billing", "settings", "data", "help"]);
-  assert.deepEqual(keys("admin"), [...everyone.slice(0, 9), "billing", "settings", "help"]);
-  assert.deepEqual(keys("member"), everyone);
-  assert.deepEqual(keys("viewer"), everyone);
-  for (const item of businessNavigation("owner")) assert.match(item.path, /^\/[a-z/-]+$/, "relative, static path segment");
+  for (const role of ["owner", "admin", "member", "viewer"] as const) assert.deepEqual(keys(role), ["home"]);
+  for (const item of businessNavigation("owner")) assert.match(item.path, /^(?:\/[a-z/-]+)?$/, "relative, static path segment");
 });
 
 // Security review hardening: port values are validated, never trusted by status alone.

@@ -5,6 +5,7 @@ import type { Locale } from "../../lib/i18n/locales.ts";
 import { auth } from "../../lib/i18n/messages/auth.ts";
 import { common } from "../../lib/i18n/messages/common.ts";
 import { LocaleSwitch } from "../LocaleSwitch.tsx";
+import { ThemeSelector } from "../ThemeSelector.tsx";
 import { BrandMark } from "./BrandMark.tsx";
 
 /*
@@ -51,8 +52,9 @@ export function AuthFrame({ locale, children }: { locale: Locale; children: Reac
       </header>
       <div className="flex min-w-0 flex-1 flex-col px-4 pb-12 pt-4 tablet:px-6 desktop:pt-16">
         <div className="mx-auto flex w-full max-w-[30rem] flex-col">
-          <div className="-ms-3 flex min-h-11 items-center">
+          <div className="-ms-3 flex min-h-11 flex-wrap items-center justify-between gap-2">
             <LocaleSwitch locale={locale} />
+            <ThemeSelector labels={common[locale].theme} />
           </div>
           <main id="main-content" tabIndex={-1} className="pt-6 focus:outline-none desktop:pt-10">
             {children}

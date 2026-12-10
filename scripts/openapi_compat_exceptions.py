@@ -27,6 +27,26 @@ LINE = re.compile(r'^(GET|PUT|POST|DELETE|OPTIONS|HEAD|PATCH|TRACE) (/\S*) (\S.*
 SHA256 = re.compile(r'^[0-9a-f]{64}$')
 
 
+# The narrowness limit: an exception lists at most this many ERR findings.
+MAX_ALLOWED_ERRORS = 3
+# Owner-approved exemptions from the limit. Each is bound to ONE manifest: its id, the exact base and candidate spec
+# fingerprints and its exact findings, in order; any difference (another manifest, another comparison, one more, one fewer
+# or another finding) falls back to the limit. Remove an entry together with its manifest.
+# CR-W01-01 (W01, owner approval 2026-12-09): the four ListWorkspaces list-item properties the directory grant cannot read.
+LIMIT_EXEMPTIONS = {
+    'CR-W01-01': (
+        'd398f07095200f1791f6ee76527613973c8f8c22af1cd18bafed7ac7c1eb4ca8',
+        'e25c4460be0e9ce7d59e19f8b577b814387b153e3f95c71fcf0d9efeb1f791b8',
+        (
+            'GET /workspaces removed the required property `items/items/billingCountry` from the response with the `200` status',
+            'GET /workspaces removed the required property `items/items/currency` from the response with the `200` status',
+            'GET /workspaces removed the required property `items/items/timeZone` from the response with the `200` status',
+            'GET /workspaces removed the required property `items/items/version` from the response with the `200` status',
+        ),
+    ),
+}
+
+
 class ExceptionError(Exception):
     pass
 
@@ -62,6 +82,10 @@ def load_manifest(path: str | Path) -> dict:
         # oasdiff also ignores component and security changes by message text plus these keywords; never allow them.
         if 'components' in line.lower() or 'security' in line.lower():
             raise ExceptionError(f'{path}: allowedErrors entry may not contain "components" or "security": {line!r}')
+    if len(allowed) > MAX_ALLOWED_ERRORS and LIMIT_EXEMPTIONS.get(manifest['id']) != (
+            manifest['baseSpecSha256'], manifest['candidateSpecSha256'], tuple(allowed)):
+        raise ExceptionError(f'{path}: at most {MAX_ALLOWED_ERRORS} allowedErrors; more only for an owner-approved exemption '
+                             'pinned to this manifest\'s exact comparison and findings')
     return manifest
 
 

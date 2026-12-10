@@ -57,6 +57,6 @@ test("unsupported locales on guarded areas are rewritten (not redirected) to the
   }
 });
 
-test("the proxy is only registered for '/', the guarded areas and the sign-in page", () => {
-  assert.deepEqual(config.matcher, ["/", "/:locale/:area(w|r|ops)/:path*", "/:locale/login"]);
+test("the proxy is only registered for '/', the guarded areas, the sign-in page, workspace selection and onboarding", () => {
+  assert.deepEqual(config.matcher, ["/", "/:locale/:area(w|r|ops)/:path*", "/:locale/login", "/:locale/workspaces", "/:locale/onboarding"]);
 });

@@ -274,10 +274,10 @@ Routes relative to `/api/v1`. W = `/workspaces/{workspaceId}` is not used in thi
 
 #### ListWorkspaces — GET `/workspaces`
 
-- Phase: MVP; Screen: AUTH-04; Success: 200; Request: none; Response: WorkspaceViewPage.
+- Phase: MVP; Screen: AUTH-04; Success: 200; Request: none; Response: WorkspaceDirectoryPage (ADR-015 A9.1; CR-W01-01).
 - Auth: business; permission: `session.self` (Verified business user (own account)); CQRS: `ListWorkspacesQuery`; Validator: `ListWorkspacesQueryValidator`.
 - Filters: cursor, limit; If-Match: no; Idempotency-Key: False; step-up: False; Location: none.
-- Rule: Verified session; return live memberships only.
+- Rule: Verified session; the caller's active memberships of active workspaces only, read through the control-plane directory (`docrelay_control`, `membership_self` + `workspace_member_directory`); entries carry only `id, name, status, role, locale`. Ordered by workspace id (UUIDv7, creation order); the cursor is bound to the audience, subject, list, filters and sort, never to a workspace.
 - Tables (not direct CRUD contract): workspace.workspaces, workspace.memberships.
 - Errors: INVALID_CURSOR, VALIDATION_FAILED, AUTH_REQUIRED, FORBIDDEN, NOT_FOUND, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
 
@@ -286,8 +286,8 @@ Routes relative to `/api/v1`. W = `/workspaces/{workspaceId}` is not used in thi
 - Phase: MVP; Screen: AUTH-04; Success: 201; Request: WorkspaceCreate; Response: WorkspaceView.
 - Auth: business; permission: `session.self` (Verified business user (own account)); CQRS: `CreateWorkspaceCommand`; Validator: `CreateWorkspaceCommandValidator`.
 - Filters: none; If-Match: no; Idempotency-Key: True; step-up: False; Location: /workspaces/{workspaceId}.
-- Rule: Resolve currency server-side; create owner and trial without duplicate. Slug generated; trial price selected by server; unverified country may start hosted verification; paid activation blocked until verified.
-- Tables (not direct CRUD contract): workspace.workspaces, workspace.memberships, billing.subscriptions.
+- Rule: Three-phase bootstrap (ADR-015 §5, A9.3/A9.4): reserve or resolve the caller's (user, key) in the control plane, create the registry row, the active owner membership, default settings and the `WorkspaceCreated` and `AuditRequested` outbox events in one tenant transaction, then mark the reservation completed. Currency is a server-derived preview (TR → TRY, otherwise USD); the billing country stays unverified; the slug is generated server-side; no subscription or trial is created (§7, B01). The same key and payload replay the same 201 and Location while the caller is the current active owner (24 h window); a different payload or a spent key is `409 IDEMPOTENCY_CONFLICT`; a live lease or a lost duplicate race is `409 OPERATION_IN_PROGRESS` with `Retry-After`; at most 10 new reservations per user per 24 h (`429 RATE_LIMITED` with `Retry-After`). ETag: strong, opaque, derived from the workspace id, the registry version and the caller's membership version — W02 must keep this composition (D-23).
+- Tables (not direct CRUD contract): workspace.workspaces, workspace.memberships, workspace.settings, workspace.creation_requests, messaging.outbox_messages.
 - Errors: VALIDATION_FAILED, AUTH_REQUIRED, CSRF_INVALID, FORBIDDEN, NOT_FOUND, IDEMPOTENCY_CONFLICT, OPERATION_IN_PROGRESS, STATE_CONFLICT, DOMAIN_VALIDATION_FAILED, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
 
 #### GetWorkspace — GET `/workspaces/{workspaceId}`
@@ -295,7 +295,7 @@ Routes relative to `/api/v1`. W = `/workspaces/{workspaceId}` is not used in thi
 - Phase: MVP; Screen: BUS-17; Success: 200; Request: none; Response: WorkspaceView.
 - Auth: business; permission: `workspace.read` (Owner, Admin, Member scoped; Viewer scoped read); CQRS: `GetWorkspaceQuery`; Validator: `GetWorkspaceQueryValidator`.
 - Filters: none; If-Match: no; Idempotency-Key: False; step-up: False; Location: none.
-- Rule: Live membership, tenant scope.
+- Rule: Live membership, tenant scope: the caller's current active membership of an active workspace, checked through the control-plane directory before the scope is entered and re-read in scope; unknown, non-member, suspended, removed and inactive are the same 404. ETag as for CreateWorkspace.
 - Tables (not direct CRUD contract): workspace.workspaces, workspace.memberships.
 - Errors: AUTH_REQUIRED, FORBIDDEN, NOT_FOUND, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
 

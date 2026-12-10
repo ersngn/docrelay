@@ -25,7 +25,11 @@ export async function presentBusinessCookie(page: Page) {
   await page.context().addCookies([{ name: "__Host-dr-business", value: "synthetic-unverifiable-session", domain: "127.0.0.1", path: "/", secure: true, httpOnly: true, sameSite: "Lax" }]);
 }
 
-/** Every distinct page state the portal can render today (workspace membership fails closed until W01 exists). */
+/**
+ * Every distinct page state the portal can render without an API. W01's selection and onboarding pages need a verified
+ * session, so here (no API origin) they render the "unavailable" access state; their working states are covered by the
+ * real full-stack journeys (e2e-identity/workspaces.spec.ts).
+ */
 export const PAGES = [
   { name: "entry", path: (l: PortalLocale) => `/${l}`, status: 200, localized: true },
   { name: "business denied", path: (l: PortalLocale) => `/${l}/w/${WS}`, status: 200, localized: true, businessCookie: true },
@@ -43,6 +47,8 @@ export const PAGES = [
   { name: "sign-in", path: (l: PortalLocale) => `/${l}/login`, status: 200, localized: true },
   { name: "sign-in after expiry", path: (l: PortalLocale) => `/${l}/login?reason=expired&returnTo=%2F${l}%2Fw%2F${WS}`, status: 200, localized: true },
   { name: "sign-in after sign-out", path: (l: PortalLocale) => `/${l}/login?reason=signedOut`, status: 200, localized: true },
+  { name: "workspace selection unavailable", path: (l: PortalLocale) => `/${l}/workspaces`, status: 200, localized: true, businessCookie: true },
+  { name: "onboarding unavailable", path: (l: PortalLocale) => `/${l}/onboarding`, status: 200, localized: true, businessCookie: true },
 ] as const;
 
 /** Opens a page at a viewport, theme and (if the page is localized) locale; waits for hydration. */

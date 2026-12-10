@@ -279,7 +279,7 @@ Tenant registry; id tenant sınırı
 
 **Constraints:** `UNIQUE(slug)`; `CHECK (version > 0)`
 
-**Rule:** Registry bootstrap ve discovery restricted control plane; normal tenant erişimi id=scope.
+**Rule:** Registry bootstrap ve discovery restricted control plane; normal tenant erişimi id=scope. W01 (ADR-015 §3, A9.2): `docrelay_control` yalnız aktif üyeliği olduğu çalışma alanlarının `id, name, slug, status, locale` sütunlarını görür (`workspace_member_directory`); runtime rolü yalnız oluşturma sütunlarını INSERT edebilir (`country_verified_at`, `version` ve zaman damgaları hariç, A9 R6); UPDATE W02'dedir. Slug: ad önekinin ASCII katlaması + tam 128-bit kimliğin Crockford base32 kodu (A9.3); `region_code` D-01 kararına dek `unassigned`.
 
 #### `workspace.memberships` — T
 
@@ -305,7 +305,34 @@ PK id; UNIQUE(workspace_id,id); registry FK workspace_id; RLS.
 
 **References:** `user_id>identity.users.id`
 
-**Rule:** En az bir aktif owner; transfer workspace row lock altında.
+**Rule:** En az bir aktif owner; transfer workspace row lock altında. W01 (ADR-015 §3): `tenant_scope TO docrelay_app`; `membership_self` (SELECT, `docrelay_control`, `user_id = app.user_id`) yalnız `workspace_id, user_id, role, status` sütunlarını açar. İlk owner üyeliği yalnız bootstrap kullanım senaryosunda yazılır (A9.4).
+
+#### `workspace.creation_requests` — C
+
+Çalışma alanı oluşturma rezervasyonu (ADR-015 §3/§5, W01); kontrol düzlemi, tenant satırı değildir
+
+| Column | Type / NULL / default | Description |
+|---|---|---|
+| `id` | `uuid` | Uygulamada üretilen UUIDv7; PK |
+| `user_id` | `uuid` | Doğrulanmış oturum öznesi (FK identity.users, RESTRICT) |
+| `idempotency_key` | `varchar(120)` | İstemcinin anahtarı (16–120) |
+| `request_hash` | `bytea` | Kanonik istek parmak izi (SHA-256, 32 bayt) |
+| `created_workspace_id` | `uuid` | Sunucunun ayırdığı UUIDv7; registry FK yok (çalışma alanından önce var) |
+| `status` | `varchar(16)='pending'` | pending / completed / failed (W01 failed yazmaz) |
+| `status_code` | `smallint?` | completed için 201 |
+| `lease_token` | `uuid?` | Kiralama çiti (pending iken zorunlu) |
+| `lease_until` | `timestamptz?` | Kiralama sonu (120 sn) |
+| `expires_at` | `timestamptz` | Yeniden oynatma penceresi sonu (24 sa) |
+| `completed_at` | `timestamptz?` | Tamamlanma zamanı |
+| `created_at` | `timestamptz=now()` | Oluşturma zamanı (UTC); kullanıcı başına günlük sınır |
+
+**Constraints:** `UNIQUE(user_id, idempotency_key)`; `UNIQUE(created_workspace_id)`; `CHECK (status IN ('pending','completed','failed'))`; durum/kiralama/uzunluk tutarlılık CHECK'leri
+
+**Indexes:** `user_id,created_at`
+
+**References:** `user_id>identity.users.id`
+
+**Rule:** ENABLE + FORCE RLS; yalnız `docrelay_control`: `creation_request_self_select/insert/update` (`user_id = app.user_id`; INSERT yalnız `pending`); INSERT/UPDATE sütun yetkileri ADR-015 §3; DELETE yok; runtime ve mailer erişemez. Kilit sırası: kullanıcı başına advisory lock, sonra satır (A9.3).
 
 #### `workspace.invitations` — T
 
@@ -343,8 +370,8 @@ Güvenlik ve varsayılan locale/retention
 | `workspace_id` | `uuid` | Tenant sınırı; zorunlu |
 | `default_access_policy` | `@access_policy='link_only'` | Varsayılan alıcı erişimi |
 | `owner_mfa_required` | `boolean=false` | Org policy |
-| `retention_days` | `integer` | Onaylı saklama politikası |
-| `link_ttl_hours` | `integer` | Link geçerliliği |
+| `retention_days` | `integer?` | Onaylı saklama politikası; NULL = yapılandırılmadı (D-03 açık; ADR-015 A9.2) |
+| `link_ttl_hours` | `integer?` | Link geçerliliği; NULL = yapılandırılmadı (D-03 açık; ADR-015 A9.2) |
 | `locale` | `varchar(10)` | Varsayılan dil |
 | `version` | `bigint=1` | Concurrency |
 | `updated_at` | `timestamptz=now()` | UTC |
@@ -352,7 +379,9 @@ Güvenlik ve varsayılan locale/retention
 
 PK id; UNIQUE(workspace_id,id); registry FK workspace_id; RLS.
 
-**Constraints:** `UNIQUE(workspace_id)`; `CHECK (retention_days > 0 AND link_ttl_hours > 0)`
+**Constraints:** `UNIQUE(workspace_id)`; `CHECK (retention_days IS NULL OR retention_days > 0)`; `CHECK (link_ttl_hours IS NULL OR link_ttl_hours > 0)`
+
+**Rule:** W01 varsayılanları oluşturur (`link_only`, MFA zorunlu değil, çalışma alanı dili; saklama ve link süresi NULL). Bu değerlere ihtiyaç duyan her sonraki işlem NULL iken reddetmelidir (fail closed). Düzenleme W02'dedir.
 
 #### `workspace.privacy_requests` — T
 

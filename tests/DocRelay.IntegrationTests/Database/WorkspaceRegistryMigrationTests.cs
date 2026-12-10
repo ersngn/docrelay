@@ -73,6 +73,88 @@ public sealed class WorkspaceRegistryMigrationTests(PostgresFixture db)
         }
     }
 
+    /// <summary>
+    /// W01 forward-only migration: from a database at the merged baseline's Workspaces state (W00 registry, one pre-W01
+    /// workspace row seeded by the administrator fixture), W01 applies, rolls back to exactly the W00 access state (no
+    /// W01 tables, no control-plane schema USAGE, the registry SELECT-only for the runtime role with its single policy) and
+    /// applies again, keeping the pre-existing row; the catalog invariants then hold.
+    /// </summary>
+    [Fact]
+    public async Task W01_migration_upgrades_the_w00_state_rolls_back_to_it_exactly_and_reapplies()
+    {
+        var database = $"docrelay_w01_{Guid.NewGuid():N}"[..30];
+        await AdminExecAsync(null, $"CREATE DATABASE {database}");
+        try
+        {
+            await db.RunBootstrapAsync(database: database);
+            var migrator = PostgresFixture.ForDatabase(db.MigratorConnectionString, database);
+            await MigrationRunner.MigrateAllAsync(migrator, NullLogger.Instance, Ct);
+
+            await using (var context = Workspaces(migrator))
+            {
+                await context.GetService<IMigrator>().MigrateAsync("20261129121732_WorkspaceRegistry", cancellationToken: Ct);
+            }
+
+            await AssertW00AccessStateAsync(database);
+            var existing = Guid.CreateVersion7();
+            await AdminExecAsync(database, $"""
+                INSERT INTO workspace.workspaces (id, name, slug, locale, time_zone, billing_country, currency, region_code)
+                VALUES ('{existing}', 'Pre-W01 synthetic', 'pre-w01-{existing:N}', 'en', 'Etc/UTC', 'US', 'USD', 'unassigned')
+                """);
+
+            await MigrationRunner.MigrateAllAsync(migrator, NullLogger.Instance, Ct);
+            await using (var context = Workspaces(migrator))
+            {
+                Assert.Empty(await context.Database.GetPendingMigrationsAsync(Ct));
+            }
+
+            Assert.Equal(1L, await AdminCountAsync(database, $"SELECT count(*) FROM workspace.workspaces WHERE id = '{existing}'"));
+            Assert.Equal(3L, await AdminCountAsync(database, """
+                SELECT count(*) FROM pg_class WHERE oid IN (to_regclass('workspace.memberships'), to_regclass('workspace.settings'), to_regclass('workspace.creation_requests'))
+                """));
+            Assert.Equal(1L, await AdminCountAsync(database,
+                $"SELECT count(*) FROM pg_namespace n WHERE n.nspname = 'workspace' AND has_schema_privilege('{DatabaseRoles.Control}', n.oid, 'USAGE')"));
+
+            await using (var admin = new NpgsqlConnection(PostgresFixture.ForDatabase(db.AdminConnectionString, database)))
+            {
+                await admin.OpenAsync(Ct);
+                await using var transaction = await admin.BeginTransactionAsync(Ct);
+                var violations = await CatalogInvariants.FindViolationsAsync(admin, transaction);
+                Assert.True(violations.Count == 0, string.Join(Environment.NewLine, violations));
+                await transaction.RollbackAsync(Ct);
+            }
+
+            await AdminExecAsync(database, $"DELETE FROM workspace.workspaces WHERE id = '{existing}'");
+            await using (var context = Workspaces(migrator))
+            {
+                await context.GetService<IMigrator>().MigrateAsync("20261129121732_WorkspaceRegistry", cancellationToken: Ct);
+            }
+
+            await AssertW00AccessStateAsync(database);
+        }
+        finally
+        {
+            NpgsqlConnection.ClearAllPools();
+            await AdminExecAsync(null, $"DROP DATABASE IF EXISTS {database} WITH (FORCE)");
+        }
+    }
+
+    private async Task AssertW00AccessStateAsync(string database)
+    {
+        Assert.Equal(0L, await AdminCountAsync(database, """
+            SELECT count(*) FROM pg_class WHERE oid IN (to_regclass('workspace.memberships'), to_regclass('workspace.settings'), to_regclass('workspace.creation_requests'))
+            """));
+        Assert.Equal(1L, await AdminCountAsync(database, "SELECT count(*) FROM pg_policies WHERE schemaname = 'workspace' AND tablename = 'workspaces'"));
+        Assert.Equal(0L, await AdminCountAsync(database,
+            $"SELECT count(*) FROM pg_namespace n WHERE n.nspname = 'workspace' AND has_schema_privilege('{DatabaseRoles.Control}', n.oid, 'USAGE')"));
+        Assert.Equal(1L, await AdminCountAsync(database, $"""
+            SELECT count(*) FROM pg_class c WHERE c.oid = 'workspace.workspaces'::regclass
+              AND has_table_privilege('{DatabaseRoles.Runtime}', c.oid, 'SELECT')
+              AND NOT has_any_column_privilege('{DatabaseRoles.Runtime}', c.oid, 'INSERT, UPDATE')
+              AND NOT has_any_column_privilege('{DatabaseRoles.Control}', c.oid, 'SELECT, INSERT, UPDATE')
+            """));
+    }
+
     private static WorkspacesDbContext Workspaces(string connectionString) => (WorkspacesDbContext)Module(connectionString, "Workspaces");
 
     private static DbContext Module(string connectionString, string module) =>
