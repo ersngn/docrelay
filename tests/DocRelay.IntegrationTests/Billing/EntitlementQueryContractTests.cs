@@ -1,0 +1,164 @@
+using DocRelay.Billing.Contracts;
+using DocRelay.Billing.Infrastructure.Entitlements;
+using DocRelay.BuildingBlocks.Application.Tenancy;
+using DocRelay.BuildingBlocks.Application.Transactions;
+using DocRelay.IntegrationTests.Api;
+using DocRelay.IntegrationTests.Database;
+using DocRelay.IntegrationTests.Identity;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace DocRelay.IntegrationTests.Billing;
+
+/// <summary>
+/// ENT-00 T-02: the implementation contract of <see cref="IEntitlementQuery"/> (docs/evidence/ENT-00.md §6.1), on real
+/// PostgreSQL with the real tenant unit of work. Every provider passes it: <see cref="NoEntitlementQuery"/> now, B01's provider
+/// when it replaces the default (B01 implements the data-reading hooks and cases (e)–(g), which are N/A for a provider that
+/// reads no data).
+/// <para>"Throws without opening a transaction" is observed: the host's runtime connections carry a unique application name,
+/// so a session opened by the provider would appear in <c>pg_stat_activity</c>; and the scope's unit of work never becomes
+/// active. Case (d) shows the observation is live (a unit of work does open a session).</para>
+/// </summary>
+public abstract class EntitlementQueryContractTests(PostgresFixture fixture) : IAsyncLifetime
+{
+    private EntitlementTestKit _kit = null!;
+    private TestApiHost _host = null!;
+    private string _application = null!;
+
+    /// <summary>The provider under test, resolved from the request scope it runs in.</summary>
+    protected abstract IEntitlementQuery Create(IServiceProvider scoped);
+
+    /// <summary>False for a provider that reads no data: cases (e)–(g) are then not applicable.</summary>
+    protected abstract bool ReadsData { get; }
+
+    /// <summary>(e)/(f) hook: grant <paramref name="dimension"/> to <paramref name="workspaceId"/> only (B01).</summary>
+    protected virtual Task GrantAsync(IServiceProvider services, Guid workspaceId, EntitlementDimension dimension) =>
+        throw new NotSupportedException();
+
+    /// <summary>(g) hook: make the provider's data access fail (B01).</summary>
+    protected virtual void InjectFault(IServiceCollection services) => throw new NotSupportedException();
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public async ValueTask InitializeAsync()
+    {
+        _kit = await EntitlementTestKit.CreateAsync(fixture, GetType().Name);
+        _application = $"ent00-t02-{Guid.NewGuid():N}"[..30];
+        _host = await _kit.Workspaces.StartAsync(new Dictionary<string, string?>
+        {
+            [$"ConnectionStrings:{BuildingBlocks.Infrastructure.Persistence.PersistenceServiceCollectionExtensions.RuntimeConnectionStringName}"] =
+                $"{_kit.Db.RuntimeConnectionString};Application Name={_application}",
+        }, generateKeys: false, durableIdempotency: true);
+    }
+
+    public ValueTask DisposeAsync() => _kit.DisposeAsync();
+
+    private Task<long> SessionsAsync() => Admin.ScalarAsync<long>(_kit.Db,
+        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND application_name = $1", _application);
+
+    private (IServiceScope Scope, IEntitlementQuery Provider, ITenantUnitOfWork UnitOfWork) Scope(Guid? enter)
+    {
+        var scope = _host.Services.CreateScope();
+        if (enter is { } id)
+        {
+            scope.ServiceProvider.GetRequiredService<WorkspaceScope>().Enter(id);
+        }
+
+        return (scope, Create(scope.ServiceProvider), scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>());
+    }
+
+    [Fact]
+    public async Task T_02_a_b_without_a_unit_of_work_or_without_a_workspace_it_throws_and_opens_nothing()
+    {
+        Assert.Equal(0, await SessionsAsync());
+        foreach (var enter in new Guid?[] { _kit.WorkspaceId, null })
+        {
+            var (scope, provider, unitOfWork) = Scope(enter);
+            using (scope)
+            {
+                await Assert.ThrowsAsync<InvalidOperationException>(() => provider.CheckAsync(EntitlementDimension.InviteMember, Ct));
+                Assert.False(unitOfWork.IsActive);
+            }
+        }
+
+        Assert.Equal(0, await SessionsAsync());
+    }
+
+    [Fact]
+    public async Task T_02_c_a_cancelled_token_throws_and_never_answers()
+    {
+        var (scope, provider, unitOfWork) = Scope(_kit.WorkspaceId);
+        using (scope)
+        {
+            using var cancelled = new CancellationTokenSource();
+            await unitOfWork.ExecuteAsync(async _ =>
+            {
+                await cancelled.CancelAsync();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => provider.CheckAsync(EntitlementDimension.CreateBatch, cancelled.Token));
+                return TransactionOutcome.Rollback(true);
+            }, Ct);
+        }
+    }
+
+    [Fact]
+    public async Task T_02_d_with_nothing_configured_every_dimension_is_None_inside_the_unit_of_work()
+    {
+        var (scope, provider, unitOfWork) = Scope(_kit.WorkspaceId);
+        using (scope)
+        {
+            var decisions = await unitOfWork.ExecuteAsync(async ct =>
+            {
+                var answers = new List<EntitlementDecision>();
+                foreach (var dimension in EntitlementDimension.All)
+                {
+                    answers.Add(await provider.CheckAsync(dimension, ct));
+                }
+
+                return TransactionOutcome.Rollback(answers);
+            }, Ct);
+            Assert.Equal(Enumerable.Repeat(EntitlementDecision.None, EntitlementDimension.All.Count), decisions);
+        }
+
+        Assert.True(await SessionsAsync() >= 1, "the unit of work opened a session, so the (a)/(b) observation is live");
+    }
+
+    [Fact]
+    public async Task T_02_e_f_a_grant_for_one_workspace_is_invisible_in_another_and_an_unconfigured_dimension_is_None()
+    {
+        Assert.SkipUnless(ReadsData, "N/A: this provider reads no data. Mandatory for B01's provider (ENT-00 T-02 (e), (f)).");
+        var other = await EntitlementTestKit.OwnerWithWorkspaceAsync(_kit.Workspaces, _host);
+        await GrantAsync(_host.Services, _kit.WorkspaceId, EntitlementDimension.InviteMember);
+        foreach (var (workspace, dimension, expected) in new[]
+                 {
+                     (_kit.WorkspaceId, EntitlementDimension.InviteMember, EntitlementDecision.Granted),
+                     (other.WorkspaceId, EntitlementDimension.InviteMember, EntitlementDecision.None),
+                     (_kit.WorkspaceId, EntitlementDimension.CreateCheckout, EntitlementDecision.None),
+                 })
+        {
+            var (scope, provider, unitOfWork) = Scope(workspace);
+            using (scope)
+            {
+                Assert.Equal(expected, await unitOfWork.ExecuteAsync(async ct => TransactionOutcome.Rollback(await provider.CheckAsync(dimension, ct)), Ct));
+            }
+        }
+    }
+
+    [Fact]
+    public void T_02_g_a_data_access_failure_throws_and_is_never_Granted()
+    {
+        Assert.SkipUnless(ReadsData, "N/A: this provider reads no data. Mandatory for B01's provider (ENT-00 T-02 (g)).");
+        InjectFault(new ServiceCollection()); // B01 replaces this case with its fault-injecting host
+    }
+}
+
+/// <summary>The fail-closed default passes the provider contract.</summary>
+public sealed class NoEntitlementQueryContractTests(PostgresFixture fixture) : EntitlementQueryContractTests(fixture)
+{
+    protected override bool ReadsData => false;
+
+    protected override IEntitlementQuery Create(IServiceProvider scoped)
+    {
+        var provider = scoped.GetRequiredService<IEntitlementQuery>();
+        Assert.IsType<NoEntitlementQuery>(provider); // the production registration, not a double
+        return provider;
+    }
+}
