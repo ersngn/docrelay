@@ -65,14 +65,14 @@ These were found with Gitleaks 8.30.1 (rule `generic-api-key`) in the history sc
 They are additional inputs to this task: the history-scan disposition list (§2, acceptance) must carry them. No history
 rewrite, allowlist or rule change was made for them.
 
-### 1.4 One historical finding of the C01-T02 branch (proposed disposition, pending the owner)
+### 1.4 One historical finding of the C01-T02 branch (accepted, owner decision C, 2026-12-10)
 
-| Fingerprint | Classification | Proposed disposition |
+| Fingerprint | Classification | Disposition |
 |---|---|---|
-| `af068eb12e0b94628d1954800662e98368a9fe23:apps/portal/test/contacts.test.ts:generic-api-key:19` | a hand-written synthetic Idempotency-Key test vector (`c01t02-` and counting digits) in a portal unit test; not derived from any secret; an idempotency key is no credential | false positive (owner to confirm) |
+| `af068eb12e0b94628d1954800662e98368a9fe23:apps/portal/test/contacts.test.ts:generic-api-key:19` | a hand-written synthetic Idempotency-Key test vector (`c01t02-` and counting digits) in a portal unit test; not derived from any secret; an idempotency key is no credential | accepted, false positive (owner, 2026-12-10, at the PR #50 approval) |
 
 It was renamed forward to `SAMPLE_OPERATION` in the same branch, so the tree scans clean. No history rewrite, allowlist
-or rule change. Full record: `docs/evidence/C01-T02.md` §13.
+or rule change. Full record: `docs/evidence/C01-T02.md` §13 and §15. The C01-T03 branch adds no finding (C01-T03.md §8).
 
 ## 2. Scope of G01-T04 (not started)
 

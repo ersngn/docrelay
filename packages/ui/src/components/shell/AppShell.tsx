@@ -76,7 +76,9 @@ export function AppShell({
         <header
           data-shell={variant}
           className={cn(
-            "sticky top-0 z-30 flex min-h-16 items-center gap-3 bg-dr-surface px-4 tablet:px-6",
+            // Sticky from tablet width only: on narrow screens the header can wrap to several lines (a third of a 320×256
+            // viewport, 400 % zoom) and would sit on top of focused controls while scrolling (WCAG 2.4.11; C01-T03 CT9).
+            "z-30 flex min-h-16 items-center gap-3 bg-dr-surface px-4 tablet:sticky tablet:top-0 tablet:px-6",
             variant === "ops" ? "border-b-2 border-dr-warning" : "border-b border-dr-border",
           )}
         >
