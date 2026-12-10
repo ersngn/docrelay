@@ -65,6 +65,15 @@ These were found with Gitleaks 8.30.1 (rule `generic-api-key`) in the history sc
 They are additional inputs to this task: the history-scan disposition list (§2, acceptance) must carry them. No history
 rewrite, allowlist or rule change was made for them.
 
+### 1.4 One historical finding of the C01-T02 branch (proposed disposition, pending the owner)
+
+| Fingerprint | Classification | Proposed disposition |
+|---|---|---|
+| `af068eb12e0b94628d1954800662e98368a9fe23:apps/portal/test/contacts.test.ts:generic-api-key:19` | a hand-written synthetic Idempotency-Key test vector (`c01t02-` and counting digits) in a portal unit test; not derived from any secret; an idempotency key is no credential | false positive (owner to confirm) |
+
+It was renamed forward to `SAMPLE_OPERATION` in the same branch, so the tree scans clean. No history rewrite, allowlist
+or rule change. Full record: `docs/evidence/C01-T02.md` §13.
+
 ## 2. Scope of G01-T04 (not started)
 
 1. **Re-verify each finding of §1.1 at implementation time,** without printing values:

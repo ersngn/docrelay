@@ -16,7 +16,7 @@ const API = "https://api.docrelay.test";
 const W = "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
 const OTHER = "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5c";
 const C = "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a60";
-const KEY = "c01t02-0123456789abcdef";
+const SAMPLE_OPERATION = "c01t02-0123456789abcdef";
 const TAG = '"c1AbCdEfGhIjKlMnOpQrStUvWx"';
 const SESSION = "CfDJ8_session-value";
 
@@ -109,7 +109,7 @@ test("create forwards the JSON body, the key, CSRF and the session cookie only; 
   const { send, sent } = recorder(() => json(201, contact(), { location: `/api/v1/workspaces/${W}/contacts/${C}`, etag: TAG, "set-cookie": "x=1" }));
   const path = `${W}/contacts`;
   const response = await forwardWorkspacesRequest(
-    browserRequest("POST", path, { "content-type": "application/json", "idempotency-key": KEY, "if-match": TAG }, '{"type":"person"}'),
+    browserRequest("POST", path, { "content-type": "application/json", "idempotency-key": SAMPLE_OPERATION, "if-match": TAG }, '{"type":"person"}'),
     segmentsOf(path),
     { apiOrigin: API, fetch: send },
   );
@@ -118,7 +118,7 @@ test("create forwards the JSON body, the key, CSRF and the session cookie only; 
   assert.equal(sent[0]!.url, `${API}/api/v1/workspaces/${W}/contacts`);
   assert.equal(sent[0]!.init.method, "POST");
   const headers = new Headers(sent[0]!.init.headers);
-  assert.equal(headers.get("idempotency-key"), KEY);
+  assert.equal(headers.get("idempotency-key"), SAMPLE_OPERATION);
   assert.equal(headers.get("x-csrf-token"), "csrf");
   assert.equal(headers.get("cookie"), `__Host-dr-business=${SESSION}`);
   assert.equal(headers.get("if-match"), null, "create takes no If-Match");
@@ -137,7 +137,7 @@ test("create forwards the JSON body, the key, CSRF and the session cookie only; 
     assert.equal(sent2.length, 0);
   }
   const { send: send3, sent: sent3 } = recorder(() => json(201, {}));
-  const plain = await forwardWorkspacesRequest(browserRequest("POST", path, { "content-type": "text/plain", "idempotency-key": KEY }, "{}"), segmentsOf(path), { apiOrigin: API, fetch: send3 });
+  const plain = await forwardWorkspacesRequest(browserRequest("POST", path, { "content-type": "text/plain", "idempotency-key": SAMPLE_OPERATION }, "{}"), segmentsOf(path), { apiOrigin: API, fetch: send3 });
   assert.equal(plain.status, 415);
   assert.equal(sent3.length, 0);
 });
@@ -169,7 +169,7 @@ test("archive and restore forward If-Match and the key, never a body or a conten
     const path = `${W}/contacts/${C}/${action}`;
     const { send, sent } = recorder(() => json(200, contact({ archived: action === "archive" }), { etag: TAG }));
     const response = await forwardWorkspacesRequest(
-      browserRequest("POST", path, { "if-match": TAG, "idempotency-key": KEY, "content-type": "application/json" }, '{"smuggled":true}'),
+      browserRequest("POST", path, { "if-match": TAG, "idempotency-key": SAMPLE_OPERATION, "content-type": "application/json" }, '{"smuggled":true}'),
       segmentsOf(path),
       { apiOrigin: API, fetch: send },
     );
@@ -177,7 +177,7 @@ test("archive and restore forward If-Match and the key, never a body or a conten
     assert.equal(sent[0]!.url, `${API}/api/v1/workspaces/${W}/contacts/${C}/${action}`);
     const headers = new Headers(sent[0]!.init.headers);
     assert.equal(headers.get("if-match"), TAG);
-    assert.equal(headers.get("idempotency-key"), KEY);
+    assert.equal(headers.get("idempotency-key"), SAMPLE_OPERATION);
     assert.equal(headers.get("content-type"), null);
     assert.equal(sent[0]!.init.body, undefined);
     const missingKey = await forwardWorkspacesRequest(browserRequest("POST", path, { "if-match": TAG }), segmentsOf(path), { apiOrigin: API, fetch: recorder(() => json(200, {})).send });
@@ -188,7 +188,7 @@ test("archive and restore forward If-Match and the key, never a body or a conten
 test("list and get forward the query and nothing else; the ETag comes back; no Location", async () => {
   const path = `${W}/contacts?search=ay%C5%9Fe&archived=true&limit=25`;
   const { send, sent } = recorder(() => json(200, { items: [], nextCursor: null }, { location: `/api/v1/workspaces/${W}/contacts/${C}` }));
-  const response = await forwardWorkspacesRequest(browserRequest("GET", path, { "idempotency-key": KEY, "if-match": TAG }), segmentsOf(path), { apiOrigin: API, fetch: send });
+  const response = await forwardWorkspacesRequest(browserRequest("GET", path, { "idempotency-key": SAMPLE_OPERATION, "if-match": TAG }), segmentsOf(path), { apiOrigin: API, fetch: send });
   assert.equal(sent[0]!.url, `${API}/api/v1/workspaces/${W}/contacts?search=ay%C5%9Fe&archived=true&limit=25`);
   assert.equal(new Headers(sent[0]!.init.headers).get("idempotency-key"), null);
   assert.equal(new Headers(sent[0]!.init.headers).get("if-match"), null);
@@ -226,7 +226,7 @@ test("an unreachable API is a 503 and never a retry; an unconfigured origin fail
     throw new TypeError("reset");
   }) as typeof fetch;
   const path = `${W}/contacts`;
-  const response = await forwardWorkspacesRequest(browserRequest("POST", path, { "content-type": "application/json", "idempotency-key": KEY }, "{}"), segmentsOf(path), { apiOrigin: API, fetch: failing });
+  const response = await forwardWorkspacesRequest(browserRequest("POST", path, { "content-type": "application/json", "idempotency-key": SAMPLE_OPERATION }, "{}"), segmentsOf(path), { apiOrigin: API, fetch: failing });
   assert.equal(response.status, 503);
   assert.equal(calls, 1);
   const unconfigured = await forwardWorkspacesRequest(browserRequest("GET", path), segmentsOf(path), { apiOrigin: undefined, fetch: failing });
@@ -442,10 +442,10 @@ test("the client returns the server ETag with each contact and sends If-Match an
   assert.equal(patch.headers.get("if-match"), TAG);
   assert.equal(patch.headers.get("x-csrf-token"), "csrf-token");
   assert.equal(patch.body, '{"externalRef":null}');
-  const archived = await api.changeState(C, "archive", TAG, KEY, "tr");
+  const archived = await api.changeState(C, "archive", TAG, SAMPLE_OPERATION, "tr");
   assert.deepEqual(archived, { ok: false, failure: { kind: "versionMismatch" }, requestSent: true });
   const archive = calls.find((c) => c.url.endsWith("/archive"))!;
-  assert.equal(archive.headers.get("idempotency-key"), KEY);
+  assert.equal(archive.headers.get("idempotency-key"), SAMPLE_OPERATION);
   assert.equal(archive.headers.get("if-match"), TAG);
   assert.equal(calls.filter((c) => c.url.endsWith("/archive")).length, 1, "never retried");
   assert.equal(calls.filter((c) => c.url.endsWith("/auth/csrf")).length, 1, "CSRF token fetched once, memory only");
