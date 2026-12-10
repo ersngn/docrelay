@@ -15,6 +15,9 @@ using Npgsql;
 //   account <email>         the account's activation state and consent records, as JSON
 //   workspace-counts <email>   W01: rows of the account's workspaces (registry, memberships, settings, outbox events), as JSON
 //   remove-memberships <email> W01: marks the account's memberships removed (a stand-in for W04's removal, test data only)
+//   add-member <email> <workspace-id> <admin|member|viewer>
+//                           C01-T02: gives the account an active membership with that role in that workspace, or sets
+//                           the role of its existing one (a stand-in for W04's invitations and role changes, test data only)
 // Every value printed is synthetic test data; a command fails with exit code 1 and a short reason.
 var configuration = new ConfigurationBuilder().AddEnvironmentVariables().Build();
 // It reads and rewrites verification tokens: only ever against the throwaway database of a test run, which the caller
@@ -24,10 +27,13 @@ if (configuration["DOCRELAY_E2E_THROWAWAY_DATABASE"] != "yes")
     return Fail("refused: set DOCRELAY_E2E_THROWAWAY_DATABASE=yes, and only for the throwaway database of a test run");
 }
 
-if (args is not [var command, var email])
+if (args is not ([_, _] or ["add-member", _, _, _]))
 {
-    return Fail("usage: <latest-token|message-count|expired-token|account|workspace-counts|remove-memberships> <email>");
+    return Fail("usage: <latest-token|message-count|expired-token|account|workspace-counts|remove-memberships> <email> | add-member <email> <workspace-id> <admin|member|viewer>");
 }
+
+var command = args[0];
+var email = args[1];
 
 var admin = configuration.GetConnectionString("DocRelayE2EAdmin");
 if (string.IsNullOrWhiteSpace(admin))
@@ -48,12 +54,28 @@ return command switch
     "expired-token" => await ExpiredTokenAsync(),
     "account" => await AccountAsync(),
     "workspace-counts" => await WorkspaceCountsAsync(),
+    "add-member" => await AddMemberAsync(),
     "remove-memberships" => Print((await ExecuteAsync("""
         UPDATE workspace.memberships SET status = 'removed', updated_at = now()
         WHERE user_id = (SELECT id FROM identity.users WHERE normalized_email = upper($1))
         """, email)).ToString(CultureInfo.InvariantCulture)),
     _ => Fail($"unknown command {command}"),
 };
+
+async Task<int> AddMemberAsync()
+{
+    if (!Guid.TryParse(args[2], out var workspaceId) || args[3] is not ("admin" or "member" or "viewer"))
+    {
+        return Fail("add-member needs a workspace id and one of admin, member, viewer");
+    }
+
+    var changed = await ExecuteAsync("""
+        INSERT INTO workspace.memberships (id, workspace_id, user_id, role, status)
+        SELECT $4, $1, u.id, $3, 'active' FROM identity.users u WHERE u.normalized_email = upper($2)
+        ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = excluded.role, status = 'active', version = workspace.memberships.version + 1, updated_at = now()
+        """, workspaceId, email, args[3], Guid.CreateVersion7());
+    return changed == 1 ? Print("1") : Fail("no such account");
+}
 
 async Task<int> LatestTokenAsync()
 {

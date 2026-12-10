@@ -6,7 +6,7 @@ import { EmptyState } from "@docrelay/ui/empty-state";
 import { ErrorState } from "@docrelay/ui/error-state";
 import { LoadingState } from "@docrelay/ui/loading-state";
 import { PageHeader } from "@docrelay/ui/page-header";
-import { Tab, TabList, Tabs } from "@docrelay/ui/tabs";
+import { Tab, TabList, TabPanel, Tabs } from "@docrelay/ui/tabs";
 import { TextField } from "@docrelay/ui/text-field";
 import { Archive, ArchiveRestore, Pencil, Plus, RefreshCw } from "lucide-react";
 import Link from "next/link";
@@ -139,17 +139,15 @@ export function ContactDirectory({
             ) : undefined
           }
         />
-        <div className="flex flex-col gap-4">
-          <Tabs value={view} onValueChange={(value) => run({ ...state.query, archived: value === "archived" })} activationMode="manual">
-            <TabList label={copy.views.label}>
-              <Tab value="active" data-view="active">
-                {copy.views.active}
-              </Tab>
-              <Tab value="archived" data-view="archived">
-                {copy.views.archived}
-              </Tab>
-            </TabList>
-          </Tabs>
+        <Tabs value={view} onValueChange={(value) => run({ ...state.query, archived: value === "archived" })} activationMode="manual" className="flex flex-col gap-4">
+          <TabList label={copy.views.label}>
+            <Tab value="active" data-view="active">
+              {copy.views.active}
+            </Tab>
+            <Tab value="archived" data-view="archived">
+              {copy.views.archived}
+            </Tab>
+          </TabList>
           <div className="flex flex-wrap items-end gap-3">
             <form role="search" className="min-w-0 flex-1 basis-64" onSubmit={(event) => event.preventDefault()}>
               <TextField
@@ -169,23 +167,28 @@ export function ContactDirectory({
               {copy.list.refresh}
             </Button>
           </div>
-        </div>
-        {actions.elements}
-        <p className="sr-only" role="status" aria-live="polite">
-          {status}
-        </p>
-        <DirectoryBody
-          state={state}
-          copy={copy}
-          base={base}
-          canWrite={canWrite}
-          searching={searching}
-          busy={actions.busy}
-          onRetry={() => run(state.query)}
-          onMore={loadMore}
-          onEdit={actions.openEdit}
-          onState={actions.openState}
-        />
+          {actions.elements}
+          <p className="sr-only" role="status" aria-live="polite">
+            {status}
+          </p>
+          {/* One panel per view; only the selected one is rendered, so the list is always inside its tab panel. */}
+          {(["active", "archived"] as const).map((value) => (
+            <TabPanel key={value} value={value}>
+              <DirectoryBody
+                state={state}
+                copy={copy}
+                base={base}
+                canWrite={canWrite}
+                searching={searching}
+                busy={actions.busy}
+                onRetry={() => run(state.query)}
+                onMore={loadMore}
+                onEdit={actions.openEdit}
+                onState={actions.openState}
+              />
+            </TabPanel>
+          ))}
+        </Tabs>
       </div>
       {actions.toasts}
     </ToastProvider>

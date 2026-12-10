@@ -44,6 +44,19 @@ export function useContactActions({
   const [actionFailure, setActionFailure] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const toastId = useRef(0);
+  // The drawer and dialogs open programmatically (no Radix trigger), so focus is returned here explicitly: to the control
+  // that opened them, when it still exists (a row that left the view has none).
+  const opener = useRef<HTMLElement | null>(null);
+  const rememberOpener = () => {
+    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  };
+  const restoreFocus = () => {
+    const target = opener.current;
+    opener.current = null;
+    requestAnimationFrame(() => {
+      if (target?.isConnected) target.focus();
+    });
+  };
 
   const announce = (text: string) => setToast({ id: ++toastId.current, text });
 
@@ -68,6 +81,7 @@ export function useContactActions({
 
   async function withFresh(contactId: string, then: (loaded: LoadedContact) => void) {
     if (busy !== null) return;
+    rememberOpener();
     setActionFailure(null);
     setBusy(contactId);
     const loaded = await fresh(contactId);
@@ -90,9 +104,14 @@ export function useContactActions({
         locale={locale}
         copy={copy}
         closeLabel={closeLabel}
-        onOpenChange={(open) => (open ? undefined : setDrawer(null))}
+        onOpenChange={(open) => {
+          if (open) return;
+          setDrawer(null);
+          restoreFocus();
+        }}
         onSaved={(saved, mode) => {
           setDrawer(null);
+          restoreFocus();
           onChanged(saved, mode === "create" ? "created" : "updated");
           announce(mode === "create" ? copy.toasts.created : copy.toasts.updated);
         }}
@@ -106,15 +125,20 @@ export function useContactActions({
         locale={locale}
         copy={copy}
         closeLabel={closeLabel}
-        onClose={() => setStateAction(null)}
+        onClose={() => {
+          setStateAction(null);
+          restoreFocus();
+        }}
         onDone={(changed, action) => {
           setStateAction(null);
+          restoreFocus();
           onChanged(changed, action === "archive" ? "archived" : "restored");
           announce(action === "archive" ? copy.toasts.archived : copy.toasts.restored);
         }}
         onStale={async () => {
           const id = stateAction?.loaded.contact.id;
           setStateAction(null);
+          restoreFocus();
           if (id === undefined) return;
           const latest = await fresh(id);
           if (latest !== null) onChanged(latest, "updated");
@@ -127,14 +151,21 @@ export function useContactActions({
   return {
     busy,
     openCreate: () => {
+      rememberOpener();
       setActionFailure(null);
       setDrawer({ mode: "create", loaded: null });
     },
     openEdit: (contactId: string) => withFresh(contactId, (loaded) => setDrawer({ mode: "edit", loaded })),
     openState: (contactId: string, action: "archive" | "restore") => withFresh(contactId, (loaded) => setStateAction({ action, loaded })),
     /** The detail page already holds a fresh copy: open directly with its ETag. */
-    editLoaded: (loaded: LoadedContact) => setDrawer({ mode: "edit", loaded }),
-    stateLoaded: (loaded: LoadedContact, action: "archive" | "restore") => setStateAction({ action, loaded }),
+    editLoaded: (loaded: LoadedContact) => {
+      rememberOpener();
+      setDrawer({ mode: "edit", loaded });
+    },
+    stateLoaded: (loaded: LoadedContact, action: "archive" | "restore") => {
+      rememberOpener();
+      setStateAction({ action, loaded });
+    },
     elements,
     toasts: (
       <>
