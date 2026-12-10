@@ -18,7 +18,7 @@ import type { ContactMessages } from "../../lib/i18n/messages/contacts.ts";
 import { createContactApi, type LoadedContact } from "../../lib/contacts/contactApi.ts";
 import type { ContactView } from "../../lib/contacts/contactRules.ts";
 import { acceptFailure, acceptPage, initialDirectory, mergeById, reconcile, startMore, startQuery, type DirectoryQuery, type DirectoryState } from "../../lib/contacts/directory.ts";
-import { useContactActions } from "./useContactActions.tsx";
+import { focusCentered, useContactActions } from "./useContactActions.tsx";
 import { fillText, goToSignIn } from "../../lib/contacts/text.ts";
 
 const SEARCH_DELAY_MS = 300;
@@ -140,7 +140,8 @@ export function ContactDirectory({
     const control = [...document.querySelectorAll<HTMLElement>(`[data-contact-row="${id}"] button, [data-contact-card="${id}"] button`)].find(
       (element) => element.offsetParent !== null,
     );
-    (control ?? document.querySelector<HTMLElement>(VISIBLE_PANEL))?.focus();
+    const next = control ?? document.querySelector<HTMLElement>(VISIBLE_PANEL);
+    if (next) focusCentered(next);
   }, [state]);
 
   // "Show more": focus moves to the first newly shown contact, because the button disappears on the last page; when the
@@ -219,7 +220,7 @@ export function ContactDirectory({
           <p className="sr-only" role="status" aria-live="polite">
             {status}
           </p>
-          {/* One panel per view; only the selected one is rendered, so the list is always inside its tab panel. */}
+          {/* One panel per view. Radix keeps every panel element in the DOM (the inactive one hidden) and renders the content of the selected one only. */}
           {(["active", "archived"] as const).map((value) => (
             <TabPanel key={value} value={value}>
               <DirectoryBody

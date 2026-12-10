@@ -13,6 +13,16 @@ import { goToSignIn } from "../../lib/contacts/text.ts";
 import { ContactFormDrawer } from "./ContactFormDrawer.tsx";
 import { ContactStateDialog } from "./ContactStateDialog.tsx";
 
+/**
+ * Puts focus back on a control and scrolls it to the vertical centre. A save, archive or restore announces itself with a
+ * toast along the bottom edge (full width on phones), which would otherwise sit on top of a control near that edge
+ * (WCAG 2.4.11; C01-T03 CT9 on a 390×640 viewport).
+ */
+export function focusCentered(element: HTMLElement): void {
+  element.focus({ preventScroll: true });
+  element.scrollIntoView({ block: "center", inline: "nearest" });
+}
+
 type Drawer = { mode: "create"; loaded: null } | { mode: "edit"; loaded: LoadedContact };
 type StateAction = { action: "archive" | "restore"; loaded: LoadedContact };
 
@@ -66,8 +76,8 @@ export function useContactActions({
       const active = document.activeElement;
       const lost = active === null || active === document.body || !active.isConnected || active.closest("[role=dialog]") !== null;
       if (!lost) return;
-      if (target?.isConnected) target.focus();
-      else fallbackFocus()?.focus();
+      const next = target?.isConnected ? target : fallbackFocus();
+      if (next) focusCentered(next);
     });
   };
 

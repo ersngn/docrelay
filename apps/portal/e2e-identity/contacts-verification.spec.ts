@@ -33,22 +33,45 @@ import {
 test.skip(NEEDS_STACK, "needs the identity-e2e job's API, Worker, Mailpit and fixtures tool");
 test.use({ timezoneId: "Europe/Istanbul" });
 
-/** Runs `hold-membership` and resolves each of its stdout lines as it arrives (explicit synchronization). */
-function holdMembership(email: string, workspaceId: string, seconds: number) {
-  const child = spawn("dotnet", [FIXTURES, "hold-membership", email, workspaceId, String(seconds)], { stdio: ["ignore", "pipe", "inherit"] });
+/**
+ * Runs `hold-membership` and follows its stdout line by line (explicit synchronization). `reached` rejects as soon as the
+ * tool reports "no-waiter" or exits, so a broken fixture fails the test at once instead of hanging; `release` ends the hold
+ * when the test has observed what it waits for (the tool's cap is only a safety net).
+ */
+function holdMembership(email: string, workspaceId: string, capSeconds: number) {
+  const child = spawn("dotnet", [FIXTURES, "hold-membership", email, workspaceId, String(capSeconds)], { stdio: ["pipe", "pipe", "inherit"] });
   const lines: string[] = [];
-  const waiters: { line: string; resolve: () => void }[] = [];
+  const waiters: { line: string; resolve: () => void; reject: (error: Error) => void }[] = [];
+  let ended: string | null = null;
+  const failAll = (reason: string) => {
+    ended = reason;
+    for (const waiter of waiters.splice(0)) waiter.reject(new Error(`hold-membership: ${reason} before "${waiter.line}"`));
+  };
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", (chunk: string) => {
     for (const line of chunk.split("\n").map((l) => l.trim()).filter(Boolean)) {
       lines.push(line);
-      for (const waiter of waiters.filter((w) => w.line === line)) waiter.resolve();
+      if (line === "no-waiter") failAll("no-waiter");
+      for (const waiter of waiters.filter((w) => w.line === line)) {
+        waiters.splice(waiters.indexOf(waiter), 1);
+        waiter.resolve();
+      }
     }
   });
-  const exited = new Promise<number>((resolve) => child.on("exit", (code) => resolve(code ?? -1)));
+  const exited = new Promise<number>((resolve) =>
+    child.on("exit", (code) => {
+      if (ended === null) failAll(`exited with ${code}`);
+      resolve(code ?? -1);
+    }),
+  );
   const reached = (line: string) =>
-    lines.includes(line) ? Promise.resolve() : new Promise<void>((resolve) => waiters.push({ line, resolve }));
-  return { reached, exited };
+    lines.includes(line)
+      ? Promise.resolve()
+      : ended !== null
+        ? Promise.reject(new Error(`hold-membership: ${ended} before "${line}"`))
+        : new Promise<void>((resolve, reject) => waiters.push({ line, resolve, reject }));
+  const release = () => child.stdin.end("release\n");
+  return { reached, exited, release };
 }
 
 const createKeysOf = (page: Page, workspaceId: string) => {
@@ -104,6 +127,8 @@ test("CT7: real STATE_CONFLICT, IDEMPOTENCY_CONFLICT and OPERATION_IN_PROGRESS r
   await shot(page, testInfo, "en-ct7-state-conflict-dialog");
   await page.locator("[data-load-latest]").click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
+  // The row is still in the Archived view: focus returns to its first control (accessibility review m4).
+  await expect.poll(() => page.evaluate((id) => !!document.activeElement?.closest(`[data-contact-row="${id}"]`), x)).toBe(true);
   await page.unroute(`**${base}/${x}/restore`);
   expect((await gateway(page, "GET", `${base}/${x}`)).etag).toBe(xArchived.etag); // nothing changed
 
@@ -124,6 +149,7 @@ test("CT7: real STATE_CONFLICT, IDEMPOTENCY_CONFLICT and OPERATION_IN_PROGRESS r
   await expect(page.getByRole("dialog").getByRole("textbox", { name: c.form.displayNameLabel, exact: true })).toHaveValue("Yusuf Changed"); // input kept
   await shot(page, testInfo, "en-ct7-state-conflict-drawer");
   await page.keyboard.press("Escape");
+  await expect(page.locator("[data-discard]")).toBeVisible();
   await page.locator("[data-discard]").click();
   await page.unroute(`**${base}/${y}`);
   expect((await gateway(page, "GET", `${base}/${y}`)).body!.displayName).toBe("Yusuf Active");
@@ -161,9 +187,10 @@ test("CT7: real STATE_CONFLICT, IDEMPOTENCY_CONFLICT and OPERATION_IN_PROGRESS r
   await submitForm(page);
   await expect(page.getByText(c.failures.ambiguous)).toBeVisible();
   await page.unroute(`**${base}`);
-  const hold = holdMembership(address, workspaceId, 7);
+  const hold = holdMembership(address, workspaceId, 12);
   await hold.reached("locked");
   const first = gateway(page, "POST", base, { body: { type: "person", displayName: "Ines Progress", email: "ines@example.test", locale: "en" }, key: progressKeys[0] });
+  first.catch(() => undefined); // awaited below; never an unhandled rejection meanwhile
   await hold.reached("waiter");
   const progressAnswer = page.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith(base));
   await submitForm(page);
@@ -173,6 +200,8 @@ test("CT7: real STATE_CONFLICT, IDEMPOTENCY_CONFLICT and OPERATION_IN_PROGRESS r
   await expect(page.getByRole("dialog").getByText(c.failures.inProgress)).toBeVisible();
   await expect(page.locator("[data-contact-submit]")).toHaveText(c.failures.retry);
   await shot(page, testInfo, "en-ct7-in-progress");
+  // Released only now, after the 409 was observed: no timing window decides the outcome (code review M1).
+  hold.release();
   await hold.reached("released");
   expect(await hold.exited).toBe(0);
   expect((await first).status).toBe(201);
@@ -231,20 +260,28 @@ test("CT8: a duplicate through the edit drawer; email vs Turkish name search; sw
   await page.goto(`/tr/w/${workspaceId}/contacts`);
   await page.locator("[data-contact-search]").fill("ali");
   await expect(rows).toHaveCount(1);
+  // Every request to B's contacts during and after the switch is recorded: none may carry A's search (security m-3).
+  const toB: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().includes(`/workspaces/${workspaceB}/contacts`)) toB.push(request.url());
+  });
   await page.locator("[data-workspace-switcher]").getByRole("button").click();
   await page.locator(`[data-switch-to="${workspaceB}"]`).click();
   await page.waitForURL(`**/tr/w/${workspaceB}`);
+  const firstList = page.waitForResponse((response) => response.url().includes(`/workspaces/${workspaceB}/contacts?`));
   await page.getByRole("link", { name: shell.tr.nav.contacts }).click();
   await page.waitForURL(`**/tr/w/${workspaceB}/contacts`);
+  const answered = await firstList;
+  expect(new URL(answered.url()).searchParams.has("search")).toBe(false);
+  expect(((await answered.json()) as { items: { displayName: string }[] }).items.map((item) => item.displayName)).toEqual(["Beta Tedarik"]);
   await expect(page.locator("[data-contact-search]")).toHaveValue("");
   await expect(rows).toHaveCount(1);
   await expect(page.locator("[data-contact-table]").getByRole("link", { name: "Beta Tedarik" })).toBeVisible();
   await expect(page.locator("[data-contact-directory]")).not.toContainText("Ali Veli");
   expect(page.url()).not.toContain("ali");
-  // Back to A: A's directory, fresh (the search of A is not restored from any cache or storage).
-  await page.goBack();
-  await page.goBack();
-  await page.waitForURL(`**/tr/w/${workspaceId}/contacts`);
+  expect(toB.some((url) => new URL(url).searchParams.has("search"))).toBe(false);
+  // Back in A: A's directory, fresh (the search of A is not restored from any cache or storage).
+  await page.goto(`/tr/w/${workspaceId}/contacts`);
   await expect(page.locator("[data-contact-search]")).toHaveValue("");
   await expect(page.locator("[data-contact-directory]")).not.toContainText("Beta Tedarik");
 });
@@ -267,9 +304,34 @@ async function focusUnobscured(page: Page): Promise<{ ok: boolean; detail: strin
     const hit = document.elementFromPoint(x, y);
     // A visually hidden input (the theme control's radios) is drawn by its own label.
     const drawnBy = active.closest("label") ?? active;
-    const visible = hit !== null && (hit === active || drawnBy.contains(hit) || hit.contains(active));
+    // An ancestor hit counts only if it is not a scroll container that could be clipping the control (accessibility m1).
+    const scrolls = (element: Element) => {
+      const style = getComputedStyle(element);
+      return /(auto|scroll)/.test(style.overflowY + style.overflowX) && (element.scrollHeight > element.clientHeight || element.scrollWidth > element.clientWidth);
+    };
+    const visible = hit !== null && (hit === active || drawnBy.contains(hit) || (hit.contains(active) && !scrolls(hit)));
     return { ok: visible, detail: visible ? "visible" : `${active.tagName} at ${Math.round(y)} under ${hit?.closest("header") ? "header" : hit?.tagName ?? "nothing"}` };
   });
+}
+
+/**
+ * Walks the page with Tab (or Shift+Tab) and returns every stop whose focused control is hidden, and how many distinct
+ * controls were visited, so a walk that never moved cannot pass (code review m3, accessibility m2). "no focus" stops
+ * (the walk wrapping past the document) are counted separately.
+ */
+async function walk(page: Page, key: "Tab" | "Shift+Tab", steps: number) {
+  await page.evaluate(() => document.querySelectorAll("[data-ct9-seen]").forEach((element) => element.removeAttribute("data-ct9-seen")));
+  const hidden: string[] = [];
+  let wraps = 0;
+  for (let i = 0; i < steps; i++) {
+    await page.keyboard.press(key);
+    const state = await focusUnobscured(page);
+    if (state.detail === "no focus") wraps += 1;
+    else if (!state.ok) hidden.push(`${key} ${i}: ${state.detail}`);
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.setAttribute("data-ct9-seen", ""));
+  }
+  const distinct = await page.evaluate(() => document.querySelectorAll("[data-ct9-seen]").length);
+  return { hidden, distinct, wraps };
 }
 
 test("CT9: focus after save, restore and discard; 320×256 and the sticky header; toasts; TR/EN × light/dark/System", async ({ page, context }, testInfo) => {
@@ -292,6 +354,23 @@ test("CT9: focus after save, restore and discard; 320×256 and the sticky header
   await expect(page.getByRole("status").filter({ hasText: c.toasts.updated })).toBeVisible();
   await expect(row("Focus Person 3").locator("[data-row-edit]")).toBeFocused();
   expect(await focusUnobscured(page), "the toast does not hide the focused control after a save").toEqual({ ok: true, detail: "visible" });
+  // A phone viewport with the edited row near the bottom edge, where the full-width toast appears (accessibility M1).
+  await page.setViewportSize({ width: 390, height: 640 });
+  await page.reload();
+  const card = page.locator("[data-contact-cards] li", { has: page.getByRole("link", { name: "Focus Person 6", exact: true }) });
+  const edit = card.locator("[data-row-edit]");
+  await edit.evaluate((element) => window.scrollBy(0, element.getBoundingClientRect().bottom - window.innerHeight + 12));
+  expect(await edit.evaluate((element) => window.innerHeight - element.getBoundingClientRect().bottom)).toBeLessThan(40);
+  await edit.click();
+  await select(page, c.form.localeLabel, c.locales.en); // "Focus Person 6" is Turkish: a real change
+  await submitForm(page);
+  await expect(page.getByRole("status").filter({ hasText: c.toasts.updated })).toBeVisible();
+  await expect(edit).toBeFocused();
+  expect(await focusUnobscured(page), "the toast does not hide the focused control on a phone").toEqual({ ok: true, detail: "visible" });
+  await shot(page, testInfo, "en-ct9-phone-toast");
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.reload();
+
   await page.locator("[data-add-contact]").click();
   await page.getByRole("dialog").getByRole("textbox", { name: c.form.displayNameLabel, exact: true }).fill("Not kept");
   await page.keyboard.press("Escape");
@@ -310,27 +389,47 @@ test("CT9: focus after save, restore and discard; 320×256 and the sticky header
   await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute("role"))).toBe("tabpanel");
   await page.locator("[data-view=active]").click();
 
-  // 320×256 (reflow at 400 %): no horizontal scrolling; walking the page with Tab, no focused control is ever hidden
-  // under the header (WCAG 1.4.10, 2.4.11).
+  // 320×256 (reflow at 400 %): no horizontal scrolling; walking forwards and backwards, in EN and TR, on the list, the
+  // detail page and inside the drawer, no focused control is ever hidden (WCAG 1.4.10, 2.4.11).
   await page.setViewportSize({ width: 320, height: 256 });
-  await page.reload();
-  await expect(page.locator("[data-contact-cards]")).toBeVisible();
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-  const hidden: string[] = [];
-  for (let i = 0; i < 40; i++) {
-    await page.keyboard.press("Tab");
-    const state = await focusUnobscured(page);
-    // "no focus": Tab wrapped past the last control to the document itself.
-    if (!state.ok && state.detail !== "no focus") hidden.push(`${i}: ${state.detail}`);
+  for (const locale of ["en", "tr"] as const) {
+    await page.goto(`/${locale}/w/${workspaceId}/contacts`);
+    await expect(page.locator("[data-contact-cards]")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    for (const key of ["Tab", "Shift+Tab"] as const) {
+      const result = await walk(page, key, 45);
+      expect(result.hidden, `${locale} list ${key} at 320×256`).toEqual([]);
+      expect(result.distinct, `${locale} list ${key}: controls visited`).toBeGreaterThanOrEqual(25);
+      expect(result.wraps).toBeLessThanOrEqual(2);
+    }
   }
-  expect(hidden, "focused controls hidden at 320×256").toEqual([]);
-  await shot(page, testInfo, "en-ct9-320x256");
+  await shot(page, testInfo, "tr-ct9-320x256");
+  await page.goto(`/en/w/${workspaceId}/contacts`);
+  await page.locator("[data-contact-cards] [data-contact-link]").first().click();
+  await expect(page.locator("[data-contact-fields]")).toBeVisible();
+  const detail = await walk(page, "Tab", 20);
+  expect(detail.hidden, "detail at 320×256").toEqual([]);
+  expect(detail.distinct).toBeGreaterThanOrEqual(8);
+  await shot(page, testInfo, "en-ct9-320x256-detail");
+  await page.goto(`/en/w/${workspaceId}/contacts`);
   await page.locator("[data-add-contact]").focus();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("dialog")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  const drawer = await walk(page, "Tab", 16);
+  expect(drawer.hidden, "drawer at 320×256").toEqual([]);
+  expect(drawer.distinct).toBeGreaterThanOrEqual(6);
+  expect(await page.evaluate(() => !!document.activeElement?.closest("[role=dialog]"))).toBe(true);
   await shot(page, testInfo, "en-ct9-320x256-drawer");
   await page.keyboard.press("Escape");
+
+  // Tablet width and up, where the header is sticky: a short window, walking backwards up the list (code review m4).
+  await page.setViewportSize({ width: 1280, height: 400 });
+  await page.goto(`/en/w/${workspaceId}/contacts`);
+  await page.locator("[data-contact-table] [data-contact-row]").last().locator("button").last().focus();
+  const upward = await walk(page, "Shift+Tab", 30);
+  expect(upward.hidden, "Shift+Tab at 1280×400 under the sticky header").toEqual([]);
+  expect(upward.distinct).toBeGreaterThanOrEqual(20);
 
   // TR/EN × light/dark/System: the directory and the drawer, each checked with axe.
   await page.setViewportSize({ width: 1280, height: 800 });

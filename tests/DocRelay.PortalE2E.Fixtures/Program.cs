@@ -18,12 +18,13 @@ using Npgsql;
 //   add-member <email> <workspace-id> <admin|member|viewer>
 //                           C01-T02: gives the account an active membership with that role in that workspace, or sets
 //                           the role of its existing one (a stand-in for W04's invitations and role changes, test data only)
-//   hold-membership <email> <workspace-id> <seconds>
-//                           C01-T03: holds that membership row FOR UPDATE in an open transaction and prints "locked"; then
-//                           waits until another session is observed waiting for a lock on the membership table (the C01
-//                           membership guard's FOR SHARE, RS-37), prints "waiter", keeps the lock <seconds> (1-12) more,
-//                           rolls back and prints "released". Explicit synchronization for the in-progress e2e journey;
-//                           it changes no data. Without a waiter within 30 s it prints "no-waiter" and fails.
+//   hold-membership <email> <workspace-id> <cap-seconds>
+//                           C01-T03: holds that membership row FOR UPDATE in an open transaction (server-bounded by
+//                           idle_in_transaction_session_timeout 20 s) and prints "locked"; waits until a session of this
+//                           database is blocked by this transaction (pg_blocking_pids), prints "waiter", then holds until a
+//                           "release" line arrives on stdin, at most <cap-seconds> (1-12), rolls back and prints "released"
+//                           (or "released-by-cap"). Explicit synchronization for the in-progress e2e journey; it changes no
+//                           data. Without a waiter within 15 s it prints "no-waiter" and fails. Longest hold: 15 s + cap (under the server bound).
 // Every value printed is synthetic test data; a command fails with exit code 1 and a short reason.
 var configuration = new ConfigurationBuilder().AddEnvironmentVariables().Build();
 // It reads and rewrites verification tokens: only ever against the throwaway database of a test run, which the caller
@@ -86,36 +87,46 @@ async Task<int> AddMemberAsync()
 
 async Task<int> HoldMembershipAsync()
 {
-    if (!Guid.TryParse(args[2], out var workspaceId) || !int.TryParse(args[3], CultureInfo.InvariantCulture, out var seconds) || seconds is < 1 or > 12)
+    if (!Guid.TryParse(args[2], out var workspaceId) || !int.TryParse(args[3], CultureInfo.InvariantCulture, out var cap) || cap is < 1 or > 12)
     {
-        return Fail("hold-membership needs a workspace id and 1-12 seconds");
+        return Fail("hold-membership needs a workspace id and a 1-12 second safety cap");
     }
 
     await using var transaction = await connection.BeginTransactionAsync();
+    // Server-side bound: if this process stops without ending the transaction, the server ends the session (and the lock).
+    await using (var bound = new NpgsqlCommand("SET LOCAL idle_in_transaction_session_timeout = '20s'", connection, transaction))
+    {
+        await bound.ExecuteNonQueryAsync();
+    }
+
+    int holder;
     await using (var hold = new NpgsqlCommand("""
-        SELECT m.id FROM workspace.memberships m JOIN identity.users u ON u.id = m.user_id
+        SELECT pg_backend_pid() FROM workspace.memberships m JOIN identity.users u ON u.id = m.user_id
         WHERE u.normalized_email = upper($1) AND m.workspace_id = $2 AND m.status = 'active'
         FOR UPDATE OF m
         """, connection, transaction))
     {
         hold.Parameters.Add(new NpgsqlParameter { Value = email });
         hold.Parameters.Add(new NpgsqlParameter { Value = workspaceId });
-        if (await hold.ExecuteScalarAsync() is null)
+        if (await hold.ExecuteScalarAsync() is not int pid)
         {
             return Fail("no active membership");
         }
+
+        holder = pid;
     }
 
     Console.Out.WriteLine("locked");
     await using var watcher = new NpgsqlConnection(admin);
     await watcher.OpenAsync();
-    var deadline = DateTime.UtcNow.AddSeconds(30);
+    var deadline = DateTime.UtcNow.AddSeconds(15); // inside the 20 s server bound
     while (true)
     {
+        // Only a session of this database that is blocked by THIS transaction counts (code and security review).
         await using var probe = new NpgsqlCommand("""
-            SELECT count(*) FROM pg_stat_activity
-            WHERE pid <> pg_backend_pid() AND wait_event_type = 'Lock' AND query ILIKE '%workspace.memberships%FOR SHARE%'
+            SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))
             """, watcher);
+        probe.Parameters.Add(new NpgsqlParameter { Value = holder });
         if ((long)(await probe.ExecuteScalarAsync())! > 0)
         {
             break;
@@ -132,9 +143,11 @@ async Task<int> HoldMembershipAsync()
     }
 
     Console.Out.WriteLine("waiter");
-    await Task.Delay(TimeSpan.FromSeconds(seconds));
+    // Held until the caller writes "release" (after it has observed what it waits for), at most <cap> seconds.
+    var release = Task.Run(() => Console.In.ReadLine());
+    var released = await Task.WhenAny(release, Task.Delay(TimeSpan.FromSeconds(cap))) == release;
     await transaction.RollbackAsync();
-    Console.Out.WriteLine("released");
+    Console.Out.WriteLine(released ? "released" : "released-by-cap");
     return 0;
 }
 

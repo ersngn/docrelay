@@ -27,4 +27,12 @@
     color: var(--dr-text);
     font-family: var(--dr-font);
   }
+
+  /* From tablet width the AppShell header is sticky (min 4rem): keyboard focus and anchor scrolling stop below it, so a
+     focused control is never left under the header (WCAG 2.4.11; C01-T03 CT9 at 1280×400). 48rem = --breakpoint-tablet. */
+  @media (min-width: 48rem) {
+    html {
+      scroll-padding-top: 5rem;
+    }
+  }
 }

@@ -27,7 +27,7 @@ export const fixture = (...args: string[]) => execFileSync("dotnet", [FIXTURES, 
 export const RUN = randomUUID();
 
 export async function asClient(context: BrowserContext, testInfo: TestInfo, salt = "") {
-  const digest = createHash("sha256").update("c01t02/" + RUN + "/" + testInfo.titlePath.join("/") + salt).digest();
+  const digest = createHash("sha256").update("c01-contacts/" + RUN + "/" + testInfo.titlePath.join("/") + salt).digest();
   await context.setExtraHTTPHeaders({ "X-Forwarded-Proto": "https", "X-Forwarded-For": `198.21.${digest[0]}.${digest[1]}` });
 }
 
