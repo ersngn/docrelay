@@ -27,18 +27,30 @@ public sealed record ContactPatchInput(string? Type, string? DisplayName, string
 
 /// <summary>CreateContact (BUS-09, <c>contacts.write</c>): idempotent (Idempotency-Key); the route id is a selector only.</summary>
 public sealed record CreateContactCommand(Guid WorkspaceId, ContactInput Input, IdempotencyRequest Idempotency)
-    : ICommand<ContactDetails>, IIdempotentCommand;
+    : ICommand<ContactDetails>, IIdempotentCommand
+{
+    public override string ToString() => $"{nameof(CreateContactCommand)} {{ redacted }}"; // no idempotency key or input
+}
 
 /// <summary>UpdateContact (PATCH, <c>contacts.write</c>): If-Match required; not idempotent by key (contract).</summary>
-public sealed record UpdateContactCommand(Guid WorkspaceId, Guid ContactId, Precondition IfMatch, ContactPatchInput Input) : ICommand<ContactDetails>;
+public sealed record UpdateContactCommand(Guid WorkspaceId, Guid ContactId, Precondition IfMatch, ContactPatchInput Input) : ICommand<ContactDetails>
+{
+    public override string ToString() => $"{nameof(UpdateContactCommand)} {{ redacted }}"; // no idempotency key or input
+}
 
 /// <summary>ArchiveContact (<c>contacts.write</c>): If-Match and Idempotency-Key required.</summary>
 public sealed record ArchiveContactCommand(Guid WorkspaceId, Guid ContactId, Precondition IfMatch, IdempotencyRequest Idempotency)
-    : ICommand<ContactDetails>, IIdempotentCommand;
+    : ICommand<ContactDetails>, IIdempotentCommand
+{
+    public override string ToString() => $"{nameof(ArchiveContactCommand)} {{ redacted }}"; // no idempotency key or input
+}
 
 /// <summary>RestoreContact (<c>contacts.write</c>): If-Match and Idempotency-Key required.</summary>
 public sealed record RestoreContactCommand(Guid WorkspaceId, Guid ContactId, Precondition IfMatch, IdempotencyRequest Idempotency)
-    : ICommand<ContactDetails>, IIdempotentCommand;
+    : ICommand<ContactDetails>, IIdempotentCommand
+{
+    public override string ToString() => $"{nameof(RestoreContactCommand)} {{ redacted }}"; // no idempotency key or input
+}
 
 /// <summary>GetContact (<c>contacts.read</c>).</summary>
 public sealed record GetContactQuery(Guid WorkspaceId, Guid ContactId) : IQuery<ContactDetails>;

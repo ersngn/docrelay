@@ -53,7 +53,7 @@ public sealed class ContactRequestTests
     [InlineData("""{"displayName":null}""", true, "displayName")]
     [InlineData("""{"email":"a@example.test","email":"b@example.test"}""", true, "email")]
     [InlineData("""{"externalRef":"a","externalRef":null}""", true, "externalRef")]
-    [InlineData("""{"extra":"x"}""", true, "extra")]
+    [InlineData("""{"extra":"x"}""", true, "body")] // unknown names are not echoed
     [InlineData("""{"locale":true}""", true, "locale")]
     [InlineData("""["x"]""", true, "body")]
     [InlineData("""null""", true, "body")]
@@ -62,7 +62,7 @@ public sealed class ContactRequestTests
         var result = Parse(json, isUpdate);
         Assert.False(result.IsSuccess);
         Assert.Equal(ErrorCodes.ValidationFailed, result.Error.Code);
-        Assert.Contains(result.Error.FieldErrors, e => e.Field == field);
+        Assert.Equal(field, Assert.Single(result.Error.FieldErrors).Field); // one error, never amplified
     }
 
     [Theory]

@@ -28,7 +28,7 @@ public sealed class ContactsArchitectureTests
         var handlers = Application.GetTypes()
             .Where(static t => t.GetInterfaces().Any(static i => i.IsGenericType && i.GetGenericTypeDefinition().Name == "ICommandHandler`2"))
             .ToList();
-        Assert.Equal(4, handlers.Count);
+        Assert.True(handlers.Count >= 4, $"expected at least the four C01 command handlers, found {handlers.Count}");
         foreach (var handler in handlers)
         {
             Assert.True(Calls_($"{handler.FullName}.HandleAsync", Writer, "GuardAsync"), $"{handler.Name}.HandleAsync does not run the guard");

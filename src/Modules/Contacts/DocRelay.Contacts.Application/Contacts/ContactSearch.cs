@@ -20,6 +20,7 @@ public static class ContactSearch
         Required,
         TooLong,
         NoTerm,
+        Invalid,
     }
 
     /// <summary>Validates a present <c>search</c> value: empty or whitespace-only → Required; a value with no effective term → NoTerm.</summary>
@@ -30,6 +31,11 @@ public static class ContactSearch
         if (trimmed.Length == 0)
         {
             return SearchProblem.Required;
+        }
+
+        if (ContactRules.HasControl(trimmed))
+        {
+            return SearchProblem.Invalid; // NUL would be a 500 in PostgreSQL; no control character can match a name
         }
 
         if (trimmed.EnumerateRunes().Count() > SearchMaxCodePoints)

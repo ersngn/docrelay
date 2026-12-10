@@ -123,7 +123,7 @@ public sealed class ContactApiTests(PostgresFixture fixture) : IAsyncLifetime
     [InlineData("""{"externalRef":""}""", "externalRef")]
     [InlineData("""{"displayName":null}""", "displayName")]
     [InlineData("""{"locale":"en","locale":"tr"}""", "locale")]
-    [InlineData("""{"nickname":"x"}""", "nickname")]
+    [InlineData("""{"nickname":"x"}""", "body")] // unknown member names are never echoed
     [InlineData("""{"type":1}""", "type")]
     [InlineData("""{}""", "body")]
     [InlineData("""[]""", "body")]
@@ -156,8 +156,8 @@ public sealed class ContactApiTests(PostgresFixture fixture) : IAsyncLifetime
 
         using (var text = await _kit.CreateAsync(_kit.Owner.Browser, new RawJson("type=person", "text/plain")))
         {
-            Assert.Equal(HttpStatusCode.UnsupportedMediaType, text.StatusCode);
-            Assert.Equal("UNSUPPORTED_MEDIA_TYPE", await CodeAsync(text));
+            Assert.Equal(HttpStatusCode.BadRequest, text.StatusCode); // within the published contract (no 415 on contacts)
+            Assert.Equal("VALIDATION_FAILED", await CodeAsync(text));
         }
 
         Assert.Equal((0L, 0L, 0L), await _kit.EffectsAsync());

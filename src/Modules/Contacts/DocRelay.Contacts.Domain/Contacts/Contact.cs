@@ -52,6 +52,9 @@ public sealed record Contact
 
     public bool IsArchived => ArchivedAt is not null;
 
+    /// <summary>Identifiers only: names, emails and references never reach a log through this type (§5.8).</summary>
+    public override string ToString() => $"{nameof(Contact)} {{ {Id} }}";
+
     /// <summary>A new active contact at version 1. The values were validated by <see cref="ContactRules"/>.</summary>
     public static Contact Create(
         Guid id, Guid workspaceId, string type, string displayName, EmailAddress email, string locale, string? externalRef, DateTimeOffset now)
@@ -99,6 +102,8 @@ public readonly record struct Optional<T>
     public bool IsSet { get; }
 
     public T Value { get; }
+
+    public override string ToString() => IsSet ? "Optional { set }" : "Optional { omitted }";
 }
 
 /// <summary>Factory of <see cref="Optional{T}"/>; <c>default</c> is the omitted state.</summary>
@@ -119,6 +124,8 @@ public sealed record ContactChanges
     public string? Locale { get; init; }
 
     public Optional<string?> ExternalRef { get; init; }
+
+    public override string ToString() => $"{nameof(ContactChanges)} {{ redacted }}";
 }
 
 public enum ContactDecisionKind

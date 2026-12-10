@@ -48,6 +48,14 @@ public sealed class ContactsEndpoints : IEndpointModule
 
     private static readonly string[] Members = ["type", "displayName", "email", "locale", "externalRef"];
 
+    /// <summary>
+    /// The largest accepted body (security review M-3). A valid contact needs far less, even with every character escaped:
+    /// 160 + 254 + 120 code points as 12-byte surrogate-pair escapes are about 6.5 KiB.
+    /// </summary>
+    public const int MaxBodyBytes = 16 * 1024;
+
+    private static readonly JsonDocumentOptions ParseOptions = new() { MaxDepth = 4 };
+
     public string Name => "Contacts";
 
     public void MapEndpoints(IEndpointRouteBuilder api)
@@ -161,27 +169,49 @@ public sealed class ContactsEndpoints : IEndpointModule
     }
 
     /// <summary>
-    /// Strict body shape (CR-C01-01 binding rules, architect m-7): a JSON object; only the five known members; no duplicate
-    /// member names (one parse yields both the values and their presence); every member a string, except that an update may set
-    /// <c>externalRef</c> to <c>null</c>. Anything else is 400 <c>VALIDATION_FAILED</c>; a non-JSON content type is 415.
+    /// Strict body shape (CR-C01-01 binding rules, architect m-7): a JSON object of at most <see cref="MaxBodyBytes"/>; only the
+    /// five known members; no duplicate member names (one parse yields both the values and their presence); every member a
+    /// string, except that an update may set <c>externalRef</c> to <c>null</c>. Anything else, including a non-JSON content
+    /// type, invalid UTF-8 and escapes that are not valid UTF-16 (a lone surrogate), is 400 <c>VALIDATION_FAILED</c> with one
+    /// error (no response amplification, security review M-3) and never a 500 (code review M-1).
     /// </summary>
     internal static async Task<Result<ContactBody>> ReadAsync(HttpContext http, bool isUpdate, CancellationToken ct)
     {
         if (!http.Request.HasJsonContentType())
         {
-            return new Error(ErrorCodes.UnsupportedMediaType);
+            return BodyError(FieldErrorCodes.InvalidFormat);
+        }
+
+        if (http.Request.ContentLength > MaxBodyBytes)
+        {
+            return BodyError(FieldErrorCodes.TooLong);
+        }
+
+        using var buffer = new MemoryStream();
+        var chunk = new byte[4096];
+        int read;
+        while ((read = await http.Request.Body.ReadAsync(chunk, ct).ConfigureAwait(false)) > 0)
+        {
+            if (buffer.Length + read > MaxBodyBytes)
+            {
+                return BodyError(FieldErrorCodes.TooLong);
+            }
+
+            buffer.Write(chunk, 0, read);
         }
 
         try
         {
-            using var document = await JsonDocument.ParseAsync(http.Request.Body, default, ct).ConfigureAwait(false);
+            using var document = JsonDocument.Parse(buffer.GetBuffer().AsMemory(0, (int)buffer.Length), ParseOptions);
             return Parse(document.RootElement, isUpdate);
         }
-        catch (JsonException)
+        catch (Exception error) when (error is JsonException or InvalidOperationException or ArgumentException)
         {
-            return Error.Validation([new FieldError("body", FieldErrorCodes.InvalidFormat)]);
+            return BodyError(FieldErrorCodes.InvalidFormat); // malformed JSON, invalid UTF-8, a lone-surrogate escape
         }
     }
+
+    private static Error BodyError(string code) => Error.Validation([new FieldError("body", code)]);
 
     internal static Result<ContactBody> Parse(JsonElement root, bool isUpdate)
     {
@@ -191,14 +221,18 @@ public sealed class ContactsEndpoints : IEndpointModule
         }
 
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        var errors = new List<FieldError>();
         var body = new ContactBody();
         foreach (var member in root.EnumerateObject())
         {
-            if (!seen.Add(member.Name) || Array.IndexOf(Members, member.Name) < 0)
+            // The first shape error ends the parse: one error per response. Unknown member names are never echoed.
+            if (Array.IndexOf(Members, member.Name) < 0)
             {
-                errors.Add(new FieldError(member.Name, FieldErrorCodes.Invalid)); // duplicate or unknown member
-                continue;
+                return BodyError(FieldErrorCodes.Invalid);
+            }
+
+            if (!seen.Add(member.Name))
+            {
+                return Error.Validation([new FieldError(member.Name, FieldErrorCodes.Invalid)]); // duplicate member
             }
 
             var value = member.Value;
@@ -210,11 +244,10 @@ public sealed class ContactsEndpoints : IEndpointModule
 
             if (value.ValueKind != JsonValueKind.String)
             {
-                errors.Add(new FieldError(member.Name, FieldErrorCodes.InvalidFormat));
-                continue;
+                return Error.Validation([new FieldError(member.Name, FieldErrorCodes.InvalidFormat)]);
             }
 
-            var text = value.GetString()!;
+            var text = value.GetString()!; // throws InvalidOperationException on invalid UTF-16; mapped to 400 by ReadAsync
             body = member.Name switch
             {
                 "type" => body with { Type = text },
@@ -225,7 +258,7 @@ public sealed class ContactsEndpoints : IEndpointModule
             };
         }
 
-        return errors.Count > 0 ? Error.Validation(errors) : body;
+        return body;
     }
 
     /// <summary>The received members; also the canonical idempotency payload (fixed member order, ApiJson).</summary>

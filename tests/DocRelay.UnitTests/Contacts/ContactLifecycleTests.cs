@@ -113,3 +113,38 @@ public sealed class ContactLifecycleTests
         Assert.Throws<InvalidOperationException>(() => ContactLifecycle.Restore(contact).Apply(T1));
     }
 }
+
+/// <summary>Security review M-4: no PII-bearing Contacts type prints a name, email, reference, search term or key.</summary>
+public sealed class ContactRedactionUnitTests
+{
+    [Fact]
+    public void PII_bearing_types_print_identifiers_only()
+    {
+        const string Name = "Sentinelname", Email = "sentinel@example.test", Reference = "SENTINEL-REF", Key = "sentinel-key-0123456789";
+        var contact = Contact.Create(Guid.CreateVersion7(), Guid.CreateVersion7(), ContactRules.Person, Name, new EmailAddress(Email, Email), "tr", Reference,
+            DateTimeOffset.UnixEpoch);
+        var idempotency = new DocRelay.BuildingBlocks.Application.Idempotency.IdempotencyRequest("CreateContact", Key, new byte[32]);
+        var input = new DocRelay.Contacts.Application.Contacts.ContactInput("person", Name, Email, "tr", Reference);
+        object[] values =
+        [
+            contact,
+            new EmailAddress(Email, Email),
+            new ContactChanges { DisplayName = Name, Email = new EmailAddress(Email, Email), ExternalRef = Optional.Of<string?>(Reference) },
+            new DocRelay.Contacts.Application.Contacts.ContactListFilter(false, "sentinelname", Email),
+            new DocRelay.Contacts.Application.Contacts.CreateContactCommand(Guid.CreateVersion7(), input, idempotency),
+            new DocRelay.Contacts.Application.Contacts.UpdateContactCommand(Guid.CreateVersion7(), Guid.CreateVersion7(), new("\"x\""),
+                new DocRelay.Contacts.Application.Contacts.ContactPatchInput(null, Name, Email, null, true, Reference)),
+            new DocRelay.Contacts.Application.Contacts.ArchiveContactCommand(Guid.CreateVersion7(), Guid.CreateVersion7(), new("\"x\""), idempotency),
+            new DocRelay.Contacts.Application.Contacts.RestoreContactCommand(Guid.CreateVersion7(), Guid.CreateVersion7(), new("\"x\""), idempotency),
+            DocRelay.Contacts.Application.Contacts.ContactDetails.From(contact),
+        ];
+        foreach (var value in values)
+        {
+            var text = value.ToString()!;
+            foreach (var secret in new[] { Name, Email, Reference, Key, "sentinelname" })
+            {
+                Assert.DoesNotContain(secret, text, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+    }
+}

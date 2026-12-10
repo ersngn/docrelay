@@ -201,6 +201,45 @@ public sealed class ContactConcurrencyTests(PostgresFixture fixture) : IAsyncLif
         }
     }
 
+    /// <summary>CONC-04 and DUP-09 for Create and Restore: they also wait on the holder's in-progress archive, succeed when it
+    /// commits, and their timestamp precedes the wait (I-8 as restated, owner decision 3).</summary>
+    [Fact]
+    public async Task DUP_09_CONC_04_create_and_restore_wait_for_the_holder_and_read_the_clock_before_the_wait()
+    {
+        // Create
+        var (holder, _) = await _kit.ContactAsync(email: "hold-create@example.test");
+        await using (var gate = await GateAsync("UPDATE contacts.contacts SET archived_at = now(), version = version + 1 WHERE id = $1", holder))
+        {
+            var create = _kit.CreateAsync(_kit.Owner.Browser, Body(email: "hold-create@example.test"));
+            await WaitBlockedByAsync(await BlockedAppPidAsync(), await gate.PidAsync());
+            var released = new DateTimeOffset(DateTime.SpecifyKind((DateTime)(await gate.ScalarAsync("SELECT clock_timestamp()"))!, DateTimeKind.Utc));
+            await gate.CommitAsync();
+            using var created = await create;
+            Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+            var id = (await JsonAsync(created)).GetProperty("id").GetGuid();
+            Assert.True(await Admin.ScalarAsync<DateTimeOffset>(_kit.Db, "SELECT created_at FROM contacts.contacts WHERE id = $1", id) < released);
+        }
+
+        // Restore: X (archived) takes back an email whose active holder H is being archived.
+        var (x, xTag) = await _kit.ContactAsync(email: "hold-restore@example.test");
+        using (var archived = await _kit.ArchiveAsync(_kit.Owner.Browser, x, xTag))
+        {
+            xTag = ETag(archived);
+        }
+
+        var (h, _) = await _kit.ContactAsync(email: "hold-restore@example.test");
+        await using (var gate = await GateAsync("UPDATE contacts.contacts SET archived_at = now(), version = version + 1 WHERE id = $1", h))
+        {
+            var restore = _kit.RestoreAsync(_kit.Owner.Browser, x, xTag);
+            await WaitBlockedByAsync(await BlockedAppPidAsync(), await gate.PidAsync());
+            var released = new DateTimeOffset(DateTime.SpecifyKind((DateTime)(await gate.ScalarAsync("SELECT clock_timestamp()"))!, DateTimeKind.Utc));
+            await gate.CommitAsync();
+            using var restored = await restore;
+            Assert.Equal(HttpStatusCode.OK, restored.StatusCode);
+            Assert.True(await Admin.ScalarAsync<DateTimeOffset>(_kit.Db, "SELECT updated_at FROM contacts.contacts WHERE id = $1", x) < released);
+        }
+    }
+
     // ---------- CONC-02, CONC-03, CONC-05 (row lock; I-8) ----------
 
     [Fact]

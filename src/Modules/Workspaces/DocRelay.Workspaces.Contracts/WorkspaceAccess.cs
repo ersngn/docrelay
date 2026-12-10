@@ -43,6 +43,9 @@ public enum MembershipGuardResult
 /// write-capable membership in the entered workspace, and share-locks that membership row until the transaction ends
 /// (RS-37), so a concurrent revocation or downgrade serializes against the protected operation. Every protected mutation
 /// and idempotent replay calls it (ARCH-02). Fails closed when no tenant unit of work is active.
+/// <para>Write policy (security review N-2): Owner, Admin and Member may write; Viewer may not. That is the C01 Contacts policy
+/// (UX-D07, Contacts part). An operation restricted to fewer roles (Owner- or Admin-only) must not rely on this port alone:
+/// it re-checks the role itself or extends the port by an approved change.</para>
 /// </summary>
 public interface IWorkspaceMembershipGuard
 {

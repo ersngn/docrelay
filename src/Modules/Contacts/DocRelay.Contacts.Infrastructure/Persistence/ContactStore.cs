@@ -81,6 +81,8 @@ internal sealed class ContactStore(ContactsDbContext db, IWorkspaceScope scope) 
         }
         catch (Exception error) when (IsActiveEmailDuplicate(error))
         {
+            // The failed statement aborted the joined transaction. The caller returns a failure result, which TransactionBehavior
+            // turns into a rollback outcome; nothing may run on this transaction afterwards (code review n-2).
             db.ChangeTracker.Clear();
             return ContactWriteResult.DuplicateActiveEmail;
         }
@@ -173,5 +175,8 @@ internal sealed class ContactStore(ContactsDbContext db, IWorkspaceScope scope) 
 
     private sealed record LockedContact(
         Guid Id, Guid WorkspaceId, string Type, string DisplayName, string Email, string EmailNormalized, string Locale, string? ExternalRef,
-        DateTimeOffset? ArchivedAt, long Version, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
+        DateTimeOffset? ArchivedAt, long Version, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt)
+    {
+        public override string ToString() => $"{nameof(LockedContact)} {{ {Id} }}";
+    }
 }

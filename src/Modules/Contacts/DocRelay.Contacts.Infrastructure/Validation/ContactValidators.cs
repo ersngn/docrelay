@@ -117,6 +117,7 @@ public sealed class ListContactsQueryValidator : AbstractValidator<ListContactsQ
                     ContactSearch.SearchProblem.None => null,
                     ContactSearch.SearchProblem.Required => FieldErrorCodes.Required,
                     ContactSearch.SearchProblem.TooLong => FieldErrorCodes.TooLong,
+                    ContactSearch.SearchProblem.Invalid => FieldErrorCodes.Invalid,
                     _ => FieldErrorCodes.Invalid,
                 });
             }

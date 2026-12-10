@@ -15,7 +15,10 @@ public enum ContactWriteResult
 }
 
 /// <summary>The effective list predicates (design §5.6), computed once and bound into the cursor digest.</summary>
-public sealed record ContactListFilter(bool Archived, string? NameTerm, string? EmailTerm);
+public sealed record ContactListFilter(bool Archived, string? NameTerm, string? EmailTerm)
+{
+    public override string ToString() => $"{nameof(ContactListFilter)} {{ redacted }}";
+}
 
 /// <summary>
 /// Contacts persistence (Contacts.Infrastructure). Every method runs in the scope's tenant transaction (joining the operation's

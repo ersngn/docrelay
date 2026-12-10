@@ -14,7 +14,10 @@ public enum ContactFieldProblem
 }
 
 /// <summary>A validated email: the trimmed value kept for display and delivery, and its duplicate-policy key.</summary>
-public readonly record struct EmailAddress(string Value, string Normalized);
+public readonly record struct EmailAddress(string Value, string Normalized)
+{
+    public override string ToString() => $"{nameof(EmailAddress)} {{ redacted }}";
+}
 
 /// <summary>
 /// C01 field rules (criterion 1; owner decisions D01 and D14, design §3 and §5.1). Every length is counted in Unicode code
@@ -122,12 +125,15 @@ public static class ContactRules
         return ContactFieldProblem.None;
     }
 
-    /// <summary>Trimmed, not blank, at most <see cref="ExternalRefMaxCodePoints"/> code points, valid UTF-16.</summary>
+    /// <summary>
+    /// Trimmed, not blank, at most <see cref="ExternalRefMaxCodePoints"/> code points, valid UTF-16, and no control character
+    /// (C0/C1, NUL included: PostgreSQL rejects NUL, which would otherwise be a 500; security review M-1).
+    /// </summary>
     public static ContactFieldProblem CheckExternalRef(string raw, out string normalized)
     {
         ArgumentNullException.ThrowIfNull(raw);
         normalized = "";
-        if (HasInvalidCodePoints(raw))
+        if (HasInvalidCodePoints(raw) || HasControl(raw))
         {
             return ContactFieldProblem.Invalid;
         }
@@ -161,6 +167,13 @@ public static class ContactRules
                 span[i] = c is >= 'A' and <= 'Z' ? (char)(c + 32) : c;
             }
         });
+    }
+
+    /// <summary>True when the value holds a C0 or C1 control character (Unicode category Cc), NUL included.</summary>
+    public static bool HasControl(string value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        return value.Any(char.IsControl);
     }
 
     private static bool HasInvalidCodePoints(string raw)

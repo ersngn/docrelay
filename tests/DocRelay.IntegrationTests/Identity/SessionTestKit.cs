@@ -267,7 +267,12 @@ internal sealed class SessionBrowser
         }
 
         request.Headers.Add(TestApiHost.PeerAddressHeader, Peer);
-        if (json is RawJson raw)
+        if (json is RawBytes bytes)
+        {
+            request.Content = new ByteArrayContent(bytes.Body);
+            request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(bytes.ContentType);
+        }
+        else if (json is RawJson raw)
         {
             request.Content = new StringContent(raw.Text, Encoding.UTF8, raw.ContentType); // exact bytes (C01 body-shape tests)
         }
@@ -295,3 +300,6 @@ internal sealed class SessionBrowser
 
 /// <summary>A request body sent exactly as written (duplicate members, explicit nulls, other content types).</summary>
 internal sealed record RawJson(string Text, string ContentType = "application/json");
+
+/// <summary>A request body sent as exact bytes (for example invalid UTF-8).</summary>
+internal sealed record RawBytes(byte[] Body, string ContentType = "application/json");
