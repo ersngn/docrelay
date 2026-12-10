@@ -40,7 +40,7 @@ internal sealed class ContactTestKit : IAsyncDisposable
         PostgresFixture fixture, string owner, IDictionary<string, string?>? overrides = null, Action<IServiceCollection>? afterComposition = null)
     {
         var workspaces = await WorkspaceTestKit.CreateAsync(fixture, owner);
-        var host = await workspaces.StartAsync(overrides, afterComposition);
+        var host = await workspaces.StartAsync(overrides, afterComposition, durableIdempotency: true);
         var signedIn = await workspaces.SignedInUserAsync(host);
         using var created = await WorkspaceTestKit.CreateAsync(signedIn.Browser, WorkspaceTestKit.NewKey());
         var workspaceId = await WorkspaceTestKit.CreatedIdAsync(created);

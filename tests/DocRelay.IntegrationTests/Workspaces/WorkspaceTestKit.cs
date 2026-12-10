@@ -31,9 +31,9 @@ internal sealed class WorkspaceTestKit : IAsyncDisposable
         new(await SessionTestKit.CreateAsync(fixture, owner));
 
     public async Task<TestApiHost> StartAsync(IDictionary<string, string?>? overrides = null, Action<IServiceCollection>? afterComposition = null,
-        bool generateKeys = true)
+        bool generateKeys = true, bool durableIdempotency = false)
     {
-        var host = await Session.StartWorkspacesAsync(overrides, afterComposition, generateKeys);
+        var host = await Session.StartWorkspacesAsync(overrides, afterComposition, generateKeys, durableIdempotency);
         _hosts.Add(host);
         return host;
     }

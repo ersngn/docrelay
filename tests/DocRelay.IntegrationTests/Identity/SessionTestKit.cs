@@ -92,7 +92,7 @@ internal sealed class SessionTestKit : IAsyncDisposable
     /// through the PostgreSQL tenant unit of work as <c>docrelay_app</c>), on the shared key ring.
     /// </summary>
     public Task<TestApiHost> StartWorkspacesAsync(IDictionary<string, string?>? overrides = null, Action<IServiceCollection>? afterComposition = null,
-        bool generateKeys = true)
+        bool generateKeys = true, bool durableIdempotency = false)
     {
         var settings = new Dictionary<string, string?>
         {
@@ -107,8 +107,9 @@ internal sealed class SessionTestKit : IAsyncDisposable
             settings[key] = value;
         }
 
-        return TestApiHost.StartAsync(settings: Settings(settings), configure: b => b.Logging.AddProvider(Logs), realAuthentication: true,
-            afterComposition: afterComposition, realTenantPersistence: true);
+        // C01: idempotent commands run on the production durable store (messaging.idempotency_requests), never the double.
+        return TestApiHost.StartAsync(withIdempotencyDouble: !durableIdempotency, settings: Settings(settings), configure: b => b.Logging.AddProvider(Logs),
+            realAuthentication: true, afterComposition: afterComposition, realTenantPersistence: true);
     }
 
     /// <summary>A replica on the same key ring that never generates keys (the production multi-instance shape).</summary>

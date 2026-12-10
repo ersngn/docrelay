@@ -76,7 +76,7 @@ Bu belge öneri niteliğindedir. PostgreSQL runtime veya .NET SDK ile doğrulanm
 
 **Acceptance matrix:** DB-01 RLS A→B/no scope; DB-02 cross-tenant FK; DB-03 stale review conflict; DB-04 duplicate finalize and late scan; DB-05 quota race/release; DB-06 duplicate batch/outbox/webhook; DB-07 publish snapshot unchanged; DB-08 link revocation/OTP atomic attempt; DB-09 privacy legal hold/delete/restore; DB-10 export revoke and exact version; DB-11 reminder suppression; DB-12 projection replay and stale version.
 
-**Açık kararlar:** PostgreSQL major/patch, data region/provider, OTP/link TTL, retention and backup duration, all-N/A/optional completion UI, contact dedup policy, price/GB/downgrade rules, seats and invitation policy, recurrence (P1), global provider invoice model, control-plane role grant matrix and PII encryption policy. Figma örnek verileri değil PRD/SAD iş kuralları canonical.
+**Açık kararlar:** PostgreSQL major/patch, data region/provider, OTP/link TTL, retention and backup duration, all-N/A/optional completion UI, contact dedup policy (C01 ile karara bağlandı: aktif e-posta tekilliği), price/GB/downgrade rules, seats and invitation policy, recurrence (P1), global provider invoice model, control-plane role grant matrix and PII encryption policy. Figma örnek verileri değil PRD/SAD iş kuralları canonical.
 
 **Doğrulama sınırı:** Model/DDL/diagram/EF skeleton aynı metadata’dan üretildi. Statik referans ve key kontrolleri yapılacak; bu ortamda PostgreSQL sunucusu ve .NET SDK yok. SQL/EF henüz çalıştırılmamış ve derlenmemiştir; production migration, grant matrix, load/security tests ve yasal inceleme açık.
 
@@ -444,19 +444,22 @@ Bireysel/kurumsal alıcı
 | `type` | `@contact_type` | Kişi/kurum |
 | `display_name` | `varchar(200)` | Ad veya unvan |
 | `email` | `varchar(256)` | Erişim adresi |
-| `email_normalized` | `varchar(256)` | Workspace içinde arama |
+| `email_normalized` | `varchar(256)` | Mükerrer anahtarı: kırpılmış e-postanın ASCII küçük harfi (`lower(email COLLATE "C")`, C01 D01) |
 | `locale` | `varchar(10)` | Alıcı dili |
 | `external_ref` | `varchar(120)?` | Kaynak sistem referansı |
+| `search_key` | `varchar(480)` | Ad arama anahtarı: `display_name` için S2 katlaması (NFD, işaretler atılır, ı→i, invariant küçük harf); yalnızca ContactStore yazar, hiçbir yanıtta yer almaz (C01 D07) |
 | `archived_at` | `timestamptz?` | Arşiv |
-| `version` | `bigint=1` | Concurrency |
-| `updated_at` | `timestamptz=now()` | UTC |
-| `created_at` | `timestamptz=now()` | Oluşturma zamanı (UTC) |
+| `version` | `bigint` | Concurrency; uygulama yazar (1'den başlar) |
+| `updated_at` | `timestamptz` | UTC; veritabanı saati, uygulama yazar |
+| `created_at` | `timestamptz` | Oluşturma zamanı (UTC); veritabanı saati, uygulama yazar; değişmez |
 
-PK id; UNIQUE(workspace_id,id); registry FK workspace_id; RLS.
+PK id; UNIQUE(workspace_id,id); registry FK workspace_id ON DELETE RESTRICT; RLS ENABLE + FORCE (`tenant_scope`); `docrelay_app`: SELECT, INSERT ve `id`, `workspace_id`, `created_at` dışındaki sütunlarda UPDATE; DELETE yok (C01).
 
-**Indexes:** `workspace_id,email_normalized`; `workspace_id,updated_at DESC,id DESC`
+**Constraints:** `type IN ('person','organization')`; `locale IN ('tr','en')`; `version>0`; UUIDv7 id; yalnızca yazdırılabilir ASCII e-posta; `email_normalized = lower(email COLLATE "C")`.
 
-**Rule:** Aynı e-posta birden çok contact için mümkün; dedup uyarısı, hard uniqueness yok.
+**Indexes:** `workspace_id,email_normalized`; `workspace_id,updated_at DESC,id DESC`; `UNIQUE(workspace_id,email_normalized) WHERE archived_at IS NULL` (`uq_contacts_contacts_active_email`)
+
+**Rule:** Bir workspace içinde aktif contact'lar arasında normalize e-posta tekildir (tür fark etmez); arşivlenmiş contact'lar yeniden kullanımı engellemez; aynı e-posta farklı workspace'lerde serbesttir; otomatik birleştirme yoktur. Yalnızca `uq_contacts_contacts_active_email` üzerindeki 23505, `DUPLICATE_CONTACT` olur (C01 D02–D04, owner 2026-12-10; önceki "hard uniqueness yok" kuralının yerine geçer).
 
 #### `contacts.contact_groups` — T
 
