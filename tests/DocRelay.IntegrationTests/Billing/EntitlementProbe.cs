@@ -25,7 +25,7 @@ using Npgsql;
 namespace DocRelay.IntegrationTests.Billing;
 
 /// <summary>
-/// TEST-ONLY gated probe (ENT-00, docs/evidence/ENT-00.md §8; ADR-015 A9.5 "§10.37 PLAN_RESTRICTED"). It is registered and
+/// TEST-ONLY gated probe (ENT-00, the ENT-00 evidence record §8; ADR-015 A9.5 "§10.37 PLAN_RESTRICTED"). It is registered and
 /// mapped only by <see cref="Api.TestApiHost"/>, never by the production <c>ApiModuleCatalog</c>, the Worker or openapi.yaml.
 /// It exercises the real pipeline (sessions, CSRF, authorization, transaction, durable idempotency), the real in-transaction
 /// membership re-check, the production Billing registration of the entitlement port, the real outbox and the real problem

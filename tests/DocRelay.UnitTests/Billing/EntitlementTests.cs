@@ -9,7 +9,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace DocRelay.UnitTests.Billing;
 
 /// <summary>
-/// ENT-00 unit level (docs/evidence/ENT-00.md §9: U-01..U-05): the fail-closed contract types and the default provider. The
+/// ENT-00 unit level (the ENT-00 evidence record §9: U-01..U-05): the fail-closed contract types and the default provider. The
 /// transaction-bound behaviour on PostgreSQL is proven by the integration tests (P-*, T-*).
 /// </summary>
 public sealed class EntitlementTests

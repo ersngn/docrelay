@@ -199,6 +199,10 @@ DOCUMENT_POINTERS = {
     ("src/BuildingBlocks/Endpoints/Resources/ProblemMessages.resx", "scripts/generate_problem_resources.py"),
     ("src/BuildingBlocks/Endpoints/Resources/ProblemMessages.tr.resx", "scripts/generate_problem_resources.py"),
     ("tests/DocRelay.ArchitectureTests/BackendStandardsTests.cs", "docs/development/BACKEND_ENGINEERING_STANDARDS.md"),
+    # ENT-00 ARCH-E4 compares the entitlement dimensions with the API Specification's gated operations as well as with
+    # openapi.yaml (which selects the backend). A specification-only change is covered by the always-on dependency-plan
+    # validator, which derives the same gated set from this file; the drift test re-checks on every backend run.
+    ("tests/DocRelay.ArchitectureTests/EntitlementArchitectureTests.cs", "docs/api/API_Specification.md"),
     ("tests/DocRelay.IntegrationTests/Messaging/DatabaseAlignedClock.cs", "docs/evidence/D01-TEST-INFRASTRUCTURE-RELIABILITY.md"),
     ("tests/DocRelay.IntegrationTests/Messaging/DatabaseClockAlignmentTests.cs", "docs/evidence/D01-TEST-INFRASTRUCTURE-RELIABILITY.md"),
     ("tests/DocRelay.IntegrationTests/Messaging/TestContextIsolationTests.cs", "docs/evidence/D01-TEST-INFRASTRUCTURE-RELIABILITY.md"),

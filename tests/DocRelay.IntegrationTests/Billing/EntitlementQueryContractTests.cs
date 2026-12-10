@@ -10,7 +10,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace DocRelay.IntegrationTests.Billing;
 
 /// <summary>
-/// ENT-00 T-02: the implementation contract of <see cref="IEntitlementQuery"/> (docs/evidence/ENT-00.md §6.1), on real
+/// ENT-00 T-02: the implementation contract of <see cref="IEntitlementQuery"/> (the ENT-00 evidence record §6.1), on real
 /// PostgreSQL with the real tenant unit of work. Every provider passes it: <see cref="NoEntitlementQuery"/> now, B01's provider
 /// when it replaces the default (B01 implements the data-reading hooks and cases (e)–(g), which are N/A for a provider that
 /// reads no data). The hooks throw unless overridden, so a data-reading provider that does not implement them fails these

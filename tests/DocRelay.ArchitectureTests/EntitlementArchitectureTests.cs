@@ -9,7 +9,7 @@ using DocRelay.BuildingBlocks.Application.Security;
 namespace DocRelay.ArchitectureTests;
 
 /// <summary>
-/// ENT-00 guardrails (docs/evidence/ENT-00.md §9: ARCH-E1..E6, T-10, T-11). ARCH-E3 has no production caller to check today;
+/// ENT-00 guardrails (the ENT-00 evidence record §9: ARCH-E1..E6, T-10, T-11). ARCH-E3 has no production caller to check today;
 /// it guards the gated stories, and T-10 proves its predicate on fixtures so it cannot pass vacuously.
 /// </summary>
 public sealed partial class EntitlementArchitectureTests
@@ -224,7 +224,7 @@ public sealed partial class EntitlementArchitectureTests
         var root = ProjectGraph.FindRepositoryRoot();
         var dimensions = EntitlementDimension.All.Select(static d => d.OperationName).Order(StringComparer.Ordinal).ToList();
 
-        // The validator's rule (scripts/check_dependency_plan.py plan_gated_stories): an operation section whose errors list
+        // The validator's rule (the dependency-plan validator's plan_gated_stories): an operation section whose errors list
         // QUOTA_EXCEEDED or PLAN_RESTRICTED.
         var spec = File.ReadAllText(Path.Combine(root, "docs", "api", "API_Specification.md"));
         var fromSpecification = SpecOperation().Matches(spec)

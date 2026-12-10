@@ -9,7 +9,7 @@ using static DocRelay.IntegrationTests.Billing.EntitlementTestKit;
 namespace DocRelay.IntegrationTests.Billing;
 
 /// <summary>
-/// ENT-00 "§10.37 PLAN_RESTRICTED" (ADR-015 §7, A9.5 D-11; docs/evidence/ENT-00.md §8–§9): the test-only gated probe on the
+/// ENT-00 "§10.37 PLAN_RESTRICTED" (ADR-015 §7, A9.5 D-11; the ENT-00 evidence record §8–§9): the test-only gated probe on the
 /// real pipeline, real PostgreSQL 17.8 with the runtime roles and RLS, and durable idempotency. The W01 part of §10.37 stays
 /// W01's (<c>S10_37_W01_part_…</c>); this is the ENT-00 part. Synthetic data only.
 /// </summary>

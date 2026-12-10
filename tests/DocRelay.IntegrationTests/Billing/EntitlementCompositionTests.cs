@@ -9,7 +9,7 @@ using Microsoft.Extensions.Hosting;
 namespace DocRelay.IntegrationTests.Billing;
 
 /// <summary>
-/// ENT-00 T-07 (docs/evidence/ENT-00.md §9): the real API and Worker hosts (Development, so the container validates scopes)
+/// ENT-00 T-07 (the ENT-00 evidence record §9): the real API and Worker hosts (Development, so the container validates scopes)
 /// resolve exactly one entitlement port, the fail-closed default, with a scoped lifetime: the same instance within a scope and
 /// different instances across scopes. A singleton or an extra registration in any production module fails here.
 /// </summary>

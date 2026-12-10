@@ -6,8 +6,9 @@
   design only. No application code before the owner approves this design.
 - **Risk level:** HIGH (§3).
 - **Branch / baseline:** `task/ENT-00-entitlement-port`, from `main` `9df9dac` (the merge of PR #52).
-- **Status:** design **revision 3**. It applies architect rounds 1 and 2 (§15). Revision 1 was `471ebe0`; revision 2 was
-  `5525eec`. Not approved, not implemented, not complete.
+- **Status:** design **revision 3** (`dcca7e5`), **approved by the owner on 2026-12-11** (§16). It applies architect rounds 1
+  and 2 (§15); revision 1 was `471ebe0`, revision 2 `5525eec`. **Implemented** (§17), reviewed, and awaiting the owner's
+  merge. **Not complete:** completion is recorded after the merge (§21).
 
 ## 1. Closure gate and eligibility (verified 2026-12-11)
 
@@ -655,3 +656,286 @@ All findings were verified (`ApiPipeline.cs:144-147,160`; SAD line 81), then app
 | Nit NC-E06 | exact mutation named; equivalence claimed only with a run |
 | Nit T-07 | lifetime checked by resolution in one and two scopes; Development scope validation |
 | Nit §4 join mechanism | `ExecuteInTenantTransactionAsync` → `JoinAsync`; the interceptor applies the scope |
+
+## 16. Owner approval and decisions (2026-12-11)
+
+**Approval:** the owner approved design revision 3 in the directive "ENT-00 Design Approval and Implementation
+Authorization".
+- **Approved design commit:** `dcca7e5`.
+- **Verified baseline:** `main` `9df9dac7073bfbaac2428b622744a9dc9c648fa4`.
+- **Branch:** `task/ENT-00-entitlement-port`.
+- **Risk:** HIGH, confirmed by the owner and by the security review.
+
+| ID | Owner decision | Implemented as |
+|---|---|---|
+| OD-1 | Approved: the nine canonical gated operations as strongly typed dimensions, kept in sync with the API Specification and the validator; unknown, invalid and default values never grant; the revision-3 signatures unchanged | `EntitlementDimension` (closed, private constructor), drift-tested by ARCH-E4/T-11; signatures exactly as §6.1 |
+| OD-2 | Approved with a boundary: a successful replay is re-authorized but not re-entitled when it produces no new effect. A denied or rolled-back first execution leaves no receipt, and its retry runs every check. A revoked or downgraded actor gets no protected replay. **Not generalized:** future operations that issue access grants, upload URLs, credentials, capabilities or other effects must prove their own replay semantics | the probe's `ReplayAsync` runs the membership re-check only (P-07, P-08); P-03 and P-05/T-09 prove the full re-run after a denial or failure; recorded as a per-story obligation (§20) |
+| OD-3 | Approved: an explicit non-entitled decision is 409 `PLAN_RESTRICTED`; an unexpected provider failure follows the generic 500 policy; cancellation follows the cancellation policy | P-01, P-05/T-09, U-03, T-02 (c) |
+| OD-4 | Approved: no workspace identifier on the port; the authorized tenant context is used; the default enforces the transaction requirement; tenant context is not authentication or authorization | `CheckAsync(dimension, ct)`; `NoEntitlementQuery` requires an active unit of work and an entered workspace; authorization runs first (P-04, T-05) |
+| OD-5 | Approved: one amendment item with internal work packages; no status transition before implementation; completion in `amendment_progress.json` after the owner's merge and green `main` CI; never in `progress.json` | no backlog file changed in this PR |
+| OD-6 | ENT-00 is authorized under the current architecture rules. **Unresolved:** a separate architecture decision is required before the first of W03, K01, D02 or B01. Preferred direction: a narrowly constrained form of option (a), not a blanket Contracts-cycle exception | §19 |
+| OD-7 | Approved within ENT-00: the transaction-bound check is proven. No global future billing lock hierarchy is fixed; B01 and the gated stories analyse the actual subscription, quota, membership and usage lock order when those exist | §6.4's order is stated for the entitlement evaluation only; §20 |
+
+## 17. Implementation evidence
+
+### 17.1 Scope implemented
+
+| File | Content |
+|---|---|
+| `src/Modules/Billing/DocRelay.Billing.Contracts/Entitlements.cs` | `EntitlementDecision` (`None = 0`, `Granted = 1`), `EntitlementDimension` (nine closed values, `All`, `OperationName`), `IEntitlementQuery.CheckAsync(EntitlementDimension, CancellationToken)`, exactly as §6.1. Dependency-free (the csproj is unchanged and empty) |
+| `src/Modules/Billing/DocRelay.Billing.Infrastructure/Entitlements/NoEntitlementQuery.cs` | `None` for every dimension; reads no data; throws `ArgumentNullException` (null dimension), `OperationCanceledException` (cancelled) and `InvalidOperationException` (no active unit of work, or no entered workspace) |
+| `src/Modules/Billing/DocRelay.Billing.Infrastructure/BillingModule.cs` | `AddScoped<IEntitlementQuery, NoEntitlementQuery>()`, after a guard that refuses an earlier registration |
+| `tests/DocRelay.UnitTests/Billing/EntitlementTests.cs` | U-01..U-05 |
+| `tests/DocRelay.ArchitectureTests/EntitlementArchitectureTests.cs`, `EntitlementFixtures.cs` | ARCH-E1..E6, T-10 (fixtures, never executed), T-11 |
+| `tests/DocRelay.IntegrationTests/Billing/EntitlementProbe.cs` | the test-only gated probe (endpoint module, command, authorizer, handler) and the controlled test provider |
+| `tests/DocRelay.IntegrationTests/Billing/EntitlementTestKit.cs`, `EntitlementGateTests.cs`, `EntitlementQueryContractTests.cs`, `EntitlementCompositionTests.cs` | P-01..P-10, T-01, T-03, T-03b, T-04..T-06, T-08, T-09, T-13; T-02 (a)–(h); T-07 |
+| `tests/DocRelay.IntegrationTests/Api/TestApiHost.cs` | registers and maps the probe, next to the F03 pipeline probe (test-only) |
+
+**Not changed:**
+- no migration, SQL, grant or RLS;
+- no `openapi.yaml`, error catalog or `.resx`;
+- no production route;
+- no package or lock file;
+- no production pipeline, middleware or behavior;
+- no Workspaces, Contacts, Identity or Templates code;
+- no ADR-012, SAD or module-cycle rule (OD-6);
+- no backlog file.
+
+### 17.2 Deviations from the revision-3 matrix (recorded; reviewers agreed)
+
+- **T-01 (transaction-sharing proof).**
+  - **Revision 3 said:** compare txid and pid.
+  - **Implemented:** the test provider reads, through `BillingDbContext.ExecuteInTenantTransactionAsync`, the number of the probe's own idempotency reservations, plus `current_setting('app.workspace_id')`.
+  - **Why it proves the same transaction:** the reservation is uncommitted while the provider runs, and under READ COMMITTED an uncommitted row is visible only inside its own transaction. Seeing 1 therefore proves the same transaction and backend; a separate transaction sees 0.
+  - **Why it is not vacuous:** NC-E17 (the provider uses a context from a new scope) fails T-01 with a 500.
+- **T-02 observation.** It uses `pg_stat_activity` with a unique `Application Name` on the T-02 host's runtime connections, not a connection-counting wrapper. Case (d) shows the observation is live: a unit of work opens a session.
+- **The granting test provider** is `ControlledEntitlementQuery`, with modes None, Granted, Throw, Undefined, Hold and TransactionProbe, rather than a separate `GrantingEntitlementQuery`.
+- **The effect counter** counts the probe's outbox events and idempotency rows, plus the **rows** of every `billing` table (`query_to_xml`), excluding the EF migration history. The SQL was checked against a direct count on a populated table (2 = 2).
+- **T-02 (b)** ("no workspace") runs without an active unit of work, because the executor refuses to open one without a workspace. "An active unit of work, no workspace" is proven at unit level (U-03).
+- **Skipped tests.** T-02 (e/f), (g) and (h) are skipped as N/A for the default provider, which reads no data. Their hooks throw unless overridden, so B01's provider must implement them.
+
+### 17.3 Requirement and invariant results
+
+| # | Requirement / invariant | Result | Tests |
+|---|---|---|---|
+| R1–R3 | contracts in Billing.Contracts, dependency-free | pass | ARCH-E1, U-02, `DependencyRulesTests` |
+| R4–R5, I-1 | the default is registered; `None` for every workspace and dimension; reads no data | pass | U-01, U-04, U-05, T-02 (d), T-07, P-01 |
+| R6, I-3 | the check runs inside the command's transaction, for the entered workspace | pass | U-03, T-02 (a)/(b), P-06, **T-01**, P-09, ARCH-E3 + T-10 |
+| R7 | `None` → 409 `PLAN_RESTRICTED`, TR and EN titles | pass | P-01 |
+| R8, I-4 | no effect on denial (business, outbox, reservation, receipt, billing rows) | pass | P-01, **T-03 / T-03b**, P-03, T-04, P-10 |
+| R9 | **§10.37 PLAN_RESTRICTED: the test-only gated probe** | pass | P-01..P-10, T-01, T-03..T-09, T-13 |
+| I-2 | exactly one scoped production provider in each host | pass | T-07 (API and Worker), ARCH-E2, U-05, T-08 |
+| I-5 | only `Granted` permits | pass | U-02, P-10 |
+| I-6 | precedence: 401 / 404 / 403 before `PLAN_RESTRICTED` | pass | P-04, T-05, P-08 |
+| I-7 | ungated modules reference no Billing assembly | pass | ARCH-E5; the W01 and C01 suites (full run) |
+| I-8 | dimensions = the contract's gated operations | pass | ARCH-E4 / T-11 |
+| I-9 | the probe never reaches production | pass | ARCH-E6; `OpenApiRouteContractTests` (full run) |
+| OD-2 | a replay is re-authorized, not re-entitled | pass | P-07, P-08 |
+| OD-3 | a provider failure is 500 without detail, and leaves no reservation | pass | P-05 / T-09 |
+| §6.6 | the denial body has only the problem fields; no error log | pass | T-06, with its live-capture positive control in P-05 |
+
+**§10.37 split preserved:**
+- **W01's part** stays W01's: `S10_37_W01_part_…` still finds all nine gated routes unrouted (404) in the full run.
+- **ENT-00's part** is proven above: **§10.37 PLAN_RESTRICTED**, P-01 and T-03 together with the probe matrix.
+
+### 17.4 Transaction proof and positive controls
+
+**T-01, transaction sharing:**
+- a provider reading through `BillingDbContext` saw its command's **own uncommitted** reservation (count 1);
+- it saw `app.workspace_id` equal to the route's workspace;
+- with the provider's context taken from a new scope (NC-E17), the request fails with 500.
+
+**P-06 and P-09, scope:**
+- the provider ran with an active unit of work and only for the entered workspace;
+- a cross-workspace request is 404, and the provider never saw the other workspace.
+
+**P-02 and T-03b, positive controls:**
+- **Granted:** 201, and the counter rose by exactly one outbox event and one receipt;
+- **replay:** the same id, with no further rows;
+- **the effect-first variant, granted:** exactly one row.
+
+The counter therefore sees real effects. The corresponding denials (P-01, T-03) leave zero.
+
+### 17.5 Negative controls (final run on `ae84287`; each mutation applied to a clean tree, built, run, reverted)
+
+| ID | Invariant | Mutation | Expected failing | Actual failing | Reason | Status |
+|---|---|---|---|---|---|---|
+| NC-E01 | I-1 | NoEntitlementQuery returns Granted | P-01, U-01 | P-01, U-01 | 201 instead of 409; U-01 got Granted | killed |
+| NC-E02 | I-1 | the probe handler skips the check | P-01 | P-01 | 201 instead of 409 | killed |
+| NC-E03 | I-3 | the check moved into the authorizer (outside the transaction) | P-01, P-06 | P-01, P-06 | 500 instead of 409 (the default throws outside the unit of work) | killed |
+| NC-E04 | I-5 | the gate written `== None` | P-10 | P-10 | 201 for (EntitlementDecision)2 | killed |
+| NC-E05 | I-4 | `TransactionBehavior` commits a failure `Result` | T-03, P-01, P-03, T-04 | P-01, P-03, T-03, T-04 | effect deltas (1,1,0) and (0,10,0) instead of zero; same-key retries no longer re-run | killed |
+| NC-E06 | (defence in depth) | `IdempotencyBehavior` completes a constructed receipt on failure | P-01, P-03, T-03, T-04 | — | all four ENT-00 tests pass: the rollback removes the receipt | **equivalent** for ENT-00 (killed by the existing C01 suite, see note) |
+| NC-E07 | §6.6 | `PLAN_RESTRICTED` mapped to 403 | P-01 | P-01 | 403 instead of 409 | killed |
+| NC-E08 | R6 | K01's dependency on ENT-00 removed | validator | validator | validator: "plan-gated story K01 must depend (transitively) on ENT-00" | killed |
+| NC-E09 | I-7 | Contacts' create handler calls the port | ARCH-E5, C01 AUTHZ-03 | ARCH-E5, C01 AUTHZ-03 | Contacts.Application references Billing.Contracts; a create got 409 instead of 201 | killed |
+| NC-E10 | I-2 | a second, allow-all provider registered after Billing | ARCH-E2, T-07, P-01 | ARCH-E2, P-01, T-07 | two providers resolved; ARCH-E2 lists a second implementation; P-01 got 201 | killed |
+| NC-E11 | I-8 | a dimension removed from `All` | ARCH-E4/T-11, U-02 | ARCH-E4/T-11, U-02 | set differs from the specification; 8 instead of 9 | killed |
+| NC-E12 | OD-2 | `ReplayAsync` calls the port | P-07 | P-07 | replay got 409 instead of the original 201 | killed |
+| NC-E13 | I-3 | the default's unit-of-work precondition removed | U-03, T-02 (a)/(b) | T-02 (a)/(b), U-03 | no exception thrown outside the unit of work | killed |
+| NC-E14 | I-2 | the registration guard removed | U-05 | U-05 | an earlier registration was accepted | killed |
+| NC-E15 | I-2 | the provider registered as a singleton | T-07, P-01, U-05 | P-01, T-07, U-05 | scope validation refuses the singleton (Development); P-01 got 500 | killed |
+| NC-E16 | I-3 | the ARCH-E3 root rule disabled | T-10 | T-10 | OrphanGate no longer flagged | killed |
+| NC-E17 | I-3 | T-01's provider uses a context from a new scope | T-01 | T-01 | 500 instead of 201 (a context from a new scope) | killed |
+| NC-E18 | I-3 (m1) | ARCH-E3 ignores the bootstrap request | T-10 | T-10 | BootstrapHandler and CalledBootstrapHandler no longer flagged | killed |
+| NC-E19 | I-3 (m2) | ARCH-E3 checks interface members only at roots | T-10 | T-10 | CalledAuthorizer and ReplayViaHandleHandler no longer flagged | killed |
+| NC-E20 | I-3 (Nit 1) | ARCH-E3 exempts bootstrap handlers below the root | T-10 | T-10 | CalledBootstrapHandler no longer flagged | killed |
+
+**Result: 19 of 20 killed by the intended tests for the intended reason; NC-E06 equivalent for ENT-00.** NC-E16 and NC-E18
+were first run on `ae84287` and **survived**: the review fixes had added an overlapping interface-member rule, so a
+mutation of the root rule alone was masked. The orphan-root fixture (`dc09f5c`) now isolates the root rule; NC-E16, NC-E18,
+NC-E19 and NC-E20 were re-run on `dc09f5c` and killed. The other sixteen ran on `ae84287`, whose production code and
+integration and unit tests are identical to `dc09f5c` (`dc09f5c` changed two architecture-test files only).
+
+**Notes:**
+- **Earlier runs:**
+  - In the first run, the mutations NC-E02 and NC-E03 removed the only read of the injected port. The build then failed with CS9113 (an unread parameter is an error under warnings-as-errors), so those runs were **invalid**, not killed. The mutations were rewritten to keep the port referenced.
+  - NC-E09 and NC-E10 add a project reference, so their builds use `RestoreLockedMode=false`. Only those mutation builds do; the lock files were reverted with the tree.
+  - Test filters are class-qualified. An unqualified `*P_01_*` had also matched C01's `DUP_01_`.
+- **NC-E06:**
+  - **ENT-00 tests:** equivalent, as predicted. No SQL statement fails on the probe's path, so the rollback removes the constructed receipt.
+  - **Existing suites:** the mutation is **killed by the existing C01 suite**: `Duplicate_rules_follow_option_a`, `DUP_01`, `CONC_10` and `PII_01` fail. After a failed statement the transaction is aborted, so the mutated `CompleteAsync` throws.
+  - **Conclusion:** it is not counted as an ENT-00 kill, and there is no gap in the existing coverage.
+
+### 17.6 Reviews and dispositions
+
+**`code-reviewer`, on `8474425`: 0 Blocker, 0 Major, 8 Minor, 4 Nit.**
+
+| Finding | Disposition |
+|---|---|
+| M1 | T-02 (g) made real; (h) added; hooks fail closed |
+| M2 | the classifier excludes BuildingBlocks |
+| M3 | IL decoded once per assembly. The test was measured at 4 s, so it stays Minor |
+| M4 | the real-path check in all 16 gate tests |
+| M5 | documented: U-03 carries "active unit of work, no workspace" |
+| M6 / M7 / M8 | evidence: §17.2, the counts in §17.7, and §17.5 respectively |
+| N1 | P-05 proves the log capture is live |
+| N2 | no clearing of the shared bag |
+| N3 | ARCH-E6 uses explicit probe type names |
+| N4 | the `Billing.` namespace in `TestApiHost` is left as is (it compiles unambiguously) |
+
+**Confirmation on `e3e00d4`:** no open Blocker, Major or Minor. Its Nit 1 is fixed in `ae84287`; Nit 2 is recorded in §18.
+
+**`security-reviewer`, on `8474425`: 0 Blocker, 0 Major, 4 Minor, 6 Nit. HIGH stands.**
+
+| Finding | Disposition |
+|---|---|
+| m1 | the default answered `None` inside a standalone tenant transaction (reproduced by a temporary test, not committed). ARCH-E3 now rejects the bootstrap request's handler, the only command outside `TransactionBehavior`'s joinable unit of work; the limitation is documented on `NoEntitlementQuery`. No BuildingBlocks API change (owner: no pipeline change) |
+| m2 | every node in a chain that implements an interface member other than `ICommandHandler.HandleAsync` is rejected (new fixtures) |
+| m3 | as code M1 |
+| m4 | the counter counts billing rows |
+| n1–n3 | fixed |
+| n4–n6 | this evidence; n6 goes into the B01 obligations (§20) |
+
+**Confirmation on `e3e00d4`:** no open Blocker, Major or Minor.
+- **Nit 1** (bootstrap below the root): fixed in `ae84287` with the `CalledBootstrapHandler` fixture and NC-E20.
+- **Nit 2** (case (g) accepted any exception): fixed. The provider must have been entered, and assertion and cancellation exceptions are not accepted.
+
+### 17.7 Verification run record
+
+**Environment:**
+- macOS arm64;
+- SDK 10.0.405 with runtime 10.0.16 (`DOTNET_ROOT` and `DOTNET_ROOT_ARM64` pinned to the 10.0.405 installation);
+- every test host reported ".NET 10.0.16";
+- PostgreSQL 17.8 test containers owned by each run;
+- synthetic data only;
+- the owner's manual environments (`docrelay-c01-manual-*`, `docrelay-smoke-*`, `docrelay-i01-*`) untouched.
+
+**Backend, at `dc09f5c` (the final code):**
+- locked restore with NuGet Audit on (no override anywhere): 0 NU19xx;
+- `dotnet list package --vulnerable --include-transitive`: 74 of 74 projects have none;
+- Release build: 0 warnings, 0 errors;
+- full suite without the `RemoteAws` category: **2,719 total, 2,716 passed, 0 failed, 3 skipped**. The skipped three are T-02 (e/f), (g) and (h), N/A because the default provider reads no data;
+- the earlier run at `8474425` was 2,718 total, 2,716 passed, 2 skipped. 2,678 before ENT-00 plus 40 = 2,718; the review fixes added (h), giving 2,719.
+
+**ENT-00 tests:**
+- unit 7;
+- architecture 10;
+- integration 24 (gate 16, contract suite 6 with 3 N/A, composition 2).
+
+**After `dc09f5c`:**
+- comment wording in six test files;
+- one reviewed entry in `scripts/tests/test_ci_scope.py` (below);
+- this evidence.
+
+**Repository:**
+- **Hygiene, backlog and dependency plan:** passed; the plan is acyclic and approvals and completions are verified.
+- **Script tests:** 219 of 219.
+- **OpenAPI breaking-change check** against `origin/main`: none (no contract change).
+- **Gitleaks 8.30.1** over `origin/main..HEAD`: no leaks.
+- **Change classification:** backend only, no frontend and no contract change.
+
+**Script test and the reviewed entry.** The repository's path-reference check first failed on comments that named
+repository paths, which were reworded. It then flagged ARCH-E4's real read of `docs/api/API_Specification.md`, which the
+classifier treats as documentation. That read is listed as one reviewed entry in `DOCUMENT_POINTERS`, with its
+justification, following the `BackendStandardsTests` precedent:
+- a specification-only change is covered by the always-on dependency-plan validator, which derives the same gated set from
+  this file;
+- the drift test re-checks on every backend run.
+
+The classifier logic is unchanged.
+
+**CI:** the PR CI on the exact head is recorded on the PR and in the final report; recording it here would change the head.
+
+## 18. Remaining limitations (owner awareness; no decision required)
+
+- **The runtime precondition cannot tell a standalone transaction from the command's.** `ITenantUnitOfWork.IsActive` is true for both. The only command that can run in a standalone transaction is the workspace bootstrap request, and ARCH-E3 forbids it at any depth. A data-reading B01 provider fails closed there (`RequireJoinable`). This is static enforcement plus the per-story review, not a runtime check.
+- **ARCH-E3 keys the bootstrap exclusion on `IWorkspaceBootstrapRequest`.** A future command that runs outside the joinable unit of work without that marker would not be caught. Such a command would itself need an ADR-level change to `TransactionBehavior`.
+- **A delegate created inside `HandleAsync` and invoked later** is attributed to `HandleAsync`. This is a convention (§6.8).
+- **ARCH-E3 has no production caller today.** It guards the gated stories, and T-10 proves its predicate.
+- **T-02 (e/f), (g) and (h)** are N/A for the default and mandatory for B01.
+- **The probe exercises the port, not a real gated operation.** Each gated story proves its own gate (§20).
+
+## 19. OD-6: the unresolved architecture decision (deadline)
+
+- **ENT-00 adds no cross-module edge.** It changes no module-cycle rule, and no cycle exception was needed.
+- **The decision is still required:** before the first of W03, K01, D02 or B01.
+- **Owner's preferred direction:** a narrowly constrained option (a), not a blanket Contracts-cycle exception.
+- **The future decision must distinguish:**
+  - actual project and assembly reference cycles, which stay prohibited;
+  - module-level graph cycles involving dependency-free Contracts;
+  - runtime synchronous invocation cycles, which stay prohibited;
+  - strongly typed asynchronous event relationships, which are preferred over string-based consumption;
+  - cross-module implementation coupling: Domain, Application implementation, Infrastructure and DbContext access, which stay prohibited.
+- **Any exception** must be precisely defined, independently reviewed and protected by architecture tests.
+
+## 20. Future obligations (not complete; not ENT-00)
+
+**B01:**
+- **Replace the default inside the Billing module,** updating ARCH-E2 and T-07.
+- **Pass `EntitlementQueryContractTests`,** implementing `ReadsData`, `GrantAsync`, `RevokeAsync` and `InjectFault`; `InjectFault` breaks only the provider's own data access. Also pass T-01.
+- **Read entitlements only in the caller's joinable unit of work,** under RLS, and never open a standalone transaction.
+- **Answer `None`** for any unconfigured dimension.
+- **Throw on failure.**
+- **Keep no cache** across requests.
+- **Make the provider's constructor perform no I/O,** because it is constructed before authorization (n6).
+- **Trials, reconciliation and quotas** (`QUOTA_EXCEEDED`, a separate contract), each with its own lock analysis (OD-7).
+- **With B03:** define what `CreateCheckout` is gated on.
+
+**Every gated story (W03, K01, K02, K04, K05, D02, B03):**
+- call the port in command handling after every in-transaction authorization re-check and before any effect, as ARCH-E3 requires;
+- prove 409 `PLAN_RESTRICTED` with no effect on real PostgreSQL;
+- add an IL check covering its handler, and showing that no ungated handler of its module reaches the port;
+- **prove its own replay semantics under OD-2's boundary.** Operations that issue access grants, upload URLs, credentials or capabilities may not assume the replay exemption.
+
+**Story-specific:**
+- **W03:** narrow W01's §10.36 guardrail by an approved change (subject to OD-6). Settle how `AcceptInvitation` is scoped.
+- **D02:** scope the recipient grant to the workspace for `InitializeUpload`.
+- **K05 and B01:** decide whether the Worker re-checks entitlements for batch and retry items.
+
+**Unchanged, still open:**
+- K01's behavioural snapshot test;
+- W04 and H04;
+- AT-01;
+- D01-T04;
+- G01-T04 and its source-integrity proposal;
+- the Ops-surface design obligation;
+- `?search=` redaction;
+- every production-readiness and legal gate.
+
+## 21. Completion disposition
+
+**Ready for the owner's review.** ENT-00 is not complete:
+- **Completion record:** after the owner's merge and a green `main` CI, a separate documentation PR records `amendment_progress.json` `completed.ENT-00` and sets the row status to `Completed`.
+- **Evidence for that record:** this file, citing **§10.37 PLAN_RESTRICTED** with P-01 and T-03.
+- **Until then:** no backlog file is changed.
