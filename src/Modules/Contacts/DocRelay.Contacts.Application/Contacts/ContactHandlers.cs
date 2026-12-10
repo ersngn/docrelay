@@ -252,7 +252,10 @@ public sealed class ListContactsHandler(IContactStore store, ICursorProtector cu
 /// <summary>Normalizes validated input with the domain rules (the request validator ran them first).</summary>
 internal static class ContactInputs
 {
-    public sealed record Create(string Type, string DisplayName, EmailAddress Email, string Locale, string? ExternalRef);
+    public sealed record Create(string Type, string DisplayName, EmailAddress Email, string Locale, string? ExternalRef)
+    {
+        public override string ToString() => $"{nameof(Create)} {{ redacted }}"; // security review N-5
+    }
 
     public static Create ForCreate(ContactInput input)
     {
