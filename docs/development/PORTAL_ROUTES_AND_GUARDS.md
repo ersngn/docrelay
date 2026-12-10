@@ -97,6 +97,12 @@ Measured with a synthetic 26-character token on `/tr/r/{token}`:
 So the token is **not absent from the entire response**. Next.js embeds route params in its own router payload, which only restates the URL the browser already holds. The application never copies it into links, navigation, logs or telemetry.
 - **A02 (exchange):** POST the secret, set the scoped cookie, then replace the URL with the token-free `/r/request` (`history.replaceState` / redirect), so the token leaves the address bar and history.
 - **Tracked dependency:** reverse-proxy, CDN, APM and access logs must redact `/r/*` paths (SAD §07 "initial path scrubbed from proxy/APM").
+- **Tracked dependency (C01-T02, security review Minor-2):** the contacts search term travels in the gateway's GET query
+  string, because the published contract puts `search` in the query (`/api/v1/workspaces/{id}/contacts?search=…`). It
+  can hold a name or an email address. The API logs route templates only (C01 D12), and the portal logs no URLs.
+  Reverse-proxy, CDN, APM and access logs must therefore drop or redact the `search` query parameter on
+  `/api/v1/workspaces/*/contacts` (SAD §12 "no PII in telemetry"). Moving search out of the query string would need a
+  contract change and an ADR.
 
 ## Known limitations
 - **Theme selection is an open decision** (UI_Design_System §Open decisions). The portal renders light

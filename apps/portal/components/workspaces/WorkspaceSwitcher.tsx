@@ -83,7 +83,9 @@ export function WorkspaceSwitcher({
         <ChevronsUpDown aria-hidden="true" className="size-4 shrink-0" />
         <span className="sr-only">{copy.label}</span>
       </button>
-      <div id={panel} hidden={!open} className="absolute inset-x-0 top-full z-20 mt-1 rounded-dr-lg border border-dr-border bg-dr-surface p-1 shadow-lg">
+      {/* In flow, not an overlay (C01-T02): the open panel pushes the navigation down, so no navigation link is ever
+          partly covered while it is open (WCAG 2.2 target size, axe "target-size" once a second item exists). */}
+      <div id={panel} hidden={!open} className="mt-1 rounded-dr-lg border border-dr-border bg-dr-surface p-1 shadow-lg">
         <ul className="flex flex-col" aria-label={copy.label}>
           <li>
             <span className={`${linkClass} font-semibold`} aria-current="true">

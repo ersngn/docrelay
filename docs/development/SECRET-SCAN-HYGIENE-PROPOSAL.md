@@ -65,6 +65,15 @@ These were found with Gitleaks 8.30.1 (rule `generic-api-key`) in the history sc
 They are additional inputs to this task: the history-scan disposition list (§2, acceptance) must carry them. No history
 rewrite, allowlist or rule change was made for them.
 
+### 1.4 One historical finding of the C01-T02 branch (proposed disposition, pending the owner)
+
+| Fingerprint | Classification | Proposed disposition |
+|---|---|---|
+| `af068eb12e0b94628d1954800662e98368a9fe23:apps/portal/test/contacts.test.ts:generic-api-key:19` | a hand-written synthetic Idempotency-Key test vector (`c01t02-` and counting digits) in a portal unit test; not derived from any secret; an idempotency key is no credential | false positive (owner to confirm) |
+
+It was renamed forward to `SAMPLE_OPERATION` in the same branch, so the tree scans clean. No history rewrite, allowlist
+or rule change. Full record: `docs/evidence/C01-T02.md` §13.
+
 ## 2. Scope of G01-T04 (not started)
 
 1. **Re-verify each finding of §1.1 at implementation time,** without printing values:
@@ -85,6 +94,29 @@ rewrite, allowlist or rule change was made for them.
    - the history scan's findings each have a recorded disposition;
    - a real credential, if one is ever found, is a security blocker: stop, rotate, report. It is never accepted as a
      false positive.
+
+## 2a. Proposed related check: source integrity, bidi and invisible characters (recorded 2026-12-10; not authorized)
+
+This is a follow-up recorded under this task's governance by the owner's C01-T02 directive (§17). It is **not
+implemented**: it needs its own authorization, design and review. It is noted here because the C01-T01 review found
+literal bidi controls in two test files (a Trojan-Source pattern, CVE-2021-42574). C01-T02 then found that a tool turned
+`\uXXXX` escapes into literal characters. Both were fixed by hand and checked with an ad hoc scan.
+
+- **Goal:** reject a dangerous literal invisible character in source, without rejecting Unicode in general.
+- **Would be flagged:** literal bidi embedding, override and isolate controls (U+202A–U+202E, U+2066–U+2069) and the
+  other invisible format characters (Cf, for example U+200B, U+FEFF) in `src/`, `tests/`, `apps/`, `packages/` and
+  `scripts/` sources.
+- **Would not be flagged:**
+  - escaped test vectors (`\u202E`, `\u{E0041}`, `String.fromCodePoint(0x202E)`);
+  - ordinary Turkish and international text in source and localization catalogs (letters, combining marks, CJK,
+    Arabic, Hebrew);
+  - binary and generated files.
+- **Open design points:**
+  - whether ZWJ and ZWNJ in localization catalogs need an explicit, reviewed exception list (none exists today);
+  - where it runs: a `check_repo_hygiene.py` rule with its own unit tests is the precedent;
+  - how existing history is treated (report only; no rewrite).
+- **Constraints:** no blanket Unicode rejection, no change to unrelated CI jobs, and the same no-weakening rules as
+  §3.
 
 ## 3. Constraints
 - No Git history rewrite.

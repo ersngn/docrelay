@@ -51,7 +51,7 @@ const ITEMS: readonly BusinessNavItem[] = [
  * Destinations that exist (owner decision D-13): only these are shown, so no item leads to a page that is not built yet.
  * A story that adds a route adds its key here. Role filtering still applies (presentation only).
  */
-const IMPLEMENTED: ReadonlySet<BusinessNavKey> = new Set<BusinessNavKey>(["home"]);
+const IMPLEMENTED: ReadonlySet<BusinessNavKey> = new Set<BusinessNavKey>(["home", "contacts"]);
 
 export function businessNavigation(role: MembershipRole): BusinessNavItem[] {
   return ITEMS.filter((item) => IMPLEMENTED.has(item.key) && (!item.roles || item.roles.includes(role)));

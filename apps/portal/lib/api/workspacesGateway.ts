@@ -1,59 +1,150 @@
 import { JSON_BODY, UPSTREAM_TIMEOUT_MS, forwardedRequestHeaders, gatewayProblem, parseApiOrigin, readLimitedBody } from "./identityGateway.ts";
 
 /*
- * The portal's same-origin gateway to the three W01 Workspaces operations (ListWorkspaces, CreateWorkspace,
- * GetWorkspace). Server-only and deliberately not a proxy:
- *  - an explicit allow-list of exactly three operations; every other method, path or query shape is a 404;
- *  - the list takes only `limit` (1–100) and `cursor` (the protected-cursor alphabet); nothing else is passed on;
- *  - a detail id must be a canonical UUID; it stays a selector — the API decides from the caller's current membership;
+ * The portal's same-origin gateway to the W01 Workspaces operations (ListWorkspaces, CreateWorkspace, GetWorkspace) and,
+ * since C01-T02, the six C01 Contacts operations under a workspace (ListContacts, CreateContact, GetContact,
+ * UpdateContact, ArchiveContact, RestoreContact). Server-only and deliberately not a proxy:
+ *  - an explicit allow-list of exactly these operations; every other method, path or query shape is a 404;
+ *  - lists take only their documented query parameters, each at most once and in its documented shape (contacts:
+ *    `limit`, `cursor`, `search`, `archived`; `groupId` belongs to C02 and is not forwarded); nothing else is passed on;
+ *  - every id must be a canonical UUID; it stays a selector — the API decides from the caller's current membership;
  *  - only the Identity gateway's reviewed request headers and two API cookies go upstream, plus a well-formed
- *    `Idempotency-Key` on creation; no Set-Cookie ever comes back from these routes;
- *  - `Location` is forwarded only when it is the concrete workspace URI, with `ETag` and `Retry-After`;
- *  - one forward, never a retry: a creation is never repeated behind the user's back (an ambiguous outcome is a 503 and
+ *    `Idempotency-Key` where the operation requires one and a single strong `If-Match` tag where the operation takes one
+ *    (anything else is not forwarded, so the API answers 428 itself); no Set-Cookie ever comes back from these routes;
+ *  - `Location` is forwarded only when it is the concrete URI of the created resource under the requested workspace,
+ *    with `ETag` and `Retry-After`;
+ *  - archive and restore forward no request body;
+ *  - one forward, never a retry: a mutation is never repeated behind the user's back (an ambiguous outcome is a 503 and
  *    the client retries with the same key only when the user asks to);
  *  - every answer is `no-store`.
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_TEXT = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const LIMIT = /^(?:[1-9]|[1-9][0-9]|100)$/;
 const CURSOR = /^[A-Za-z0-9_-]{1,2048}$/;
+/** The search term is bounded here only to keep the query small; the API applies its own rules (160 code points). */
+const SEARCH_MAX_LENGTH = 640;
+const ARCHIVED = /^(?:true|false)$/;
 /** IdempotencyRequest.IsValidKey: 16–120 visible ASCII characters, no space. */
 const IDEMPOTENCY_KEY = /^[\x21-\x7e]{16,120}$/;
-const LOCATION = /^\/api\/v1\/workspaces\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** One strong entity tag (RFC 9110 etagc): no wildcard, no weak tag, no list. */
+const STRONG_ETAG = /^"[\x21\x23-\x7e]{1,128}"$/;
+const WORKSPACE_LOCATION = new RegExp(`^/api/v1/workspaces/${UUID_TEXT}$`);
 
-export type WorkspaceOperation = { kind: "list"; query: string } | { kind: "create" } | { kind: "get"; id: string };
+export type WorkspaceOperation =
+  | { kind: "list"; query: string }
+  | { kind: "create" }
+  | { kind: "get"; id: string }
+  | { kind: "contacts.list"; workspaceId: string; query: string }
+  | { kind: "contacts.create"; workspaceId: string }
+  | { kind: "contacts.get"; workspaceId: string; contactId: string }
+  | { kind: "contacts.update"; workspaceId: string; contactId: string }
+  | { kind: "contacts.archive"; workspaceId: string; contactId: string }
+  | { kind: "contacts.restore"; workspaceId: string; contactId: string };
+
+/** The documented query of a list, or null when any parameter is unknown, repeated or malformed. */
+function listQuery(search: URLSearchParams, accept: Readonly<Record<string, (value: string) => boolean>>): string | null {
+  const forwarded = new URLSearchParams();
+  for (const [name, value] of search) {
+    const valid = Object.hasOwn(accept, name) ? accept[name]! : null;
+    if (valid === null || forwarded.has(name) || !valid(value)) return null;
+    forwarded.set(name, value);
+  }
+  return forwarded.toString();
+}
+
+const WORKSPACE_LIST = { limit: (v: string) => LIMIT.test(v), cursor: (v: string) => CURSOR.test(v) };
+const CONTACT_LIST = {
+  limit: (v: string) => LIMIT.test(v),
+  cursor: (v: string) => CURSOR.test(v),
+  search: (v: string) => v.length <= SEARCH_MAX_LENGTH,
+  archived: (v: string) => ARCHIVED.test(v),
+};
+
+function contactOperation(upper: string, workspaceId: string, rest: readonly string[], search: URLSearchParams): WorkspaceOperation | null {
+  if (rest.length === 1 && upper === "GET") {
+    const query = listQuery(search, CONTACT_LIST);
+    return query === null ? null : { kind: "contacts.list", workspaceId, query };
+  }
+  if ([...search.keys()].length !== 0) return null;
+  if (rest.length === 1 && upper === "POST") return { kind: "contacts.create", workspaceId };
+  const contactId = rest[1];
+  if (contactId === undefined || !UUID.test(contactId)) return null;
+  const ids = { workspaceId, contactId: contactId.toLowerCase() };
+  if (rest.length === 2 && upper === "GET") return { kind: "contacts.get", ...ids };
+  if (rest.length === 2 && upper === "PATCH") return { kind: "contacts.update", ...ids };
+  if (rest.length === 3 && upper === "POST" && rest[2] === "archive") return { kind: "contacts.archive", ...ids };
+  if (rest.length === 3 && upper === "POST" && rest[2] === "restore") return { kind: "contacts.restore", ...ids };
+  return null;
+}
 
 /** The allow-listed operation for this method, path and query, or null (404). */
 export function workspaceOperation(method: string, segments: readonly string[], search: URLSearchParams): WorkspaceOperation | null {
   const upper = method.toUpperCase();
   if (segments.length === 0 && upper === "GET") {
-    const forwarded = new URLSearchParams();
-    for (const [name, value] of search) {
-      if (name === "limit" && LIMIT.test(value) && !forwarded.has("limit")) forwarded.set("limit", value);
-      else if (name === "cursor" && CURSOR.test(value) && !forwarded.has("cursor")) forwarded.set("cursor", value);
-      else return null;
-    }
-    return { kind: "list", query: forwarded.toString() };
+    const query = listQuery(search, WORKSPACE_LIST);
+    return query === null ? null : { kind: "list", query };
   }
   if (segments.length === 0 && upper === "POST" && [...search.keys()].length === 0) return { kind: "create" };
-  if (segments.length === 1 && upper === "GET" && UUID.test(segments[0]!) && [...search.keys()].length === 0) {
-    return { kind: "get", id: segments[0]!.toLowerCase() };
-  }
+  if (segments.length === 0 || !UUID.test(segments[0]!)) return null;
+  const workspaceId = segments[0]!.toLowerCase();
+  if (segments.length === 1 && upper === "GET" && [...search.keys()].length === 0) return { kind: "get", id: workspaceId };
+  if (segments.length >= 2 && segments[1] === "contacts") return contactOperation(upper, workspaceId, segments.slice(1), search);
   return null;
 }
 
 function upstreamPath(operation: WorkspaceOperation): string {
-  if (operation.kind === "get") return `/api/v1/workspaces/${operation.id}`;
-  return operation.kind === "list" && operation.query !== "" ? `/api/v1/workspaces?${operation.query}` : "/api/v1/workspaces";
+  const withQuery = (path: string, query: string) => (query === "" ? path : `${path}?${query}`);
+  switch (operation.kind) {
+    case "list":
+      return withQuery("/api/v1/workspaces", operation.query);
+    case "create":
+      return "/api/v1/workspaces";
+    case "get":
+      return `/api/v1/workspaces/${operation.id}`;
+    case "contacts.list":
+      return withQuery(`/api/v1/workspaces/${operation.workspaceId}/contacts`, operation.query);
+    case "contacts.create":
+      return `/api/v1/workspaces/${operation.workspaceId}/contacts`;
+    case "contacts.get":
+    case "contacts.update":
+      return `/api/v1/workspaces/${operation.workspaceId}/contacts/${operation.contactId}`;
+    case "contacts.archive":
+      return `/api/v1/workspaces/${operation.workspaceId}/contacts/${operation.contactId}/archive`;
+    case "contacts.restore":
+      return `/api/v1/workspaces/${operation.workspaceId}/contacts/${operation.contactId}/restore`;
+  }
 }
 
-export function workspaceResponseHeaders(upstream: Headers): Headers {
+const METHOD: Record<WorkspaceOperation["kind"], string> = {
+  list: "GET",
+  create: "POST",
+  get: "GET",
+  "contacts.list": "GET",
+  "contacts.create": "POST",
+  "contacts.get": "GET",
+  "contacts.update": "PATCH",
+  "contacts.archive": "POST",
+  "contacts.restore": "POST",
+};
+
+/** The `Location` an operation may return: only the concrete URI of what it created, under the requested workspace. */
+function locationPattern(operation: WorkspaceOperation | null): RegExp | null {
+  if (operation === null || operation.kind === "create") return WORKSPACE_LOCATION;
+  if (operation.kind === "contacts.create") return new RegExp(`^/api/v1/workspaces/${operation.workspaceId}/contacts/${UUID_TEXT}$`);
+  return null;
+}
+
+/** Response headers for the browser; `operation` decides which `Location` is acceptable (none for non-creating ones). */
+export function workspaceResponseHeaders(upstream: Headers, operation: WorkspaceOperation | null = null): Headers {
   const headers = new Headers({ "cache-control": "no-store" });
   for (const name of ["content-type", "content-language", "retry-after", "etag"]) {
     const value = upstream.get(name);
     if (value !== null) headers.set(name, value);
   }
   const location = upstream.get("location");
-  if (location !== null && LOCATION.test(location)) headers.set("location", location);
+  const allowed = locationPattern(operation);
+  if (location !== null && allowed !== null && allowed.test(location)) headers.set("location", location);
   return headers;
 }
 
@@ -61,6 +152,10 @@ export interface WorkspacesGatewayOptions {
   apiOrigin: string | undefined;
   fetch?: typeof fetch;
 }
+
+const NEEDS_KEY: ReadonlySet<WorkspaceOperation["kind"]> = new Set(["create", "contacts.create", "contacts.archive", "contacts.restore"]);
+const TAKES_IF_MATCH: ReadonlySet<WorkspaceOperation["kind"]> = new Set(["contacts.update", "contacts.archive", "contacts.restore"]);
+const HAS_BODY: ReadonlySet<WorkspaceOperation["kind"]> = new Set(["create", "contacts.create", "contacts.update"]);
 
 /** Forwards one allow-listed Workspaces operation and returns the API's answer; fails closed otherwise. */
 export async function forwardWorkspacesRequest(
@@ -75,12 +170,22 @@ export async function forwardWorkspacesRequest(
   if (origin === null) return gatewayProblem(503, "SERVICE_UNAVAILABLE");
 
   const headers = forwardedRequestHeaders(request.headers);
-  let body: Uint8Array<ArrayBuffer> | undefined;
-  if (operation.kind === "create") {
-    if (!JSON_BODY.test(request.headers.get("content-type") ?? "")) return gatewayProblem(415, "UNSUPPORTED_MEDIA_TYPE");
+  if (HAS_BODY.has(operation.kind) && !JSON_BODY.test(request.headers.get("content-type") ?? "")) {
+    return gatewayProblem(415, "UNSUPPORTED_MEDIA_TYPE");
+  }
+  if (!HAS_BODY.has(operation.kind)) headers.delete("content-type");
+  if (NEEDS_KEY.has(operation.kind)) {
     const key = request.headers.get("idempotency-key");
     if (key === null || !IDEMPOTENCY_KEY.test(key)) return gatewayProblem(400, "VALIDATION_FAILED");
     headers.set("idempotency-key", key);
+  }
+  if (TAKES_IF_MATCH.has(operation.kind)) {
+    const tag = request.headers.get("if-match");
+    if (tag !== null && STRONG_ETAG.test(tag)) headers.set("if-match", tag);
+  }
+
+  let body: Uint8Array<ArrayBuffer> | undefined;
+  if (HAS_BODY.has(operation.kind)) {
     let read: Uint8Array<ArrayBuffer> | null;
     try {
       read = await readLimitedBody(request);
@@ -94,7 +199,7 @@ export async function forwardWorkspacesRequest(
   let upstream: Response;
   try {
     upstream = await send(new URL(upstreamPath(operation), origin), {
-      method: operation.kind === "create" ? "POST" : "GET",
+      method: METHOD[operation.kind],
       headers,
       body,
       redirect: "manual",
@@ -102,9 +207,9 @@ export async function forwardWorkspacesRequest(
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
   } catch {
-    // Unreachable, timed out or reset: whether a creation was applied is unknown. Never retried here.
+    // Unreachable, timed out or reset: whether a mutation was applied is unknown. Never retried here.
     return gatewayProblem(503, "SERVICE_UNAVAILABLE");
   }
 
-  return new Response(upstream.body, { status: upstream.status, headers: workspaceResponseHeaders(upstream.headers) });
+  return new Response(upstream.body, { status: upstream.status, headers: workspaceResponseHeaders(upstream.headers, operation) });
 }

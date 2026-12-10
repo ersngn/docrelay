@@ -127,7 +127,8 @@ test("production ports: the business session comes from the API (I02); membershi
 
 test("navigation shows only implemented destinations, filtered by role (presentation only, not authorization; W01 D-13)", () => {
   const keys = (role: WorkspaceMembership["role"]) => businessNavigation(role).map((i) => i.key);
-  for (const role of ["owner", "admin", "member", "viewer"] as const) assert.deepEqual(keys(role), ["home"]);
+  // C01-T02: Contacts exists; every role sees it (Viewer reads only, UX-D07 Contacts). Hiding is presentation only.
+  for (const role of ["owner", "admin", "member", "viewer"] as const) assert.deepEqual(keys(role), ["home", "contacts"]);
   for (const item of businessNavigation("owner")) assert.match(item.path, /^(?:\/[a-z/-]+)?$/, "relative, static path segment");
 });
 

@@ -74,7 +74,8 @@ export function BusinessShell({
       expandNavigationLabel={shell.expandMenu}
       brand={<span className="type-section">{common.brand}</span>}
       headerContent={
-        <div className="flex items-center gap-2">
+        // Wraps instead of squeezing: at 320 px each control keeps its own width (WCAG 1.4.10; C01-T02 accessibility review).
+        <div className="flex flex-wrap items-center justify-end gap-2 [&>*]:shrink-0">
           <LocaleSwitch locale={locale} />
           <ThemeSelector labels={common.theme} />
           <SignOutButton locale={locale} label={shell.signOut} failedText={shell.signOutFailed} size="sm" />

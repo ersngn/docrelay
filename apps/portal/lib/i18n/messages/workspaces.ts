@@ -68,7 +68,7 @@ const en = {
   },
   home: {
     roleLine: "Your role: {role}",
-    body: "This workspace is ready. Document requests, contacts and templates arrive in later releases.",
+    body: "This workspace is ready. You can manage contacts now; document requests and templates arrive in later releases.",
   },
 };
 
@@ -137,7 +137,7 @@ const tr: WorkspaceMessages = {
   },
   home: {
     roleLine: "Rolünüz: {role}",
-    body: "Bu çalışma alanı hazır. Belge talepleri, kişiler ve şablonlar sonraki sürümlerde eklenecek.",
+    body: "Bu çalışma alanı hazır. Kişileri şimdi yönetebilirsiniz; belge talepleri ve şablonlar sonraki sürümlerde eklenecek.",
   },
 };
 
