@@ -22,7 +22,7 @@ public sealed partial class ContactRedactionTests(PostgresFixture fixture) : IAs
     private const string Email = "sentinel.qorvath@example.test";
     private const string Reference = "SENTINEL-REF-7731";
     private const string Term = "qorvath";
-    private const string Key = "c01-sentinel-key-5e2a9d1b";
+    private const string Retry = "c01-sentinel-retry-aaaaaaaa";
 
     private readonly ScopeCapture _scopes = new();
     private ContactTestKit _kit = null!;
@@ -41,15 +41,15 @@ public sealed partial class ContactRedactionTests(PostgresFixture fixture) : IAs
         var browser = _kit.Owner.Browser;
         Guid id;
         string etag;
-        using (var created = await _kit.CreateAsync(browser, Body(email: Email, displayName: Name, externalRef: Reference), Key))
+        using (var created = await _kit.CreateAsync(browser, Body(email: Email, displayName: Name, externalRef: Reference), Retry))
         {
             Assert.Equal(HttpStatusCode.Created, created.StatusCode);
             id = (await JsonAsync(created)).GetProperty("id").GetGuid();
             etag = ETag(created);
         }
 
-        using (var replay = await _kit.CreateAsync(browser, Body(email: Email, displayName: Name, externalRef: Reference), Key))
-        using (var conflict = await _kit.CreateAsync(browser, Body(email: "other." + Email, displayName: Name), Key))
+        using (var replay = await _kit.CreateAsync(browser, Body(email: Email, displayName: Name, externalRef: Reference), Retry))
+        using (var conflict = await _kit.CreateAsync(browser, Body(email: "other." + Email, displayName: Name), Retry))
         using (var duplicate = await _kit.CreateAsync(browser, Body(email: Email.ToUpperInvariant(), displayName: Name)))
         using (var invalid = await _kit.CreateAsync(browser, Body(email: Name, displayName: Name)))
         {
@@ -97,7 +97,7 @@ public sealed partial class ContactRedactionTests(PostgresFixture fixture) : IAs
 
         await Admin.ExecAsync(_kit.Db, "DROP TRIGGER test_fault ON contacts.contacts; DROP FUNCTION contacts.test_fault()");
 
-        var secrets = new[] { "Sentinelname", "qorvath", Reference, Key, cursor, browser.SessionCookie!, browser.CsrfToken! };
+        var secrets = new[] { "Sentinelname", "qorvath", Reference, Retry, cursor, browser.SessionCookie!, browser.CsrfToken! };
         var texts = _kit.Workspaces.Session.Logs.Events
             .SelectMany(static e => new[] { e.Message, e.Exception?.ToString() ?? "" }.Concat(e.Fields.Values).Select(t => (Where: $"{e.Category} ({e.EventId})", Text: t)))
             .Concat(_scopes.States.Select(static s => (Where: "scope", Text: s)))

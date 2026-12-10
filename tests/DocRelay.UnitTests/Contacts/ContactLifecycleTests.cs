@@ -120,10 +120,10 @@ public sealed class ContactRedactionUnitTests
     [Fact]
     public void PII_bearing_types_print_identifiers_only()
     {
-        const string Name = "Sentinelname", Email = "sentinel@example.test", Reference = "SENTINEL-REF", Key = "sentinel-key-0123456789";
+        const string Name = "Sentinelname", Email = "sentinel@example.test", Reference = "SENTINEL-REF", Retry = "sentinel-retry-aaaaaaaaaaaa";
         var contact = Contact.Create(Guid.CreateVersion7(), Guid.CreateVersion7(), ContactRules.Person, Name, new EmailAddress(Email, Email), "tr", Reference,
             DateTimeOffset.UnixEpoch);
-        var idempotency = new DocRelay.BuildingBlocks.Application.Idempotency.IdempotencyRequest("CreateContact", Key, new byte[32]);
+        var idempotency = new DocRelay.BuildingBlocks.Application.Idempotency.IdempotencyRequest("CreateContact", Retry, new byte[32]);
         var input = new DocRelay.Contacts.Application.Contacts.ContactInput("person", Name, Email, "tr", Reference);
         object[] values =
         [
@@ -141,7 +141,7 @@ public sealed class ContactRedactionUnitTests
         foreach (var value in values)
         {
             var text = value.ToString()!;
-            foreach (var secret in new[] { Name, Email, Reference, Key, "sentinelname" })
+            foreach (var secret in new[] { Name, Email, Reference, Retry, "sentinelname" })
             {
                 Assert.DoesNotContain(secret, text, StringComparison.OrdinalIgnoreCase);
             }
