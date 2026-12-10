@@ -6,8 +6,8 @@
   design only. No application code before the owner approves this design.
 - **Risk level:** HIGH (§3).
 - **Branch / baseline:** `task/ENT-00-entitlement-port`, from `main` `9df9dac` (the merge of PR #52).
-- **Status:** design **revision 2**. It applies architect round 1 (§15). Revision 1 was `471ebe0`. Not approved, not
-  implemented, not complete.
+- **Status:** design **revision 3**. It applies architect rounds 1 and 2 (§15). Revision 1 was `471ebe0`; revision 2 was
+  `5525eec`. Not approved, not implemented, not complete.
 
 ## 1. Closure gate and eligibility (verified 2026-12-11)
 
@@ -60,7 +60,7 @@ checked inside their transactions), and it concerns billing. It adds no migratio
 | Dispatcher and pipeline | `Dispatcher.cs` resolves the handler **before** any behavior (line 66); order fixed in `CqrsServiceCollectionExtensions.PipelineOrder` (lines 20–26): `AuthorizationBehavior` → `ValidationBehavior` → `TransactionBehavior` → `IdempotencyBehavior` → handler | BuildingBlocks may not reference a module's Contracts, so a pipeline behavior cannot call the port (§6.3) |
 | Authorization | `Authorization.cs`: `AuthorizationBehavior` is the only caller of `WorkspaceScope.Enter` (line 117); `AuthorizationDecision.AllowWorkspace` carries the verified id | Runs before any transaction |
 | Tenant scope | `IWorkspaceScope` / `WorkspaceScope` | The authorized, entered workspace |
-| Transaction | `ITenantUnitOfWork` (`IsAvailable`, `IsActive`, `ExecuteAsync`); `TransactionBehavior` commits a success `Result` and rolls back a failure `Result` or an exception (`TenantUnitOfWork.cs:81-85`). Module DbContexts join through `TenantScopeInterceptor`. **`TenantTransactionExtensions.ExecuteInTenantTransactionAsync` (lines 26–36) joins the active unit of work if there is one, and otherwise opens a standalone transaction that commits on its own** | The check must run in the command's transaction. A provider that reads without requiring an active unit of work would silently run outside it (§6.2, T-01, T-02) |
+| Transaction | `ITenantUnitOfWork` (`IsAvailable`, `IsActive`, `ExecuteAsync`); `TransactionBehavior` commits a success `Result` and rolls back a failure `Result` or an exception (`TenantUnitOfWork.cs:81-85`). Module DbContexts join the active unit of work through `ExecuteInTenantTransactionAsync` → `JoinAsync` (`TenantTransactionExtensions.cs:26-28`); `TenantScopeInterceptor` only applies the scope. **`TenantTransactionExtensions.ExecuteInTenantTransactionAsync` (lines 26–36) joins the active unit of work if there is one, and otherwise opens a standalone transaction that commits on its own** | The check must run in the command's transaction. A provider that reads without requiring an active unit of work would silently run outside it (§6.2, T-01, T-02) |
 | In-transaction re-check precedent | `Workspaces.Contracts.IWorkspaceMembershipGuard.RevalidateWriteAsync` (RS-37), called through `ContactWriter.GuardAsync` (`ContactHandlers.cs:29`) | A cross-module Contracts port, called by each handler through a shared writer, failing closed without a unit of work |
 | Idempotency | `IdempotencyBehavior` (Reserve → Replay / Conflict / InProgress / Reserved; success → `CompleteAsync`; failure → `AbandonAsync`); `PostgresIdempotencyStore` (reservation in the same tenant transaction; `AbandonAsync` is a no-op because rollback removes it, line 120; precondition pattern at lines 28–31) | A failure `Result` leaves no reservation or receipt; a replay runs `ReplayAsync` only |
 | Errors | `ErrorCodes.PlanRestricted`; `ProblemCatalog.cs:31` → 409; `error_catalog.json` and `ProblemMessages(.tr).resx` (tr "Paket bu işlemi desteklemiyor.", en "Plan does not permit this operation."); OpenAPI 409 responses of the nine gated operations; unhandled exceptions → 500 `INTERNAL_ERROR` without detail (`ApiPipeline.cs` ~114–120) | **No contract change** |
@@ -224,8 +224,8 @@ services.AddScoped<IEntitlementQuery, NoEntitlementQuery>();
   - T-07 (resolution in the real hosts) and ARCH-E2 (one production implementation) reject a later one, which DI
     would otherwise resolve last.
 - **Missing registration:** the dispatcher resolves the handler before any behavior (`Dispatcher.cs:66`). A gated
-  handler that cannot be constructed fails with 500 for every caller (including anonymous callers and outsiders,
-  ahead of 401 and 404), and commits nothing (T-08).
+  handler that cannot be constructed fails with 500 for every **authenticated** caller that passed CSRF and binding,
+  ahead of 404 and 403, and commits nothing. An anonymous caller still gets 401 from the middleware first (T-08).
 - **B01 replacement:**
   - B01 changes this registration inside the Billing module only, and updates ARCH-E2 and T-07 in its approved change.
   - Its provider must pass `EntitlementQueryContractTests` (T-02) and the transaction-join proof (T-01).
@@ -237,7 +237,7 @@ services.AddScoped<IEntitlementQuery, NoEntitlementQuery>();
 
 | Option | Assessment |
 |---|---|
-| **Explicit call in the gated command's handling** (chosen) | Follows the in-transaction port precedent (`IWorkspaceMembershipGuard` via `ContactWriter.GuardAsync`): no new framework, and ADR-012 allows Application → another module's Contracts. The call may be in `HandleAsync` or in a module Application helper used by command handling, as C01's writer is. ARCH-E3 forbids the wrong call sites |
+| **Explicit call in the gated command's handling** (chosen) | Follows the in-transaction port precedent (`IWorkspaceMembershipGuard` via `ContactWriter.GuardAsync`): no new framework, and ADR-012 allows Application → another module's Contracts. The call may be in `HandleAsync` or in a module Application helper, as C01's writer is, **only if every caller chain reaching it starts at a command `HandleAsync`** (ARCH-E3, §6.8) |
 | A reusable guard type | It wraps one line. A guard in BuildingBlocks cannot see a module's Contracts, and one per module duplicates the line |
 | A marker interface plus a pipeline behavior | BuildingBlocks may not reference Billing.Contracts; ADR-015 fixes the port's location; and it would run before the in-transaction authorization re-check, changing precedence. Rejected |
 
@@ -261,9 +261,10 @@ or Admin; CreateCheckout: Owner) re-check the role first, in their authorizer or
 
 | # | Stage | Outcome on refusal | In the tenant transaction |
 |---|---|---|---|
-| 0 | Dispatcher resolves the handler | 500 if it cannot be constructed (for example, no port registered) | no |
-| 1 | Endpoint: authentication and CSRF middleware, `RequireIdempotencyKey`, body binding | 401 / 403 `CSRF_INVALID` / 428 / 400 | no |
-| 2 | `AuthorizationBehavior` → authorizer (membership, role) → `WorkspaceScope.Enter` | 401 `AUTH_REQUIRED`, 404, 403 | no |
+| 0 | Middleware (`ApiPipeline.cs:144-147`; the `/api/v1` group requires authorization, line 160): rate limiter → authentication → CSRF → authorization | 429; 401; 403 `CSRF_INVALID` | no |
+| 1 | Endpoint: binding, `RequireIdempotencyKey` | 400; 428 | no |
+| 1a | Dispatcher resolves the handler (`Dispatcher.cs:66`) | 500 if it cannot be constructed (for example, no port registered) | no |
+| 2 | `AuthorizationBehavior` → authorizer (membership, role) → `WorkspaceScope.Enter` | 404, 403 | no |
 | 3 | `ValidationBehavior` | 400 `VALIDATION_FAILED` | no |
 | 4 | `TransactionBehavior` opens the unit of work | 503 if unavailable | begins |
 | 5 | `IdempotencyBehavior.ReserveAsync` | `Replay` → `ReplayAsync` (§6.5); 409 `IDEMPOTENCY_CONFLICT`; 409 `OPERATION_IN_PROGRESS` | yes |
@@ -275,11 +276,12 @@ or Admin; CreateCheckout: Owner) re-check the role first, in their authorizer or
 | 11 | `TransactionBehavior`: success → commit; failure or exception → rollback | — | ends |
 
 **Precedence (I-6, OD-7):**
-- **Order:** endpoint-stage 400/428 > 401 > 404 > 403 > 400 validation > idempotency conflict or in-progress >
-  `PLAN_RESTRICTED` > domain and state errors (including a resource 404, 412, 422 and 409).
-- **Rationale: a global lock order.** It runs membership row (step 6) → billing rows (step 7, B01) → domain rows
-  (step 8). Every gated story and B01's plan-change writer must take locks in this order, which avoids deadlocks
-  between a plan change and a gated command.
+- **Order:** 429 > 401 > 403 `CSRF_INVALID` > 400 binding / 428 > (500 if the handler cannot be constructed) > 404 >
+  403 > 400 validation > idempotency conflict or in-progress > `PLAN_RESTRICTED` > domain and state errors (including a
+  resource 404, 412, 422 and 409).
+- **Rationale: the lock order of the entitlement evaluation (I-6),** scoped to that evaluation only:
+  idempotency reservation (step 5) → authorization re-check (step 6, the membership share lock) → entitlement read
+  (step 7, B01) → domain (step 8). It does **not** fix the order of future quota reservations (§11).
 - **Consequence:** a workspace without the plan gets `PLAN_RESTRICTED` even for a request that would later fail a
   domain check.
 - **Information exposure:**
@@ -310,7 +312,7 @@ or Admin; CreateCheckout: Owner) re-check the role first, in their authorizer or
 | `None`, or any value other than `Granted` | 409 `PLAN_RESTRICTED`: problem+json with only `type`, `title` (TR/EN), `status`, `code` and `traceId`. No dimension, operation or plan text, and no exception is logged (T-06) |
 | Provider infrastructure failure (exception) | 500 `INTERNAL_ERROR` through the unhandled-exception path, without detail; rollback. Never `PLAN_RESTRICTED`, never Granted (OD-3) |
 | Called outside the transaction or without a scope | `InvalidOperationException` → 500; rollback (a programming error, made visible) |
-| No provider registered | 500 at handler resolution (stage 0) |
+| No provider registered | 500 at handler resolution (stage 1a), for authenticated callers past CSRF and binding; anonymous callers get 401 first |
 | Authorization failure | 401 / 404 / 403 (stages 2 and 6); never `PLAN_RESTRICTED` |
 | Quota | not produced by this port (§11) |
 
@@ -325,7 +327,7 @@ or Admin; CreateCheckout: Owner) re-check the role first, in their authorizer or
 | I-3 | Evaluation happens only inside the command's active tenant unit of work, for the entered workspace; otherwise the provider throws before any data access |
 | I-4 | A denial leaves no business row, outbox row, reservation or receipt |
 | I-5 | Only `Granted` permits; default, unknown and undefined values deny |
-| I-6 | Precedence and lock order of §6.4: authorization re-checks, then entitlement, then domain |
+| I-6 | Precedence of §6.4, and the lock order of the entitlement evaluation: reservation → authorization re-check → entitlement read → domain |
 | I-7 | Ungated operations never evaluate the port; no plan-gated operation is routed by ENT-00 |
 | I-8 | The dimension set equals the API contract's gated operations |
 | I-9 | The probe exists only in the test assembly and test host |
@@ -353,8 +355,8 @@ or Admin; CreateCheckout: Owner) re-check the role first, in their authorizer or
 
 | Enforced by a test | Convention, enforced by review |
 |---|---|
-| I-1..I-5, I-8, I-9 (§9) | The check comes after every in-transaction authorization re-check and before any effect, including non-transactional ones |
-| ARCH-E3: no call from an authorizer, a query handler, `ReplayAsync` (or a method it calls), an Endpoints, Infrastructure, BuildingBlocks or host assembly. This guards future stories: there are no production callers today | The gate idiom is `is not EntitlementDecision.Granted` |
+| I-1..I-5, I-8, I-9 (§9); I-6 and I-7 on the probe and on Identity, Workspaces, Contacts and Templates | The check comes after every in-transaction authorization re-check and before any effect, including non-transactional ones. **I-6** in each gated story (proven there, §11). **I-7** for ungated operations inside modules that also have gated ones (Collections, Documents, Billing, and Workspaces after W03): each gated story's IL check also asserts that no ungated handler of its module reaches `CheckAsync` |
+| ARCH-E3: a call site of `CheckAsync` is allowed only in a module Application type, and only if **every** caller chain reaching it inside that assembly starts at a command `HandleAsync`. Rejected: any chain from `ReplayAsync`, `IRequestAuthorizer.AuthorizeAsync`, a query handler or an integration-event handler; any Endpoints, Infrastructure, BuildingBlocks or host assembly; and any interface or delegate dispatch the analysis cannot resolve (`IlCalls.Unresolved` stays empty). It guards future stories; there are no production callers today | The gate idiom is `is not EntitlementDecision.Granted` |
 | The provider implementation contract (T-02), the transaction join (T-01) | Each gated story proves its own gate (§11) |
 
 ## 7. Plan-gated operations and their owners
@@ -402,9 +404,9 @@ owner membership.
   - `IOutbox`, and the production problem mapping.
 - **Handler:**
   1. `RevalidateWriteAsync` (404 / 403).
-  2. For `Variant = effectFirst`: enqueue the probe event now (T-03).
+  2. For `Variant = effectFirst`: enqueue the probe event now (T-03); it is the variant's only enqueue.
   3. `CheckAsync(dimension)`; anything but `Granted` → `PLAN_RESTRICTED`.
-  4. Enqueue `AuditRequested("probe.gated", …)`; return the id.
+  4. Unless `effectFirst`: enqueue `AuditRequested("probe.gated", …)`. Return the id.
   5. `ReplayAsync`: the guard, then the receipt's id. No entitlement check.
 - **Observation:**
   - The status, the problem body (T-06) and the TR/EN title.
@@ -429,19 +431,20 @@ owner membership.
 | U-03 | null dimension; cancelled token; no active unit of work; no entered workspace | `ArgumentNullException`; `OperationCanceledException`; `InvalidOperationException` ×2 | unit | I-3 |
 | U-04 | `NoEntitlementQuery`'s constructor dependencies; `billing` schema tables | only `ITenantUnitOfWork` and `IWorkspaceScope`; no table (existing `MigrationHistoryTests` pin) | unit | I-1 |
 | U-05 | `BillingModule.AddServices` after an `IEntitlementQuery` is registered | throws | unit | I-2 |
-| T-02 | abstract `EntitlementQueryContractTests`, run on `NoEntitlementQuery`: scope without a unit of work; no scope; cancelled token; every dimension | throws without opening a transaction; throws; `OperationCanceledException`; `None` | contract | I-1, I-3 |
-| T-07 | production API host (`WebApplicationFactory<ApiEntryPoint>`) and built Worker host (`WorkerHost.CreateBuilder(...).Build()`): resolve `IEnumerable<IEntitlementQuery>` in a scope | exactly one `NoEntitlementQuery`; the descriptor is scoped | composition | I-2 |
-| T-08 | `afterComposition: RemoveAll<IEntitlementQuery>`; the probe as member, outsider and anonymous caller | 500 for each; no delta | integration | I-2 |
+| T-02 | abstract `EntitlementQueryContractTests` on real PostgreSQL, with fixture hooks: build the provider on the real `TenantUnitOfWork`; configure a grant for workspace A only; inject a fault. Cases: (a) scope entered, no unit of work; (b) no scope; (c) cancelled token; (d) every dimension with nothing configured; (e) the grant for A, evaluated in B; (f) an unconfigured dimension in A; (g) an injected fault. **Observation for (a)/(b):** the scope's executor never becomes active and no runtime connection is opened (a counting wrapper on the runtime data source), and no new session appears in `pg_stat_activity` for the isolated database. Run on `NoEntitlementQuery` now; (e)–(g) are N/A for it (it reads no data) and mandatory for B01 | (a)/(b) throw, nothing opened; (c) `OperationCanceledException`; (d), (e), (f) `None`; (g) throws, never Granted | contract | I-1, I-3 |
+| T-07 | production API host (`WebApplicationFactory<ApiEntryPoint>`, Development, so scope validation is on) and built Worker host (`WorkerHost.CreateBuilder(...).Build()`): resolve `IEnumerable<IEntitlementQuery>` in a scope; resolve twice in one scope and once in each of two scopes | exactly one `NoEntitlementQuery`; the same instance within a scope and different instances across scopes (scoped) | composition | I-2 |
+| T-08 | `afterComposition: RemoveAll<IEntitlementQuery>`; the probe as member, outsider and anonymous caller | member 500; outsider 500 (resolution precedes authorization); anonymous 401 (middleware first); no delta | integration | I-2 |
 | ARCH-E1 | Billing.Contracts references nothing; the types are an enum, a sealed class with a private constructor, and an interface | pass | architecture | R3 |
 | ARCH-E2 | production implementations of `IEntitlementQuery` | exactly `NoEntitlementQuery` | architecture | I-2 |
-| ARCH-E3 | the call-site predicate (§6.8) over production assemblies, **plus a fixture self-test (T-10)**: it accepts a command `HandleAsync` or a helper it calls, and rejects an authorizer, a query handler, `ReplayAsync` and an Infrastructure type | pass; a guard for future stories (no production callers today) | architecture | I-3 |
-| T-10 | ARCH-E3 predicate on fixture types in the architecture-test assembly | accepts and rejects as above | architecture | I-3 |
+| ARCH-E3 | the call-site predicate (§6.8) over production assemblies, **plus the fixture self-test T-10** | pass; a guard for future stories (no production callers today) | architecture | I-3 |
+| T-10 | ARCH-E3 predicate on fixture types in the architecture-test assembly: `HandleAsync` direct (accept); a helper reached only from `HandleAsync` (accept); a helper shared by `HandleAsync` and `ReplayAsync` (reject); a helper reached through an interface (reject, unresolved); an authorizer, a query handler, `ReplayAsync`, an integration-event handler and an Infrastructure type (reject) | as listed | architecture | I-3 |
 | ARCH-E4 / T-11 | `EntitlementDimension.All` names vs the API Specification headings (validator rule) and `openapi.yaml` operationIds (camelCase mapping: first letter lower-cased) | equal sets | architecture | I-8 |
 | ARCH-E5 | Identity, Workspaces, Contacts, Templates assemblies | reference no Billing assembly (Workspaces: the existing §10.36 guardrail) | architecture | I-7 |
 | ARCH-E6 | production assemblies | contain no probe type | architecture | I-9 |
 | P-01 | **§10.37 PLAN_RESTRICTED:** the probe for each of the nine dimensions, as an active member, on the `None` host | 409 `PLAN_RESTRICTED`; TR/EN title; zero delta | integration (real PostgreSQL) | I-1, I-4 |
 | P-02 | positive control on the granting host | 201; delta exactly one outbox row and one receipt; a replay gives the same id and no second row | integration | — |
 | T-03 | `Variant = effectFirst`, `None` host | 409; zero delta (the earlier outbox row is rolled back) | integration | I-4 |
+| T-03b | positive control of T-03: `Variant = effectFirst` on the granting host | 201; delta exactly one outbox row (the counting function sees the variant's write) | integration | I-4 |
 | P-03 | after a denial: same key, different payload; then the same key on the granting host | 409 `PLAN_RESTRICTED`; then 201 | integration | I-4 |
 | T-04 | concurrent same-key requests while denied. A gate provider holds request 1 after its reservation; request 2 is confirmed waiting in `pg_locks` before the release, under the 5 s `lock_timeout` | both 409; zero delta | integration | I-4 |
 | P-04 | anonymous with valid CSRF; signed-in outsider; removed member; Viewer | 401; 404; 404; 403; never 409; zero delta | integration | I-6 |
@@ -472,8 +475,8 @@ owner membership.
 | NC-E02 | the probe handler skips `CheckAsync` | P-01 | I-1 |
 | NC-E03 | the check is moved into the probe's authorizer (outside the transaction) | P-01 (500, not 409); P-06 | I-3 |
 | NC-E04 | the gate is written `== None` instead of `is not Granted` | P-10 | I-5 |
-| NC-E05 | `TransactionBehavior` commits a failure `Result` | T-03 (outbox delta), P-01 (reservation delta), P-03 | I-4 |
-| NC-E06 | `IdempotencyBehavior` completes the receipt on failure | **equivalent** under the durable store (rollback removes it). Not counted; defence in depth | — |
+| NC-E05 | `TransactionBehavior` commits a failure `Result` | T-03 (outbox delta), P-01 (reservation delta), P-03 (`IDEMPOTENCY_CONFLICT` instead of 409), T-04 (`OPERATION_IN_PROGRESS`) | I-4 |
+| NC-E06 | `IdempotencyBehavior` calls `CompleteAsync` on failure with a constructed receipt (`new IdempotencyReceipt(null, 409)`, not `CreateReceipt(result.Value)`, which would throw) | to be run; expected **equivalent** under the durable store (the rollback removes the receipt). Counted only if a test fails; an equivalence claim is recorded only with the run | — |
 | NC-E07 | `ProblemCatalog` maps `PLAN_RESTRICTED` to 403 | P-01 | §6.6 |
 | NC-E08 | K01's `added_dependency` on ENT-00 removed | `check_dependency_plan.py` script test | R6 |
 | NC-E09 | Contacts' create handler calls the port | ARCH-E5; the C01 integration suite | I-7 |
@@ -483,7 +486,8 @@ owner membership.
 | NC-E13 | `NoEntitlementQuery`'s unit-of-work precondition removed | U-03, T-02 | I-3 |
 | NC-E14 | the `BillingModule` single-registration guard removed | U-05 | I-2 |
 | NC-E15 | the provider registered as a singleton | T-07 (lifetime); P-01 (500) | I-2 |
-| NC-E16 | the ARCH-E3 predicate weakened (accepts an authorizer) | T-10 | I-3 |
+| NC-E16 | the ARCH-E3 predicate weakened (accepts an authorizer, or follows only one level of callers) | T-10 | I-3 |
+| NC-E17 | the T-01 test provider resolves `BillingDbContext` from a new `IServiceScope` | T-01 (scope refusal → 500, or a different txid or pid) | I-3 |
 
 Equivalent, masked or compile-only outcomes are not counted as killed.
 
@@ -499,10 +503,12 @@ Equivalent, masked or compile-only outcomes are not counted as killed.
   - throw on failure;
   - keep **no entitlement cache across requests** (SAD: eventual consistency only for the dashboard, never for
     permissions or quotas);
-  - follow the I-6 lock order with its plan-change writers.
+  - follow the I-6 order for the entitlement read.
 - **Provisioning:** trials from `WorkspaceCreated` (inbox), and reconciliation of earlier workspaces (the owner counts
   as seat 1).
-- **Quotas:** `QUOTA_EXCEEDED` (counters, reservations) as a separate approved contract.
+- **Quotas (B01 with K02):** `QUOTA_EXCEEDED` (counters, reservations) as a separate approved contract. It defines its
+  own lock order, consistent with I-6, and never upgrades a share lock taken by the entitlement read on the same row
+  within one command (that upgrade can deadlock two concurrent gated commands).
 - **CreateCheckout:** with B03, define what checkout is gated on. Under `None`, checkout is refused, so a workspace
   without a plan cannot buy one until B01/B03 define it; consistent while B03 depends on B01 (owner awareness, §13).
 - **Module cycle:** subject to OD-6.
@@ -511,7 +517,8 @@ Equivalent, masked or compile-only outcomes are not counted as killed.
 - call the port after every in-transaction authorization re-check and before any effect, with its dimension, from
   command handling (ARCH-E3 applies);
 - add a real-PostgreSQL test proving 409 `PLAN_RESTRICTED` with no effect for its operation;
-- add an IL check that its handling calls `CheckAsync` and reads its dimension;
+- add an IL check that its handling calls `CheckAsync` and reads its dimension, and that no ungated handler of its
+  module reaches `CheckAsync` (I-7);
 - never call the port on replay.
 
 **Story-specific:**
@@ -588,8 +595,8 @@ Equivalent, masked or compile-only outcomes are not counted as killed.
 | OD-3 | A provider failure is 500 `INTERNAL_ERROR`, never `PLAN_RESTRICTED` | yes |
 | OD-4 | No workspace parameter; the entered, authorized scope is evaluated | yes (ADR-014 A5: jobs enter a scope through pipeline commands) |
 | OD-5 | One amendment item; no status transition before completion; completion in a separate post-merge PR to `amendment_progress.json` | yes (W00, F04-T04, I01-T04 precedent) |
-| **OD-6** | **Port location vs module acyclicity.** ADR-012 and SAD §03 require an acyclic module graph, and `FindModuleCycles` reports Contracts-only cycles (`DependencyRulesTests.Module_cycle_through_contracts_is_reported`). W03 (Workspaces → Billing.Contracts, for the port) plus B01 (Billing → Workspaces.Contracts, to consume the typed `WorkspaceCreated` and count members) creates Workspaces ↔ Billing. **ENT-00 itself creates no cycle** (it adds no consumer), but whichever of W03 and B01 lands second fails the architecture tests. Options: **(a)** an ADR-012 amendment allowing a module-level cycle only when every edge in it targets a dependency-free Contracts project (the project graph stays acyclic); **(b)** move the port to a neutral, dependency-free Contracts location, which amends ADR-015 §7 and changes this design's file location; **(c)** B01 consumes `WorkspaceCreated` without a compile-time reference (a messaging decision; it does not cover member counting through Workspaces.Contracts) | **(a)**: the smallest rule change; it keeps the port where ADR-015 puts it, and ENT-00 needs no change. Under (a) or (c) the owner may approve this design now and defer the ADR to before W03 or B01, whichever comes first. Under (b) the location must be decided before approval |
-| **OD-7** | Precedence and lock order (§6.4): `PLAN_RESTRICTED` after the authorization re-checks and before domain errors and locks, as a cross-story rule | yes: a single global lock order (membership → billing → domain) |
+| **OD-6** | **Port location vs module acyclicity.** ADR-012 (line 48) and SAD §03 (line 81: "Module dependencies must not form cycles; use events to remove cycles") require an acyclic module graph, and `FindModuleCycles` reports Contracts-only cycles (`DependencyRulesTests.Module_cycle_through_contracts_is_reported`). A story that references the port (W03: Workspaces; K01: Collections; D02: Documents) plus B01 referencing that module's Contracts (for example, Billing → Workspaces.Contracts for the typed `WorkspaceCreated` and member counts) creates a cycle. **ENT-00 itself creates no cycle** (it adds no consumer). Options: **(a)** amend ADR-012 and SAD §03 to allow a module-level cycle only when every edge in it targets a dependency-free Contracts project (the project graph stays acyclic), and replace `Module_cycle_through_contracts_is_reported` by a stricter test (a cycle is reported unless every edge targets Contracts); loosening an enforced rule is HIGH. **(b)** move the port to a neutral, dependency-free Contracts location (amends ADR-015 §7; moves this design's file and any story already referencing it). **(c)** follow SAD's "use events" without compile-time types: B01 consumes `WorkspaceCreated` without a reference to Workspaces.Contracts, **together with** a member count that needs no compile-time reference | **(a)**: the smallest rule change; the port stays where ADR-015 puts it, and ENT-00 needs no change. Approving ENT-00 now is sound under any option (ENT-00 adds no cross-module edge). **Deadline:** the ADR is decided before the first story that references the port (W03, K01 or D02) or B01, whichever comes first; under (b) that avoids moving consumer code |
+| **OD-7** | Precedence (§6.4) and the lock order **of the entitlement evaluation** (I-6): reservation → authorization re-check → entitlement read → domain, as a cross-story rule. Quota reservations are not bound by it (§11) | yes |
 | Awareness | `CreateCheckout` is refused under `None` until B01/B03 define its meaning | record only |
 
 ## 14. Non-goals
@@ -631,3 +638,20 @@ were verified against the sources before being applied in revision 2.
   `2da076d` and `aad9e58` each change one row.
 - **R2:** `plan_gated_stories()` = `['B03', 'D02', 'K01', 'K02', 'K04', 'K05', 'W03']`, and the validator exits 0.
 - **R3:** `9df9dac..471ebe0` adds only `docs/evidence/ENT-00.md`.
+
+**Round 2, on revision 2 (`5525eec`): no Blocker or Major; 8 Minor, 3 Nit. Verdict: further corrections (all Minor).**
+All findings were verified (`ApiPipeline.cs:144-147,160`; SAD line 81), then applied in revision 3.
+
+| Finding | Disposition in revision 3 |
+|---|---|
+| Minor 1: handler resolution placed before the middleware; an anonymous caller gets 401 first | §6.2, §6.4 (stages 0, 1, 1a, 2; precedence), §6.6, T-08 corrected |
+| Minor 2: T-03 had no positive control; `effectFirst` would enqueue twice | §8 handler steps; T-03b added |
+| Minor 3: T-02's "no transaction opened" was not observable; data-reading cases missing | T-02 rewritten: fixture hooks, observation (connection-counting wrapper, `pg_stat_activity`), cases (e)–(g) mandatory for B01 |
+| Minor 4: T-01 had no negative control | NC-E17 |
+| Minor 5: the ARCH-E3 helper allowance was not a fail-closed predicate | transitive caller-chain predicate (§6.8); unresolved dispatch rejected; T-10 fixtures; NC-E16 widened |
+| Minor 6: OD-6 wording; (c) alone insufficient; (a) needs SAD and test changes; deadline | OD-6 rewritten; deadline "before the first story that references the port, or B01" |
+| Minor 7: I-6 too broad (quota locks; reservation omitted) | I-6 and OD-7 scoped to the entitlement evaluation, reservation first; quota lock rule added to the B01/K02 obligation |
+| Minor 8: I-6 and I-7 missing from §6.8 | classified with scopes; the gated-story IL obligation covers ungated handlers |
+| Nit NC-E06 | exact mutation named; equivalence claimed only with a run |
+| Nit T-07 | lifetime checked by resolution in one and two scopes; Development scope validation |
+| Nit §4 join mechanism | `ExecuteInTenantTransactionAsync` → `JoinAsync`; the interceptor applies the scope |
