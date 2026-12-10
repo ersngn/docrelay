@@ -224,7 +224,9 @@ for (const locale of ["tr", "en"] as const) {
     await expect(page.getByRole("dialog", { name: c.form.editTitle })).toBeVisible();
     await select(page, c.form.localeLabel, c.locales.en);
     await page.locator("[data-remove-reference]").click();
-    await expect(page.getByText(c.form.referenceWillBeRemoved)).toBeVisible();
+    await expect(page.locator("[data-form-notice]")).toHaveText(c.form.referenceWillBeRemoved);
+    await expect(page.locator("[data-remove-reference]")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("[data-remove-reference]")).toHaveText(c.form.removeReference);
     await shot(page, testInfo, `${locale}-contact-edit-remove-reference`);
     await submitForm(page);
     await expect(page.getByRole("status").filter({ hasText: c.toasts.updated })).toBeVisible();
@@ -319,6 +321,8 @@ test("CT3: more than one page loads with Show more, without duplicates; 320 px r
   await page.locator("[data-load-more]").click();
   await expect(page.locator("[data-contact-table] tbody tr")).toHaveCount(27);
   await expect(page.locator("[data-load-more]")).toHaveCount(0);
+  // The button is gone on the last page: focus is on the first newly shown contact, not on the page body.
+  await expect(page.locator("[data-contact-table] [data-contact-link]").nth(25)).toBeFocused();
   const ids = await page.locator("[data-contact-row]").evaluateAll((rows) => rows.map((r) => r.getAttribute("data-contact-row")));
   expect(new Set(ids).size).toBe(27);
 
@@ -339,6 +343,9 @@ test("CT3: more than one page loads with Show more, without duplicates; 320 px r
   await page.setViewportSize({ width: 320, height: 720 });
   await expect(page.locator("[data-contact-cards]")).toBeVisible();
   expect(await noOverflow(page)).toBe(true);
+  // The shell header wraps its controls instead of squeezing their labels one letter per line (WCAG 1.4.10).
+  const signOut = await page.locator("[data-sign-out]").boundingBox();
+  expect(signOut!.height).toBeLessThan(60);
   await shot(page, testInfo, "tr-contacts-320");
   await page.locator("[data-add-contact]").click();
   expect(await noOverflow(page)).toBe(true);
@@ -419,4 +426,102 @@ test("CT5: a reference with a zero-width space is rejected by the server too, ne
   expect(answer.status).toBe(400);
   expect(answer.body!.code).toBe("VALIDATION_FAILED");
   expect(JSON.stringify(answer.body)).not.toContain(ZWSP);
+});
+
+test("CT6: component wiring against the real API — same key on a retry, 412 on archive, stale search, busy dialog, focus, search-aware create", async ({ page, context }, testInfo) => {
+  test.setTimeout(120_000); // deliberate delays below
+  await asClient(context, testInfo);
+  const c = contacts.en;
+  const { workspaceId } = await ownerWithWorkspace(page, "en", "Wiring Checks");
+  const base = `/api/v1/workspaces/${workspaceId}/contacts`;
+  for (const [name, email] of [["Ayşe Kaya", "ayse.kaya@example.test"], ["Ayla Demir", "ayla@example.test"]]) {
+    expect((await gateway(page, "POST", base, { body: { type: "person", displayName: name, email, locale: "tr" }, key: key() })).status).toBe(201);
+  }
+  await page.goto(`/en/w/${workspaceId}/contacts`);
+  await expect(page.locator("[data-contact-table] tbody tr")).toHaveCount(2);
+
+  // (a) An ambiguous create (the request never got an answer) is retried by the user with the SAME key; a changed
+  //     payload is a new operation with a NEW key. Keys never appear in the page URL.
+  const createKeys: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && request.url().endsWith(`/workspaces/${workspaceId}/contacts`)) createKeys.push(request.headers()["idempotency-key"] ?? "");
+  });
+  let dropped = false;
+  await page.route(`**${base}`, async (route) => {
+    if (route.request().method() === "POST" && !dropped) {
+      dropped = true;
+      await route.abort("failed");
+      return;
+    }
+    await route.continue();
+  });
+  await openForm(page, "en");
+  await fillContact(page, "en", { name: "Retry Person", email: "retry@example.test" });
+  await submitForm(page);
+  await expect(page.getByText(c.failures.ambiguous)).toBeVisible();
+  await expect(page.locator("[data-contact-submit]")).toHaveText(c.failures.retry);
+  await submitForm(page);
+  await expect(page.getByRole("status").filter({ hasText: c.toasts.created })).toBeVisible();
+  expect(createKeys).toHaveLength(2);
+  expect(createKeys[1]).toBe(createKeys[0]);
+  await openForm(page, "en");
+  await fillContact(page, "en", { name: "Second Person", email: "second@example.test" });
+  await submitForm(page);
+  await expect(page.locator("[data-contact-table]").getByRole("link", { name: "Second Person" })).toBeVisible();
+  expect(createKeys).toHaveLength(3);
+  expect(createKeys[2]).not.toBe(createKeys[0]);
+  expect(page.url()).not.toContain(createKeys[0]!);
+  await page.unroute(`**${base}`);
+
+  // (b) Archive from a row with a stale ETag: a real 412, nothing changed, "Load latest" takes focus.
+  const row = page.locator("[data-contact-table] tbody tr", { has: page.getByRole("link", { name: "Ayla Demir" }) });
+  const id = (await row.getAttribute("data-contact-row"))!;
+  await row.locator("[data-row-state=archive]").click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  const fresh = await gateway(page, "GET", `${base}/${id}`);
+  expect((await gateway(page, "PATCH", `${base}/${id}`, { body: { locale: "en" }, ifMatch: fresh.etag! })).status).toBe(200);
+  await page.locator("[data-state-confirm]").click();
+  await expect(page.getByRole("dialog").getByText(c.failures.versionMismatch)).toBeVisible();
+  await expect(page.locator("[data-load-latest]")).toBeFocused();
+  await page.locator("[data-load-latest]").click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect((await gateway(page, "GET", `${base}/${id}`)).body!.archived).toBe(false);
+
+  // (c) The dialog cannot be dismissed while its request is in flight; (d) after the archived row leaves the view,
+  //     focus lands on the list's tab panel instead of the page body.
+  await page.route(`**${base}/*/archive`, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    await route.continue();
+  });
+  await row.locator("[data-row-state=archive]").click();
+  await page.locator("[data-state-confirm]").click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: c.toasts.archived })).toBeVisible();
+  await expect(row).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute("role"))).toBe("tabpanel");
+  await page.unroute(`**${base}/*/archive`);
+
+  // (e) A slow answer to an earlier search never overwrites a newer one (the earlier request is aborted and ignored).
+  await page.route(`**${base}?*`, async (route) => {
+    if (new URL(route.request().url()).searchParams.get("search") === "Ay") await new Promise((resolve) => setTimeout(resolve, 2_000));
+    await route.continue().catch(() => undefined);
+  });
+  const search = page.locator("[data-contact-search]");
+  await search.fill("Ay");
+  await page.waitForRequest((request) => new URL(request.url()).searchParams.get("search") === "Ay");
+  await search.fill("ayşe");
+  await expect(page.locator("[data-contact-table] tbody tr")).toHaveCount(1);
+  await page.waitForTimeout(2_500);
+  await expect(page.locator("[data-contact-table] tbody tr")).toHaveCount(1);
+  await expect(page.locator("[data-contact-table]").getByRole("link", { name: "Ayşe Kaya" })).toBeVisible();
+  await page.unroute(`**${base}?*`);
+
+  // (f) Creating a contact while a search is active asks the server again instead of inserting it into the results.
+  await openForm(page, "en");
+  await fillContact(page, "en", { name: "Zeynep Arslan", email: "zeynep@example.test" });
+  await submitForm(page);
+  await expect(page.getByRole("status").filter({ hasText: c.toasts.created })).toBeVisible();
+  await expect(page.locator("[data-contact-table] tbody tr")).toHaveCount(1);
+  await expect(page.locator("[data-contact-table]").getByRole("link", { name: "Zeynep Arslan" })).toHaveCount(0);
 });

@@ -9,6 +9,7 @@ import type { Locale } from "../../lib/i18n/locales.ts";
 import type { ContactMessages } from "../../lib/i18n/messages/contacts.ts";
 import type { ContactApi, ContactFailure, LoadedContact } from "../../lib/contacts/contactApi.ts";
 import { failureText } from "../../lib/contacts/failureText.ts";
+import { goToSignIn } from "../../lib/contacts/text.ts";
 import { ContactFormDrawer } from "./ContactFormDrawer.tsx";
 import { ContactStateDialog } from "./ContactStateDialog.tsx";
 
@@ -16,9 +17,11 @@ type Drawer = { mode: "create"; loaded: null } | { mode: "edit"; loaded: LoadedC
 type StateAction = { action: "archive" | "restore"; loaded: LoadedContact };
 
 /*
- * The write actions shared by the directory and the detail page. Every edit, archive and restore starts from a fresh
- * GetContact, so its If-Match is the server's current ETag (C01-T02 D-1), never a version turned into a tag on the client.
- * A 403 from any write refreshes the route, so the server guard re-renders the page with the caller's current role (D-6).
+ * The write actions shared by the directory and the detail page. Every edit, archive and restore uses a server ETag
+ * (C01-T02 D-1): a row action loads the contact first; the detail page uses the ETag of its current load. A version is
+ * never turned into a tag on the client, and a stale tag is answered by 412, never replaced silently.
+ * A 403 from any write closes the open drawer or dialog, says so, and refreshes the route, so the server guard re-renders
+ * the page with the caller's current role (D-6).
  */
 export function useContactActions({
   api,
@@ -27,6 +30,7 @@ export function useContactActions({
   closeLabel,
   onChanged,
   onGone,
+  fallbackFocus,
 }: {
   api: ContactApi;
   locale: Locale;
@@ -36,6 +40,8 @@ export function useContactActions({
   onChanged: (changed: LoadedContact, how: "created" | "updated" | "archived" | "restored") => void;
   /** The contact no longer exists for this caller (404 while loading it for an action). */
   onGone: (contactId: string) => void;
+  /** Where focus goes when the control that opened a drawer or dialog no longer exists (a row that left the view). */
+  fallbackFocus: () => HTMLElement | null;
 }) {
   const router = useRouter();
   const [drawer, setDrawer] = useState<Drawer | null>(null);
@@ -55,6 +61,7 @@ export function useContactActions({
     opener.current = null;
     requestAnimationFrame(() => {
       if (target?.isConnected) target.focus();
+      else fallbackFocus()?.focus();
     });
   };
 
@@ -69,12 +76,15 @@ export function useContactActions({
 
   function reportLoadFailure(contactId: string, failure: ContactFailure) {
     if (failure.kind === "unauthenticated") {
-      // A full load on purpose (as in W01): the sign-in page starts a fresh session.
-      // eslint-disable-next-line @next/next/no-location-assign-relative-destination
-      window.location.assign(`/${locale}/login?reason=expired&returnTo=${encodeURIComponent(window.location.pathname)}`);
+      goToSignIn(locale);
       return;
     }
-    if (failure.kind === "notFound") onGone(contactId);
+    if (failure.kind === "notFound") {
+      setDrawer(null);
+      setStateAction(null);
+      onGone(contactId);
+      restoreFocus();
+    }
     const generic = failure.kind === "network" || failure.kind === "unavailable" || failure.kind === "unexpected";
     setActionFailure(failure.kind === "notFound" ? copy.failures.notFound : generic ? copy.failures.detailFailed : failureText(failure, "load", copy.failures));
   }
@@ -90,6 +100,10 @@ export function useContactActions({
   }
 
   function forbidden() {
+    setDrawer(null);
+    setStateAction(null);
+    setActionFailure(copy.failures.forbidden);
+    restoreFocus();
     router.refresh();
   }
 

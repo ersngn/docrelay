@@ -86,6 +86,29 @@ rewrite, allowlist or rule change was made for them.
    - a real credential, if one is ever found, is a security blocker: stop, rotate, report. It is never accepted as a
      false positive.
 
+## 2a. Proposed related check: source integrity, bidi and invisible characters (recorded 2026-12-10; not authorized)
+
+This is a follow-up recorded under this task's governance by the owner's C01-T02 directive (§17). It is **not
+implemented**: it needs its own authorization, design and review. It is noted here because the C01-T01 review found
+literal bidi controls in two test files (a Trojan-Source pattern, CVE-2021-42574). C01-T02 then found that a tool turned
+`\uXXXX` escapes into literal characters. Both were fixed by hand and checked with an ad hoc scan.
+
+- **Goal:** reject a dangerous literal invisible character in source, without rejecting Unicode in general.
+- **Would be flagged:** literal bidi embedding, override and isolate controls (U+202A–U+202E, U+2066–U+2069) and the
+  other invisible format characters (Cf, for example U+200B, U+FEFF) in `src/`, `tests/`, `apps/`, `packages/` and
+  `scripts/` sources.
+- **Would not be flagged:**
+  - escaped test vectors (`\u202E`, `\u{E0041}`, `String.fromCodePoint(0x202E)`);
+  - ordinary Turkish and international text in source and localization catalogs (letters, combining marks, CJK,
+    Arabic, Hebrew);
+  - binary and generated files.
+- **Open design points:**
+  - whether ZWJ and ZWNJ in localization catalogs need an explicit, reviewed exception list (none exists today);
+  - where it runs: a `check_repo_hygiene.py` rule with its own unit tests is the precedent;
+  - how existing history is treated (report only; no rewrite).
+- **Constraints:** no blanket Unicode rejection, no change to unrelated CI jobs, and the same no-weakening rules as
+  §3.
+
 ## 3. Constraints
 - No Git history rewrite.
 - No broad allowlist.

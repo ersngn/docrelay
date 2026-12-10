@@ -19,6 +19,7 @@ import { isAmbiguous, type ContactApi, type ContactFailure, type LoadedContact }
 import { displayNameProblem, emailProblem, externalRefProblem, type ContactField, type ContactFormValues, type FieldProblem } from "../../lib/contacts/contactRules.ts";
 import { apiFieldProblems, failureText } from "../../lib/contacts/failureText.ts";
 import { OperationKeys } from "../../lib/contacts/operationKeys.ts";
+import { goToSignIn } from "../../lib/contacts/text.ts";
 import { useHydrated } from "../auth/useHydrated.ts";
 
 /** Client-side guidance only (the shared rules of lib/contacts/contactRules.ts); the API validates again and decides. */
@@ -185,6 +186,12 @@ function FormBody({
   const [failure, setFailure] = useState<ContactFailure | null>(null);
   const [noChanges, setNoChanges] = useState(false);
   const [reloading, setReloading] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [mismatchAfterRetry, setMismatchAfterRetry] = useState(false);
+  // The reference as it was before "Remove reference" emptied the field, restored when the user presses it again.
+  const savedReference = useRef("");
+  // The previous attempt ended ambiguously: a 412 now may mean that attempt was applied (security review Minor-3).
+  const afterAmbiguous = useRef(false);
   const form = useForm<Values>({ resolver: zodResolver(schema), defaultValues: initial });
   const errors = form.formState.errors;
   const submitting = form.formState.isSubmitting;
@@ -204,6 +211,8 @@ function FormBody({
   async function save(values: Values) {
     setFailure(null);
     setNoChanges(false);
+    setNotice(null);
+    setMismatchAfterRetry(false);
     if (mode === "create") {
       const body = createBody(values);
       const key = keys.current.keyFor("create", payloadFingerprint(body));
@@ -227,23 +236,31 @@ function FormBody({
       return;
     }
     const failed = result.failure;
+    const retriedAfterAmbiguous = afterAmbiguous.current;
+    afterAmbiguous.current = isAmbiguous(failed);
     if (!isAmbiguous(failed)) keys.current.settle();
     if (failed.kind === "unauthenticated") {
-      // A full load on purpose (as in W01): the sign-in page starts a fresh session.
-      // eslint-disable-next-line @next/next/no-location-assign-relative-destination
-      window.location.assign(`/${locale}/login?reason=expired&returnTo=${encodeURIComponent(window.location.pathname)}`);
+      goToSignIn(locale);
       return;
     }
     if (failed.kind === "forbidden") onForbidden();
     if (failed.kind === "validation") {
       const problems = apiFieldProblems(failed.fields);
-      for (const [field, problem] of Object.entries(problems)) form.setError(field as ContactField, { message: problem }, { shouldFocus: true });
-      if (Object.keys(problems).length > 0) {
+      // In visual order; only the first invalid field takes focus (accessibility review).
+      const ordered = (["type", "displayName", "email", "locale", "externalRef"] as const).filter((field) => problems[field] !== undefined);
+      ordered.forEach((field, index) => form.setError(field, { message: problems[field] }, { shouldFocus: index === 0 }));
+      if (ordered.length > 0) {
         setFailure(null);
         return;
       }
     }
-    if (failed.kind === "duplicate") form.setError("email", { message: "duplicate" }, { shouldFocus: true });
+    if (failed.kind === "duplicate") {
+      // Shown once, at the field (the summary banner points to it), not also as a second assertive banner.
+      form.setError("email", { message: "duplicate" }, { shouldFocus: true });
+      setFailure(null);
+      return;
+    }
+    setMismatchAfterRetry(retriedAfterAmbiguous && failed.kind === "versionMismatch");
     setFailure(failed);
   }
 
@@ -264,14 +281,36 @@ function FormBody({
     setReloading(false);
     if (latest === null) return;
     keys.current.settle();
+    afterAmbiguous.current = false;
     setCurrent(latest);
     setRemoveReference(false);
     setFailure(null);
     form.reset(formValuesOf(latest.contact));
+    // The banner holding the focused button is gone: say what happened and put focus on the first field.
+    setNotice(f.latestLoaded);
+    requestAnimationFrame(() => form.setFocus("displayName"));
+  }
+
+  function toggleRemoval() {
+    if (!removeReference) {
+      savedReference.current = form.getValues("externalRef");
+      form.setValue("externalRef", "", { shouldDirty: true });
+      setNotice(f.referenceWillBeRemoved);
+    } else {
+      form.setValue("externalRef", savedReference.current, { shouldDirty: true });
+      setNotice(f.referenceKept);
+    }
+    form.clearErrors("externalRef");
+    setRemoveReference((value) => !value);
   }
 
   const ambiguous = failure !== null && isAmbiguous(failure);
-  const failureMessage = failure === null ? null : failureText(failure, mode === "create" ? "create" : "update", copy.failures);
+  const failureMessage =
+    failure === null
+      ? null
+      : mismatchAfterRetry
+        ? copy.failures.versionMismatchAfterRetry
+        : failureText(failure, mode === "create" ? "create" : "update", copy.failures);
   const hasFieldErrors = Object.keys(errors).length > 0;
 
   return (
@@ -308,6 +347,11 @@ function FormBody({
             />
           )}
           {noChanges && <Banner tone="info" title={f.noChanges} live="polite" />}
+          {/* Always mounted, so a change of its text is announced (accessibility review). */}
+          <p className="sr-only" role="status" aria-live="polite" data-form-notice>
+            {notice ?? ""}
+          </p>
+          {notice === f.latestLoaded && <Banner tone="info" title={f.latestLoaded} />}
           <Controller
             control={form.control}
             name="type"
@@ -356,7 +400,6 @@ function FormBody({
               spellCheck={false}
               maxLength={480}
               readOnly={removeReference}
-              aria-disabled={removeReference || undefined}
               error={removeReference ? undefined : errorText("externalRef")}
               {...form.register("externalRef")}
             />
@@ -367,13 +410,11 @@ function FormBody({
                   intent="ghost"
                   size="sm"
                   aria-pressed={removeReference}
-                  onClick={() => {
-                    setRemoveReference((value) => !value);
-                    form.clearErrors("externalRef");
-                  }}
+                  onClick={toggleRemoval}
                   data-remove-reference
                 >
-                  {removeReference ? f.undoRemove : f.removeReference}
+                  {/* A constant name with aria-pressed: "Remove reference, pressed" means it will be removed. */}
+                  {f.removeReference}
                 </Button>
               </div>
             )}

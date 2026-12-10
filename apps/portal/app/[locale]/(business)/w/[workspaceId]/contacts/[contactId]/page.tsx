@@ -30,7 +30,7 @@ export default async function ContactPage({ params }: Props) {
   const decision = await requireWorkspaceAccess(workspaceId);
   if (decision.kind === "denied") {
     if (decision.reason === "not-found") notFound();
-    if (decision.reason === "unauthenticated") await redirectToSignIn(locale, `/${locale}/w/${workspaceId}/contacts`);
+    if (decision.reason === "unauthenticated") await redirectToSignIn(locale, `/${locale}/w/${workspaceId}/contacts/${contactId}`);
     return <AccessState locale={locale} surface="business" reason={decision.reason} embedded />;
   }
   if (!UUID.test(contactId)) notFound();

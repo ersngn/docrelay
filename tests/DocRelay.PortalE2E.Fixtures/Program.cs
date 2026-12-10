@@ -27,7 +27,7 @@ if (configuration["DOCRELAY_E2E_THROWAWAY_DATABASE"] != "yes")
     return Fail("refused: set DOCRELAY_E2E_THROWAWAY_DATABASE=yes, and only for the throwaway database of a test run");
 }
 
-if (args is not ([_, _] or ["add-member", _, _, _]))
+if (args is not ([not "add-member", _] or ["add-member", _, _, _]))
 {
     return Fail("usage: <latest-token|message-count|expired-token|account|workspace-counts|remove-memberships> <email> | add-member <email> <workspace-id> <admin|member|viewer>");
 }

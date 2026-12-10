@@ -9,6 +9,7 @@ import { PageHeader } from "@docrelay/ui/page-header";
 import { Tab, TabList, TabPanel, Tabs } from "@docrelay/ui/tabs";
 import { TextField } from "@docrelay/ui/text-field";
 import { Archive, ArchiveRestore, Pencil, Plus, RefreshCw } from "lucide-react";
+import { Link as DsLink } from "@docrelay/ui/link";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -18,6 +19,7 @@ import { createContactApi, type LoadedContact } from "../../lib/contacts/contact
 import type { ContactView } from "../../lib/contacts/contactRules.ts";
 import { acceptFailure, acceptPage, initialDirectory, mergeById, reconcile, startMore, startQuery, type DirectoryQuery, type DirectoryState } from "../../lib/contacts/directory.ts";
 import { useContactActions } from "./useContactActions.tsx";
+import { fillText, goToSignIn } from "../../lib/contacts/text.ts";
 
 const SEARCH_DELAY_MS = 300;
 
@@ -62,9 +64,7 @@ export function ContactDirectory({
       if (result.ok) {
         setState((current) => acceptPage(current, generation, result.value, cursor !== null));
       } else if (result.failure.kind === "unauthenticated") {
-        // A full load on purpose (as in W01): the sign-in page starts a fresh session.
-        // eslint-disable-next-line @next/next/no-location-assign-relative-destination
-        window.location.assign(`/${locale}/login?reason=expired&returnTo=${encodeURIComponent(window.location.pathname)}`);
+        goToSignIn(locale);
       } else {
         setState((current) => acceptFailure(current, generation, cursor !== null));
       }
@@ -101,26 +101,46 @@ export function ContactDirectory({
     copy,
     closeLabel,
     onChanged: (changed: LoadedContact, how) => {
-      if (how === "created") {
-        // The new contact belongs at the top of the active view; the server decides the rest of the order.
-        setState((current) => (current.query.archived ? current : { ...current, items: mergeById([changed.contact], current.items) }));
+      const current = stateRef.current;
+      // With a search active, or while the first page is still loading, only the server knows whether the contact belongs
+      // in this view: ask it again instead of guessing (code review Minor-2; no client-side filtering).
+      if (current.query.search.trim() !== "" || current.status === "loading") {
+        run(current.query);
         return;
       }
-      setState((current) => reconcile(current, changed.contact));
+      if (how === "created") {
+        // Without a search, a new active contact belongs at the top of the active view; the server orders the rest.
+        setState((latest) => (latest.query.archived ? latest : { ...latest, items: mergeById([changed.contact], latest.items) }));
+        return;
+      }
+      setState((latest) => reconcile(latest, changed.contact));
     },
     onGone: (contactId) => setState((current) => ({ ...current, items: current.items.filter((item) => item.id !== contactId) })),
+    // A row that left the view takes its buttons with it: focus moves to the list's tab panel instead.
+    fallbackFocus: () => document.querySelector<HTMLElement>("[data-contact-directory] [role=tabpanel]"),
   });
+
+  // "Show more": focus moves to the first newly shown contact, because the button disappears on the last page.
+  const focusFrom = useRef<number | null>(null);
+  useEffect(() => {
+    const index = focusFrom.current;
+    if (index === null || state.status !== "ready") return;
+    focusFrom.current = null;
+    const links = [...document.querySelectorAll<HTMLElement>("[data-contact-directory] [data-contact-link]")].filter((link) => link.offsetParent !== null);
+    links[index]?.focus();
+  }, [state.status, state.items.length]);
 
   function loadMore() {
     const current = stateRef.current;
     const next = startMore(current);
     if (next === current || current.nextCursor === null) return;
+    focusFrom.current = document.activeElement?.closest("[data-load-more], [data-retry-more]") ? current.items.length : null;
     setState(next);
     void load(next.generation, next.query, current.nextCursor);
   }
 
   const view = state.query.archived ? "archived" : "active";
-  const status = state.status === "ready" ? copy.list.shown.replace("{count}", String(state.items.length)) : "";
+  const status = state.status === "ready" ? fillText(copy.list.shown, { count: state.items.length }) : "";
   const searching = state.query.search.trim() !== "";
   const base = `/${locale}/w/${workspaceId}/contacts`;
   const ToastProvider = actions.ToastProvider;
@@ -241,10 +261,11 @@ function DirectoryBody({
 
   const rowActions = (contact: ContactView) =>
     canWrite ? (
-      <div className="flex flex-wrap gap-1" role="group" aria-label={copy.list.rowActions.replace("{name}", contact.displayName)}>
+      <div className="flex flex-wrap gap-1" role="group" aria-label={fillText(copy.list.rowActions, { name: contact.displayName })}>
         {!contact.archived && (
           <Button type="button" intent="ghost" size="sm" iconStart={<Pencil aria-hidden />} loading={busy === contact.id} onClick={() => onEdit(contact.id)} data-row-edit>
             {copy.detail.edit}
+            <span className="sr-only">: {contact.displayName}</span>
           </Button>
         )}
         <Button
@@ -257,15 +278,18 @@ function DirectoryBody({
           data-row-state={contact.archived ? "restore" : "archive"}
         >
           {contact.archived ? copy.detail.restore : copy.detail.archive}
+          <span className="sr-only">: {contact.displayName}</span>
         </Button>
       </div>
     ) : null;
 
   const stateBadge = (contact: ContactView) => <Badge tone={contact.archived ? "neutral" : "success"}>{contact.archived ? copy.states.archived : copy.states.active}</Badge>;
   const nameLink = (contact: ContactView) => (
-    <Link href={`${base}/${contact.id}`} className="font-semibold text-dr-link underline-offset-2 hover:underline [overflow-wrap:anywhere]" data-contact-link>
-      {contact.displayName}
-    </Link>
+    <DsLink asChild variant="standalone" className="font-semibold [overflow-wrap:anywhere]">
+      <Link href={`${base}/${contact.id}`} data-contact-link>
+        {contact.displayName}
+      </Link>
+    </DsLink>
   );
 
   return (
@@ -292,8 +316,8 @@ function DirectoryBody({
                 <td className="px-4 py-3">{copy.types[contact.type]}</td>
                 <td className="max-w-72 px-4 py-3 [overflow-wrap:anywhere]">{contact.email}</td>
                 <td className="px-4 py-3">{copy.locales[contact.locale]}</td>
-                <td className="px-4 py-3">{stateBadge(contact)}</td>
-                {canWrite && <td className="px-4 py-2">{rowActions(contact)}</td>}
+                <td className="whitespace-nowrap px-4 py-3">{stateBadge(contact)}</td>
+                {canWrite && <td className="whitespace-nowrap px-4 py-2">{rowActions(contact)}</td>}
               </tr>
             ))}
           </tbody>

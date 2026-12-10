@@ -1,6 +1,7 @@
 import type { ContactMessages } from "../i18n/messages/contacts.ts";
 import type { ContactFailure } from "./contactApi.ts";
 import type { ContactField, FieldProblem, FieldProblems } from "./contactRules.ts";
+import { fillText } from "./text.ts";
 
 /*
  * From a failure to the portal's own words (C01-T02 AC-8). API text, codes and identifiers never reach the page. Field
@@ -37,7 +38,7 @@ export function failureText(failure: ContactFailure, context: Context, copy: Con
     case "unauthenticated":
       return copy.sessionExpired;
     case "rateLimited":
-      return failure.retryAfterSeconds === null ? copy.rateLimited : copy.rateLimitedSeconds.replace("{seconds}", String(failure.retryAfterSeconds));
+      return failure.retryAfterSeconds === null ? copy.rateLimited : fillText(copy.rateLimitedSeconds, { seconds: failure.retryAfterSeconds });
     case "inProgress":
       return copy.inProgress;
     case "idempotencyConflict":

@@ -8,6 +8,7 @@ import { ErrorState } from "@docrelay/ui/error-state";
 import { LoadingState } from "@docrelay/ui/loading-state";
 import { PageHeader } from "@docrelay/ui/page-header";
 import { Archive, ArchiveRestore, ArrowLeft, Pencil } from "lucide-react";
+import { Link as DsLink } from "@docrelay/ui/link";
 import Link from "next/link";
 import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 
@@ -15,6 +16,7 @@ import { formatDateTime } from "../../lib/i18n/format.ts";
 import type { Locale } from "../../lib/i18n/locales.ts";
 import type { ContactMessages } from "../../lib/i18n/messages/contacts.ts";
 import { createContactApi, type ContactFailure, type ContactResult, type LoadedContact } from "../../lib/contacts/contactApi.ts";
+import { goToSignIn } from "../../lib/contacts/text.ts";
 import { useContactActions } from "./useContactActions.tsx";
 
 const noSubscription = () => () => {};
@@ -54,9 +56,7 @@ export function ContactDetailView({
       if (result.ok) setLoad({ status: "ready", loaded: result.value });
       else if (result.failure.kind === "notFound") setLoad({ status: "notFound" });
       else if (result.failure.kind === "unauthenticated") {
-        // A full load on purpose (as in W01): the sign-in page starts a fresh session.
-        // eslint-disable-next-line @next/next/no-location-assign-relative-destination
-        window.location.assign(`/${locale}/login?reason=expired&returnTo=${encodeURIComponent(window.location.pathname)}`);
+        goToSignIn(locale);
       } else setLoad({ status: "failed", failure: result.failure });
     },
     [locale],
@@ -82,15 +82,18 @@ export function ContactDetailView({
     closeLabel,
     onChanged: (changed) => setLoad({ status: "ready", loaded: changed }),
     onGone: () => setLoad({ status: "notFound" }),
+    fallbackFocus: () => document.querySelector<HTMLElement>("[data-contact-detail] [data-back-to-contacts]"),
   });
   const ToastProvider = actions.ToastProvider;
   const d = copy.detail;
 
   const back = (
-    <Link href={listHref} className="inline-flex items-center gap-1 text-dr-link underline-offset-2 hover:underline" data-back-to-contacts>
-      <ArrowLeft aria-hidden className="size-4" />
-      {d.back}
-    </Link>
+    <DsLink asChild variant="standalone" className="inline-flex items-center gap-1">
+      <Link href={listHref} data-back-to-contacts>
+        <ArrowLeft aria-hidden className="size-4" />
+        {d.back}
+      </Link>
+    </DsLink>
   );
 
   let body;

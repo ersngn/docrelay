@@ -460,3 +460,14 @@ test("a contact answer without an ETag or with an unexpected shape is not truste
   const odd = createContactApi(W, (async () => json(200, { ...contact(), type: "robot" }, { etag: TAG })) as typeof fetch, "https://portal.docrelay.test");
   assert.deepEqual(await odd.get(C, "en"), { ok: false, failure: { kind: "unexpected" }, requestSent: true });
 });
+
+// ---------- review fixes: literal placeholders, the sign-in URL ----------
+
+test("placeholders are filled literally: $ patterns in a display name are never expanded", async () => {
+  const { fillText, expiredSignInUrl } = await import("../lib/contacts/text.ts");
+  assert.equal(fillText(contacts.en.stateDialog.archiveTitle, { name: "A$&B" }), "Archive A$&B?");
+  assert.equal(fillText(contacts.en.stateDialog.archiveTitle, { name: "$'$`$$" }), "Archive $'$`$$?");
+  assert.equal(fillText("{count} of {missing}", { count: 3 }), "3 of {missing}");
+  assert.equal(expiredSignInUrl("en", `/en/w/${W}/contacts/${C}`), `/en/login?returnTo=%2Fen%2Fw%2F${W}%2Fcontacts%2F${C}&reason=expired`);
+  assert.equal(expiredSignInUrl("tr", "//evil.test/x"), "/tr/login?reason=expired", "an unusable path falls back to the default");
+});
