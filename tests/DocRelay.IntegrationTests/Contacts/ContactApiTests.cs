@@ -569,6 +569,27 @@ public sealed class ContactApiTests(PostgresFixture fixture) : IAsyncLifetime
         Assert.Equal(["Grade 100%", "Yüzde %50 Ltd"], await Names("?search=%25"));
     }
 
+    /// <summary>I-7: the search key is rewritten in the same statement as the display name, so a rename is found only by its new name.</summary>
+    [Fact]
+    public async Task SRCH_03_a_renamed_contact_is_found_by_its_new_name_only()
+    {
+        var (id, etag) = await _kit.ContactAsync(email: "rename@example.test", displayName: "Gökçe Öztürk");
+        using (var renamed = await _kit.PatchAsync(_kit.Owner.Browser, id, new Dictionary<string, object?> { ["displayName"] = "Işıl Çelik" }, etag))
+        {
+            Assert.Equal(HttpStatusCode.OK, renamed.StatusCode);
+        }
+
+        async Task<int> Count(string query)
+        {
+            using var response = await _kit.ListAsync(_kit.Owner.Browser, query);
+            return (await JsonAsync(response)).GetProperty("items").GetArrayLength();
+        }
+
+        Assert.Equal(1, await Count("?search=isil%20celik"));
+        Assert.Equal(0, await Count("?search=gokce"));
+        Assert.Equal("isil celik", await Admin.ScalarAsync<string>(_kit.Db, "SELECT search_key FROM contacts.contacts WHERE id = $1", id));
+    }
+
     [Theory]
     [InlineData("?search=", "search")]
     [InlineData("?search=%20%20", "search")]

@@ -80,6 +80,10 @@ public sealed class MigrationScriptTests
         ["Workspaces/Migrations/20261209170844_WorkspaceOnboarding/011_grants.up.sql"] = "923ef7b35e5aeb9074fb53e11c1663731cd473c5fc352f490ba7cffee6323a5e",
         ["Workspaces/Migrations/20261209170844_WorkspaceOnboarding/012_foreign_keys.up.sql"] = "88ba2a0c33a36e2683f24acdf1a5cc2843dbb4db6552c460feb1e3bc1abede03",
         ["Workspaces/Migrations/20261209170844_WorkspaceOnboarding/090_restore_w00_state.down.sql"] = "41bdcc17857753ca7405eb0eaf65ebc36b5dcc7e6c2524ece197bf11c1d15f71",
+        // C01-T01 (design §5.2): RLS, grants and the registry foreign key of contacts.contacts.
+        ["Contacts/Migrations/20261210120103_ContactDirectory/010_row_level_security.up.sql"] = "413438dd768b3c9f296d100098db9c2b67ab5ad443ee4d9817959218c88248df",
+        ["Contacts/Migrations/20261210120103_ContactDirectory/011_grants.up.sql"] = "a1ba844742b6cf47f2337e1afa48f0cece414cf199bc1a8ccf3193ae764d8481",
+        ["Contacts/Migrations/20261210120103_ContactDirectory/012_foreign_keys.up.sql"] = "a7f75a3156073c115f3dc00e7dbb1842464c0a73421aefadb865e29b2abba55d",
     };
 
     [Fact]
