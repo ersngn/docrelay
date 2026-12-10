@@ -223,10 +223,10 @@ for (const locale of ["tr", "en"] as const) {
     await page.locator("[data-edit-contact]").click();
     await expect(page.getByRole("dialog", { name: c.form.editTitle })).toBeVisible();
     await select(page, c.form.localeLabel, c.locales.en);
-    await page.locator("[data-remove-reference]").click();
+    const removal = page.getByRole("dialog").getByRole("checkbox", { name: c.form.removeReference });
+    await removal.check();
+    await expect(removal).toBeChecked();
     await expect(page.locator("[data-form-notice]")).toHaveText(c.form.referenceWillBeRemoved);
-    await expect(page.locator("[data-remove-reference]")).toHaveAttribute("aria-pressed", "true");
-    await expect(page.locator("[data-remove-reference]")).toHaveText(c.form.removeReference);
     await shot(page, testInfo, `${locale}-contact-edit-remove-reference`);
     await submitForm(page);
     await expect(page.getByRole("status").filter({ hasText: c.toasts.updated })).toBeVisible();
@@ -256,6 +256,10 @@ for (const locale of ["tr", "en"] as const) {
     await page.locator("[data-contact-table] [data-row-state=restore]").click();
     await page.locator("[data-state-confirm]").click();
     await expect(page.getByRole("dialog").getByText(c.failures.restoreDuplicate)).toBeVisible();
+    // Terminal: no confirm button; focus is on Close (accessibility review R2).
+    await expect(page.locator("[data-state-confirm]")).toHaveCount(0);
+    await expect(page.locator("[data-state-cancel]")).toHaveText(c.stateDialog.close);
+    await expect(page.locator("[data-state-cancel]")).toBeFocused();
     await shot(page, testInfo, `${locale}-contact-restore-blocked`);
     await page.locator("[data-state-cancel]").click();
     await page.locator("[data-view=active]").click();
@@ -318,6 +322,24 @@ test("CT3: more than one page loads with Show more, without duplicates; 320 px r
   }
   await page.goto(`/tr/w/${workspaceId}/contacts`);
   await expect(page.locator("[data-contact-table] tbody tr")).toHaveCount(25);
+  // A failed page: focus moves to the retry control, and nothing pulls focus away afterwards (code review).
+  let failOnce = true;
+  await page.route("**/api/v1/workspaces/*/contacts?*cursor=*", async (route) => {
+    if (failOnce) {
+      failOnce = false;
+      await route.abort("failed");
+    } else await route.continue();
+  });
+  await page.locator("[data-load-more]").click();
+  await expect(page.locator("[data-retry-more]")).toBeFocused();
+  await page.locator("[data-contact-search]").click();
+  await page.keyboard.type("Kişi 0");
+  await expect(page.locator("[data-contact-table] tbody tr")).not.toHaveCount(25);
+  await page.waitForTimeout(500);
+  await expect(page.locator("[data-contact-search]")).toBeFocused();
+  await page.locator("[data-contact-search]").fill("");
+  await expect(page.locator("[data-contact-table] tbody tr")).toHaveCount(25);
+  await page.unroute("**/api/v1/workspaces/*/contacts?*cursor=*");
   await page.locator("[data-load-more]").click();
   await expect(page.locator("[data-contact-table] tbody tr")).toHaveCount(27);
   await expect(page.locator("[data-load-more]")).toHaveCount(0);
@@ -524,4 +546,13 @@ test("CT6: component wiring against the real API — same key on a retry, 412 on
   await expect(page.getByRole("status").filter({ hasText: c.toasts.created })).toBeVisible();
   await expect(page.locator("[data-contact-table] tbody tr")).toHaveCount(1);
   await expect(page.locator("[data-contact-table]").getByRole("link", { name: "Zeynep Arslan" })).toHaveCount(0);
+
+  // (g) An edit while a search is active reloads the results from the server; focus then returns to that contact's row.
+  const ayse = page.locator("[data-contact-table] tbody tr", { has: page.getByRole("link", { name: "Ayşe Kaya" }) });
+  await ayse.locator("[data-row-edit]").click();
+  await select(page, c.form.localeLabel, c.locales.en);
+  await submitForm(page);
+  await expect(page.getByRole("status").filter({ hasText: c.toasts.updated })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest("[data-contact-row]"))).toBe(true);
+  expect(await page.evaluate(() => document.activeElement?.closest("[data-contact-row]")?.textContent ?? "")).toContain("Ayşe Kaya");
 });

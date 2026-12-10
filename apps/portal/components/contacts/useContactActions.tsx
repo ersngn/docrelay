@@ -60,6 +60,12 @@ export function useContactActions({
     const target = opener.current;
     opener.current = null;
     requestAnimationFrame(() => {
+      // Only when focus was actually lost (the page body, or still inside the closing drawer or dialog). If something
+      // already placed it (the directory refocuses a changed row after its list has committed), that wins: a fast
+      // answer can arrive within this frame (C01-T02 CT6 (g)).
+      const active = document.activeElement;
+      const lost = active === null || active === document.body || !active.isConnected || active.closest("[role=dialog]") !== null;
+      if (!lost) return;
       if (target?.isConnected) target.focus();
       else fallbackFocus()?.focus();
     });

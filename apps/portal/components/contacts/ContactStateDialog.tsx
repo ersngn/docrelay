@@ -3,7 +3,7 @@
 import { Banner } from "@docrelay/ui/banner";
 import { Button } from "@docrelay/ui/button";
 import { Dialog, DialogContent } from "@docrelay/ui/dialog";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { Locale } from "../../lib/i18n/locales.ts";
 import type { ContactMessages } from "../../lib/i18n/messages/contacts.ts";
@@ -131,8 +131,13 @@ function StateBody({
 
   const ambiguous = failure !== null && isAmbiguous(failure);
   const stale = failure !== null && (failure.kind === "versionMismatch" || failure.kind === "stateConflict" || failure.kind === "notFound" || failure.kind === "preconditionRequired");
-  // A restore refused because an active contact uses the email cannot succeed by retrying: only Cancel stays.
+  // A restore refused because an active contact uses the email cannot succeed by retrying: only Close stays, and it
+  // takes focus, because the focused confirm button has just been removed (accessibility review R2).
   const terminal = failure !== null && (failure.kind === "duplicate" || failure.kind === "forbidden" || failure.kind === "idempotencyConflict");
+  const closeButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (terminal) closeButton.current?.focus();
+  }, [terminal]);
 
   return (
     <DialogContent
@@ -142,8 +147,8 @@ function StateBody({
       closeLabel={closeLabel}
       footer={
         <>
-          <Button type="button" intent="secondary" onClick={onClose} disabled={working} data-state-cancel>
-            {d.cancel}
+          <Button ref={closeButton} type="button" intent="secondary" onClick={onClose} disabled={working} data-state-cancel>
+            {terminal ? d.close : d.cancel}
           </Button>
           {terminal ? null : stale ? (
             // Replaces the focused confirm button, so it takes focus itself (accessibility review).

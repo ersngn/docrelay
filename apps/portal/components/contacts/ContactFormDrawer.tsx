@@ -2,6 +2,7 @@
 
 import { Banner } from "@docrelay/ui/banner";
 import { Button } from "@docrelay/ui/button";
+import { Checkbox } from "@docrelay/ui/checkbox";
 import { Dialog, DialogContent } from "@docrelay/ui/dialog";
 import { Drawer, DrawerContent } from "@docrelay/ui/drawer";
 import { RadioGroup } from "@docrelay/ui/radio-group";
@@ -351,7 +352,7 @@ function FormBody({
           <p className="sr-only" role="status" aria-live="polite" data-form-notice>
             {notice ?? ""}
           </p>
-          {notice === f.latestLoaded && <Banner tone="info" title={f.latestLoaded} />}
+          {notice === f.latestLoaded && <Banner tone="info" title={f.latestLoaded} live="off" />}
           <Controller
             control={form.control}
             name="type"
@@ -404,18 +405,9 @@ function FormBody({
               {...form.register("externalRef")}
             />
             {mode === "edit" && hadReference && (
-              <div className="flex">
-                <Button
-                  type="button"
-                  intent="ghost"
-                  size="sm"
-                  aria-pressed={removeReference}
-                  onClick={toggleRemoval}
-                  data-remove-reference
-                >
-                  {/* A constant name with aria-pressed: "Remove reference, pressed" means it will be removed. */}
-                  {f.removeReference}
-                </Button>
+              // A native checkbox (accessibility review N1): its checked state is visible and announced.
+              <div data-remove-reference>
+                <Checkbox label={f.removeReference} checked={removeReference} onCheckedChange={() => toggleRemoval()} />
               </div>
             )}
           </div>

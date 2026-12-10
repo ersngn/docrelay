@@ -76,7 +76,7 @@ const en = {
     localePlaceholder: "Select a language",
     externalRefLabel: "External reference (optional)",
     externalRefHint: "Your own ID for this contact, for example from your CRM.",
-    removeReference: "Remove reference",
+    removeReference: "Remove the reference when I save",
     referenceWillBeRemoved: "The external reference will be removed when you save.",
     referenceKept: "The external reference will be kept.",
     latestLoaded: "The latest version is loaded. Make your changes again.",
@@ -111,6 +111,7 @@ const en = {
     restoreConfirm: "Restore contact",
     working: "Working…",
     cancel: "Cancel",
+    close: "Close",
   },
   toasts: {
     created: "Contact added.",
@@ -216,7 +217,7 @@ const tr: ContactMessages = {
     localePlaceholder: "Bir dil seçin",
     externalRefLabel: "Harici referans (isteğe bağlı)",
     externalRefHint: "Bu kişi için kendi kimliğiniz; örneğin CRM'inizden.",
-    removeReference: "Referansı kaldır",
+    removeReference: "Kaydettiğimde referansı kaldır",
     referenceWillBeRemoved: "Harici referans kaydettiğinizde kaldırılacak.",
     referenceKept: "Harici referans korunacak.",
     latestLoaded: "En son sürüm yüklendi. Değişikliklerinizi yeniden yapın.",
@@ -251,6 +252,7 @@ const tr: ContactMessages = {
     restoreConfirm: "Kişiyi geri yükle",
     working: "İşleniyor…",
     cancel: "Vazgeç",
+    close: "Kapat",
   },
   toasts: {
     created: "Kişi eklendi.",

@@ -47,6 +47,12 @@ export function ContactDirectory({
   const [state, setState] = useState<DirectoryState>(() => initialDirectory());
   const [searchText, setSearchText] = useState("");
   const controller = useRef<AbortController | null>(null);
+  // The index of the first contact a "Show more" will add, while that request runs (see the focus effect below).
+  const focusFrom = useRef<number | null>(null);
+  // The contact an edit, archive or restore changed: after the list has committed (and, with a search, after the server
+  // answered again), focus returns to that row's first control, or to the list panel when the row left the view
+  // (accessibility review N2/N3: after the commit, never racing it).
+  const refocusRow = useRef<string | null>(null);
   const generationRef = useRef(state.generation);
   // The latest committed state, for event handlers and the debounce (written after render, never during it).
   const stateRef = useRef(state);
@@ -74,6 +80,7 @@ export function ContactDirectory({
 
   const run = useCallback(
     (query: DirectoryQuery) => {
+      focusFrom.current = null; // a new query never moves focus when its page arrives (code review, confirmation round)
       const generation = ++generationRef.current;
       setState((current) => startQuery(current, query, generation));
       void load(generation, query, null);
@@ -102,6 +109,7 @@ export function ContactDirectory({
     closeLabel,
     onChanged: (changed: LoadedContact, how) => {
       const current = stateRef.current;
+      if (how !== "created") refocusRow.current = changed.contact.id;
       // With a search active, or while the first page is still loading, only the server knows whether the contact belongs
       // in this view: ask it again instead of guessing (code review Minor-2; no client-side filtering).
       if (current.query.search.trim() !== "" || current.status === "loading") {
@@ -120,12 +128,27 @@ export function ContactDirectory({
     fallbackFocus: () => document.querySelector<HTMLElement>("[data-contact-directory] [role=tabpanel]"),
   });
 
-  // "Show more": focus moves to the first newly shown contact, because the button disappears on the last page.
-  const focusFrom = useRef<number | null>(null);
+  useEffect(() => {
+    const id = refocusRow.current;
+    if (id === null || state.status === "loading" || state.status === "loadingMore") return;
+    refocusRow.current = null;
+    const control = [...document.querySelectorAll<HTMLElement>(`[data-contact-row="${id}"] button, [data-contact-card="${id}"] button`)].find(
+      (element) => element.offsetParent !== null,
+    );
+    (control ?? document.querySelector<HTMLElement>("[data-contact-directory] [role=tabpanel]"))?.focus();
+  }, [state]);
+
+  // "Show more": focus moves to the first newly shown contact, because the button disappears on the last page; when the
+  // page fails, to the retry button that replaced it. Any other outcome drops the target, so focus never jumps later.
   useEffect(() => {
     const index = focusFrom.current;
-    if (index === null || state.status !== "ready") return;
+    if (index === null || state.status === "loadingMore") return;
     focusFrom.current = null;
+    if (state.status === "failedMore") {
+      document.querySelector<HTMLElement>("[data-contact-directory] [data-retry-more]")?.focus();
+      return;
+    }
+    if (state.status !== "ready") return;
     const links = [...document.querySelectorAll<HTMLElement>("[data-contact-directory] [data-contact-link]")].filter((link) => link.offsetParent !== null);
     links[index]?.focus();
   }, [state.status, state.items.length]);
