@@ -41,20 +41,23 @@ public sealed class ContactOwnerDecisionApiTests(PostgresFixture fixture) : IAsy
     // ---------- A ----------
 
     [Theory]
-    [InlineData("‮")] // RIGHT-TO-LEFT OVERRIDE
-    [InlineData("⁧")] // RIGHT-TO-LEFT ISOLATE
-    [InlineData("​")] // ZERO WIDTH SPACE
-    [InlineData("‍")] // ZERO WIDTH JOINER
-    [InlineData("﻿")] // BOM
+    [InlineData("\u202E")] // RIGHT-TO-LEFT OVERRIDE
+    [InlineData("\u2067")] // RIGHT-TO-LEFT ISOLATE
+    [InlineData("\u200B")] // ZERO WIDTH SPACE
+    [InlineData("\u200D")] // ZERO WIDTH JOINER
+    [InlineData("\uFEFF")] // BOM
     [InlineData("\U000E0041")] // TAG (astral Cf)
     [InlineData("\u0085")] // C1 control
     public async Task A_create_and_update_reject_format_and_control_characters_in_external_ref(string prohibited)
     {
         var body = Body(email: $"a{Guid.NewGuid():N}@example.test", externalRef: "SENTINEL" + prohibited + "42");
+        var empty = await _kit.EffectsAsync();
         using (var create = await _kit.CreateAsync(_kit.Owner.Browser, body, NewKey()))
         {
             await AssertExternalRefRejectedAsync(create, prohibited);
         }
+
+        Assert.Equal(empty, await _kit.EffectsAsync()); // the rejected create wrote nothing
 
         var (id, etag) = await _kit.ContactAsync(email: $"b{Guid.NewGuid():N}@example.test", externalRef: "CRM-1");
         var before = await _kit.EffectsAsync();
@@ -167,12 +170,34 @@ public sealed class ContactOwnerDecisionApiTests(PostgresFixture fixture) : IAsy
     [Fact]
     public async Task B_a_well_formed_body_still_meets_authorization_so_the_equivalence_is_not_vacuous()
     {
+        // The same four principals as the equivalence test, with well-formed create and update bodies: each row answers
+        // differently, so identical malformed answers can only come from validation that ran before authorization.
+        var (contactId, etag) = await _kit.ContactAsync(email: "target@example.test");
         var outsider = await _kit.Workspaces.SignedInUserAsync(_kit.Host);
-        using var member = await _kit.CreateAsync(_kit.Owner.Browser, Body(email: "ok@example.test"), NewKey());
-        using var stranger = await _kit.CreateAsync(outsider.Browser, Body(email: "ok2@example.test"), NewKey());
-        using var missing = await _kit.CreateAsync(_kit.Owner.Browser, Body(email: "ok3@example.test"), NewKey(), Guid.NewGuid());
-        Assert.Equal(HttpStatusCode.Created, member.StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, stranger.StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        var viewer = await _kit.MemberAsync("viewer");
+        var update = new Dictionary<string, object?> { ["locale"] = "en" };
+
+        using (var member = await _kit.CreateAsync(_kit.Owner.Browser, Body(email: "ok@example.test"), NewKey()))
+        using (var reader = await _kit.CreateAsync(viewer.Browser, Body(email: "ok1@example.test"), NewKey()))
+        using (var stranger = await _kit.CreateAsync(outsider.Browser, Body(email: "ok2@example.test"), NewKey()))
+        using (var missing = await _kit.CreateAsync(_kit.Owner.Browser, Body(email: "ok3@example.test"), NewKey(), Guid.NewGuid()))
+        {
+            Assert.Equal(HttpStatusCode.Created, member.StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, reader.StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, stranger.StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        }
+
+        using (var reader = await _kit.PatchAsync(viewer.Browser, contactId, update, etag))
+        using (var stranger = await _kit.PatchAsync(outsider.Browser, contactId, update, etag))
+        using (var missing = await _kit.PatchAsync(_kit.Owner.Browser, contactId, update, etag, Guid.NewGuid()))
+        {
+            Assert.Equal(HttpStatusCode.Forbidden, reader.StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, stranger.StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        }
+
+        using var owner = await _kit.PatchAsync(_kit.Owner.Browser, contactId, update, etag);
+        Assert.Equal(HttpStatusCode.OK, owner.StatusCode);
     }
 }

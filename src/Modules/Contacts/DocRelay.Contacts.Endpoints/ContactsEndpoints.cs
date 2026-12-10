@@ -1,7 +1,7 @@
 using System.Globalization;
-using System.Text.Unicode;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Unicode;
 using DocRelay.BuildingBlocks.Application.Cqrs;
 using DocRelay.BuildingBlocks.Application.Results;
 using DocRelay.BuildingBlocks.Endpoints.Http;
@@ -233,7 +233,8 @@ public sealed class ContactsEndpoints : IEndpointModule
     /// <summary>
     /// Reads a member name or a string value. On a valid UTF-8 document, System.Text.Json throws
     /// <see cref="InvalidOperationException"/> here only for an escape that is not valid UTF-16 (a lone surrogate), so that
-    /// is the one exception mapped to <c>false</c>. A wrong element kind is a programming error and throws before the read.
+    /// is the one exception mapped to <c>false</c>. A wrong element kind is a programming error and throws before the read; a
+    /// disposed document (<see cref="ObjectDisposedException"/>, also an <see cref="InvalidOperationException"/>) propagates.
     /// </summary>
     internal static bool TryReadText(JsonElement value, out string text)
     {
@@ -247,7 +248,7 @@ public sealed class ContactsEndpoints : IEndpointModule
             text = value.GetString()!;
             return true;
         }
-        catch (InvalidOperationException)
+        catch (InvalidOperationException error) when (error is not ObjectDisposedException)
         {
             text = "";
             return false;
@@ -262,7 +263,7 @@ public sealed class ContactsEndpoints : IEndpointModule
             name = member.Name;
             return true;
         }
-        catch (InvalidOperationException)
+        catch (InvalidOperationException error) when (error is not ObjectDisposedException)
         {
             name = "";
             return false;

@@ -19,21 +19,21 @@ public sealed class ContactOwnerDecisionTests
     // ---------- A: externalRef ----------
 
     [Theory]
-    [InlineData("‮", "RIGHT-TO-LEFT OVERRIDE (bidi override)")]
-    [InlineData("‭", "LEFT-TO-RIGHT OVERRIDE")]
-    [InlineData("‪", "LEFT-TO-RIGHT EMBEDDING")]
-    [InlineData("‬", "POP DIRECTIONAL FORMATTING")]
-    [InlineData("⁦", "LEFT-TO-RIGHT ISOLATE")]
-    [InlineData("⁧", "RIGHT-TO-LEFT ISOLATE")]
-    [InlineData("⁩", "POP DIRECTIONAL ISOLATE")]
-    [InlineData("‎", "LEFT-TO-RIGHT MARK")]
-    [InlineData("؜", "ARABIC LETTER MARK")]
-    [InlineData("​", "ZERO WIDTH SPACE")]
-    [InlineData("‌", "ZERO WIDTH NON-JOINER")]
-    [InlineData("‍", "ZERO WIDTH JOINER")]
-    [InlineData("⁠", "WORD JOINER")]
-    [InlineData("﻿", "ZERO WIDTH NO-BREAK SPACE (BOM)")]
-    [InlineData("­", "SOFT HYPHEN")]
+    [InlineData("\u202E", "RIGHT-TO-LEFT OVERRIDE (bidi override)")]
+    [InlineData("\u202D", "LEFT-TO-RIGHT OVERRIDE")]
+    [InlineData("\u202A", "LEFT-TO-RIGHT EMBEDDING")]
+    [InlineData("\u202C", "POP DIRECTIONAL FORMATTING")]
+    [InlineData("\u2066", "LEFT-TO-RIGHT ISOLATE")]
+    [InlineData("\u2067", "RIGHT-TO-LEFT ISOLATE")]
+    [InlineData("\u2069", "POP DIRECTIONAL ISOLATE")]
+    [InlineData("\u200E", "LEFT-TO-RIGHT MARK")]
+    [InlineData("\u061C", "ARABIC LETTER MARK")]
+    [InlineData("\u200B", "ZERO WIDTH SPACE")]
+    [InlineData("\u200C", "ZERO WIDTH NON-JOINER")]
+    [InlineData("\u200D", "ZERO WIDTH JOINER")]
+    [InlineData("\u2060", "WORD JOINER")]
+    [InlineData("\uFEFF", "ZERO WIDTH NO-BREAK SPACE (BOM)")]
+    [InlineData("\u00AD", "SOFT HYPHEN")]
     [InlineData("\U000E0041", "TAG LATIN CAPITAL LETTER A (astral Cf)")]
     [InlineData("\u0000", "NUL (Cc)")]
     [InlineData("\u0007", "BELL (Cc)")]
@@ -69,8 +69,8 @@ public sealed class ContactOwnerDecisionTests
     public void A_the_rule_is_specific_to_external_references()
     {
         // displayName keeps its W01 rule (joiners allowed for scripts that need them); search keeps its Cc-only check.
-        Assert.Equal(ContactFieldProblem.None, ContactRules.CheckDisplayName("می‌خواهم", out _));
-        Assert.False(ContactRules.HasControl("a​b"));
+        Assert.Equal(ContactFieldProblem.None, ContactRules.CheckDisplayName("می\u200Cخواهم", out _));
+        Assert.False(ContactRules.HasControl("a\u200Bb"));
     }
 
     // ---------- B: body-shape validation ----------
@@ -84,11 +84,11 @@ public sealed class ContactOwnerDecisionTests
     [Fact]
     public void A_B_create_and_update_carry_the_external_reference_text_unchanged_to_validation()
     {
-        var create = Parse("""{"externalRef":"a‮b"}""", isUpdate: false);
-        Assert.Equal("a‮b", create.Value.ExternalRef);
-        var update = Parse("""{"externalRef":"a​b"}""", isUpdate: true);
+        var create = Parse("""{"externalRef":"a\u202Eb"}""", isUpdate: false);
+        Assert.Equal("a\u202Eb", create.Value.ExternalRef);
+        var update = Parse("""{"externalRef":"a\u200Bb"}""", isUpdate: true);
         Assert.True(update.Value.ExternalRefPresent);
-        Assert.Equal("a​b", update.Value.ExternalRef);
+        Assert.Equal("a\u200Bb", update.Value.ExternalRef);
         var cleared = Parse("""{"externalRef":null}""", isUpdate: true);
         Assert.True(cleared.Value.ExternalRefPresent);
         Assert.Null(cleared.Value.ExternalRef);
@@ -162,10 +162,14 @@ public sealed class ContactOwnerDecisionTests
     public async Task B_expected_encoding_and_syntax_failures_are_a_body_400(string json) =>
         Assert.Equal(("body", "INVALID_FORMAT"), await RejectedAsync(Request(Encoding.UTF8.GetBytes(json))));
 
-    [Fact]
-    public async Task B_invalid_utf8_is_rejected_by_validation_not_by_an_exception()
+    [Theory]
+    [InlineData("""{"displayName":"A?"}""")] // in a value that is read
+    [InlineData("""{"secretMember":"A?"}""")] // in a value that is never read (review R1: unknown member first)
+    [InlineData("""{"type":"person","type":"A?"}""")] // after a duplicate member (review R1)
+    [InlineData("""{"type":{"a":"A?"}}""")] // in a nested value (code review: non-string member first)
+    public async Task B_invalid_utf8_anywhere_is_rejected_by_validation_not_by_an_exception(string template)
     {
-        var bytes = Encoding.UTF8.GetBytes("""{"displayName":"A?"}""");
+        var bytes = Encoding.UTF8.GetBytes(template);
         bytes[Array.IndexOf(bytes, (byte)'?')] = 0xFF;
         Assert.Equal(("body", "INVALID_FORMAT"), await RejectedAsync(Request(bytes)));
     }
@@ -218,6 +222,17 @@ public sealed class ContactOwnerDecisionTests
     {
         using var document = JsonDocument.Parse("""{"n":1}""");
         Assert.Throws<ArgumentException>(() => ContactsEndpoints.TryReadText(document.RootElement.GetProperty("n"), out _));
+    }
+
+    [Fact]
+    public void B_reading_a_disposed_document_is_a_programming_error_not_a_validation_error()
+    {
+        var document = JsonDocument.Parse("""{"a":"text"}""");
+        var element = document.RootElement.GetProperty("a");
+        var member = document.RootElement.EnumerateObject().First();
+        document.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => ContactsEndpoints.TryReadText(element, out _));
+        Assert.Throws<ObjectDisposedException>(() => ContactsEndpoints.TryReadName(member, out _));
     }
 
     [Fact]
