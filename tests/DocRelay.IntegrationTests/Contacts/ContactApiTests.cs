@@ -557,6 +557,16 @@ public sealed class ContactApiTests(PostgresFixture fixture) : IAsyncLifetime
         Assert.Equal(["Yüzde %50 Ltd"], await Names("?search=per_")); // a literal _
         Assert.Empty(await Names("?search=%5C")); // a literal backslash matches nothing
         Assert.Equal(4, (await Names("")).Count); // omitted: no search predicate
+
+        // Decisive literal checks: an unescaped LIKE would let '_' and '%' match any character or sequence.
+        await _kit.ContactAsync(email: "axb@example.test", displayName: "Axb Studio");
+        await _kit.ContactAsync(email: "a_b@example.test", displayName: "A_b Studio");
+        await _kit.ContactAsync(email: "t1000@example.test", displayName: "Grade 1000");
+        await _kit.ContactAsync(email: "t100p@example.test", displayName: "Grade 100%");
+        Assert.Equal(["A_b Studio"], await Names("?search=a_b"));
+        Assert.Equal(["Grade 100%"], await Names("?search=100%25"));
+        Assert.Equal(["A_b Studio", "Yüzde %50 Ltd"], await Names("?search=_")); // the second one by its email per_cent@…
+        Assert.Equal(["Grade 100%", "Yüzde %50 Ltd"], await Names("?search=%25"));
     }
 
     [Theory]
