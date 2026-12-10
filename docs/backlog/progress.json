@@ -58,6 +58,18 @@
       ],
       "verification": "Main push runs 47111061047, 48000924972 (attempt 6), 48023621515 (attempt 2), 48060791493 (attempt 2): CI gate green on every merge commit. PRs #37-#39 had no pre-merge CI (billing); recorded as a process deviation in the evidence",
       "laterNote": "Not closed by I01: AT-01 (spans I02, W01, C01, K01, K02); production gates (A4.13 timing, abuse ceiling, TLS/proxy, key store and rotation, retention, telemetry redaction, email provider D-01) and legal gates (terms, privacy, marketing consent) stay open"
+    },
+    "I02": {
+      "evidence": "docs/evidence/I02.md",
+      "pr": "#40",
+      "mergedCommit": "a6a117fa470e6e7346f9471a32eb9fe87219fc83",
+      "criteria": [
+        "Doğru parola ve doğrulama geçerli session üretir — BusinessSessionTests.T1, T11, T12; SessionUnitTests; SessionFaultTests.T2; e2e-identity/signin.spec.ts",
+        "Hatalı giriş generic hata ve rate limit verir — BusinessSessionTests.T3, T5, T6",
+        "Çıkışta session iptal edilir ve CSRF denetlenir — BusinessSessionTests.T9 (both), T10, T15"
+      ],
+      "verification": "Main push run 48318817968 attempt 2 (2026-12-10), range 9a09d9f..a6a117f, backend+frontend+contract, CI gate green, .NET 2234/2234; no pre-merge CI (billing), recorded as a process deviation in evidence §23",
+      "laterNote": "Not closed by I02: AT-01; API-01/API-04 halves owned by A02 and H03; deviations D1-D10 including the pre-launch JavaScript-required explanation; production requirements of evidence §7 and §13.1 (key-ring separation validation, session retention, A4.13)"
     }
   },
   "blocked": {},
