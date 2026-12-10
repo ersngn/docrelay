@@ -92,7 +92,7 @@ internal sealed class SessionTestKit : IAsyncDisposable
     /// through the PostgreSQL tenant unit of work as <c>docrelay_app</c>), on the shared key ring.
     /// </summary>
     public Task<TestApiHost> StartWorkspacesAsync(IDictionary<string, string?>? overrides = null, Action<IServiceCollection>? afterComposition = null,
-        bool generateKeys = true)
+        bool generateKeys = true, bool durableIdempotency = false)
     {
         var settings = new Dictionary<string, string?>
         {
@@ -107,8 +107,9 @@ internal sealed class SessionTestKit : IAsyncDisposable
             settings[key] = value;
         }
 
-        return TestApiHost.StartAsync(settings: Settings(settings), configure: b => b.Logging.AddProvider(Logs), realAuthentication: true,
-            afterComposition: afterComposition, realTenantPersistence: true);
+        // C01: idempotent commands run on the production durable store (messaging.idempotency_requests), never the double.
+        return TestApiHost.StartAsync(withIdempotencyDouble: !durableIdempotency, settings: Settings(settings), configure: b => b.Logging.AddProvider(Logs),
+            realAuthentication: true, afterComposition: afterComposition, realTenantPersistence: true);
     }
 
     /// <summary>A replica on the same key ring that never generates keys (the production multi-instance shape).</summary>
@@ -266,7 +267,16 @@ internal sealed class SessionBrowser
         }
 
         request.Headers.Add(TestApiHost.PeerAddressHeader, Peer);
-        if (json is not null)
+        if (json is RawBytes bytes)
+        {
+            request.Content = new ByteArrayContent(bytes.Body);
+            request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(bytes.ContentType);
+        }
+        else if (json is RawJson raw)
+        {
+            request.Content = new StringContent(raw.Text, Encoding.UTF8, raw.ContentType); // exact bytes (C01 body-shape tests)
+        }
+        else if (json is not null)
         {
             request.Content = new StringContent(JsonSerializer.Serialize(json), Encoding.UTF8, "application/json");
         }
@@ -287,3 +297,9 @@ internal sealed class SessionBrowser
         return response;
     }
 }
+
+/// <summary>A request body sent exactly as written (duplicate members, explicit nulls, other content types).</summary>
+internal sealed record RawJson(string Text, string ContentType = "application/json");
+
+/// <summary>A request body sent as exact bytes (for example invalid UTF-8).</summary>
+internal sealed record RawBytes(byte[] Body, string ContentType = "application/json");

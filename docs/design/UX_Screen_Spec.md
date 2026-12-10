@@ -665,7 +665,7 @@ Erişilebilirlik: mantıklı heading, form-label ilişkisi, erişilebilir ad, vi
 | UX-D04 / D-07 | Kota sayımı, batch rezervasyonu, storage ve grace; commercial review. |
 | UX-D05 / D-11 | Yeniden açma/override, iptal ve gerekçe sınırları; Owner/Admin, security review. |
 | UX-D06 | Bir zorunlu öğe şartı, review-first auto-complete, gönderim dili ve taslak autosave; product review. |
-| UX-D07 | Viewer preview/download ve Member contact kapsamı; permission matrisi onayı. |
+| UX-D07 | Viewer preview/download ve Member contact kapsamı; permission matrisi onayı. **Contacts kısmı karara bağlandı (owner, 2026-12-10, C01):** contact dizini yetkili workspace içinde ortaktır; Owner, Admin ve Member okur ve yazar, Viewer yalnızca okur; hiçbir rol hard delete yapamaz (`docs/evidence/C01.md` §4). Viewer preview/download, collection ataması ve diğer kaynak yetkileri açık kalır; bu model başka modüllere genellenmez. |
 | UX-D08 | Public landing page görsel tasarım ayrı; checkout/fatura sağlayıcısı, fiyat ve marka onayı bekleniyor. |
 | UX-D09 | Ops/Security UI minimum mu runbook mu; erişim denetimi ve görev ayrımı. |
 

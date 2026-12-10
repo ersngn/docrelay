@@ -33233,9 +33233,13 @@ components:
         email: *id011
         locale: *id001
         externalRef:
-          type: string
-          minLength: 1
-          maxLength: 120
+          description: 'CR-C01-01: omitted keeps the value, a string replaces it, null clears it; an empty or whitespace-only
+            string is 400 VALIDATION_FAILED.'
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 120
+          - type: 'null'
       required: []
       additionalProperties: false
       minProperties: 1

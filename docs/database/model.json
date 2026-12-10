@@ -901,7 +901,7 @@
         [
           "email_normalized",
           "varchar(256)",
-          "Workspace içinde arama"
+          "Mükerrer anahtarı: lower(email COLLATE \"C\") (C01 D01)"
         ],
         [
           "locale",
@@ -914,33 +914,39 @@
           "Kaynak sistem referansı"
         ],
         [
+          "search_key",
+          "varchar(480)",
+          "Ad arama anahtarı (S2 katlama; yalnızca ContactStore yazar; dışarı verilmez) (C01 D07)"
+        ],
+        [
           "archived_at",
           "timestamptz?",
           "Arşiv"
         ],
         [
           "version",
-          "bigint=1",
+          "bigint",
           "Concurrency"
         ],
         [
           "updated_at",
-          "timestamptz=now()",
+          "timestamptz",
           "UTC"
         ],
         [
           "created_at",
-          "timestamptz=now()",
+          "timestamptz",
           "Oluşturma zamanı (UTC)"
         ]
       ],
       "keys": [],
       "indexes": [
         "workspace_id,email_normalized",
-        "workspace_id,updated_at DESC,id DESC"
+        "workspace_id,updated_at DESC,id DESC",
+        "UNIQUE workspace_id,email_normalized WHERE archived_at IS NULL"
       ],
       "refs": [],
-      "rules": "Aynı e-posta birden çok contact için mümkün; dedup uyarısı, hard uniqueness yok."
+      "rules": "Aktif contact'lar arasında workspace içinde normalize e-posta tekil (tür fark etmez); arşivlenenler engellemez; yalnızca uq_contacts_contacts_active_email üzerindeki 23505 DUPLICATE_CONTACT olur (C01 D02-D04)."
     },
     "contacts.contact_groups": {
       "scope": "T",

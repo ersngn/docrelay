@@ -2,6 +2,9 @@
   "version": 2,
   "dependencies": {
     "net10.0": {
+      "docrelay.audit.contracts": {
+        "type": "Project"
+      },
       "docrelay.buildingblocks.application": {
         "type": "Project",
         "dependencies": {
@@ -18,6 +21,9 @@
         }
       },
       "docrelay.sharedkernel": {
+        "type": "Project"
+      },
+      "docrelay.workspaces.contracts": {
         "type": "Project"
       }
     }

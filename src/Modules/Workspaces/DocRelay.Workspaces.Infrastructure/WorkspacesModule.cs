@@ -9,6 +9,7 @@ using DocRelay.Workspaces.Application.Bootstrap;
 using DocRelay.Workspaces.Application.Directory;
 using DocRelay.Workspaces.Application.Workspaces;
 using DocRelay.Workspaces.Contracts;
+using DocRelay.Workspaces.Infrastructure.Access;
 using DocRelay.Workspaces.Infrastructure.Bootstrap;
 using DocRelay.Workspaces.Infrastructure.Directory;
 using DocRelay.Workspaces.Infrastructure.Persistence;
@@ -41,6 +42,10 @@ public sealed class WorkspacesModule : IModule
         services.AddSingleton(ReadBootstrapOptions(configuration.GetSection(WorkspaceBootstrapOptions.SectionName)));
 
         services.AddScoped<IMembershipDirectory, MembershipDirectory>();
+        // Workspaces.Contracts ports for workspace-scoped modules (C01): the authorizer-side access read and the in-transaction
+        // membership guard (RS-37).
+        services.AddScoped<IWorkspaceAccessQuery, WorkspaceAccessQuery>();
+        services.AddScoped<IWorkspaceMembershipGuard, WorkspaceMembershipGuard>();
         services.AddScoped<ICreationReservationStore, CreationReservationStore>();
         services.AddScoped<IWorkspaceStore, WorkspaceStore>();
         services.AddScoped<IWorkspaceBootstrapLog, WorkspaceBootstrapLog>();

@@ -1,0 +1,1 @@
+GRANT SELECT, INSERT, UPDATE ("type", "display_name", "search_key", "email", "email_normalized", "locale", "external_ref", "archived_at", "version", "updated_at") ON TABLE "contacts"."contacts" TO "docrelay_app";

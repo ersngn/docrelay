@@ -422,6 +422,9 @@ public sealed partial class BackendStandardsTests
             "DocRelay.Workspaces.Application.Bootstrap.WorkspaceBootstrapAuthorizer.AuthorizeAsync",
             "DocRelay.Workspaces.Application.Directory.ListWorkspacesHandler.HandleAsync",
             "DocRelay.Workspaces.Application.Workspaces.WorkspaceMemberAuthorizer.AuthorizeAsync",
+            // C01 (design §5.3, architect m-13): the Workspaces.Contracts access query for workspace-scoped modules. It takes no
+            // user id; the id is the verified business subject of the request.
+            "DocRelay.Workspaces.Infrastructure.Access.WorkspaceAccessQuery.FindForCurrentUserAsync",
         ], callers);
     }
 

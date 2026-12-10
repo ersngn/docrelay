@@ -3445,7 +3445,8 @@ export interface components {
             email?: string;
             /** @enum {string} */
             locale?: "tr" | "en";
-            externalRef?: string;
+            /** @description CR-C01-01: omitted keeps the value, a string replaces it, null clears it; an empty or whitespace-only string is 400 VALIDATION_FAILED. */
+            externalRef?: string | null;
         };
         ContactView: {
             /** Format: uuid */

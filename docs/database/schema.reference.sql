@@ -222,14 +222,18 @@ CREATE TABLE contacts.contacts (
   email_normalized varchar(256) NOT NULL,
   locale varchar(10) NOT NULL,
   external_ref varchar(120),
+  search_key varchar(480) NOT NULL,
   archived_at timestamptz,
-  version bigint NOT NULL DEFAULT 1,
-  updated_at timestamptz NOT NULL DEFAULT now(),
-  created_at timestamptz NOT NULL DEFAULT now(),
+  version bigint NOT NULL,
+  updated_at timestamptz NOT NULL,
+  created_at timestamptz NOT NULL,
   PRIMARY KEY (id),
   UNIQUE (workspace_id,id),
   CHECK (type IN ('person', 'organization')),
-  CHECK (version>0)
+  CHECK (version>0),
+  CHECK (locale IN ('tr', 'en')),
+  CHECK ((email COLLATE "C") ~ '^[!-~]+$'),
+  CHECK (email_normalized = lower(email COLLATE "C"))
 );
 
 CREATE TABLE contacts.contact_groups (
@@ -1157,6 +1161,7 @@ CREATE POLICY tenant_scope ON workspace.legal_holds USING (workspace_id = NULLIF
 ALTER TABLE contacts.contacts ADD CONSTRAINT fk_contacts_contacts_workspace FOREIGN KEY (workspace_id) REFERENCES workspace.workspaces(id) ON DELETE RESTRICT;
 CREATE INDEX ix_contacts_contacts_1 ON contacts.contacts (workspace_id,email_normalized);
 CREATE INDEX ix_contacts_contacts_2 ON contacts.contacts (workspace_id,updated_at DESC,id DESC);
+CREATE UNIQUE INDEX uq_contacts_contacts_active_email ON contacts.contacts (workspace_id,email_normalized) WHERE archived_at IS NULL;
 ALTER TABLE contacts.contacts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE contacts.contacts FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_scope ON contacts.contacts USING (workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid) WITH CHECK (workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid);
