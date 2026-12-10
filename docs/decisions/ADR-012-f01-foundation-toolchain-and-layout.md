@@ -118,6 +118,16 @@ LGPL `sharp-libvips`, CC-BY `caniuse-lite`, and the build-only MPL-2.0 packages.
 
 Verification evidence: `docs/evidence/F01.md`.
 
+## Servicing note (2026-12-10, CVE-2026-128145 security hotfix)
+
+- **SDK floor:** `global.json` moves from 10.0.404 to **10.0.405**, which ships runtime **10.0.16** (the .NET 10 security
+  release of 2026-12-08). Runtime 10.0.15 and earlier are affected by CVE-2026-128145 / GHSA-jhxf-6qff-p2jg (JSON/CBOR DoS).
+- **Unchanged:** `rollForward: latestPatch`, the 10.0.4xx band, LTS.
+- **Package:** `System.Formats.Cbor` (test-only, D01 remote harness) moves from 11.0.0 to 11.0.1.
+- **Not done in the hotfix:** the lockstep bump of the Microsoft first-party packages (10.0.15 → 10.0.16). It is not
+  required by this advisory and is pending owner approval.
+- **Evidence:** `docs/evidence/CVE-2026-128145.md`.
+
 ## Decisions that remain open (not decided by this ADR)
 - **D-01** cloud/region and the managed PostgreSQL major version (17 vs 18).
 - **D-02 / D01** object-storage provider and local emulator.
