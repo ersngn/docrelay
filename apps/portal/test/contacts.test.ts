@@ -239,13 +239,13 @@ test("an unreachable API is a 503 and never a retry; an unconfigured origin fail
 test("client checks mirror D01/D14 and decision A without changing any value", () => {
   assert.equal(displayNameProblem("  Ayşe Yılmaz "), null);
   assert.equal(displayNameProblem("   "), "required");
-  assert.equal(displayNameProblem("‍"), "required");
+  assert.equal(displayNameProblem("\u200D"), "required");
   assert.equal(displayNameProblem("x".repeat(160)), null);
   assert.equal(displayNameProblem("x".repeat(161)), "tooLong");
   assert.equal(displayNameProblem("😀".repeat(160)), null, "code points, not UTF-16 units");
   assert.equal(displayNameProblem("a\u0007b"), "invalid");
-  assert.equal(displayNameProblem("می‌خواهم"), null, "ZWNJ stays valid in names");
-  assert.equal(displayNameProblem("a‮b"), "invalid");
+  assert.equal(displayNameProblem("می\u200Cخواهم"), null, "ZWNJ stays valid in names");
+  assert.equal(displayNameProblem("a\u202Eb"), "invalid");
   assert.equal(emailProblem("ayse@example.test"), null);
   assert.equal(emailProblem(" ayse@example.test "), null);
   for (const bad of ["ayse", "a@b@c", "@example.test", "ayse@", "ay se@example.test", "ayşe@example.test"]) assert.equal(emailProblem(bad), "invalid", bad);
@@ -256,11 +256,11 @@ test("client checks mirror D01/D14 and decision A without changing any value", (
   assert.equal(externalRefProblem("MÜŞTERİ-ığüşöç-42"), null);
   assert.equal(externalRefProblem("x".repeat(120)), null);
   assert.equal(externalRefProblem("x".repeat(121)), "tooLong");
-  for (const prohibited of ["‮", "⁧", "​", "‌", "‍", "﻿", "­", "\u0000", "\u0085", "\u{E0041}"]) {
+  for (const prohibited of ["\u202E", "\u2067", "\u200B", "\u200C", "\u200D", "\uFEFF", "\u00AD", "\u0000", "\u0085", "\u{E0041}"]) {
     assert.equal(externalRefProblem(`CRM${prohibited}42`), "invalid", prohibited.codePointAt(0)!.toString(16));
   }
   assert.equal(externalRefProblem("a\ud800b"), "invalid", "a lone surrogate");
-  assert.deepEqual(formProblems({ type: "", displayName: "", email: "x", locale: "", externalRef: "a‮b" }), {
+  assert.deepEqual(formProblems({ type: "", displayName: "", email: "x", locale: "", externalRef: "a\u202Eb" }), {
     type: "required",
     displayName: "required",
     email: "invalid",
@@ -273,7 +273,7 @@ test("bodies carry values as typed; a prohibited character is never stripped", (
   const values = { type: "organization" as const, displayName: " Nova Co. ", email: "ops@nova.example.test", locale: "en" as const, externalRef: "" };
   assert.deepEqual(createBody(values), { type: "organization", displayName: " Nova Co. ", email: "ops@nova.example.test", locale: "en" });
   assert.deepEqual(createBody({ ...values, externalRef: "CRM-7" }), { ...createBody(values), externalRef: "CRM-7" });
-  assert.equal(createBody({ ...values, externalRef: "a‮b" }).externalRef, "a‮b", "sent as typed (validation stops it first)");
+  assert.equal(createBody({ ...values, externalRef: "a\u202Eb" }).externalRef, "a\u202Eb", "sent as typed (validation stops it first)");
 });
 
 // ---------- AC-4 CR-C01-01 three-state update ----------

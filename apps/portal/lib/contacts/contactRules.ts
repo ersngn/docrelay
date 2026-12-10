@@ -34,8 +34,8 @@ const CONTROL_OR_FORMAT = /[\p{Cc}\p{Cf}]/u;
 /** Lone surrogates and private-use code points (W01 name rules, Cs/Co). */
 const BROKEN_OR_PRIVATE = /[\p{Cs}\p{Co}]/u;
 /** displayName: controls, format characters other than ZWNJ/ZWJ, line and paragraph separators. */
-const NAME_FORBIDDEN = /[\p{Cc}\p{Zl}\p{Zp}]|(?![‌‍])\p{Cf}/u;
-const NAME_BLANK = /^[\s‌‍]*$/u;
+const NAME_FORBIDDEN = /[\p{Cc}\p{Zl}\p{Zp}]|(?![\u200C\u200D])\p{Cf}/u;
+const NAME_BLANK = /^[\s\u200C\u200D]*$/u;
 const EMAIL_SHAPE = /^[\x21-\x7e]+$/;
 
 export function displayNameProblem(raw: string): FieldProblem | null {
