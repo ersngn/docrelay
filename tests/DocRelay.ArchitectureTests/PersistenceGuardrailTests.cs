@@ -117,6 +117,7 @@ public sealed partial class PersistenceGuardrailTests
             "src/Modules/Workspaces/DocRelay.Workspaces.Application/Bootstrap/WorkspaceBootstrapAuthorizer.cs",
             "src/Modules/Workspaces/DocRelay.Workspaces.Application/Directory/ListWorkspacesQuery.cs",
             "src/Modules/Workspaces/DocRelay.Workspaces.Application/Workspaces/GetWorkspaceQuery.cs",
+            "src/Modules/Workspaces/DocRelay.Workspaces.Infrastructure/Access/WorkspaceAccess.cs", // C01 (ARCH-05)
         ], offenders);
     }
 

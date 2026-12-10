@@ -40,6 +40,8 @@ public sealed class MigrationHistoryTests
         ["DocRelay.Templates.Infrastructure.Persistence.Migrations.InitialSchema"] = "f9aed0d6780ccc2eb3a7a16583c2e8933767403098e53a5ac0f66666b6cdff4d",
         ["DocRelay.Workspaces.Infrastructure.Persistence.Migrations.InitialSchema"] = "1feda4aedd49ae7d7d9f75a3b54b3d37b0007a7383a583907b13b2647926dab9",
         ["DocRelay.Workspaces.Infrastructure.Persistence.Migrations.WorkspaceOnboarding"] = "a27a6d7f8f7851211c0a2c450100fbe1598cd6b17fc59cfa70c691681531537c",
+        // C01-T01 (design §5.2): contacts.contacts, its indexes, and the frozen RLS, grant and registry-FK scripts.
+        ["DocRelay.Contacts.Infrastructure.Persistence.Migrations.ContactDirectory"] = "9e7827fc0f5046cf5b43a69e0c1830e54ef9d9115beeeb0ead7a0569d4df7b50",
         ["DocRelay.Workspaces.Infrastructure.Persistence.Migrations.WorkspaceRegistry"] = "7535ad09fae070a2710bde3e8d85d027a4bdbb9da7fad12691b7333babf6376c",
     };
 
@@ -75,6 +77,7 @@ public sealed class MigrationHistoryTests
             "20261207121538_ConsentRecords", "20261208072055_RequestQuotas", "20261208102951_OutboundMailerTerminalSelect",
             "20261208133838_BusinessSessions",
             "20261209170844_WorkspaceOnboarding",
+            "20261210120103_ContactDirectory",
         ], ids);
     }
 
