@@ -33,7 +33,7 @@ Billing, Exports, Audit, Reporting. Cross-module references are allowed **only**
 `Contracts` project. `tests/DocRelay.ArchitectureTests` enforces this.
 
 ## Build and verify (clean checkout)
-Prerequisites: .NET SDK 10.0.404 or a later 10.0.4xx patch (see `global.json`), Node.js 26.13.1+ LTS
+Prerequisites: .NET SDK 10.0.405 or a later 10.0.4xx patch (see `global.json`; runtime 10.0.16, CVE-2026-128145), Node.js 26.13.1+ LTS
 (`.nvmrc`), pnpm 9.15.9 (`corepack enable`),
 Python 3.11+, Docker (local PostgreSQL only).
 

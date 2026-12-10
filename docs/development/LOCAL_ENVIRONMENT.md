@@ -6,11 +6,30 @@ and never copy customer documents onto a development machine (`.claude/rules/dat
 ## Prerequisites
 | Tool | Version | Check |
 |---|---|---|
-| .NET SDK | 10.0.404 or a later 10.0.4xx patch (`global.json`; runtime 10.0.15) | `dotnet --version` |
+| .NET SDK | 10.0.405 or a later 10.0.4xx patch (`global.json`; runtime 10.0.16, the fix for CVE-2026-128145; 10.0.404 carries the affected runtime 10.0.15) | `dotnet --version` |
 | Node.js | 26.13.1+ LTS (`.nvmrc`; `engine-strict` rejects older) | `node --version` |
 | pnpm | 9.15.9 (`packageManager` in `package.json`; `corepack enable` installs it) | `pnpm --version` |
 | Docker Engine + Compose v2 | recent | `docker compose version` |
 | Python | 3.11+ (repository scripts) | `python3 --version` |
+
+**Runtime selection.** `global.json` selects the SDK only. Where the runtime comes from depends on how a program
+starts. Measured locally on 2026-12-10, with `DOTNET_ROOT` unset, SDK 10.0.405 first on `PATH`, and the machine-wide
+install still on 10.0.15:
+- **Started through the `dotnet` command** (`dotnet test`, `dotnet run`, `dotnet <app>.dll`): the program uses the
+  runtime of that `dotnet`'s own root, and ran on **10.0.16**.
+- **Apphost started directly** (a test executable, or a published framework-dependent host): the runtime comes from
+  `DOTNET_ROOT_<ARCH>` (for example `DOTNET_ROOT_ARM64`), then `DOTNET_ROOT`, then the registered install location
+  (`/etc/dotnet/install_location*`), then the default location. Here that resolved to `/usr/local/share/dotnet` and ran
+  on **10.0.15**.
+
+Before starting apphosts directly, point `DOTNET_ROOT` and `PATH` at an install that has runtime ≥ 10.0.16, then
+check:
+
+```sh
+export DOTNET_ROOT="$HOME/.dotnet" PATH="$HOME/.dotnet:$PATH"   # any root with SDK 10.0.405+ and runtime 10.0.16+
+dotnet --version && dotnet --list-runtimes
+./tests/DocRelay.UnitTests/bin/Release/net10.0/DocRelay.UnitTests --help | head -1   # expect "64-bit .NET 10.0.16"
+```
 
 ## PostgreSQL
 ```sh

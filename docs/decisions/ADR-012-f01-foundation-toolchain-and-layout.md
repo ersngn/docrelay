@@ -71,7 +71,8 @@ Architecture tests stay **in-repo** (no NetArchTest/ArchUnitNET).
 | Tailwind CSS / ESLint | `4.3.5` / `9.39.5` + `eslint-config-next 16.4.6` | ESLint 10 deferred |
 | PostgreSQL (local) | `postgres:17.8-alpine` | SAD §02 allows 17 or 18; the final version follows D-01 |
 
-**Servicing policy:** on every .NET 10 servicing release, bump `global.json`, every Microsoft
+**Servicing policy** (the versions in the tables above are the F01 baseline; later servicing is recorded in the
+"Servicing note" sections below): on every .NET 10 servicing release, bump `global.json`, every Microsoft
 `10.0.x` package in `Directory.Packages.props` and the lockfiles together in one PR. Bump `.nvmrc`
 and `engines` with Node 26 security releases. Dependabot raises NuGet, npm and Actions updates;
 it does not update `global.json` or `.nvmrc`.
@@ -118,6 +119,49 @@ LGPL `sharp-libvips`, CC-BY `caniuse-lite`, and the build-only MPL-2.0 packages.
 
 Verification evidence: `docs/evidence/F01.md`.
 
+## Servicing note (2026-12-10, CVE-2026-128145 security hotfix)
+
+- **SDK floor:** `global.json` moves from 10.0.404 to **10.0.405**, which ships runtime **10.0.16** (the .NET 10 security
+  release of 2026-12-08). Runtime 10.0.15 and earlier are affected by CVE-2026-128145 / GHSA-jhxf-6qff-p2jg (JSON/CBOR DoS).
+- **Unchanged:** `rollForward: latestPatch`, the 10.0.4xx band, LTS.
+- **Package:** `System.Formats.Cbor` (test-only, D01 remote harness) moves from 11.0.0 to 11.0.1.
+- **Temporary exception to the §4 servicing policy (owner-authorized narrow scope):** §4 bumps `global.json`, every
+  Microsoft `10.0.x` package, the `dotnet-ef` tool and the lockfiles together. This hotfix bumps only `global.json` and
+  `System.Formats.Cbor`. The Microsoft first-party packages and `dotnet-ef` stay at 10.0.15 because the advisory does not
+  list them and none resolves an affected package. **Tracked follow-up:** the 10.0.16 lockstep bump, pending owner
+  approval. Until then, Dependabot NuGet PRs that bump these packages one at a time should not be merged outside that
+  lockstep.
+- **Runtime selection:** `global.json` sets the SDK floor only. The runtime a host or test apphost uses follows the
+  active dotnet root (`DOTNET_ROOT` or the global install location), so every environment must also install runtime
+  ≥ 10.0.16.
+- **Evidence:** `docs/evidence/CVE-2026-128145.md`.
+
+## Servicing note (2026-12-10, .NET 10.0.16 lockstep; resolves the temporary exception above)
+
+- **Owner decision (2026-12-10):** restore §4 compliance now. The exception above is kept as the historical record of
+  why the CVE hotfix was narrower than §4. It is **resolved** by this servicing change.
+- **Packages (10.0.15 → 10.0.16):** every Microsoft first-party package in `Directory.Packages.props`
+  (`Microsoft.AspNetCore.Mvc.Testing`, `Microsoft.Extensions.Configuration.Abstractions`,
+  `Microsoft.Extensions.DependencyInjection.Abstractions`, `Microsoft.Extensions.Hosting`, `Microsoft.EntityFrameworkCore`,
+  `.Relational`, `.Design`), plus `dotnet-ef` in `.config/dotnet-tools.json`.
+- **Lockfiles:** regenerated. They change only the transitive Microsoft 10.0.x packages these pull in. No package was added
+  or removed.
+- **Unchanged:** `global.json` (10.0.405), `System.Formats.Cbor` 11.0.1, Npgsql 10.0.4 (its EF Core range
+  `[10.0.15, 11.0.0)` admits 10.0.16), and the frozen migrations.
+- **Cloud setup:** `scripts/cloud-setup.sh` now reads the SDK requirement from `global.json` and honours `rollForward`,
+  instead of accepting any 10.x SDK.
+- **Runtime minimum for deployment:** `global.json` does not enforce the deployed runtime. A framework-dependent host runs
+  on the runtime of the root it resolves:
+  - started through `dotnet`: that `dotnet`'s own root;
+  - apphost started directly: `DOTNET_ROOT_<ARCH>`, then `DOTNET_ROOT`, then the registered install location, then the
+    default location (`LOCAL_ENVIRONMENT.md`, "Runtime selection").
+
+  Every deployment of the API, Worker or Migrator, however it is started, must therefore provide `Microsoft.NETCore.App`
+  (and `Microsoft.AspNetCore.App` where the host uses it) at **≥ 10.0.16**, or a later non-vulnerable .NET 10 servicing
+  release, and must verify it on the host (`dotnet --list-runtimes`). The requirement is tracked in the
+  production-readiness requirements of `docs/development/P1_FOUNDATION_REMEDIATION_PLAN.md`.
+- **Evidence:** `docs/evidence/DOTNET-10.0.16-SERVICING.md`.
+
 ## Decisions that remain open (not decided by this ADR)
 - **D-01** cloud/region and the managed PostgreSQL major version (17 vs 18).
 - **D-02 / D01** object-storage provider and local emulator.
@@ -133,4 +177,4 @@ Verification evidence: `docs/evidence/F01.md`.
 - A clean checkout runs `dotnet build/test` and `pnpm verify` reproducibly, locally and in CI, without secrets.
 - A cross-module reference outside Contracts, or an Endpoints → Infrastructure/Domain leak, fails the architecture tests.
 - Every new dependency goes through `Directory.Packages.props` or `package.json` review.
-- Developers need .NET SDK 10.0.404+ (10.0.4xx band) and Node 26.13.1+. `engine-strict` rejects older Node.
+- Developers need .NET SDK 10.0.405+ (10.0.4xx band; raised from 10.0.404 by the CVE-2026-128145 servicing note) and Node 26.13.1+. `engine-strict` rejects older Node.
