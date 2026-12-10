@@ -18,6 +18,12 @@ using Npgsql;
 //   add-member <email> <workspace-id> <admin|member|viewer>
 //                           C01-T02: gives the account an active membership with that role in that workspace, or sets
 //                           the role of its existing one (a stand-in for W04's invitations and role changes, test data only)
+//   hold-membership <email> <workspace-id> <seconds>
+//                           C01-T03: holds that membership row FOR UPDATE in an open transaction and prints "locked"; then
+//                           waits until another session is observed waiting for a lock on the membership table (the C01
+//                           membership guard's FOR SHARE, RS-37), prints "waiter", keeps the lock <seconds> (1-12) more,
+//                           rolls back and prints "released". Explicit synchronization for the in-progress e2e journey;
+//                           it changes no data. Without a waiter within 30 s it prints "no-waiter" and fails.
 // Every value printed is synthetic test data; a command fails with exit code 1 and a short reason.
 var configuration = new ConfigurationBuilder().AddEnvironmentVariables().Build();
 // It reads and rewrites verification tokens: only ever against the throwaway database of a test run, which the caller
@@ -27,9 +33,9 @@ if (configuration["DOCRELAY_E2E_THROWAWAY_DATABASE"] != "yes")
     return Fail("refused: set DOCRELAY_E2E_THROWAWAY_DATABASE=yes, and only for the throwaway database of a test run");
 }
 
-if (args is not ([not "add-member", _] or ["add-member", _, _, _]))
+if (args is not ([not ("add-member" or "hold-membership"), _] or ["add-member" or "hold-membership", _, _, _]))
 {
-    return Fail("usage: <latest-token|message-count|expired-token|account|workspace-counts|remove-memberships> <email> | add-member <email> <workspace-id> <admin|member|viewer>");
+    return Fail("usage: <latest-token|message-count|expired-token|account|workspace-counts|remove-memberships> <email> | add-member <email> <workspace-id> <admin|member|viewer> | hold-membership <email> <workspace-id> <seconds>");
 }
 
 var command = args[0];
@@ -55,6 +61,7 @@ return command switch
     "account" => await AccountAsync(),
     "workspace-counts" => await WorkspaceCountsAsync(),
     "add-member" => await AddMemberAsync(),
+    "hold-membership" => await HoldMembershipAsync(),
     "remove-memberships" => Print((await ExecuteAsync("""
         UPDATE workspace.memberships SET status = 'removed', updated_at = now()
         WHERE user_id = (SELECT id FROM identity.users WHERE normalized_email = upper($1))
@@ -75,6 +82,60 @@ async Task<int> AddMemberAsync()
         ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = excluded.role, status = 'active', version = workspace.memberships.version + 1, updated_at = now()
         """, workspaceId, email, args[3], Guid.CreateVersion7());
     return changed == 1 ? Print("1") : Fail("no such account");
+}
+
+async Task<int> HoldMembershipAsync()
+{
+    if (!Guid.TryParse(args[2], out var workspaceId) || !int.TryParse(args[3], CultureInfo.InvariantCulture, out var seconds) || seconds is < 1 or > 12)
+    {
+        return Fail("hold-membership needs a workspace id and 1-12 seconds");
+    }
+
+    await using var transaction = await connection.BeginTransactionAsync();
+    await using (var hold = new NpgsqlCommand("""
+        SELECT m.id FROM workspace.memberships m JOIN identity.users u ON u.id = m.user_id
+        WHERE u.normalized_email = upper($1) AND m.workspace_id = $2 AND m.status = 'active'
+        FOR UPDATE OF m
+        """, connection, transaction))
+    {
+        hold.Parameters.Add(new NpgsqlParameter { Value = email });
+        hold.Parameters.Add(new NpgsqlParameter { Value = workspaceId });
+        if (await hold.ExecuteScalarAsync() is null)
+        {
+            return Fail("no active membership");
+        }
+    }
+
+    Console.Out.WriteLine("locked");
+    await using var watcher = new NpgsqlConnection(admin);
+    await watcher.OpenAsync();
+    var deadline = DateTime.UtcNow.AddSeconds(30);
+    while (true)
+    {
+        await using var probe = new NpgsqlCommand("""
+            SELECT count(*) FROM pg_stat_activity
+            WHERE pid <> pg_backend_pid() AND wait_event_type = 'Lock' AND query ILIKE '%workspace.memberships%FOR SHARE%'
+            """, watcher);
+        if ((long)(await probe.ExecuteScalarAsync())! > 0)
+        {
+            break;
+        }
+
+        if (DateTime.UtcNow > deadline)
+        {
+            Console.Out.WriteLine("no-waiter");
+            await transaction.RollbackAsync();
+            return 1;
+        }
+
+        await Task.Delay(50);
+    }
+
+    Console.Out.WriteLine("waiter");
+    await Task.Delay(TimeSpan.FromSeconds(seconds));
+    await transaction.RollbackAsync();
+    Console.Out.WriteLine("released");
+    return 0;
 }
 
 async Task<int> LatestTokenAsync()

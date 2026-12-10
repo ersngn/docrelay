@@ -22,6 +22,11 @@ import { useContactActions } from "./useContactActions.tsx";
 import { fillText, goToSignIn } from "../../lib/contacts/text.ts";
 
 const SEARCH_DELAY_MS = 300;
+/**
+ * The selected view's list panel. Radix renders every tab panel and hides the inactive ones, so the first panel in the
+ * page is not necessarily the visible one; focusing a hidden panel silently does nothing (C01-T03 CT9).
+ */
+const VISIBLE_PANEL = "[data-contact-directory] [role=tabpanel]:not([hidden])";
 
 /*
  * BUS-09 contact directory. The server is the only source of what is listed: search and the archived view are API
@@ -125,7 +130,7 @@ export function ContactDirectory({
     },
     onGone: (contactId) => setState((current) => ({ ...current, items: current.items.filter((item) => item.id !== contactId) })),
     // A row that left the view takes its buttons with it: focus moves to the list's tab panel instead.
-    fallbackFocus: () => document.querySelector<HTMLElement>("[data-contact-directory] [role=tabpanel]"),
+    fallbackFocus: () => document.querySelector<HTMLElement>(VISIBLE_PANEL),
   });
 
   useEffect(() => {
@@ -135,7 +140,7 @@ export function ContactDirectory({
     const control = [...document.querySelectorAll<HTMLElement>(`[data-contact-row="${id}"] button, [data-contact-card="${id}"] button`)].find(
       (element) => element.offsetParent !== null,
     );
-    (control ?? document.querySelector<HTMLElement>("[data-contact-directory] [role=tabpanel]"))?.focus();
+    (control ?? document.querySelector<HTMLElement>(VISIBLE_PANEL))?.focus();
   }, [state]);
 
   // "Show more": focus moves to the first newly shown contact, because the button disappears on the last page; when the
