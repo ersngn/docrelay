@@ -43,6 +43,28 @@ W01 head `46464e79e5b4f6008d96b31fa985360aba54683c`.
 | `39511d44ecb28a136777f42e5f5c8a108361e76c:src/Modules/Workspaces/DocRelay.Workspaces.Infrastructure/Persistence/Migrations/20261209170844_WorkspaceOnboarding.cs:generic-api-key:150` | SHA-256 content pin of a frozen migration script |
 | `e0aa4e8700e0fe2d6f10d28eabf2b7ff59b0c224:tests/DocRelay.IntegrationTests/Workspaces/WorkspaceRedactionTests.cs:generic-api-key:23` | synthetic D-16 sentinel idempotency key, used only in that test |
 
+### 1.3 Two historical findings of the C01-T01 branch (accepted, owner decision C, 2026-12-10)
+
+These were found with Gitleaks 8.30.1 (rule `generic-api-key`) in the history scan `e6ddbca..HEAD` of
+`task/C01-T01-contact-aggregate` (PR #47). Full record: `docs/evidence/C01.md` §16.5.
+- Both exist only in branch history. Commit `5707974` renamed them away, so they appear nowhere at the C01 head, and a
+  whole-tree scan of that head reports only the five findings in §1.1.
+- **Provenance:** both values were verified locally without reproducing them. Each is a hand-written token of letters,
+  digits and hyphens (23 and 25 characters), not hex or base64 shaped, and introduced only in `5a3aff3`.
+- **Use:** each was the `Idempotency-Key` of synthetic requests to the in-process test host, and a redaction sentinel
+  asserted absent from logs.
+- **No credential capability:** an idempotency key is a client-chosen request identifier, scoped after authorization to
+  the workspace, the actor, the operation and the key. It authenticates nothing; authentication is the session cookie
+  plus CSRF.
+
+| Fingerprint | Classification | Owner disposition |
+|---|---|---|
+| `5a3aff3577f494e5c48f7d69cf13ac24492eca1c:tests/DocRelay.UnitTests/Contacts/ContactLifecycleTests.cs:generic-api-key:123` | synthetic idempotency-key and redaction sentinel in a unit test; not derived from any secret | accepted, false positive |
+| `5a3aff3577f494e5c48f7d69cf13ac24492eca1c:tests/DocRelay.IntegrationTests/Contacts/ContactRedactionTests.cs:generic-api-key:25` | synthetic idempotency-key and redaction sentinel in an integration test; not derived from any secret | accepted, false positive |
+
+They are additional inputs to this task: the history-scan disposition list (§2, acceptance) must carry them. No history
+rewrite, allowlist or rule change was made for them.
+
 ## 2. Scope of G01-T04 (not started)
 
 1. **Re-verify each finding of §1.1 at implementation time,** without printing values:
