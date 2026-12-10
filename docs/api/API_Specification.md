@@ -538,7 +538,7 @@ Routes relative to `/api/v1`. W = `/workspaces/{workspaceId}` is not used in thi
 #### ListContacts — GET `/workspaces/{workspaceId}/contacts`
 
 - Phase: MVP; Screen: BUS-09; Success: 200; Request: none; Response: ContactViewPage.
-- Auth: business; permission: `contacts.read` (Owner, Admin, Member scoped; Viewer scoped read); CQRS: `ListContactsQuery`; Validator: `ListContactsQueryValidator`.
+- Auth: business; permission: `contacts.read` (Owner, Admin, Member, Viewer: the whole contact directory of the authorized workspace; UX-D07 Contacts, owner 2026-12-10); CQRS: `ListContactsQuery`; Validator: `ListContactsQueryValidator`.
 - Filters: cursor, limit, search, archived, groupId; If-Match: no; Idempotency-Key: False; step-up: False; Location: none.
 - Rule: Scope; archive filter.
 - Tables (not direct CRUD contract): contacts.contacts.
@@ -547,7 +547,7 @@ Routes relative to `/api/v1`. W = `/workspaces/{workspaceId}` is not used in thi
 #### CreateContact — POST `/workspaces/{workspaceId}/contacts`
 
 - Phase: MVP; Screen: BUS-09; Success: 201; Request: ContactCreate; Response: ContactView.
-- Auth: business; permission: `contacts.write` (Owner, Admin, Member scoped); CQRS: `CreateContactCommand`; Validator: `CreateContactCommandValidator`.
+- Auth: business; permission: `contacts.write` (Owner, Admin, Member: the whole contact directory of the authorized workspace; Viewer none; UX-D07 Contacts, owner 2026-12-10); CQRS: `CreateContactCommand`; Validator: `CreateContactCommandValidator`.
 - Filters: none; If-Match: no; Idempotency-Key: True; step-up: False; Location: /workspaces/{workspaceId}/contacts/{contactId}.
 - Rule: Normalized email; duplicate policy server-side.
 - Tables (not direct CRUD contract): contacts.contacts.
@@ -556,7 +556,7 @@ Routes relative to `/api/v1`. W = `/workspaces/{workspaceId}` is not used in thi
 #### GetContact — GET `/workspaces/{workspaceId}/contacts/{contactId}`
 
 - Phase: MVP; Screen: BUS-09; Success: 200; Request: none; Response: ContactView.
-- Auth: business; permission: `contacts.read` (Owner, Admin, Member scoped; Viewer scoped read); CQRS: `GetContactQuery`; Validator: `GetContactQueryValidator`.
+- Auth: business; permission: `contacts.read` (Owner, Admin, Member, Viewer: the whole contact directory of the authorized workspace; UX-D07 Contacts, owner 2026-12-10); CQRS: `GetContactQuery`; Validator: `GetContactQueryValidator`.
 - Filters: none; If-Match: no; Idempotency-Key: False; step-up: False; Location: none.
 - Rule: Authorized contact only.
 - Tables (not direct CRUD contract): contacts.contacts.
@@ -565,7 +565,7 @@ Routes relative to `/api/v1`. W = `/workspaces/{workspaceId}` is not used in thi
 #### UpdateContact — PATCH `/workspaces/{workspaceId}/contacts/{contactId}`
 
 - Phase: MVP; Screen: BUS-09; Success: 200; Request: ContactUpdate; Response: ContactView.
-- Auth: business; permission: `contacts.write` (Owner, Admin, Member scoped); CQRS: `UpdateContactCommand`; Validator: `UpdateContactCommandValidator`.
+- Auth: business; permission: `contacts.write` (Owner, Admin, Member: the whole contact directory of the authorized workspace; Viewer none; UX-D07 Contacts, owner 2026-12-10); CQRS: `UpdateContactCommand`; Validator: `UpdateContactCommandValidator`.
 - Filters: none; If-Match: /workspaces/{workspaceId}/contacts/{contactId}; Idempotency-Key: False; step-up: False; Location: none.
 - Rule: Active collection recipient snapshot unchanged.
 - Tables (not direct CRUD contract): contacts.contacts.
@@ -574,7 +574,7 @@ Routes relative to `/api/v1`. W = `/workspaces/{workspaceId}` is not used in thi
 #### ArchiveContact — POST `/workspaces/{workspaceId}/contacts/{contactId}/archive`
 
 - Phase: MVP; Screen: BUS-09; Success: 200; Request: none; Response: ContactView.
-- Auth: business; permission: `contacts.write` (Owner, Admin, Member scoped); CQRS: `ArchiveContactCommand`; Validator: `ArchiveContactCommandValidator`.
+- Auth: business; permission: `contacts.write` (Owner, Admin, Member: the whole contact directory of the authorized workspace; Viewer none; UX-D07 Contacts, owner 2026-12-10); CQRS: `ArchiveContactCommand`; Validator: `ArchiveContactCommandValidator`.
 - Filters: none; If-Match: /workspaces/{workspaceId}/contacts/{contactId}; Idempotency-Key: True; step-up: False; Location: none.
 - Rule: Archive not hard-delete; existing collections unchanged.
 - Tables (not direct CRUD contract): contacts.contacts.
@@ -583,7 +583,7 @@ Routes relative to `/api/v1`. W = `/workspaces/{workspaceId}` is not used in thi
 #### RestoreContact — POST `/workspaces/{workspaceId}/contacts/{contactId}/restore`
 
 - Phase: MVP; Screen: BUS-09; Success: 200; Request: none; Response: ContactView.
-- Auth: business; permission: `contacts.write` (Owner, Admin, Member scoped); CQRS: `RestoreContactCommand`; Validator: `RestoreContactCommandValidator`.
+- Auth: business; permission: `contacts.write` (Owner, Admin, Member: the whole contact directory of the authorized workspace; Viewer none; UX-D07 Contacts, owner 2026-12-10); CQRS: `RestoreContactCommand`; Validator: `RestoreContactCommandValidator`.
 - Filters: none; If-Match: /workspaces/{workspaceId}/contacts/{contactId}; Idempotency-Key: True; step-up: False; Location: none.
 - Rule: Validate duplicate policy.
 - Tables (not direct CRUD contract): contacts.contacts.
