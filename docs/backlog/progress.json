@@ -83,6 +83,24 @@
       "securityTests": "ADR-015 §10.1–§10.19 (incl. §10.11 WITH CHECK), §10.29–§10.38 (§10.37 W01 part); evidence §16.2",
       "verification": "Main push run 48500774610 attempt 2 (2026-12-10), range a6a117f..7bbc684, backend+frontend+contract (full cross-stack), CI gate green, .NET 2426/2426, CR-W01-01 exact, Linux visual matrix 755 passed with 528/528 baselines; no pre-merge CI (billing), recorded as a process deviation in evidence §17",
       "laterNote": "Not closed by W01: AT-01; ENT-00 (§10.37 PLAN_RESTRICTED); U01 audit consumer and backfill; W04/H04 lifecycle; production limitations of evidence §14; D01-T04, G01-T04"
+    },
+    "C01": {
+      "evidence": "docs/evidence/C01.md",
+      "pr": "#47, #50, #51",
+      "mergedCommit": "15a66b6266dc6f62961ced941f141181c159bc40",
+      "taskPrs": {
+        "C01-T01": "#47 69636a870babf5472fb79d99adb1cdf11b1211a5",
+        "C01-T02": "#50 ecb891509077772abb2dac2231428c531262dc8f",
+        "C01-T03": "#51 15a66b6266dc6f62961ced941f141181c159bc40"
+      },
+      "scope": "Owner-approved C01 scope amendment (dependency_amendments.csv C01/K01, 2026-12-10): criterion 2 is verified structurally in C01 (stable contact identity, immutable workspace ownership, no delete path, archive keeps the row); the behavioural Collection recipient-snapshot test belongs to K01 and has NOT been executed. UX-D07: Contacts only, the six C01 operations.",
+      "criteria": [
+        "Contact türü ve e-posta geçerli — DOM-01..08, DB-CHECK-01, CR-01/02, A_* (decision A), DUP-01..09, CONC-04; journeys CT1, CT5, CT8",
+        "Archive mevcut Collection snapshotını değiştirmez — structural part only: DB-IMM-01, DB-CAT-01, DB-GEN-01, ARCH, CONC-05/06, gateway DELETE denial; journeys CT1, CT9. Behavioural part deferred to K01 (approved amendment)",
+        "Cursor/filter tenant scoped — CUR-01..05, API-XWS-01/02, AUTHZ-01..04, DB-RLS-01/02, SRCH-01..03; journeys CT3, CT6, CT8"
+      ],
+      "verification": "Main push runs: 48596809609 on 69636a8 (C01-T01), 48619105323 on ecb8915 (C01-T02, incl. full visual matrix; .NET 2671/2671), 48644906619 on 15a66b6 (C01-T03; full cross-stack, visual matrix compare, .NET 2678/2678). C01-T03 approved head 2399795: PR run 48635152335 and manual full run 48635156020 (.NET 2678/2678, visual matrix compare), CI gate green; merge tree equals the approved head",
+      "laterNote": "Not closed by C01: K01 behavioural snapshot test; W04 and H04 lifecycle serialization; AT-01; D01-T04; G01-T04 (incl. the proposed source-integrity check); Ops-surface design obligation (evidence §20.2, no backlog ID); deployment-level ?search= redaction and all production-readiness and legal gates (evidence §20.7)"
     }
   },
   "blocked": {},
