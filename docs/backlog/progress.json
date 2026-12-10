@@ -40,6 +40,24 @@
         "Loading/empty/error durumları ortak bileşenlerle görünür — States/LoadingState, EmptyState, ErrorState stories; apps/portal e2e/errors.spec.ts"
       ],
       "laterNote": "Not closed by F05: AT-11 waits for I03/N01/A03; API-24 waits for F03/R02; authorized-shell rendering incl. header language switch and real VoiceOver/NVDA validation remain open (see evidence)."
+    },
+    "I01": {
+      "evidence": "docs/evidence/I01.md",
+      "pr": "#23, #37, #38, #39",
+      "mergedCommit": "9a09d9f681e8c038c7e2a85ca947480829540413",
+      "taskPrs": {
+        "I01-T01": "#23 9d1ac7aea3799b101da59f6c08e113e321319d7d",
+        "I01-T02": "#37 7ae35b4f404c10d8c5e8f8bacb6bba07908bcb7e",
+        "I01-T03": "#38 c9b3c7811c1dd899218652ee851f83e13e88495e",
+        "I01-T04": "#39 9a09d9f681e8c038c7e2a85ca947480829540413 (amendment item, amendment_progress.json)"
+      },
+      "criteria": [
+        "Kayıt yanıtı hesap varlığını açıklamaz — IdentityHttpTests Register_answers_new_and_existing_accounts_identically_in_the_negotiated_language, Resend_answers_unknown_unverified_and_verified_emails_identically; I01-T03 enumeration suite",
+        "Süreli doğrulama tokenı tek kez tüketilir — EmailVerificationTests (confirm once, replay, expiry), AccountActivationTests.Concurrent_resend_and_activation_keep_the_single_use_invariant, ControlPlaneTransactionTests.The_token_store_refuses_a_consumption_expired_at_its_own_clock",
+        "Doğrulanmamış hesap hassas operasyon yapamaz — pending accounts have no credential (RegistrationTests, AccountActivationTests, IdentityDatabaseSecurityTests); sign-in refuses them (SessionUnitTests, BusinessSessionTests.T3)"
+      ],
+      "verification": "Main push runs 47111061047, 48000924972 (attempt 6), 48023621515 (attempt 2), 48060791493 (attempt 2): CI gate green on every merge commit. PRs #37-#39 had no pre-merge CI (billing); recorded as a process deviation in the evidence",
+      "laterNote": "Not closed by I01: AT-01 (spans I02, W01, C01, K01, K02); production gates (A4.13 timing, abuse ceiling, TLS/proxy, key store and rotation, retention, telemetry redaction, email provider D-01) and legal gates (terms, privacy, marketing consent) stay open"
     }
   },
   "blocked": {},
