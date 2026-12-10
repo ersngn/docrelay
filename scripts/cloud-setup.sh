@@ -6,16 +6,49 @@
 # - an installed SDK is accepted only if it satisfies sdk.version and sdk.rollForward;
 # - otherwise the exact global.json version is installed from Microsoft into $HOME/.dotnet;
 # - the script fails with a clear message if no compatible SDK can be provided.
-# global.json is located through DOCRELAY_GLOBAL_JSON, else the git top level, else ./global.json.
+# global.json is located through DOCRELAY_GLOBAL_JSON (set it in this script if needed: the cloud environment's variables
+# are not set while the setup script runs), else the first of the git top level, $CLAUDE_PROJECT_DIR and the working
+# directory that holds DocRelay.slnx, else a bounded search for the one DocRelay clone under $HOME, /home, /workspace,
+# /root (override with DOCRELAY_SEARCH_ROOTS). No match or several matches fail clearly.
 set -euo pipefail
 for tool in git python3 node npm; do command -v "$tool" >/dev/null || { echo "Missing $tool; provision it in the cloud environment" >&2; exit 1; }; done
 
-global_json="${DOCRELAY_GLOBAL_JSON:-}"
-if [ -z "$global_json" ]; then
+# Prints the path of DocRelay's global.json; exits non-zero with a message when it cannot be determined.
+locate_global_json() {
+  local top dir roots
+  if [ -n "${DOCRELAY_GLOBAL_JSON:-}" ]; then
+    [ -f "$DOCRELAY_GLOBAL_JSON" ] || { echo "Cannot find global.json at DOCRELAY_GLOBAL_JSON ($DOCRELAY_GLOBAL_JSON)" >&2; return 1; }
+    echo "$DOCRELAY_GLOBAL_JSON"; return 0
+  fi
   top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
-  if [ -n "$top" ] && [ -f "$top/global.json" ]; then global_json="$top/global.json"; else global_json="$PWD/global.json"; fi
-fi
-[ -f "$global_json" ] || { echo "Cannot find global.json ($global_json); run from the DocRelay repository root or set DOCRELAY_GLOBAL_JSON" >&2; exit 1; }
+  for dir in "$top" "${CLAUDE_PROJECT_DIR:-}" "$PWD"; do
+    if [ -n "$dir" ] && [ -f "$dir/global.json" ] && [ -f "$dir/DocRelay.slnx" ]; then echo "$dir/global.json"; return 0; fi
+  done
+  read -r -a roots <<< "${DOCRELAY_SEARCH_ROOTS:-$HOME /home /workspace /root}"
+  python3 -I - "${roots[@]}" <<'PY'
+import os, sys
+found = set()
+for root in sys.argv[1:]:
+    if not os.path.isdir(root):
+        continue
+    base = root.rstrip(os.sep).count(os.sep)
+    for current, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "node_modules")
+        if "DocRelay.slnx" in files and "global.json" in files:
+            found.add(os.path.realpath(os.path.join(current, "global.json")))
+            dirs[:] = []
+        if current.count(os.sep) - base >= 4:
+            dirs[:] = []
+if len(found) == 1:
+    print(found.pop())
+elif not found:
+    sys.exit("Cannot find the DocRelay clone (global.json next to DocRelay.slnx); set DOCRELAY_GLOBAL_JSON in this script")
+else:
+    sys.exit("Several DocRelay clones found (" + ", ".join(sorted(found)) + "); set DOCRELAY_GLOBAL_JSON in this script")
+PY
+}
+
+global_json="$(locate_global_json)"
 
 # Prints "<version> <rollForward>" from global.json; fails on a missing version or an unsupported rollForward.
 read_sdk_requirement() {
@@ -23,7 +56,7 @@ read_sdk_requirement() {
 import json, re, sys
 sdk = json.load(open(sys.argv[1], encoding="utf-8")).get("sdk", {})
 version, roll = sdk.get("version", ""), sdk.get("rollForward", "latestPatch")
-if not re.fullmatch(r"\d+\.\d+\.\d{3}", version):
+if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]{3}", version):
     sys.exit(f"global.json sdk.version must be a release SDK version such as 10.0.405, got {version!r}")
 if roll not in ("disable", "patch", "latestPatch"):
     sys.exit(f"global.json sdk.rollForward {roll!r} is not supported by cloud-setup.sh (disable, patch, latestPatch)")
@@ -38,7 +71,7 @@ compatible_sdk() {
 import re, sys
 want, roll = sys.argv[1], sys.argv[2]
 def key(v):
-    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d)(\d\d)", v)
+    m = re.fullmatch(r"([0-9]+)\.([0-9]+)\.([0-9])([0-9]{2})", v)
     return tuple(map(int, m.groups())) if m else None
 w = key(want); best = None
 for line in sys.stdin:
@@ -63,12 +96,13 @@ find_dotnet() {
 
 requirement="$(read_sdk_requirement "$global_json")"
 sdk_version="${requirement% *}"; sdk_roll="${requirement#* }"
-echo "global.json requires .NET SDK $sdk_version (rollForward: $sdk_roll)"
+echo "$global_json requires .NET SDK $sdk_version (rollForward: $sdk_roll)"
 
 if ! found="$(find_dotnet)"; then
   echo "No compatible .NET SDK installed; provisioning $sdk_version from Microsoft into \$HOME/.dotnet"
   tmp="$(mktemp)"; trap 'rm -f "$tmp"' EXIT
-  if ! curl --fail --location --silent --show-error https://dot.net/v1/dotnet-install.sh -o "$tmp" \
+  if ! curl --fail --location --proto '=https' --proto-redir '=https' --tlsv1.2 --silent --show-error \
+       https://dot.net/v1/dotnet-install.sh -o "$tmp" \
      || ! bash "$tmp" --version "$sdk_version" --install-dir "$HOME/.dotnet"; then
     echo "Installing .NET SDK $sdk_version failed; the global.json requirement cannot be satisfied" >&2
     exit 1

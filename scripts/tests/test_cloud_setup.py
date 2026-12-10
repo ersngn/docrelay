@@ -63,7 +63,9 @@ class CloudSetupSdkTests(unittest.TestCase):
         for tool in REAL_TOOLS:
             os.symlink(shutil.which(tool), self.bin / tool)
         os.symlink(sys.executable, self.bin / "python3")
-        self.write(self.bin / "git", "#!/bin/sh\nexit 1\n")
+        self.write(self.bin / "git", '#!/bin/sh\n[ -n "$FAKE_GIT_TOPLEVEL" ] && echo "$FAKE_GIT_TOPLEVEL" && exit 0\nexit 1\n')
+        self.search = self.root / "search"
+        self.search.mkdir()
         self.write(self.bin / "node", "#!/bin/sh\necho v26.13.1\n")
         self.write(self.bin / "npm", "#!/bin/sh\necho 11.0.0\n")
         self.write(self.bin / "curl", FAKE_CURL)
@@ -89,15 +91,26 @@ class CloudSetupSdkTests(unittest.TestCase):
         self.write(self.bin / "dotnet", FAKE_DOTNET)
         (self.bin / "sdks.txt").write_text("".join(f"{v} [/usr/share/dotnet/sdk]\n" for v in sdks), encoding="utf-8")
 
-    def run_setup(self, global_json=None, **env):
+    def clone(self, path):
+        """Creates a DocRelay-like checkout (global.json next to DocRelay.slnx) and returns its global.json."""
+        path.mkdir(parents=True)
+        (path / "DocRelay.slnx").write_text("<Solution />", encoding="utf-8")
+        target = path / "global.json"
+        shutil.copy(self.global_json, target)
+        return target
+
+    def run_setup(self, global_json=None, explicit=True, cwd=None, **env):
+        """Runs the script. The discovery search is confined to the sandbox, so it never finds a real checkout."""
         environment = {
             "PATH": str(self.bin), "HOME": str(self.home), "SANDBOX_LOG": str(self.log),
             "FAKE_INSTALLER": str(self.installer), "FAKE_DOTNET_TEMPLATE": str(self.template),
-            "DOCRELAY_GLOBAL_JSON": str(global_json or self.global_json),
+            "DOCRELAY_SEARCH_ROOTS": str(self.search),
         }
+        if explicit:
+            environment["DOCRELAY_GLOBAL_JSON"] = str(global_json or self.global_json)
         environment.update(env)
-        return subprocess.run([BASH, str(SCRIPT)], env=environment, cwd=self.root, capture_output=True, text=True,
-                              timeout=60)
+        return subprocess.run([BASH, str(SCRIPT)], env=environment, cwd=cwd or self.root, capture_output=True,
+                              text=True, timeout=60)
 
     def calls(self):
         return self.log.read_text(encoding="utf-8").splitlines()
@@ -183,10 +196,62 @@ class CloudSetupSdkTests(unittest.TestCase):
         self.assertIn("rollForward 'latestMajor' is not supported", result.stderr)
         self.assertEqual(self.calls(), [])
 
-    def test_missing_global_json_fails_clearly(self):
+    def test_patch_roll_forward_accepts_a_higher_patch_in_the_band(self):
+        self.set_global("10.0.405", "patch")
+        self.path_dotnet("10.0.406", "10.0.500")
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Using .NET SDK 10.0.406", result.stdout)
+        self.assertEqual(self.calls(), [])
+
+    def test_missing_explicit_global_json_fails_clearly(self):
         result = self.run_setup(global_json=self.root / "absent.json")
         self.assertEqual(result.returncode, 1)
-        self.assertIn("Cannot find global.json", result.stderr)
+        self.assertIn("Cannot find global.json at DOCRELAY_GLOBAL_JSON", result.stderr)
+        self.assertEqual(self.calls(), [])
+
+    # global.json discovery without DOCRELAY_GLOBAL_JSON (cloud environment variables are not set during setup).
+    def assert_discovered(self, result, global_json):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"{global_json} requires .NET SDK 10.0.405", result.stdout)
+
+    def test_discovers_the_git_top_level(self):
+        target = self.clone(self.root / "repo")
+        self.path_dotnet("10.0.405")
+        self.assert_discovered(self.run_setup(explicit=False, FAKE_GIT_TOPLEVEL=str(target.parent)), target)
+
+    def test_discovers_claude_project_dir(self):
+        target = self.clone(self.root / "project")
+        self.path_dotnet("10.0.405")
+        self.assert_discovered(self.run_setup(explicit=False, CLAUDE_PROJECT_DIR=str(target.parent)), target)
+
+    def test_discovers_the_working_directory(self):
+        target = self.clone(self.root / "cwd")
+        self.path_dotnet("10.0.405")
+        self.assert_discovered(self.run_setup(explicit=False, cwd=target.parent), target)
+
+    def test_discovers_the_single_clone_by_bounded_search(self):
+        target = self.clone(self.search / "user" / "docrelay")
+        (self.search / "user" / "other").mkdir()
+        (self.search / "user" / "other" / "global.json").write_text("{}", encoding="utf-8")  # no DocRelay.slnx
+        self.path_dotnet("10.0.405")
+        self.assert_discovered(self.run_setup(explicit=False), target.resolve())
+
+    def test_several_clones_fail_clearly(self):
+        self.clone(self.search / "a" / "docrelay")
+        self.clone(self.search / "b" / "docrelay")
+        result = self.run_setup(explicit=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Several DocRelay clones found", result.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_no_clone_fails_clearly(self):
+        (self.search / "elsewhere").mkdir()
+        (self.search / "elsewhere" / "global.json").write_text("{}", encoding="utf-8")  # not a DocRelay checkout
+        result = self.run_setup(explicit=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Cannot find the DocRelay clone", result.stderr)
+        self.assertEqual(self.calls(), [])
 
     def test_repository_global_json_is_readable(self):
         version = json.loads((REPO / "global.json").read_text(encoding="utf-8"))["sdk"]["version"]
