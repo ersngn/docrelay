@@ -26,7 +26,7 @@ function leaves(tree: Tree, prefix = ""): Map<string, string> {
 }
 
 /** Strings that are intentionally identical in both locales (brand and language endonyms). */
-const SAME_IN_BOTH = new Set(["common.brand"]);
+const SAME_IN_BOTH = new Set(["common.brand", "workspaces.onboarding.localeOptions.tr", "workspaces.onboarding.localeOptions.en"]);
 
 for (const [namespace, byLocale] of Object.entries(CATALOG)) {
   test(`catalog "${namespace}": TR and EN have exactly the same keys`, () => {

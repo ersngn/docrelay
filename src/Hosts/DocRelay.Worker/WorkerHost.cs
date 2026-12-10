@@ -1,3 +1,4 @@
+using DocRelay.BuildingBlocks.Application.Pagination;
 using DocRelay.BuildingBlocks.Infrastructure.Cqrs;
 using DocRelay.BuildingBlocks.Infrastructure.Jobs;
 using DocRelay.BuildingBlocks.Infrastructure.Modules;
@@ -41,6 +42,8 @@ public static class WorkerHost
         builder.Services.AddSingleton(HostDatabaseLimits.Worker);
         builder.Services.Configure<HostOptions>(static o => o.ShutdownTimeout = HostDatabaseLimits.ShutdownTimeout);
         builder.Services.AddDocRelayCqrs();
+        // List handlers are composed here too; the Worker never pages, so its cursor protector refuses (W01).
+        builder.Services.AddSingleton<ICursorProtector, NoCursorProtector>();
         builder.Services.AddDocRelayMessaging(builder.Configuration, durableIdempotency: false);
         builder.Services.AddDocRelayJobRuntime(builder.Configuration);
         builder.Services.AddHostedService<JobOrchestratorService>();

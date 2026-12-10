@@ -32,6 +32,60 @@ public sealed class WorkerHostTests
     }
 
     /// <summary>
+    /// W01 (owner-accepted disposition): the Worker composes the list handlers but holds no API key ring, so its only cursor
+    /// protector is the stateless fail-closed one: it issues no cursor and accepts none. The Worker cannot reach the API's
+    /// key ring, its Data Protection cursor protector or its authentication at all (no dependency on the Endpoints building
+    /// block), and even with an API key directory configured and key generation requested it creates no key there.
+    /// </summary>
+    [Fact]
+    public void The_worker_cursor_protector_refuses_every_cursor_and_the_worker_holds_no_api_key_ring()
+    {
+        var apiKeys = Directory.CreateTempSubdirectory("docrelay-worker-api-ring-").FullName;
+        try
+        {
+            using var host = WorkerHost.CreateBuilder([.. DevelopmentArgs,
+                $"--{DocRelay.BuildingBlocks.Endpoints.Security.ApiDataProtectionOptions.SectionName}:KeyDirectory", apiKeys,
+                $"--{DocRelay.BuildingBlocks.Endpoints.Security.ApiDataProtectionOptions.SectionName}:GenerateKeys", "true"]).Build();
+            var cursors = Assert.Single(host.Services.GetServices<DocRelay.BuildingBlocks.Application.Pagination.ICursorProtector>());
+
+            Assert.Equal("NoCursorProtector", cursors.GetType().Name);
+            Assert.Empty(cursors.GetType().GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic));
+            Assert.All(cursors.GetType().GetConstructors(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic),
+                static c => Assert.Empty(c.GetParameters())); // no key, no data source, no directory access
+            var binding = new DocRelay.BuildingBlocks.Application.Pagination.CursorBinding(
+                Guid.Empty, DocRelay.BuildingBlocks.Application.Security.ActorAudience.Business, "subject", "workspaces", "none", "name");
+            Assert.Throws<InvalidOperationException>(() => cursors.Protect(binding, new(DateTimeOffset.UtcNow, Guid.CreateVersion7())));
+            Assert.False(cursors.TryUnprotect("CfDJ8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", binding, out _)); // a Data Protection-shaped token
+
+            Assert.Null(host.Services.GetService<Microsoft.AspNetCore.Authentication.IAuthenticationSchemeProvider>());
+            Assert.DoesNotContain(WorkerAssemblies(), static a => a == "DocRelay.BuildingBlocks.Endpoints" || a.EndsWith(".Endpoints", StringComparison.Ordinal));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(apiKeys)); // configuration alone never makes the Worker a key generator
+        }
+        finally
+        {
+            Directory.Delete(apiKeys, recursive: true);
+        }
+
+        static HashSet<string> WorkerAssemblies()
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var pending = new Stack<System.Reflection.Assembly>([typeof(WorkerHost).Assembly]);
+            while (pending.TryPop(out var assembly))
+            {
+                foreach (var reference in assembly.GetReferencedAssemblies().Where(static r => r.Name!.StartsWith("DocRelay.", StringComparison.Ordinal)))
+                {
+                    if (seen.Add(reference.Name!))
+                    {
+                        pending.Push(System.Reflection.Assembly.Load(reference));
+                    }
+                }
+            }
+
+            return seen;
+        }
+    }
+
+    /// <summary>
     /// D3 (I01-T04): the Worker never creates outbound-payload keys. Its only <c>OutboundMessageProtector</c> is the
     /// relay-mode one, so even a Worker component that tried to protect a payload on an empty ring creates nothing.
     /// </summary>

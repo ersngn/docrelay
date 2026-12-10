@@ -1,0 +1,13 @@
+ALTER TABLE "workspace"."memberships" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "workspace"."memberships" FORCE ROW LEVEL SECURITY;
+CREATE POLICY "tenant_scope" ON "workspace"."memberships" TO "docrelay_app" USING ("workspace_id" = NULLIF(current_setting('app.workspace_id', true), '')::uuid) WITH CHECK ("workspace_id" = NULLIF(current_setting('app.workspace_id', true), '')::uuid);
+CREATE POLICY "membership_self" ON "workspace"."memberships" FOR SELECT TO "docrelay_control" USING ("user_id" = NULLIF(current_setting('app.user_id', true), '')::uuid);
+CREATE POLICY "workspace_member_directory" ON "workspace"."workspaces" FOR SELECT TO "docrelay_control" USING (EXISTS (SELECT 1 FROM "workspace"."memberships" m WHERE m."workspace_id" = "workspaces"."id" AND m."user_id" = NULLIF(current_setting('app.user_id', true), '')::uuid AND m."status" = 'active'));
+ALTER TABLE "workspace"."settings" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "workspace"."settings" FORCE ROW LEVEL SECURITY;
+CREATE POLICY "tenant_scope" ON "workspace"."settings" USING ("workspace_id" = NULLIF(current_setting('app.workspace_id', true), '')::uuid) WITH CHECK ("workspace_id" = NULLIF(current_setting('app.workspace_id', true), '')::uuid);
+ALTER TABLE "workspace"."creation_requests" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "workspace"."creation_requests" FORCE ROW LEVEL SECURITY;
+CREATE POLICY "creation_request_self_select" ON "workspace"."creation_requests" FOR SELECT TO "docrelay_control" USING ("user_id" = NULLIF(current_setting('app.user_id', true), '')::uuid);
+CREATE POLICY "creation_request_self_insert" ON "workspace"."creation_requests" FOR INSERT TO "docrelay_control" WITH CHECK ("user_id" = NULLIF(current_setting('app.user_id', true), '')::uuid AND "status" = 'pending');
+CREATE POLICY "creation_request_self_update" ON "workspace"."creation_requests" FOR UPDATE TO "docrelay_control" USING ("user_id" = NULLIF(current_setting('app.user_id', true), '')::uuid) WITH CHECK ("user_id" = NULLIF(current_setting('app.user_id', true), '')::uuid AND "status" IN ('pending', 'completed', 'failed'));

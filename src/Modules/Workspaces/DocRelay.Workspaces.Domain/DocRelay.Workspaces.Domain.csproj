@@ -4,4 +4,9 @@
     <ProjectReference Include="../../../BuildingBlocks/SharedKernel/DocRelay.SharedKernel.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Reviewed reference data (W01, owner decision D-5): pinned tzdata 2026f lists, never fetched at run time. -->
+    <EmbeddedResource Include="ReferenceData/*.txt" LogicalName="DocRelay.Workspaces.Domain.ReferenceData.%(Filename).txt" />
+  </ItemGroup>
+
 </Project>

@@ -165,14 +165,18 @@ for (const locale of LOCALES) {
   }
 }
 
-test("an unsafe returnTo is never followed: the destination falls back to the portal entry", async ({ page }) => {
+test("an unsafe returnTo is never followed: the destination falls back to the workspace list (W01 D-12)", async ({ page }) => {
   for (const unsafe of ["https://evil.test/", "//evil.test", "/\\evil.test", "/en/w/../../evil", "javascript:alert(1)"]) {
     await identityApi(page, signedIn);
     await open(page, `/en/login?${new URLSearchParams({ returnTo: unsafe })}`);
     await fill(page, "en");
+    // The sign-in is stubbed at the browser's network layer only, so the server-rendered list then (correctly) sends this
+    // cookie-less browser back to sign-in; what matters is where the browser was sent: same origin, the workspace list.
+    const navigation = page.waitForRequest((r) => r.isNavigationRequest() && new URL(r.url()).pathname !== "/en/login");
     await page.getByRole("button", { name: auth.en.signIn.submit }).click();
-    await page.waitForURL((url) => url.pathname === "/en");
-    expect(new URL(page.url()).origin).toBe("http://127.0.0.1:3201");
+    const target = new URL((await navigation).url());
+    expect(target.origin).toBe("http://127.0.0.1:3201");
+    expect(target.pathname).toBe("/en/workspaces");
     await page.unrouteAll({ behavior: "ignoreErrors" });
   }
 });

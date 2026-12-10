@@ -101,7 +101,7 @@ public sealed partial class PersistenceGuardrailTests
     /// I02/W01 add their call sites by review.
     /// </summary>
     [Fact]
-    public void Only_reviewed_identity_use_cases_scope_a_control_plane_transaction_to_a_user()
+    public void Only_reviewed_use_cases_scope_a_control_plane_transaction_to_a_user()
     {
         var offenders = Sources()
             .Where(s => s.Text.Contains("ControlPlaneTransactionOptions.ForUser(", StringComparison.Ordinal))
@@ -113,6 +113,10 @@ public sealed partial class PersistenceGuardrailTests
         [
             "src/Modules/Identity/DocRelay.Identity.Application/Accounts/Register/RegisterHandler.cs",
             "src/Modules/Identity/DocRelay.Identity.Application/Verification/VerificationReissue.cs",
+            "src/Modules/Workspaces/DocRelay.Workspaces.Application/Bootstrap/CreateWorkspaceHandler.cs",
+            "src/Modules/Workspaces/DocRelay.Workspaces.Application/Bootstrap/WorkspaceBootstrapAuthorizer.cs",
+            "src/Modules/Workspaces/DocRelay.Workspaces.Application/Directory/ListWorkspacesQuery.cs",
+            "src/Modules/Workspaces/DocRelay.Workspaces.Application/Workspaces/GetWorkspaceQuery.cs",
         ], offenders);
     }
 

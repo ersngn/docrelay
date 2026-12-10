@@ -57,6 +57,7 @@ internal static class TenantCatalogExpectation
         "templates|docrelay_app|USAGE",
         "workspace|owner|docrelay_migrator",
         "workspace|docrelay_app|USAGE",
+        "workspace|docrelay_control|USAGE", // W01 (ADR-015 A9): the directory and the reservations; table access is column-exact
     };
 
     /// <summary>The product roles and their attributes; none is a superuser, bypasses RLS, is a member of another role or carries a role-level setting.</summary>

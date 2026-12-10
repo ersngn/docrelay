@@ -14,6 +14,8 @@ const en = {
   /** Recipient frame (pre-auth and verified): product label and footer; never an organisation name. */
   recipientProduct: "DocRelay secure document request",
   recipientFooter: "Your documents are only shared with the organisation that sent this request.",
+  /** Theme control (F05 follow-up, W01 D-14): a browser preference only. */
+  theme: { label: "Theme", light: "Light", dark: "Dark", system: "System" },
 };
 
 export type CommonMessages = typeof en;
@@ -25,6 +27,7 @@ const tr: CommonMessages = {
   newTab: "(yeni sekmede açılır)",
   recipientProduct: "DocRelay güvenli belge talebi",
   recipientFooter: "Belgeleriniz yalnızca bu talebi gönderen kuruma iletilir.",
+  theme: { label: "Tema", light: "Açık", dark: "Koyu", system: "Sistem" },
 };
 
 export const common: Record<Locale, CommonMessages> = { tr, en };

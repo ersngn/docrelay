@@ -53,6 +53,17 @@ internal static class CatalogInvariants
     {
         "messaging.dispatch_queue",
         "identity.outbound_messages", // ADR-015 §3/§9 rule 3 (I01-T01 amendment)
+        "workspace.creation_requests", // ADR-015 §3/§9 rule 3 (W01): exact policies and grants in WorkspaceCatalogExpectation
+    };
+
+    /// <summary>
+    /// ADR-015 §9 rule 2 (W01): besides <c>tenant_scope TO docrelay_app</c>, each shared table carries exactly one
+    /// PERMISSIVE SELECT policy for <c>docrelay_control</c>; its exact expression is pinned in <see cref="WorkspaceCatalogExpectation"/>.
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, string> ControlDirectoryPolicies = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["workspace.workspaces"] = "workspace_member_directory",
+        ["workspace.memberships"] = "membership_self",
     };
 
     /// <summary>
@@ -113,6 +124,17 @@ internal static class CatalogInvariants
                 }
 
                 continue;
+            }
+
+            if (ControlDirectoryPolicies.TryGetValue(t.Name, out var controlPolicy))
+            {
+                var control = policiesOnTable.Where(p => p.Name == controlPolicy).ToList();
+                if (control.Count != 1 || !(control[0].Permissive && control[0].Command == "r" && control[0].Roles.SequenceEqual([DatabaseRoles.Control])))
+                {
+                    violations.Add($"{t.Name}: must carry exactly one PERMISSIVE SELECT policy {controlPolicy} for {DatabaseRoles.Control}");
+                }
+
+                policiesOnTable = policiesOnTable.Where(p => p.Name != controlPolicy).ToList();
             }
 
             if (t.Rls || policiesOnTable.Count > 0)
@@ -523,12 +545,16 @@ internal static class CatalogInvariants
             violations.AddRange(await ReadStringsAsync(tableGrants));
         }
 
-        // Reach: the control role only the identity tables (W01 extends this list with the workspace directory columns
-        // and creation_requests), the mailer only the outbound table; neither any other schema, sequence or view.
-        foreach (var (role, allowed) in new[]
+        // Reach: the control role only the identity tables and, since W01, the workspace directory columns and
+        // creation_requests (their exact column grants are pinned in WorkspaceCatalogExpectation); the mailer only the
+        // outbound table; neither any other table, sequence, view or schema.
+        foreach (var (role, allowed, schemas) in new[]
                  {
-                     (DatabaseRoles.Control, new[] { "identity.users", "identity.user_tokens", "identity.outbound_messages", "identity.consent_records", "identity.request_quotas", "identity.sessions" }),
-                     (DatabaseRoles.Mailer, new[] { "identity.outbound_messages" }),
+                     (DatabaseRoles.Control,
+                         new[] { "identity.users", "identity.user_tokens", "identity.outbound_messages", "identity.consent_records", "identity.request_quotas", "identity.sessions",
+                                 "workspace.workspaces", "workspace.memberships", "workspace.creation_requests" },
+                         new[] { "identity", "workspace" }),
+                     (DatabaseRoles.Mailer, new[] { "identity.outbound_messages" }, new[] { "identity" }),
                  })
         {
             if (!await ExistsRoleAsync(connection, transaction, role))
@@ -547,11 +573,12 @@ internal static class CatalogInvariants
                 UNION ALL
                 SELECT 'role ' || $1 || ' has USAGE or CREATE on schema ' || n.nspname
                 FROM pg_namespace n
-                WHERE {AppSchemaFilter} AND (n.nspname <> 'identity' AND has_schema_privilege($1, n.oid, 'USAGE')
+                WHERE {AppSchemaFilter} AND (NOT (n.nspname = ANY ($3)) AND has_schema_privilege($1, n.oid, 'USAGE')
                                              OR has_schema_privilege($1, n.oid, 'CREATE'))
                 """, connection, transaction);
             reach.Parameters.Add(new NpgsqlParameter { Value = role });
             reach.Parameters.Add(new NpgsqlParameter { Value = allowed });
+            reach.Parameters.Add(new NpgsqlParameter { Value = schemas });
             violations.AddRange(await ReadStringsAsync(reach));
         }
 

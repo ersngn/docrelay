@@ -6,6 +6,7 @@ import { useEffect, useRef } from "react";
 
 import type { Locale } from "../lib/i18n/locales.ts";
 import { errors } from "../lib/i18n/messages/errors.ts";
+import { applyTheme, parseThemeCookie } from "../lib/theme.ts";
 
 /*
  * Unexpected runtime error inside an App Router error boundary (UX §09 5xx: "do not assume success").
@@ -23,6 +24,14 @@ import { errors } from "../lib/i18n/messages/errors.ts";
 export function ErrorRecovery({ locale, retry, headingLevel = 1 }: { locale: Locale; retry: () => void; headingLevel?: 1 | 2 }) {
   const copy = errors[locale].error;
   const ref = useRef<HTMLDivElement>(null);
+
+  // Theme (W01 D-14, TH-15): when rendering fails on the server, Next.js sends its fallback document and renders the error
+  // boundary in the browser, where the layout's before-paint script element is inserted by React and never runs. The
+  // boundary applies the stored theme itself (the same rule as public/theme-init.js); on a document the script already
+  // themed this changes nothing. Normal pages keep the design's "script fails → light".
+  useEffect(() => {
+    applyTheme(parseThemeCookie(document.cookie));
+  }, []);
 
   useEffect(() => {
     const heading = ref.current?.querySelector<HTMLElement>("h1, h2");

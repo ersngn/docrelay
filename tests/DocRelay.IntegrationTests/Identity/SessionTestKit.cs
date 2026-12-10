@@ -87,6 +87,30 @@ internal sealed class SessionTestKit : IAsyncDisposable
         TestApiHost.StartAsync(settings: Settings(overrides), configure: b => b.Logging.AddProvider(Logs), realAuthentication: true,
             afterComposition: afterComposition);
 
+    /// <summary>
+    /// A host with real tenant persistence on the isolated database (W01: workspaces, memberships, settings and the outbox
+    /// through the PostgreSQL tenant unit of work as <c>docrelay_app</c>), on the shared key ring.
+    /// </summary>
+    public Task<TestApiHost> StartWorkspacesAsync(IDictionary<string, string?>? overrides = null, Action<IServiceCollection>? afterComposition = null,
+        bool generateKeys = true)
+    {
+        var settings = new Dictionary<string, string?>
+        {
+            [$"ConnectionStrings:{BuildingBlocks.Infrastructure.Persistence.PersistenceServiceCollectionExtensions.RuntimeConnectionStringName}"] = Db.RuntimeConnectionString,
+            [$"{ApiDataProtectionOptions.SectionName}:GenerateKeys"] = generateKeys ? "true" : "false",
+            ["Workspaces:RateLimits:ListWorkspaces:PermitLimit"] = "100000",
+            ["Workspaces:RateLimits:CreateWorkspace:PermitLimit"] = "100000",
+            ["Workspaces:RateLimits:GetWorkspace:PermitLimit"] = "100000",
+        };
+        foreach (var (key, value) in overrides ?? new Dictionary<string, string?>())
+        {
+            settings[key] = value;
+        }
+
+        return TestApiHost.StartAsync(settings: Settings(settings), configure: b => b.Logging.AddProvider(Logs), realAuthentication: true,
+            afterComposition: afterComposition, realTenantPersistence: true);
+    }
+
     /// <summary>A replica on the same key ring that never generates keys (the production multi-instance shape).</summary>
     public Task<TestApiHost> StartReplicaAsync(IDictionary<string, string?>? overrides = null)
     {
@@ -217,9 +241,15 @@ internal sealed class SessionBrowser
     public static Dictionary<string, object?> Login(string email, string passphrase, bool rememberMe = false) =>
         new() { ["email"] = email, ["password"] = passphrase, ["rememberMe"] = rememberMe };
 
-    public async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, object? json, bool withCsrf = true, string? origin = TestApiHost.PortalOrigin)
+    public async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, object? json, bool withCsrf = true, string? origin = TestApiHost.PortalOrigin,
+        IReadOnlyDictionary<string, string>? headers = null, CancellationToken? cancellation = null)
     {
         using var request = new HttpRequestMessage(method, new Uri("https://localhost/api/v1" + path));
+        foreach (var (name, value) in headers ?? new Dictionary<string, string>())
+        {
+            request.Headers.TryAddWithoutValidation(name, value);
+        }
+
         if (_cookies.Count > 0)
         {
             request.Headers.Add("Cookie", string.Join("; ", _cookies.Select(static c => $"{c.Key}={c.Value}")));
@@ -241,7 +271,7 @@ internal sealed class SessionBrowser
             request.Content = new StringContent(JsonSerializer.Serialize(json), Encoding.UTF8, "application/json");
         }
 
-        var response = await _host.CreateClient().SendAsync(request, Ct);
+        var response = await _host.CreateClient().SendAsync(request, cancellation ?? Ct); // a test may abort its own request
         if (response.Headers.TryGetValues("Set-Cookie", out var setCookies))
         {
             foreach (var header in setCookies)

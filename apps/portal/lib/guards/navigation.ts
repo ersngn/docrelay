@@ -6,6 +6,7 @@ import type { MembershipRole } from "./types.ts";
  * authoritative for each resource. Paths are relative to /{locale}/w/{workspaceId}.
  */
 export type BusinessNavKey =
+  | "home"
   | "dashboard"
   | "collections"
   | "reviews"
@@ -28,6 +29,7 @@ export interface BusinessNavItem {
 }
 
 const ITEMS: readonly BusinessNavItem[] = [
+  { key: "home", path: "" },
   { key: "dashboard", path: "/dashboard" },
   { key: "collections", path: "/collections" },
   { key: "reviews", path: "/reviews" },
@@ -45,6 +47,12 @@ const ITEMS: readonly BusinessNavItem[] = [
   { key: "help", path: "/help" },
 ];
 
+/**
+ * Destinations that exist (owner decision D-13): only these are shown, so no item leads to a page that is not built yet.
+ * A story that adds a route adds its key here. Role filtering still applies (presentation only).
+ */
+const IMPLEMENTED: ReadonlySet<BusinessNavKey> = new Set<BusinessNavKey>(["home"]);
+
 export function businessNavigation(role: MembershipRole): BusinessNavItem[] {
-  return ITEMS.filter((item) => !item.roles || item.roles.includes(role));
+  return ITEMS.filter((item) => IMPLEMENTED.has(item.key) && (!item.roles || item.roles.includes(role)));
 }

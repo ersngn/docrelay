@@ -52,7 +52,7 @@ internal sealed class TestApiHost : IAsyncDisposable
     /// </param>
     public static async Task<TestApiHost> StartAsync(bool withIdempotencyDouble = true, IDictionary<string, string?>? settings = null,
         Action<WebApplicationBuilder>? configure = null, string environmentName = "Testing", bool realAuthentication = false,
-        Action<IServiceCollection>? afterComposition = null)
+        Action<IServiceCollection>? afterComposition = null, bool realTenantPersistence = false)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
@@ -102,8 +102,12 @@ internal sealed class TestApiHost : IAsyncDisposable
         }
 
         builder.Services.AddPipelineProbe();
-        // The in-memory probe has no database: a unit-of-work double replaces the PostgreSQL one.
-        builder.Services.Replace(ServiceDescriptor.Scoped<ITenantUnitOfWork, TestTenantUnitOfWork>());
+        // The in-memory probe has no database: a unit-of-work double replaces the PostgreSQL one, unless the caller runs real
+        // tenant persistence (W01: its settings carry the isolated database's runtime connection string).
+        if (!realTenantPersistence)
+        {
+            builder.Services.Replace(ServiceDescriptor.Scoped<ITenantUnitOfWork, TestTenantUnitOfWork>());
+        }
         if (withIdempotencyDouble)
         {
             builder.Services.Replace(ServiceDescriptor.Singleton<IIdempotencyStore>(new InMemoryIdempotencyStore(TimeProvider.System)));

@@ -39,6 +39,7 @@ public sealed class MigrationHistoryTests
         ["DocRelay.Reporting.Infrastructure.Persistence.Migrations.InitialSchema"] = "6b18a8c0f7e5c2783df729a045549475abdf136e27cf3a386c1ccaf53b22c94b",
         ["DocRelay.Templates.Infrastructure.Persistence.Migrations.InitialSchema"] = "f9aed0d6780ccc2eb3a7a16583c2e8933767403098e53a5ac0f66666b6cdff4d",
         ["DocRelay.Workspaces.Infrastructure.Persistence.Migrations.InitialSchema"] = "1feda4aedd49ae7d7d9f75a3b54b3d37b0007a7383a583907b13b2647926dab9",
+        ["DocRelay.Workspaces.Infrastructure.Persistence.Migrations.WorkspaceOnboarding"] = "a27a6d7f8f7851211c0a2c450100fbe1598cd6b17fc59cfa70c691681531537c",
         ["DocRelay.Workspaces.Infrastructure.Persistence.Migrations.WorkspaceRegistry"] = "7535ad09fae070a2710bde3e8d85d027a4bdbb9da7fad12691b7333babf6376c",
     };
 
@@ -73,6 +74,7 @@ public sealed class MigrationHistoryTests
             "20261129121732_WorkspaceRegistry", "20261129190027_MessagingSchema", "20261202201055_IdentityAccounts",
             "20261207121538_ConsentRecords", "20261208072055_RequestQuotas", "20261208102951_OutboundMailerTerminalSelect",
             "20261208133838_BusinessSessions",
+            "20261209170844_WorkspaceOnboarding",
         ], ids);
     }
 

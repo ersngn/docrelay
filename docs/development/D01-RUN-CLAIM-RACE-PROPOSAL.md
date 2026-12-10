@@ -1,3 +1,4 @@
+
 # D01-T04: D01 run-claim concurrency and liveness fix (`FileRunStore.TryClaim`)
 
 **Registration (owner, 2026-12-10).**
@@ -16,6 +17,14 @@
 as a proposal at commit `46464e79e5b4f6008d96b31fa985360aba54683c`. The analysis below is preserved unchanged from that
 record; only this header, which replaces the proposal's triage status, is new. The fix is not part of W01.
 - No retry, quarantine, skip or weakened assertion has been added to hide the defect.
+
+# Proposed work item: D01 run-claim race in `FileRunStore.TryClaim` (no backlog id)
+
+**Status: proposal for owner triage.** This is a pre-existing defect in the D01 storage harness. It was found during W01
+verification (PR #41) and is recorded here without a fix, as the owner directed (W01 final disposition, 2026-12-09).
+- It is not an official backlog story, and no id is assigned. If the owner accepts it, they assign one in the backlog.
+- It changes nothing by itself. W01 does not change `tests/DocRelay.Spikes.StorageRemote`.
+- No retry, quarantine, skip or weakened assertion has been added to hide it.
 
 ## 1. Defect
 `tests/DocRelay.Spikes.StorageRemote/Execution/RunStore.cs`, `FileRunStore.TryClaim`, is meant to let exactly one process

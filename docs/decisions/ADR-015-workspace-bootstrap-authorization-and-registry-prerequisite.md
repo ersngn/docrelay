@@ -33,6 +33,10 @@
     the `VerifyEmailRequest` consent fields, the append-only `identity.consent_records` table with an INSERT-only
     grant, and default-closed published document versions. It resolves the A2.6/A3.6 consent handoff as a mechanism;
     the legal texts and decisions stay open.
+  - **Amendment A9 (W01, owner-approved 2026-12-09):** the W01 implementation decisions D-1…D-23 (design revision 2,
+    commit `f0b7745`, base `a6a117f`): the directory list contract (CR-W01-01), unconfigured settings, the bootstrap
+    refinements R1–R8, the bootstrap request's own transaction boundaries (an ADR-014 A1 exception), the split of
+    §10.37, the pre-U01 audit fate and the portal decisions. See the section at the end of this ADR.
 - **Owner:** product/engineering owner. A security review is required before the first production
   environment (ADR-013 deferred decisions).
 - **Impacted specs:**
@@ -1755,3 +1759,136 @@ verification-token lifecycle are unchanged.
 `RAW_SQL_INVENTORY.md` (RS-32), `LOCAL_ENVIRONMENT.md`, the catalog expectation.
 
 **Completion:** I02 completion follows its evidence; remote CI is required (D6). The production gates above stay open.
+
+## Amendment A9 — W01 workspace onboarding decisions (owner-approved 2026-12-09)
+
+**Record.** The owner approved the consolidated W01 HIGH design, revision 2 (`docs/evidence/W01.md`, design commit
+`f0b7745`, verified base `a6a117fa470e6e7346f9471a32eb9fe87219fc83`), on 2026-12-09, after an independent architect review
+(no Blocker; nine Majors resolved; focused confirmation). D-21–D-23 were approved the same day after a narrow
+confirmation. D-9 was withdrawn as already decided by §5 and API Specification §1; R7 is the `ForUser` allow-list
+extension under D-21. Nothing here broadens a privilege beyond §3 except the schema `USAGE` that §3's own column grants
+require (A9.2).
+
+**A9.1 Directory contract (D-2).** `ListWorkspaces` returns `WorkspaceDirectoryPage { items: WorkspaceDirectoryEntry[],
+nextCursor }`, where an entry is `{ id, name, status, role, locale }` — exactly what `docrelay_control` may read (§3). It
+lists the caller's active memberships of active workspaces only (D-20), ordered by workspace id (UUIDv7: creation order),
+with a cursor bound to the audience, subject, list, filters and sort and never to a workspace (`DirectoryCursorBinding`,
+`Guid.Empty`, so a directory cursor is never accepted by a tenant list and vice versa). `CreateWorkspace` and
+`GetWorkspace` keep `WorkspaceView`. The list change is the scoped compatibility exception **CR-W01-01**
+(`docs/api/compatibility-exceptions/CR-W01-01.json`; the operation had never been implemented). Additive: `Retry-After`
+on `createWorkspace` 409, sent only with `OPERATION_IN_PROGRESS` (D-23). The `CreateWorkspace` text no longer mentions a
+trial (§7).
+
+**A9.2 Schema, policies and grants (§3 as implemented).** Migration `20261209170844_WorkspaceOnboarding` adds
+`workspace.memberships`, `workspace.settings` (tenant rows) and `workspace.creation_requests` (control plane) with the §3
+policies exactly. Refinements:
+- `GRANT USAGE ON SCHEMA workspace TO docrelay_control`: without it §3's column grants are unusable. It grants no table or
+  column privilege; the catalog invariants pin the schema privileges of every role.
+- **R6:** the runtime role's registry INSERT is column-level (`id, name, slug, status, locale, time_zone, billing_country,
+  currency, region_code`), so it can never set `country_verified_at`, `version` or the timestamps. **Supersedes** §3's
+  "INSERT (W01)" on `workspace.workspaces`.
+- **D-3:** `workspace.settings.retention_days` and `link_ttl_hours` are nullable (`NULL` = not configured; `CHECK (… IS
+  NULL OR … > 0)`), because PRD/SAD D-03 is open. Every later operation that needs them must refuse while they are NULL;
+  W02 must change `SettingsView.retentionDays` (required, ≥ 1) or fail closed. **Supersedes** the NOT NULL columns of
+  Database Design §08 for these two fields.
+- **D-4:** `region_code = 'unassigned'` until D-01; it is not a residency claim and nothing routes on it.
+- `creation_requests` also has `status_code`/`completed_at` consistency CHECKs, `CHECK (status <> 'pending' OR lease
+  present)`, key-length and hash-length CHECKs, and an index `(user_id, created_at)` for the limit.
+
+**A9.3 Bootstrap refinements of §5 (D-22).**
+- **R1:** phase A takes a transaction-scoped, per-user advisory lock (two-key form, fixed W01 namespace, second key from
+  the verified user id), then the reservation row `FOR UPDATE`, then reads `clock_timestamp()` once for every comparison
+  and every written time. A new reservation is `INSERT … ON CONFLICT (user_id, idempotency_key) DO NOTHING` (any other
+  unique violation still raises). **Supersedes** §5 step 3's "on a unique violation … roll back and restart step 3 once".
+  Lock order: advisory lock, then the reservation row; phase C takes only the row.
+- **R2:** the full request validation runs inside the authorizer before anything is reserved; an invalid request never
+  reserves and never counts against the limit.
+- **R3:** the decision is `AllowWorkspaceBootstrap(id)`; the lease token stays in the scoped `WorkspaceBootstrapState`,
+  which only the bootstrap authorizer writes (IL guardrail). **Supersedes** the `(created_workspace_id, lease_token)`
+  signature in §5 step 4. The handler may set one thing on that state, the retry delay (`AskToRetryAfter`, for the R8
+  409); it cannot set or change the workspace, actor, reservation, mode or lease token, which only `Record` (authorizer
+  only) writes, once.
+- **R4:** after `expires_at` (24 h) a key is spent: `409 IDEMPOTENCY_CONFLICT`, never taken over or re-created. A `failed`
+  reservation is terminal the same way; W01 writes no `failed` row (D-8).
+- **R5:** when phase A finds a `pending` reservation whose workspace the caller currently owns (active membership, active
+  workspace), it marks it completed (201) under the row lock and replays: a lost phase C is repaired.
+- **Completion time:** `completed_at` is the database clock at the completion itself. The repair writes the phase A
+  `clock_timestamp()` read after both locks; phase C takes the reservation row `FOR UPDATE`, then reads `clock_timestamp()`,
+  then runs its token-fenced update with that value (RS-34, RS-35; no new raw SQL). Never `now()`, which is the transaction
+  start and would precede any lock wait (owner closeout decision, 2026-12-09).
+- **D-9 as implemented:** a replay needs the caller to be the current active owner of an active workspace; a completed
+  reservation is never authority (removed, suspended or demoted → 404).
+- **R8:** if the registry insert raises SQLSTATE 23505 (the same reserved id, or its slug, was committed by another
+  attempt), phase B rolls back and answers `409 OPERATION_IN_PROGRESS` with `Retry-After`; the client's same-key retry then
+  replays. There is no in-request re-resolution, no re-dispatch and no second `Enter`. **Supersedes** §5 phase B's "the
+  request is re-resolved through phase A as a replay".
+- **Lease and limits (D-7, D-8):** lease 120 s (≥ the pinned tenant `transaction_timeout` plus the worst-case commit wait;
+  asserted by a test); replay window 24 h; at most 10 new reservations per user per rolling 24 h (replays and takeovers
+  do not count) → `429 RATE_LIMITED` with `Retry-After`.
+- **Slug (D-6):** a Turkish-aware ASCII fold of the name (≤ 60) + `-` + the full 128-bit workspace UUID in Crockford base32
+  (26 characters, never truncated); unique because the id is unique; not in any API response.
+
+**A9.4 Transaction ownership (D-21; ADR-014 A1 exception).** `TransactionBehavior` skips exactly
+`IWorkspaceBootstrapRequest` (implemented only by `CreateWorkspaceCommand`; architecture tests pin the request type, the
+unchanged `PipelineOrder` and that ordinary scoped commands still run in the unit of work). The handler owns phase B (one
+`ITenantUnitOfWork.ExecuteAsync`: registry first and flushed, then the owner membership, the settings and the two outbox
+events) and phase C (after the executor verified the phase B commit; a short control-plane transaction fenced by the lease
+token, run without the request's cancellation; any failure is logged and never changes the 201). No pipeline behavior is
+added. Use cases and authorizers live in Workspaces.Application behind ports; the `ForUser` allow-list gains exactly
+`ListWorkspacesHandler`, `WorkspaceMemberAuthorizer`, `WorkspaceBootstrapAuthorizer` and `CreateWorkspaceHandler` (R7).
+**Supersedes** §5's placement of the authorizer in Infrastructure and ADR-014 A1's "every scoped command" for this one
+request type.
+
+**A9.5 §10.37 ownership (D-11).** No W01 operation is plan-gated and ENT-00 is not implemented, so §10.37 is split:
+- **W01 part** (cited as "§10.37 W01 part"): creation writes no trial, subscription, entitlement, usage or other billing
+  row; no plan-gated operation (derived from the API Specification) becomes reachable; Workspaces references no Billing
+  assembly.
+- **ENT-00 part** (cited as "§10.37 PLAN_RESTRICTED"): `NoEntitlementQuery` answers None and a plan-gated boundary refuses
+  with `409 PLAN_RESTRICTED` and no side effect, proven with a test-only gated probe; every gated story (W03, K01, …) proves
+  it again for its own operations inside its transaction.
+`scripts/check_dependency_plan.py` keeps requiring §10.37 in W01's evidence and additionally requires both statements
+(W01 and ENT-00), checks amendment completions for their statements, and requires B01 → ENT-00. W01 does not implement or
+close ENT-00.
+
+**A9.6 Events and the pre-U01 audit fate (D-18).** `WorkspaceCreated` v1 (`workspaces.workspace_created`, Workspaces.Contracts)
+and `AuditRequested` v1 (`audit.audit_requested`, Audit.Contracts, registered by the Audit module) carry identifiers and
+codes only. F04's publish step marks an event without a registered consumer `published` with zero deliveries, so before
+U01 the audit intents are durable outbox rows that were never delivered. **U01 handoff (mandatory):** read the published
+`AuditRequested` rows that have no delivery job; backfill idempotently, deduplicated by the outbox event id; keep the
+original timestamps and actor/workspace attribution; verify completeness before any purge is enabled. No outbox purge
+exists today and none may run before that handoff. B01's reconciliation of existing workspaces stays mandatory.
+
+**A9.7 Portal decisions.** D-12: sign-in continues to `/{locale}/workspaces` (no workspace → onboarding; no automatic
+entry, nothing remembered). D-13: the workspace home shows the real name and role, the switcher and sign-out; navigation
+lists only implemented destinations. D-19: creation retry metadata (opaque key, payload fingerprint, user, time) lives in
+tab-scoped `sessionStorage` only, bound to the user, cleared on success, cancellation, sign-out or user change, expiring
+with the replay window. D-14: Light/Dark/System (default System) as a first-party `dr-theme` cookie applied before first
+paint by a same-origin script (no inline script); a browser preference only. Error pages that Next.js renders only in the
+browser (after a server-render failure; `global-error`) cannot run that script, so the shared error boundary applies the
+stored theme at hydration. Elsewhere a failed script still means light. D-16: the development `RequestPath`
+disposition of A6 is extended only to `/api/v1/workspaces` and `/api/v1/workspaces/{workspaceId}` (a tenant-associated,
+non-secret identifier); production route-template logging, identifier minimization, retention and telemetry review stay
+open.
+
+**Documents updated with it:** `Database_Design.md`, `schema.reference.sql`, `model.json`, `data_dictionary.csv`,
+`API_Specification.md`, `openapi.yaml` and `@docrelay/api-types`, `RAW_SQL_INVENTORY.md` (RS-33–RS-36),
+`LOCAL_ENVIRONMENT.md`, the catalog expectations, `dependency_amendments.csv` notes, `docs/evidence/W01.md`.
+
+**A9.8 Closeout dispositions (owner, 2026-12-09; development only).** Accepted: the Worker registers a stateless,
+fail-closed cursor protector (it issues and accepts no cursor; the Worker has no API key ring and no dependency on the
+Endpoints building block); reservation rows are not purged (the retention story owns it; no DELETE grant, no cleanup job);
+the missing API request-body limit is a mandatory production security requirement (the BFF's 8 KiB limit stays); creation
+relies on the I02 session invariant for the confirmed email, valid only while no supported operation can remove email
+verification without invalidating the session's authorization: before email-address change, de-verification or any other
+lifecycle that affects it, the owning story must enforce and verify the confirmed-email requirement at creation; the
+Identity BFF's pre-existing automatic OPTIONS 204 (no upstream call) stays; the OpenAPI narrowness limit stays three
+findings, with one exemption pinned in the validator to CR-W01-01's exact comparison and four findings. Gitleaks history
+findings of the W01 branch, accepted by fingerprint as synthetic: three in the closeout (`fa42de0…:apps/portal/test/workspaces.test.ts:generic-api-key:16`,
+`54d2603…:tests/…/WorkspaceDatabaseSecurityTests.cs:generic-api-key:304`, `39511d4…:src/…/20261209170844_WorkspaceOnboarding.cs:generic-api-key:150`),
+and one conditionally in the final disposition, verified synthetic (`e0aa4e8…:tests/…/WorkspaceRedactionTests.cs:generic-api-key:23`,
+the D-16 sentinel idempotency key). Full fingerprints and verification are in `docs/evidence/W01.md` §16.9. No allowlist,
+ignore file or rule change; the final working tree has no finding.
+
+**Completion:** W01 completion requires the I01, I01-T04 and I02 completion records, green automatic CI on the exact
+revision (D6) and its evidence; the development exception D-1 waives none of these. Production gates stay open.
+

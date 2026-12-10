@@ -33,6 +33,26 @@ public sealed record CursorBinding(Guid WorkspaceId, ActorAudience Audience, str
     }
 }
 
+public static class DirectoryCursorBinding
+{
+    /// <summary>
+    /// Binding for a list that belongs to the actor, not to a workspace (the W01 workspace directory). It uses
+    /// <see cref="Guid.Empty"/>, which can never be a tenant binding (an authorized workspace is never empty), so such a cursor
+    /// is never accepted by a tenant list and vice versa; it is bound to the audience, subject, list, filters and sort.
+    /// </summary>
+    public static CursorBinding ForActor(ICurrentActor actor, string list, string filterDigest, string sort)
+    {
+        ArgumentNullException.ThrowIfNull(actor);
+        ArgumentException.ThrowIfNullOrWhiteSpace(list);
+        ArgumentException.ThrowIfNullOrWhiteSpace(filterDigest);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sort);
+        var subject = actor.IsAuthenticated && !string.IsNullOrEmpty(actor.SubjectId)
+            ? actor.SubjectId
+            : throw new InvalidOperationException("Actor-owned lists require an authenticated actor.");
+        return new(Guid.Empty, actor.Audience, subject, list, filterDigest, sort);
+    }
+}
+
 /// <summary>Protects (signs and encrypts) cursors. Implemented at the HTTP edge with ASP.NET Core Data Protection.</summary>
 public interface ICursorProtector
 {

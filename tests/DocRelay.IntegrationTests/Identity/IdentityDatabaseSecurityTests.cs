@@ -232,8 +232,11 @@ public sealed class IdentityDatabaseSecurityTests(PostgresFixture fixture) : IAs
         Assert.Equal(0, await AsRoleAsync(db.ControlConnectionString, "SELECT count(id) FROM identity.outbound_messages"));
     }
 
+    // W01 (ADR-015 A9): the control role reads the registry's directory columns under its directory policy, so the
+    // registry row count is no longer denied; its non-directory columns and the tenant tables stay unreachable.
     [Theory]
-    [InlineData("SELECT count(*) FROM workspace.workspaces")]
+    [InlineData("SELECT count(billing_country) FROM workspace.workspaces")]
+    [InlineData("SELECT count(*) FROM workspace.settings")]
     [InlineData("SELECT count(*) FROM messaging.outbox_messages")]
     [InlineData("SELECT count(*) FROM messaging.dispatch_queue")]
     public async Task The_control_role_cannot_reach_tenant_or_queue_tables(string sql)

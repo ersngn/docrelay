@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import type { Locale } from "../lib/i18n/locales.ts";
 import { common } from "../lib/i18n/messages/common.ts";
 import { LocaleSwitch } from "./LocaleSwitch.tsx";
+import { ThemeSelector } from "./ThemeSelector.tsx";
 
 /*
  * Standalone frame for pages without a verified shell: portal entry, access denials, not-found and
@@ -20,7 +21,10 @@ export function PortalFrame({ locale, surface = "business", children }: { locale
       <SkipLink href="#main-content">{copy.skip}</SkipLink>
       <header className="flex min-h-16 flex-wrap items-center justify-between gap-2 border-b border-dr-border bg-dr-surface px-4 tablet:px-6">
         <span className="type-section">{copy.brand}</span>
-        <LocaleSwitch locale={locale} />
+        <div className="flex flex-wrap items-center gap-2">
+          <LocaleSwitch locale={locale} />
+          <ThemeSelector labels={copy.theme} />
+        </div>
       </header>
       <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-[40rem] flex-1 px-4 py-10 focus:outline-none">
         {children}
