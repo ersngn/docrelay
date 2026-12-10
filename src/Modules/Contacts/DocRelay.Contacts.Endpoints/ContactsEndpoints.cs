@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Unicode;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using DocRelay.BuildingBlocks.Application.Cqrs;
@@ -174,6 +175,13 @@ public sealed class ContactsEndpoints : IEndpointModule
     /// string, except that an update may set <c>externalRef</c> to <c>null</c>. Anything else, including a non-JSON content
     /// type, invalid UTF-8 and escapes that are not valid UTF-16 (a lone surrogate), is 400 <c>VALIDATION_FAILED</c> with one
     /// error (no response amplification, security review M-3) and never a 500 (code review M-1).
+    /// <para>
+    /// Owner decision B (2026-12-10): this runs before workspace authorization, so it uses only the request: no service, no
+    /// database, nothing workspace-specific, and the same input gets the same answer for any workspace id. Expected input
+    /// failures are handled narrowly. Invalid UTF-8 is rejected by validation, not by an exception. Only
+    /// <see cref="JsonException"/> is caught around the parser (malformed JSON, depth over 4). The two text reads go through
+    /// <see cref="TryReadText"/>. Cancellation, I/O failures and programming errors propagate.
+    /// </para>
     /// </summary>
     internal static async Task<Result<ContactBody>> ReadAsync(HttpContext http, bool isUpdate, CancellationToken ct)
     {
@@ -200,14 +208,64 @@ public sealed class ContactsEndpoints : IEndpointModule
             buffer.Write(chunk, 0, read);
         }
 
+        var bytes = buffer.GetBuffer().AsMemory(0, (int)buffer.Length);
+        if (!Utf8.IsValid(bytes.Span))
+        {
+            return BodyError(FieldErrorCodes.InvalidFormat); // invalid UTF-8 anywhere in the body
+        }
+
+        JsonDocument document;
         try
         {
-            using var document = JsonDocument.Parse(buffer.GetBuffer().AsMemory(0, (int)buffer.Length), ParseOptions);
+            document = JsonDocument.Parse(bytes, ParseOptions);
+        }
+        catch (JsonException)
+        {
+            return BodyError(FieldErrorCodes.InvalidFormat); // malformed JSON, or nested deeper than MaxDepth
+        }
+
+        using (document)
+        {
             return Parse(document.RootElement, isUpdate);
         }
-        catch (Exception error) when (error is JsonException or InvalidOperationException or ArgumentException)
+    }
+
+    /// <summary>
+    /// Reads a member name or a string value. On a valid UTF-8 document, System.Text.Json throws
+    /// <see cref="InvalidOperationException"/> here only for an escape that is not valid UTF-16 (a lone surrogate), so that
+    /// is the one exception mapped to <c>false</c>. A wrong element kind is a programming error and throws before the read.
+    /// </summary>
+    internal static bool TryReadText(JsonElement value, out string text)
+    {
+        if (value.ValueKind != JsonValueKind.String)
         {
-            return BodyError(FieldErrorCodes.InvalidFormat); // malformed JSON, invalid UTF-8, a lone-surrogate escape
+            throw new ArgumentException($"Expected a JSON string, got {value.ValueKind}.", nameof(value));
+        }
+
+        try
+        {
+            text = value.GetString()!;
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            text = "";
+            return false;
+        }
+    }
+
+    /// <inheritdoc cref="TryReadText(JsonElement, out string)"/>
+    internal static bool TryReadName(JsonProperty member, out string name)
+    {
+        try
+        {
+            name = member.Name;
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            name = "";
+            return false;
         }
     }
 
@@ -225,18 +283,23 @@ public sealed class ContactsEndpoints : IEndpointModule
         foreach (var member in root.EnumerateObject())
         {
             // The first shape error ends the parse: one error per response. Unknown member names are never echoed.
-            if (Array.IndexOf(Members, member.Name) < 0)
+            if (!TryReadName(member, out var name))
+            {
+                return BodyError(FieldErrorCodes.InvalidFormat); // a member name that is not valid UTF-16
+            }
+
+            if (Array.IndexOf(Members, name) < 0)
             {
                 return BodyError(FieldErrorCodes.Invalid);
             }
 
-            if (!seen.Add(member.Name))
+            if (!seen.Add(name))
             {
-                return Error.Validation([new FieldError(member.Name, FieldErrorCodes.Invalid)]); // duplicate member
+                return Error.Validation([new FieldError(name, FieldErrorCodes.Invalid)]); // duplicate member
             }
 
             var value = member.Value;
-            if (value.ValueKind == JsonValueKind.Null && isUpdate && member.Name == "externalRef")
+            if (value.ValueKind == JsonValueKind.Null && isUpdate && name == "externalRef")
             {
                 body = body with { ExternalRefPresent = true, ExternalRef = null };
                 continue;
@@ -244,11 +307,15 @@ public sealed class ContactsEndpoints : IEndpointModule
 
             if (value.ValueKind != JsonValueKind.String)
             {
-                return Error.Validation([new FieldError(member.Name, FieldErrorCodes.InvalidFormat)]);
+                return Error.Validation([new FieldError(name, FieldErrorCodes.InvalidFormat)]);
             }
 
-            var text = value.GetString()!; // throws InvalidOperationException on invalid UTF-16; mapped to 400 by ReadAsync
-            body = member.Name switch
+            if (!TryReadText(value, out var text))
+            {
+                return BodyError(FieldErrorCodes.InvalidFormat); // a value escape that is not valid UTF-16
+            }
+
+            body = name switch
             {
                 "type" => body with { Type = text },
                 "displayName" => body with { DisplayName = text },

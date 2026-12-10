@@ -126,14 +126,16 @@ public static class ContactRules
     }
 
     /// <summary>
-    /// Trimmed, not blank, at most <see cref="ExternalRefMaxCodePoints"/> code points, valid UTF-16, and no control character
-    /// (C0/C1, NUL included: PostgreSQL rejects NUL, which would otherwise be a 500; security review M-1).
+    /// Trimmed, not blank, at most <see cref="ExternalRefMaxCodePoints"/> code points, valid UTF-16, and no control or format
+    /// character. Control (Cc): C0/C1, NUL included; PostgreSQL rejects NUL, which would otherwise be a 500 (security review
+    /// M-1). Format (Cf): bidi embeddings, overrides and isolates, zero-width space and joiners, BOM, soft hyphen and tags
+    /// (owner decision A, 2026-12-10, tightening D14). Prohibited characters are rejected, never removed.
     /// </summary>
     public static ContactFieldProblem CheckExternalRef(string raw, out string normalized)
     {
         ArgumentNullException.ThrowIfNull(raw);
         normalized = "";
-        if (HasInvalidCodePoints(raw) || HasControl(raw))
+        if (HasInvalidCodePoints(raw) || HasControlOrFormat(raw))
         {
             return ContactFieldProblem.Invalid;
         }
@@ -174,6 +176,20 @@ public static class ContactRules
     {
         ArgumentNullException.ThrowIfNull(value);
         return value.Any(char.IsControl);
+    }
+
+    /// <summary>True when the value holds a control (Cc) or format (Cf) code point. Call only on valid UTF-16.</summary>
+    private static bool HasControlOrFormat(string value)
+    {
+        foreach (var rune in value.EnumerateRunes())
+        {
+            if (Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool HasInvalidCodePoints(string raw)
