@@ -24,6 +24,15 @@
       "pr": "#10",
       "mergedOn": "2026-11-29",
       "summary": "Durable PostgreSQL idempotency (PostgresIdempotencyStore): reservation, business effect and receipt in one tenant unit of work; unique-key concurrency (32 concurrent same-key requests); transactional contract suite and fault injection; production switch commit 1343753"
+    },
+    "I01-T04": {
+      "evidence": "docs/evidence/I01-T04.md",
+      "mergedCommit": "9a09d9f681e8c038c7e2a85ca947480829540413",
+      "pr": "#39",
+      "mergedOn": "2026-12-08",
+      "securityTests": "ADR-015 §10.20–§10.28, §10.39, §10.40",
+      "verification": "Main push run 48060791493 attempt 2 (2026-12-10), range c9b3c78..9a09d9f, backend+frontend+contract, CI gate green, .NET 2192/2192; no pre-merge CI (billing), recorded as a process deviation in evidence §24",
+      "scope": "Development completion. Production sending stays disabled until configured; the production gates and accepted limitations of evidence §22–§23 remain open"
     }
   }
 }
