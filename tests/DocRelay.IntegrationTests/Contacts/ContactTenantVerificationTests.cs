@@ -9,7 +9,7 @@ using static DocRelay.IntegrationTests.Contacts.ContactTestKit;
 namespace DocRelay.IntegrationTests.Contacts;
 
 /// <summary>
-/// C01-T03 gap closure (docs/evidence/C01-T03.md §4 and §7): real PostgreSQL 17.8, real runtime roles, synthetic data.
+/// C01-T03 gap closure (the C01-T03 evidence record, §4 and §5): real PostgreSQL 17.8, real runtime roles, synthetic data.
 /// <list type="bullet">
 /// <item>CUR-04 / CUR-05: a list cursor is bound to the actor and to the workspace (CursorBinding: workspace, audience,
 /// subject, list, filter digest, sort): another actor of the same workspace, and the same actor in another workspace, are

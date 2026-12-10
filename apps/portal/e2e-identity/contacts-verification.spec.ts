@@ -1,4 +1,4 @@
-// C01-T03 real journeys (the same stack as contacts.spec.ts): the gaps found in docs/evidence/C01-T03.md §4.
+// C01-T03 real journeys (the same stack as contacts.spec.ts): the gaps found in the C01-T03 evidence record, §4.
 //  CT7 conflicts — a real 409 STATE_CONFLICT (dialog and drawer), IDEMPOTENCY_CONFLICT and OPERATION_IN_PROGRESS reach the
 //      UI and its localized recovery. The UI cannot cause the first two itself (it offers only state-valid actions with
 //      current ETags and binds a key to its payload), so the UI's own request is redirected onto a state-invalid target
