@@ -1,3 +1,23 @@
+
+# D01-T04: D01 run-claim concurrency and liveness fix (`FileRunStore.TryClaim`)
+
+**Registration (owner, 2026-12-10).**
+- **Backlog:** `D01-T04` (`docs/backlog/dependency_amendments.csv`, `new_item`). It has no parent target on purpose:
+  attaching it to D01 would block every story that depends on D01. Release gating is the `added_dependency` of G01 on
+  it. In the amended plan, the only items that gain the prerequisite are G01 and the four that already depend on G01
+  (G05, G06, V06, Z03). W01 and the D01 dependents are not affected.
+- **Type:** defect.
+- **Severity:** Major.
+- **Priority:** development Medium; production release High.
+- **Owner:** the D01 storage track.
+- **Resolution:** required before production release.
+- **Status:** approved and registered; implementation not started.
+
+**Origin.** Found during W01 verification (PR #41, branch `task/W01-workspace-onboarding`). It was first recorded there
+as a proposal at commit `46464e79e5b4f6008d96b31fa985360aba54683c`. The analysis below is preserved unchanged from that
+record; only this header, which replaces the proposal's triage status, is new. The fix is not part of W01.
+- No retry, quarantine, skip or weakened assertion has been added to hide the defect.
+
 # Proposed work item: D01 run-claim race in `FileRunStore.TryClaim` (no backlog id)
 
 **Status: proposal for owner triage.** This is a pre-existing defect in the D01 storage harness. It was found during W01
