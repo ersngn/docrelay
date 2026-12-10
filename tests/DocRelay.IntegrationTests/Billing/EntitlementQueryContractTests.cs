@@ -39,7 +39,10 @@ public abstract class EntitlementQueryContractTests(PostgresFixture fixture) : I
     protected virtual Task RevokeAsync(IServiceProvider services, Guid workspaceId, EntitlementDimension dimension) =>
         throw new NotSupportedException("A data-reading provider must implement RevokeAsync (ENT-00 T-02).");
 
-    /// <summary>(g) hook: make the provider's data access fail, applied to a host's composition (B01).</summary>
+    /// <summary>
+    /// (g) hook: make the <b>provider's own</b> data access fail, applied to a host's composition (B01). It must not break the
+    /// executor's connection: case (g) asserts that the provider was entered.
+    /// </summary>
     protected virtual void InjectFault(IServiceCollection services) =>
         throw new NotSupportedException("A data-reading provider must implement InjectFault (ENT-00 T-02).");
 
@@ -161,9 +164,24 @@ public abstract class EntitlementQueryContractTests(PostgresFixture fixture) : I
         var (scope, provider, unitOfWork) = Scope(_kit.WorkspaceId, faulty);
         using (scope)
         {
-            var decision = (EntitlementDecision?)null;
-            await Assert.ThrowsAnyAsync<Exception>(async () => decision = await unitOfWork.ExecuteAsync(
-                async ct => TransactionOutcome.Rollback(await provider.CheckAsync(EntitlementDimension.InviteMember, ct)), Ct));
+            EntitlementDecision? decision = null;
+            Exception? fault = null;
+            var entered = false;
+            try
+            {
+                decision = await unitOfWork.ExecuteAsync(async ct =>
+                {
+                    entered = true; // the unit of work opened: the failure below is the provider's
+                    return TransactionOutcome.Rollback(await provider.CheckAsync(EntitlementDimension.InviteMember, ct));
+                }, Ct);
+            }
+            catch (Exception e) when (e is not Xunit.Sdk.XunitException and not OperationCanceledException)
+            {
+                fault = e;
+            }
+
+            Assert.True(entered, "the provider was never called");
+            Assert.NotNull(fault);
             Assert.Null(decision); // never answered, so never Granted
         }
     }

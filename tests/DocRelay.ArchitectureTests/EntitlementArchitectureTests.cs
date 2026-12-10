@@ -153,7 +153,10 @@ public sealed partial class EntitlementArchitectureTests
                 continue;
             }
 
-            if (contract.IsGenericType && contract.GetGenericTypeDefinition() == typeof(ICommandHandler<,>) && member == "HandleAsync")
+            // ICommandHandler.HandleAsync is the one allowed member, except for the bootstrap request's handler, which the
+            // pipeline dispatches outside the joinable unit of work at any depth (security confirmation Nit 1).
+            if (contract.IsGenericType && contract.GetGenericTypeDefinition() == typeof(ICommandHandler<,>) && member == "HandleAsync"
+                && !typeof(IWorkspaceBootstrapRequest).IsAssignableFrom(contract.GetGenericArguments()[0]))
             {
                 continue;
             }
@@ -193,6 +196,7 @@ public sealed partial class EntitlementArchitectureTests
                 Fx("Authorizer.AuthorizeAsync"),                // an authorizer
                 Fx("BootstrapHandler.HandleAsync"),             // the workspace bootstrap request's handler (m1)
                 Fx("CalledAuthorizer.AuthorizeAsync"),          // an authorizer that HandleAsync also calls (m2)
+                Fx("CalledBootstrapHandler.HandleAsync"),       // a bootstrap handler that another HandleAsync calls (Nit 1)
                 Fx("EventHandler.HandleAsync"),                 // an integration-event handler
                 Fx("Gate.GateAsync"),                           // reached only through an interface
                 Fx("InfrastructureGate.GateAsync"),             // not a module Application type

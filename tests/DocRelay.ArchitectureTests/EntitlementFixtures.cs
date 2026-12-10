@@ -143,3 +143,16 @@ internal sealed class BootstrapHandler(IEntitlementQuery entitlements) : IComman
     public async Task<Result<int>> HandleAsync(FxBootstrap command, CancellationToken cancellationToken) =>
         await entitlements.CheckAsync(EntitlementDimension.CreateBatch, cancellationToken) is EntitlementDecision.Granted ? 1 : 0;
 }
+
+/// <summary>Rejected (security confirmation Nit 1): a bootstrap handler reached from an ordinary command's HandleAsync.</summary>
+internal sealed class CalledBootstrapHandler(IEntitlementQuery entitlements) : ICommandHandler<FxBootstrap, int>
+{
+    public async Task<Result<int>> HandleAsync(FxBootstrap command, CancellationToken cancellationToken) =>
+        await entitlements.CheckAsync(EntitlementDimension.InitializeUpload, cancellationToken) is EntitlementDecision.Granted ? 1 : 0;
+}
+
+internal sealed class ViaBootstrapHandler(CalledBootstrapHandler bootstrap) : ICommandHandler<FxCommand, int>
+{
+    public Task<Result<int>> HandleAsync(FxCommand command, CancellationToken cancellationToken) =>
+        bootstrap.HandleAsync(new FxBootstrap(), cancellationToken);
+}
