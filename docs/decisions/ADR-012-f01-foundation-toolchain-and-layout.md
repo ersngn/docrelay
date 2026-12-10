@@ -154,8 +154,10 @@ Verification evidence: `docs/evidence/F01.md`.
   on the runtime of the root it resolves:
   - started through `dotnet`: that `dotnet`'s own root;
   - apphost started directly: `DOTNET_ROOT_<ARCH>`, then `DOTNET_ROOT`, then the registered install location, then the
-    default location (`LOCAL_ENVIRONMENT.md`, "Runtime selection"). Every deployment of the API, Worker or Migrator must therefore provide
-  `Microsoft.NETCore.App` and `Microsoft.AspNetCore.App` **≥ 10.0.16**, or a later non-vulnerable .NET 10 servicing
+    default location (`LOCAL_ENVIRONMENT.md`, "Runtime selection").
+
+  Every deployment of the API, Worker or Migrator, however it is started, must therefore provide `Microsoft.NETCore.App`
+  (and `Microsoft.AspNetCore.App` where the host uses it) at **≥ 10.0.16**, or a later non-vulnerable .NET 10 servicing
   release, and must verify it on the host (`dotnet --list-runtimes`). The requirement is tracked in the
   production-readiness requirements of `docs/development/P1_FOUNDATION_REMEDIATION_PLAN.md`.
 - **Evidence:** `docs/evidence/DOTNET-10.0.16-SERVICING.md`.

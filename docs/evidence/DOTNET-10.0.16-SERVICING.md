@@ -165,9 +165,9 @@ rights, and both serve other worktrees.
 
 ## 7. Remaining limitations
 
-- `global.json` does not enforce the deployed runtime. The deployment requirement (runtime ≥ 10.0.16 or a later
-  non-vulnerable servicing release, verified on the host) is recorded in the ADR-012 servicing note as a
-  production-readiness gate item. There is no deployment today.
+- `global.json` does not enforce the deployed runtime. The deployment requirement (runtime ≥ 10.0.16, or a later
+  non-vulnerable servicing release, verified on the host) is recorded in the ADR-012 servicing note and tracked in the
+  production-readiness requirements of `P1_FOUNDATION_REMEDIATION_PLAN.md`. There is no deployment today.
 - The cloud-setup tests use fakes. No real download was exercised, by design.
 - The cloud setup's working directory is not documented, so the discovery chain above covers it. No real cloud
   environment was run. If the clone is not found, setup fails clearly, and per the documentation a session with a
@@ -176,6 +176,12 @@ rights, and both serve other worktrees.
   - n3: under `patch` the log names the highest compatible SDK, while the SDK resolver prefers an exact match. This
     affects the message only.
   - n4: behind a `dotnet` wrapper or shim, the printed `DOTNET_ROOT` hint can point at the wrapper's directory.
+- Search limits, from the confirmation round's N3 (the search runs only when none of the earlier discovery steps finds
+  the clone):
+  - On a large macOS `$HOME` it can take seconds, and it may trigger privacy prompts.
+  - `DOCRELAY_SEARCH_ROOTS` is space-separated, so paths with spaces are not supported.
+  - A whitespace-only value fails closed under bash 3.2.
+  - A root given with a trailing slash is pruned one level early.
 - The D01-T04 concurrency defect is untouched.
 
 ## 8. Security review
@@ -200,3 +206,9 @@ rights, and both serve other worktrees.
   27 of its 81 hashes were already stale before this change, so it was left unchanged.
 - **n4:** recorded (§7), not changed.
 - **R1:** confirmed (§2). **R2:** measured (§4).
+
+**Confirmation round on e186a13:**
+- m1–m3 and the nits: resolved, or recorded with an accepted disposition.
+- No new Blocker, Major or Minor.
+- New nits: N1 (the ADR deployment sentence moved to its own paragraph) and N2 (§7 now names the tracked list), both
+  fixed; N3 recorded in §7.
