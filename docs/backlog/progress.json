@@ -70,6 +70,19 @@
       ],
       "verification": "Main push run 48318817968 attempt 2 (2026-12-10), range 9a09d9f..a6a117f, backend+frontend+contract, CI gate green, .NET 2234/2234; no pre-merge CI (billing), recorded as a process deviation in evidence §23",
       "laterNote": "Not closed by I02: AT-01; API-01/API-04 halves owned by A02 and H03; deviations D1-D10 including the pre-launch JavaScript-required explanation; production requirements of evidence §7 and §13.1 (key-ring separation validation, session retention, A4.13)"
+    },
+    "W01": {
+      "evidence": "docs/evidence/W01.md",
+      "pr": "#41",
+      "mergedCommit": "7bbc6840b11b41d0c1a538c2346395fe12a259f0",
+      "criteria": [
+        "Üyelik ve owner atomik oluşur — WorkspaceBootstrapTests S10_29, S10_30 (one and two API instances), S10_31, S10_32",
+        "TR/EN, ülke/saat dilimi validasyonu geçer — WorkspaceRulesTests (locales, countries, time zones, names); Invalid_requests_are_400_and_reserve_nothing; journey W1 TR/EN",
+        "Üye olmayan workspace görünmez — WorkspaceDatabaseSecurityTests S10_6–S10_10; WorkspaceBootstrapTests S10_33, S10_34; journeys W3, W4"
+      ],
+      "securityTests": "ADR-015 §10.1–§10.19 (incl. §10.11 WITH CHECK), §10.29–§10.38 (§10.37 W01 part); evidence §16.2",
+      "verification": "Main push run 48500774610 attempt 2 (2026-12-10), range a6a117f..7bbc684, backend+frontend+contract (full cross-stack), CI gate green, .NET 2426/2426, CR-W01-01 exact, Linux visual matrix 755 passed with 528/528 baselines; no pre-merge CI (billing), recorded as a process deviation in evidence §17",
+      "laterNote": "Not closed by W01: AT-01; ENT-00 (§10.37 PLAN_RESTRICTED); U01 audit consumer and backfill; W04/H04 lifecycle; production limitations of evidence §14; D01-T04, G01-T04"
     }
   },
   "blocked": {},
