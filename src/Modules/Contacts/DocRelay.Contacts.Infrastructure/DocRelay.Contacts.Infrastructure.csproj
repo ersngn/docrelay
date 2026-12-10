@@ -10,6 +10,13 @@
          OS-independent, Contacts/Migrations/{migration id}/{script}. -->
     <EmbeddedResource Include="Persistence/Migrations/Sql/20261128213518_InitialSchema/*.sql"
                       LogicalName="Contacts/Migrations/20261128213518_InitialSchema/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Persistence/Migrations/Sql/20261210120103_ContactDirectory/*.sql"
+                      LogicalName="Contacts/Migrations/20261210120103_ContactDirectory/%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="DocRelay.UnitTests" />
+    <InternalsVisibleTo Include="DocRelay.IntegrationTests" />
   </ItemGroup>
 
 </Project>

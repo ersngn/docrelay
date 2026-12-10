@@ -65,7 +65,7 @@ public sealed record Contact
     }
 
     /// <summary>Rebuilds a persisted contact (the store's mapping only).</summary>
-    public static Contact Restore(
+    public static Contact FromPersisted(
         Guid id, Guid workspaceId, string type, string displayName, string email, string emailNormalized, string locale,
         string? externalRef, DateTimeOffset? archivedAt, long version, DateTimeOffset createdAt, DateTimeOffset updatedAt) =>
         new(id, workspaceId, type, displayName, email, emailNormalized, locale, externalRef, archivedAt, version, createdAt, updatedAt);

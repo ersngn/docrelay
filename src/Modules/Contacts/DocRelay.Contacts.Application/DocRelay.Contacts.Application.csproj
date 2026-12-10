@@ -4,6 +4,8 @@
     <ProjectReference Include="../DocRelay.Contacts.Domain/DocRelay.Contacts.Domain.csproj" />
     <ProjectReference Include="../DocRelay.Contacts.Contracts/DocRelay.Contacts.Contracts.csproj" />
     <ProjectReference Include="../../../BuildingBlocks/Application/DocRelay.BuildingBlocks.Application.csproj" />
+    <ProjectReference Include="../../Workspaces/DocRelay.Workspaces.Contracts/DocRelay.Workspaces.Contracts.csproj" />
+    <ProjectReference Include="../../Audit/DocRelay.Audit.Contracts/DocRelay.Audit.Contracts.csproj" />
   </ItemGroup>
 
 </Project>
