@@ -32,6 +32,15 @@ public sealed class WorkspaceRegistryMigrationTests(PostgresFixture db)
             await AssertRegistryAsync(database, present: true);
             Assert.Equal(0L, await AdminCountAsync(database, "SELECT count(*) FROM workspace.workspaces"));
 
+            // C01: contacts.contacts references the registry (ON DELETE RESTRICT), so Contacts returns to its schema-only
+            // initial migration first; this also exercises the ContactDirectory Down on a disposable database.
+            await using (var contacts = Module(migrator, "Contacts"))
+            {
+                var initial = contacts.Database.GetMigrations().First();
+                await contacts.GetService<IMigrator>().MigrateAsync(initial, cancellationToken: Ct);
+                Assert.Equal([initial], await contacts.Database.GetAppliedMigrationsAsync(Ct));
+            }
+
             // Messaging (F04) references the registry with ON DELETE RESTRICT FKs, so it is rolled back first,
             // in reverse migration order.
             await using (var messaging = Module(migrator, "Messaging"))

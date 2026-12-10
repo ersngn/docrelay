@@ -266,7 +266,11 @@ internal sealed class SessionBrowser
         }
 
         request.Headers.Add(TestApiHost.PeerAddressHeader, Peer);
-        if (json is not null)
+        if (json is RawJson raw)
+        {
+            request.Content = new StringContent(raw.Text, Encoding.UTF8, raw.ContentType); // exact bytes (C01 body-shape tests)
+        }
+        else if (json is not null)
         {
             request.Content = new StringContent(JsonSerializer.Serialize(json), Encoding.UTF8, "application/json");
         }
@@ -287,3 +291,6 @@ internal sealed class SessionBrowser
         return response;
     }
 }
+
+/// <summary>A request body sent exactly as written (duplicate members, explicit nulls, other content types).</summary>
+internal sealed record RawJson(string Text, string ContentType = "application/json");
