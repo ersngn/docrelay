@@ -118,6 +118,23 @@ LGPL `sharp-libvips`, CC-BY `caniuse-lite`, and the build-only MPL-2.0 packages.
 
 Verification evidence: `docs/evidence/F01.md`.
 
+## Servicing note (2026-12-10, CVE-2026-128145 security hotfix)
+
+- **SDK floor:** `global.json` moves from 10.0.404 to **10.0.405**, which ships runtime **10.0.16** (the .NET 10 security
+  release of 2026-12-08). Runtime 10.0.15 and earlier are affected by CVE-2026-128145 / GHSA-jhxf-6qff-p2jg (JSON/CBOR DoS).
+- **Unchanged:** `rollForward: latestPatch`, the 10.0.4xx band, LTS.
+- **Package:** `System.Formats.Cbor` (test-only, D01 remote harness) moves from 11.0.0 to 11.0.1.
+- **Temporary exception to the §4 servicing policy (owner-authorized narrow scope):** §4 bumps `global.json`, every
+  Microsoft `10.0.x` package, the `dotnet-ef` tool and the lockfiles together. This hotfix bumps only `global.json` and
+  `System.Formats.Cbor`. The Microsoft first-party packages and `dotnet-ef` stay at 10.0.15 because the advisory does not
+  list them and none resolves an affected package. **Tracked follow-up:** the 10.0.16 lockstep bump, pending owner
+  approval. Until then, Dependabot NuGet PRs that bump these packages one at a time should not be merged outside that
+  lockstep.
+- **Runtime selection:** `global.json` sets the SDK floor only. The runtime a host or test apphost uses follows the
+  active dotnet root (`DOTNET_ROOT` or the global install location), so every environment must also install runtime
+  ≥ 10.0.16.
+- **Evidence:** `docs/evidence/CVE-2026-128145.md`.
+
 ## Decisions that remain open (not decided by this ADR)
 - **D-01** cloud/region and the managed PostgreSQL major version (17 vs 18).
 - **D-02 / D01** object-storage provider and local emulator.
@@ -133,4 +150,4 @@ Verification evidence: `docs/evidence/F01.md`.
 - A clean checkout runs `dotnet build/test` and `pnpm verify` reproducibly, locally and in CI, without secrets.
 - A cross-module reference outside Contracts, or an Endpoints → Infrastructure/Domain leak, fails the architecture tests.
 - Every new dependency goes through `Directory.Packages.props` or `package.json` review.
-- Developers need .NET SDK 10.0.404+ (10.0.4xx band) and Node 26.13.1+. `engine-strict` rejects older Node.
+- Developers need .NET SDK 10.0.405+ (10.0.4xx band; raised from 10.0.404 by the CVE-2026-128145 servicing note) and Node 26.13.1+. `engine-strict` rejects older Node.
