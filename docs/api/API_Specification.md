@@ -564,7 +564,7 @@ Routes relative to `/api/v1`. W = `/workspaces/{workspaceId}` is not used in thi
 
 #### UpdateContact — PATCH `/workspaces/{workspaceId}/contacts/{contactId}`
 
-- Phase: MVP; Screen: BUS-09; Success: 200; Request: ContactUpdate; Response: ContactView.
+- Phase: MVP; Screen: BUS-09; Success: 200; Request: ContactUpdate (CR-C01-01, owner-approved 2026-12-10: `externalRef` omitted keeps the value, a string replaces it, `null` clears it; an empty or whitespace-only string is 400; `null` on any other member is 400; a cleared value is omitted from ContactView); Response: ContactView.
 - Auth: business; permission: `contacts.write` (Owner, Admin, Member: the whole contact directory of the authorized workspace; Viewer none; UX-D07 Contacts, owner 2026-12-10); CQRS: `UpdateContactCommand`; Validator: `UpdateContactCommandValidator`.
 - Filters: none; If-Match: /workspaces/{workspaceId}/contacts/{contactId}; Idempotency-Key: False; step-up: False; Location: none.
 - Rule: Active collection recipient snapshot unchanged.
