@@ -46,6 +46,7 @@ saves runner time by **not running irrelevant scopes**. It never reduces the tes
 | `docs/api/compatibility-exceptions/*`, `scripts/check_openapi_breaking.sh`, `scripts/openapi_compat_exceptions.py`, `scripts/openapi_exception_controls.py` | contract | compatibility check inputs and implementation |
 | `docs/api/error_catalog.json` | backend | problem catalog and resource tests (the drift check is always on) |
 | `docs/architecture/storage-remote-validation-matrix.md`, `docs/development/RAW_SQL_INVENTORY.md` | backend | Markdown read by backend tests |
+| `docs/api/API_Specification.md` | backend | read by the entitlement-dimension drift test (ENT-00 ARCH-E4: the gated operations must equal `EntitlementDimension`); the always-on dependency-plan validator checks only owning-story reachability |
 | `docs/design/tokens.json`, `tokens.css`, `tailwind.css` | frontend | design-token drift test |
 | `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.npmrc`, `.nvmrc`, `packages/{ui,api-types,design-tokens}/package.json`, `apps/portal/package.json` | backend + frontend | the backend job installs these dependency trees for its browser tests (pinned Playwright) |
 | `.gitattributes` | backend | checkout normalization of the hash-pinned migration SQL |

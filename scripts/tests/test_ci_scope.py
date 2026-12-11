@@ -75,7 +75,17 @@ class PathClassificationTests(unittest.TestCase):
     def test_11_openapi_specification(self):
         # Contract check plus its consumers: the backend route test and the frontend api-types/ui packages.
         self.assertEqual(scopes_of("docs/api/openapi.yaml"), {B, F, C})
-        self.assertEqual(scopes_of("docs/api/API_Specification.md"), set())
+
+    def test_11b_api_specification_is_a_backend_test_input(self):
+        # ENT-00 (owner review): ARCH-E4 checks that the specification's gated operations equal EntitlementDimension. The
+        # always-on dependency-plan validator checks only owning-story reachability, so a specification-only change must
+        # run the backend; nothing else under docs/ changes scope.
+        self.assertEqual(scopes_of("docs/api/API_Specification.md"), {B})
+        self.assertTrue(scope.classify_path("docs/api/API_Specification.md")[1].startswith("read by the entitlement"))
+        self.assertEqual(scopes_of("docs/api/API_Specification.md", "docs/api/openapi.yaml"), {B, F, C})
+        for documentation in ("docs/product/PRD.md", "docs/api/Implementation_Guide.md", "docs/architecture/SAD.md",
+                              "docs/api/permission_matrix.json", "docs/api/endpoint_catalog.csv", "docs/evidence/ENT-00.md"):
+            self.assertEqual(scopes_of(documentation), set(), documentation)
 
     def test_12_compatibility_exception(self):
         self.assertEqual(scopes_of("docs/api/compatibility-exceptions/CR-I01-05.json"), {C})
@@ -178,6 +188,9 @@ class PathClassificationTests(unittest.TestCase):
                                          "infra/db/bootstrap-roles.sql")])
         self.assertIn("template", found[("packages/design-tokens/test/tokens.test.mjs", "docs/design/tokens.json")])
         self.assertIn("literal", found[("packages/api-types/test/generated.test.mjs", "docs/api/openapi.yaml")])
+        # ENT-00 ARCH-E4's read of the API Specification is seen and needs no exception (it classifies into the backend).
+        self.assertIn("segments", found[("tests/DocRelay.ArchitectureTests/EntitlementArchitectureTests.cs",
+                                         "docs/api/API_Specification.md")])
 
     def test_negative_control_a_backend_change_never_selects_nothing(self):
         # Mutation guard: classification of real backend inputs must never come back empty.

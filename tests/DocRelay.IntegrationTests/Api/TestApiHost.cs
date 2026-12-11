@@ -18,8 +18,8 @@ namespace DocRelay.IntegrationTests.Api;
 
 /// <summary>
 /// The production API pipeline (<see cref="ApiHost"/>) on an in-memory TestServer, plus the test-only
-/// probe module, test authentication and, optionally, the in-memory idempotency double. HTTPS base
-/// address so the CSRF cookie and Origin rules behave as in production.
+/// probe modules (the F03 pipeline probe and the ENT-00 gated probe), test authentication and, optionally,
+/// the in-memory idempotency double. HTTPS base address so the CSRF cookie and Origin rules behave as in production.
 /// </summary>
 internal sealed class TestApiHost : IAsyncDisposable
 {
@@ -102,6 +102,7 @@ internal sealed class TestApiHost : IAsyncDisposable
         }
 
         builder.Services.AddPipelineProbe();
+        Billing.EntitlementProbeRegistration.AddEntitlementProbe(builder.Services); // ENT-00 test-only gated probe
         // The in-memory probe has no database: a unit-of-work double replaces the PostgreSQL one, unless the caller runs real
         // tenant persistence (W01: its settings carry the isolated database's runtime connection string).
         if (!realTenantPersistence)
@@ -113,7 +114,7 @@ internal sealed class TestApiHost : IAsyncDisposable
             builder.Services.Replace(ServiceDescriptor.Singleton<IIdempotencyStore>(new InMemoryIdempotencyStore(TimeProvider.System)));
         }
 
-        var app = ApiHost.Build(builder, [.. ApiModuleCatalog.Endpoints, new PipelineProbeEndpoints()]);
+        var app = ApiHost.Build(builder, [.. ApiModuleCatalog.Endpoints, new PipelineProbeEndpoints(), new Billing.EntitlementProbeEndpoints()]);
         await app.StartAsync();
         return new TestApiHost(app, ownedKeyDirectory);
     }
