@@ -21,6 +21,10 @@
         "openapi-typescript>typescript": "6.0.3",
         "tsconfck>typescript": "6.0.3"
       }
+    },
+    "overrides": {
+      "cross-spawn@^7": "7.1.1",
+      "minimatch@^11": "11.0.10"
     }
   },
   "devDependencies": {
