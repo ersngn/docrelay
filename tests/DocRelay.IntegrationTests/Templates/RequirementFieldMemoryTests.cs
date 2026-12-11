@@ -1,78 +1,110 @@
 using System.Diagnostics;
 using System.Text.Json;
-using DocRelay.Templates.Contracts.RequirementFields;
-using DocRelay.Templates.Infrastructure.RequirementFields;
-using static DocRelay.IntegrationTests.Templates.RequirementFieldBodies;
 
 namespace DocRelay.IntegrationTests.Templates;
 
 /// <summary>
-/// T01-T03, TM-81 (ADR-020 C-9 memory): allocation, retained memory and parse time of the production codec on the largest
-/// valid bodies, measured per synchronous ParseList call on one thread (GC.GetAllocatedBytesForCurrentThread is
-/// reliable only around synchronous code; no await crosses a measured section). The probe calls ParseList twice per
-/// request (validator and handler, counted in TM-82); a T02 canonical idempotency fingerprint would add a third call
-/// (O-T02-5), which is a T02 obligation and not exercised here. Allocated bytes are cumulative allocations, not peak
-/// process memory; retained bytes are what one outcome keeps alive after a full collection.
+/// T01-T03, TM-81 (ADR-020 C-9 memory), owner-approved protocol of docs/evidence/T01-T03.md §8.15 with the §8.16
+/// completions. Each (workload, call count) runs in a FRESH child process of the characterization harness (the same
+/// measurement code as calibration, no event listener, 10 warm-up calls, then 10 samples). Each sample is the
+/// thread-allocated bytes of `calls` consecutive synchronous ParseList calls. EVERY sample is asserted against a fixed,
+/// committed, workload-specific absolute bound and its per-codec-input-byte ratio. Codec input = the fields slice the
+/// codec receives (HTTP body minus the 11-byte compact envelope); these are codec-only figures, not request-level (HTTP)
+/// figures. Bounds are never regenerated here and never raised to make a run pass: a failure is escalated (§8.16 m-9).
+/// No wall-clock threshold and no forced collection: retention is TM-81R (RequirementFieldRetentionTests).
 /// </summary>
 public sealed class RequirementFieldMemoryTests
 {
-    /// <summary>Declared bounds (measured on 2026-12-12, see docs/evidence/T01-T03.md §8, plus the stated margin).</summary>
-    public const double MaxAllocationRatio = MeasuredMaxAllocationRatio * 1.25;
-
-    public const double MeasuredMaxAllocationRatio = 0; // set from the first measurement
-
-    public const int CallsPerProbeRequest = 2;
-
-    public const long BodyBudget = 16_777_216;
-
-    public static TheoryData<string, string, int> Workloads() => new()
+    /// <summary>
+    /// PROVISIONAL bounds (§8.16 m-9): calibrated locally on .NET 10.0.15 Arm64 macOS at 0749dfe
+    /// (docs/evidence/T01-T03/tm81-calibration-0749dfe.jsonl: 3 processes x 10 samples per row). Bound = ceil(maximum
+    /// sample x 1.04); margin 4% = max(largest spread 0.052%, tier floor 3.8%) rounded up to a whole percent (cap 15%).
+    /// They are replaced only through a reviewed commit after a Linux x64 .NET 10.0.16 calibration.
+    /// </summary>
+    public static TheoryData<string, int, int, int, long> Bounds() => new()
     {
-        { "ASCII, compact UTF-8", "a", (int)RequirementFieldBodies.Encoding.CompactUtf8 },
-        { "4-byte scalars, compact UTF-8", "\U0001F600", (int)RequirementFieldBodies.Encoding.CompactUtf8 },
-        { "BMP (Turkish), System.Text.Json default escaping", "ş", (int)RequirementFieldBodies.Encoding.DefaultEscaped },
+        // workload, calls, maxProblems, codec input bytes, absolute bound (bytes for all `calls` calls)
+        { "ascii-compact", 1, 10, 2877691, 38395195 },
+        { "ascii-compact", 2, 10, 2877691, 76790389 },
+        { "ascii-compact", 3, 10, 2877691, 115158968 },
+        { "fourbyte-compact", 1, 10, 10575691, 64332953 },
+        { "fourbyte-compact", 2, 10, 10575691, 128665905 },
+        { "fourbyte-compact", 3, 10, 10575691, 192990379 },
+        { "bmp-escaped", 1, 10, 15707691, 38390361 },
+        { "bmp-escaped", 2, 10, 15707691, 76775854 },
+        { "bmp-escaped", 3, 10, 15707691, 115202539 },
+        { "edge-w", 1, 10, 2150391, 33709654 },
+        { "edge-w", 2, 10, 2150391, 67420563 },
+        { "edge-w", 3, 10, 2150391, 101126605 },
+        { "near-budget-padded", 1, 10, 16777141, 38390361 },
+        { "near-budget-padded", 2, 10, 16777141, 76772243 },
+        { "near-budget-padded", 3, 10, 16777141, 115154416 },
+        { "late-problems-100-fields", 1, 100, 2877391, 10217967 },
+        { "late-problems-100-fields", 2, 100, 2877391, 20428696 },
+        { "late-problems-100-fields", 3, 100, 2877391, 30640114 },
+        { "normal-5-fields", 1, 10, 908, 27664 },
+        { "normal-5-fields", 2, 10, 908, 55328 },
+        { "normal-5-fields", 3, 10, 908, 82992 },
     };
 
     [Theory]
-    [MemberData(nameof(Workloads))]
-    public void TM_81_allocation_retained_memory_and_parse_time_stay_within_the_declared_bounds(string name, string unit, int encoding)
+    [MemberData(nameof(Bounds))]
+    public void TM_81_every_warmed_sample_stays_within_the_fixed_bound(string workload, int calls, int maxProblems, int codecInputBytes, long bound)
     {
-        var body = Maximal(unit, (RequirementFieldBodies.Encoding)encoding);
-        var fields = FieldsOf(body);
-        var codec = new RequirementFieldCodec();
-        Assert.True(codec.ParseList(fields, "fields", 10).Succeeded); // warm-up and validity
-
-        var perCall = new long[CallsPerProbeRequest];
-        var elapsed = new double[CallsPerProbeRequest];
-        RequirementFieldListOutcome? kept = null;
-        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
-        GC.WaitForPendingFinalizers();
-        var baseline = GC.GetTotalMemory(forceFullCollection: true);
-        for (var i = 0; i < CallsPerProbeRequest; i++)
+        Assert.True(bound > 0 && codecInputBytes > 0, "bounds are positive constants (no fail-open sentinel)");
+        var ratioBound = (double)bound / codecInputBytes;
+        using var result = Run(workload, calls, maxProblems);
+        var root = result.RootElement;
+        Assert.Equal(codecInputBytes, root.GetProperty("codecInputBytes").GetInt32()); // the denominator is pinned
+        var samples = root.GetProperty("samples").EnumerateArray().Select(static s => s.GetInt64()).ToArray();
+        Assert.Equal(10, samples.Length);
+        var report = $"{workload} x{calls} on {root.GetProperty("runtime").GetString()} {root.GetProperty("arch").GetString()}: "
+            + $"samples [{string.Join(", ", samples)}], bound {bound} (ratio {ratioBound:F3} per codec input byte)";
+        TestContext.Current.SendDiagnosticMessage(report);
+        foreach (var sample in samples)
         {
-            var before = GC.GetAllocatedBytesForCurrentThread();
-            var watch = Stopwatch.StartNew();
-            var outcome = codec.ParseList(fields, "fields", 10);
-            watch.Stop();
-            perCall[i] = GC.GetAllocatedBytesForCurrentThread() - before;
-            elapsed[i] = watch.Elapsed.TotalMilliseconds;
-            Assert.True(outcome.Succeeded);
-            kept = outcome; // the handler's outcome; the validator's is unreachable before the handler's call
+            Assert.True(sample > 0, report);
+            Assert.True(sample <= bound, $"sample {sample} exceeds the fixed bound. {report}");
+            Assert.True((double)sample / codecInputBytes <= ratioBound, $"ratio exceeds the fixed bound. {report}");
         }
+    }
 
-        var retained = GC.GetTotalMemory(forceFullCollection: true) - baseline;
-        GC.KeepAlive(kept);
-        var ratio = (double)perCall.Max() / body.Length;
-        var measurement = new
+    /// <summary>Runs the harness's listener-free `samples` mode in a fresh process (fails, never skips, if it is missing).</summary>
+    private static JsonDocument Run(string workload, int calls, int maxProblems)
+    {
+        var harness = HarnessPath();
+        var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") is { Length: > 0 } host ? host : "dotnet")
         {
-            name, wireBytes = body.Length, allocatedPerCall = perCall, cumulativeAllocated = perCall.Sum(), retainedBytes = retained,
-            parseMilliseconds = elapsed, allocationRatio = Math.Round(ratio, 3),
+            RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false,
         };
-        if (Environment.GetEnvironmentVariable("T01_MEASUREMENTS_PATH") is { Length: > 0 } path)
+        foreach (var argument in new[] { harness, "samples", workload, calls.ToString(), "10", "10", maxProblems.ToString() })
         {
-            File.AppendAllText(path, JsonSerializer.Serialize(measurement) + Environment.NewLine);
+            start.ArgumentList.Add(argument);
         }
 
-        Assert.True(MaxAllocationRatio == 0 || ratio <= MaxAllocationRatio, $"allocation ratio {ratio:F3} exceeds the declared {MaxAllocationRatio:F3}");
-        Assert.True(MaxAllocationRatio == 0 || perCall.Max() <= MaxAllocationRatio * BodyBudget, "absolute per-call bound at the budget");
+        using var child = Process.Start(start)!;
+        var error = child.StandardError.ReadToEndAsync();
+        var output = child.StandardOutput.ReadToEnd();
+        child.WaitForExit();
+        Assert.True(child.ExitCode == 0, $"harness exited with {child.ExitCode}: {error.Result}");
+        return JsonDocument.Parse(output);
+    }
+
+    private static string HarnessPath()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "DocRelay.slnx")))
+        {
+            directory = directory.Parent;
+        }
+
+        Assert.NotNull(directory);
+        var configuration = typeof(RequirementFieldMemoryTests).Assembly
+            .GetCustomAttributes(typeof(System.Reflection.AssemblyConfigurationAttribute), false)
+            .Cast<System.Reflection.AssemblyConfigurationAttribute>().Single().Configuration;
+        var path = Path.Combine(directory.FullName, "tests", "DocRelay.Templates.MemoryCharacterization", "bin", configuration, "net10.0",
+            "DocRelay.Templates.MemoryCharacterization.dll");
+        Assert.True(File.Exists(path), $"the characterization harness is not built at {path}");
+        return path;
     }
 }
