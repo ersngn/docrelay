@@ -1,17 +1,17 @@
 # ADR-020: Requirement field configuration — version 1 contract clarifications
 
-- **Status:** Proposed (2026-12-11). Final proposed text for the owner's decision, prepared with T01 design
-  revision 5 (`docs/evidence/T01.md`). The owner decides each clarification C-1 to C-9 individually; a declined
-  clarification takes its stated fallback, subject to the fallback interactions below. Nothing here is implementation
-  authority until the owner accepts this exact text.
+- **Status:** **Accepted** by the owner on 2026-12-11.
+- **Acceptance record:** the owner accepted C-1 to C-9 individually with no fallback selected, confirmed the C-6 step-5
+  order (canonical length, then required/whitespace-only, then member rules), set the C-9 budget at exactly
+  16 777 216 bytes and authorized the transport-restriction clarification in C-9; reviewed design commit `e3661a7`
+  (T01 evidence §18).
 - **Story:** T01 "Universal requirement config" (FR-014). Binding for every consumer of the requirement-field
   configuration: T02, T03, K01, K03, K05, A03, D02, R01, R02, R03 (T01 evidence §12).
 - **Identifier:** ADR-019 is reserved for the OD-6 module-cycle decision (`dependency_amendments.csv` `GATE-OD6`);
   ADR-020 was verified unused in `docs/`, `scripts/`, `.claude/` and `CLAUDE.md`.
 - **Owner decisions recorded in this text:** MA-1 option A (2026-12-11): both the received text and the canonical text
-  must satisfy the contract's length limits. The owner also approved the **directions** of C-1 to C-9 on 2026-12-11
-  (C-9 subject to a size verification, done below); the fallbacks therefore apply only if the owner declines a
-  clarification in this final text.
+  must satisfy the contract's length limits. No fallback was selected; the fallback sections below are kept as the
+  record of the alternatives considered.
 - **Amends (on acceptance):** no OpenAPI schema keyword. The accepted clarifications are recorded in
   `API_Specification.md` §2 and in the `description` texts of the affected `openapi.yaml` schemas. C-9 additionally
   adds a documented `413` response (`PAYLOAD_TOO_LARGE`) to `createTemplate`, `replaceTemplateFields` and
@@ -278,17 +278,19 @@ backend; frontend; schema-validator coverage; tests (T01 evidence §14).
   maps to `PAYLOAD_TOO_LARGE` (`ProblemCatalog.ForFrameworkStatus`); the three operations document no 413; Contacts uses
   a 16 KiB limit with 400 `TOO_LONG` (unchanged by this ADR).
 - **Proposal:**
-  - **Budget (recommended, revised after verification): 16 MiB (16 777 216 bytes)** for request bodies that carry
+  - **Budget: 16 MiB (exactly 16 777 216 bytes), a transport limit,** for request bodies that carry
     `FieldInput` lists. Measured on the largest valid `createTemplate` body (100 fields, each `single_choice` with 100
     options, every text member at its received maximum): **10.24 MiB** with 4-byte UTF-8 text and mandatory escapes;
     **15.23 MiB** as written by `System.Text.Json` defaults and **15.27 MiB** by Python `json.dumps` defaults, which
-    escape every non-ASCII character (BMP text, e.g. Turkish). The originally proposed 12 MiB would therefore refuse
-    maximal templates written by the platform's own default serializer; 16 MiB admits them with about 5 % margin.
-  - **Intentional transport restriction:** a valid configuration with every character escaped, ASCII letters included
-    (30.77 MiB), or with heavy pretty-printing of a maximal body, is refused with 413; the fully escaped form already
-    exceeds the host default.
-  - **Alternative kept for the owner:** 12 MiB, accepting that maximal templates from default-escaping serializers
-    (`System.Text.Json` and Python defaults) are refused; clients must then send UTF-8 without `\u` escapes.
+    escape every non-ASCII character (BMP text, e.g. Turkish).
+  - **Not every default-serializer output fits.** A supplementary character (outside the BMP) escapes as two surrogate
+    escapes, twelve bytes per scalar: the same maximal body in supplementary-plane text is **10.24 MiB** as compact
+    UTF-8 but **30.21 MiB** as compact ASCII-escaped JSON and 30.25 MiB with Python's default separators (reproduced
+    2026-12-11; an independent owner-side experiment found 10.11 and 29.78 MiB).
+  - **Recommended encoding: compact UTF-8 JSON.** A logically valid configuration may exceed the transport budget
+    because of JSON escaping (including supplementary-character escaping) or formatting; this is an intentional
+    transport restriction, and such requests receive **413**. Bodies with every character escaped, ASCII letters
+    included (30.77 MiB), likewise.
   - Enforced on the **bytes actually read**, while reading (no `Content-Length`, chunked bodies included); a
     `Content-Length` above the budget is refused before reading; nothing beyond the budget is buffered.
   - Over the budget → **413 `PAYLOAD_TOO_LARGE`** (body-level Problem, no `errors[]`); documented as above.
@@ -314,7 +316,7 @@ backend; frontend; schema-validator coverage; tests (T01 evidence §14).
   bytes read; memory estimates scale accordingly (about 1.8× of 16 MiB); the concurrency limit remains required.
 - **Backend:** consumer endpoint reader (T02, K01, the T01 probe). **Frontend:** none (an editor never approaches the
   budget). **Schema validator:** n/a.
-- **Tests:** TM-70, TM-71, TM-81, TM-92.
+- **Tests:** TM-70, TM-71 (including the escaped supplementary maximal body → 413), TM-81, TM-92.
 
 ## Fallback interactions
 
