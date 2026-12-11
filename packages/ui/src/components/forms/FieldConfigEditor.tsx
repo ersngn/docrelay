@@ -53,12 +53,13 @@ export function FieldConfigEditor({ value, onChange, messages: t, showValidation
   if (local && !local.ok) for (const p of local.errors) if (!problems.has(p.path)) problems.set(p.path, p.code);
   for (const p of serverErrors) problems.set(p.path, p.code);
   const message = (code: FieldErrorCode) => t.errors[code] ?? t.errors.INVALID;
-  /** The message for the first problem whose path matches one of `paths`. */
+  /** Every problem whose path matches one of `paths` (server problems already replace local ones per path). */
+  const errorsFor = (...paths: (string | RegExp)[]) =>
+    [...problems].filter(([path]) => paths.some((p) => (typeof p === "string" ? p === path : p.test(path)))).map(([path, code]) => ({ path, message: message(code) }));
+  /** One control's feedback: all of its problems, each distinct text once. */
   const error = (...paths: (string | RegExp)[]) => {
-    for (const [path, code] of problems) {
-      if (paths.some((p) => (typeof p === "string" ? p === path : p.test(path)))) return message(code);
-    }
-    return undefined;
+    const texts = [...new Set(errorsFor(...paths).map((e) => e.message))];
+    return texts.length > 0 ? texts.join(" ") : undefined;
   };
   // Problems whose path has no control for this type (for example position) are listed, never silently dropped.
   const handled = handledPaths(value.config);
@@ -99,8 +100,8 @@ export function FieldConfigEditor({ value, onChange, messages: t, showValidation
       />
       <Textarea
         label={t.helpText}
-        value={value.helpText}
-        hint={`${t.helpTextHint} ${t.counter(codePoints(value.helpText), bounds.field.helpText.maxLength)}`}
+        value={value.helpText ?? ""}
+        hint={`${t.helpTextHint} ${t.counter(codePoints(value.helpText ?? ""), bounds.field.helpText.maxLength)}`}
         error={error("helpText")}
         rows={3}
         onChange={(e) => onChange(setField(value, { helpText: e.target.value }))}
@@ -112,7 +113,7 @@ export function FieldConfigEditor({ value, onChange, messages: t, showValidation
         disabled={locked}
         onCheckedChange={(checked) => onChange(setField(value, { isRequired: checked === true }))}
       />
-      <TypeSettings uid={uid} value={value} config={c} onChange={onChange} t={t} error={error} locked={locked} readOnly={readOnly} disabled={disabled} setFocus={setFocus} />
+      <TypeSettings uid={uid} value={value} config={c} onChange={onChange} t={t} error={error} errorsFor={errorsFor} locked={locked} readOnly={readOnly} disabled={disabled} setFocus={setFocus} />
       <OtherProblems problems={otherProblems} />
     </div>
   );
@@ -174,6 +175,7 @@ interface TypeSettingsProps {
   onChange: (next: FieldDraft) => void;
   t: FieldConfigEditorMessages;
   error: (...paths: (string | RegExp)[]) => string | undefined;
+  errorsFor: (...paths: (string | RegExp)[]) => { path: string; message: string }[];
   locked: boolean;
   readOnly: boolean;
   disabled: boolean;
@@ -184,13 +186,20 @@ function Grid({ children }: { children: ReactNode }) {
   return <div className="grid gap-4 tablet:grid-cols-2">{children}</div>;
 }
 
-function TypeSettings({ uid, value, config: c, onChange, t, error, locked, readOnly, disabled, setFocus }: TypeSettingsProps) {
+function TypeSettings({ uid, value, config: c, onChange, t, error, errorsFor, locked, readOnly, disabled, setFocus }: TypeSettingsProps) {
   const patch = (next: Partial<ConfigDraft>) => onChange({ ...value, config: { ...c, ...next } as ConfigDraft });
   const plain = { readOnly, disabled };
 
   switch (c.type) {
     case "file": {
-      const mimeError = error("config.allowedMime", /^config\.allowedMime\[\d+\]$/);
+      // Every list or item problem is shown; an item problem names the format it concerns.
+      const mimeErrors = [...new Set(errorsFor("config.allowedMime", /^config\.allowedMime\[\d+\]$/).map(({ path, message }) => {
+        const index = /\[(\d+)\]$/.exec(path);
+        if (!index) return message;
+        const mime = c.allowedMime[Number(index[1])];
+        return `${mime ? mimeToExtensions([mime])[0] : `#${Number(index[1]) + 1}`}: ${message}`;
+      }))];
+      const mimeError = mimeErrors.length > 0;
       const mimeErrorId = `${uid}-mime-error`;
       return (
         <>
@@ -201,7 +210,11 @@ function TypeSettings({ uid, value, config: c, onChange, t, error, locked, readO
                 <Checkbox key={mime} label={mimeToExtensions([mime])[0]} checked={c.allowedMime.includes(mime)} disabled={locked} onCheckedChange={() => onChange(toggleMime(value, mime))} />
               ))}
             </div>
-            {mimeError && <InlineError id={mimeErrorId}>{mimeError}</InlineError>}
+            {mimeError && (
+              <div id={mimeErrorId} className="flex flex-col gap-1">
+                {mimeErrors.map((text) => <InlineError key={text}>{text}</InlineError>)}
+              </div>
+            )}
           </fieldset>
           <Grid>
             <TextField label={t.maxFiles} inputMode="numeric" value={c.maxFiles} error={error("config.maxFiles")} onChange={(e) => patch({ maxFiles: e.target.value })} {...plain} />
@@ -241,7 +254,7 @@ function TypeSettings({ uid, value, config: c, onChange, t, error, locked, readO
         </Grid>
       );
     case "single_choice":
-      return <Options uid={uid} value={value} options={c.options} onChange={onChange} t={t} error={error} locked={locked} readOnly={readOnly} disabled={disabled} setFocus={setFocus} />;
+      return <Options uid={uid} value={value} options={c.options} onChange={onChange} t={t} error={error} errorsFor={errorsFor} locked={locked} readOnly={readOnly} disabled={disabled} setFocus={setFocus} />;
     default: {
       const exhaustive: never = c;
       throw new Error(`Unknown config ${String(exhaustive)}`);
@@ -251,11 +264,13 @@ function TypeSettings({ uid, value, config: c, onChange, t, error, locked, readO
 
 function Options({ uid, value, options, onChange, t, error, locked, readOnly, disabled, setFocus }: Omit<TypeSettingsProps, "config"> & { options: { value: string; label: string }[] }) {
   const last = options.length - 1;
-  // The option value has no control of its own; its problem is announced on the option's label input.
+  // The option value has no control of its own; its problem is announced on the option's label input, together with
+  // any label problem (both stay visible).
   const optionError = (i: number) => {
     const labelError = error(`config.options[${i}].label`);
     const valueError = error(`config.options[${i}].value`);
-    return labelError ?? (valueError ? `${t.optionValue}: ${valueError}` : undefined);
+    const texts = [labelError, valueError ? `${t.optionValue}: ${valueError}` : undefined].filter(Boolean);
+    return texts.length > 0 ? texts.join(" ") : undefined;
   };
   const listError = error("config.options");
   const listErrorId = `${uid}-options-error`;

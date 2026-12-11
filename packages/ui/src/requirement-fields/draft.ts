@@ -30,7 +30,8 @@ export interface FieldDraft {
   type: RequirementType;
   fieldKey: string;
   label: string;
-  helpText: string;
+  /** Absent means the optional member is omitted; "" is an explicitly empty help text (both round-trip unchanged). */
+  helpText?: string;
   isRequired: boolean;
   config: ConfigDraft;
 }
@@ -71,11 +72,19 @@ export function defaultConfig(type: RequirementType): ConfigDraft {
 
 /** A new field; its fieldKey is generated once from the label (n is the 1-based field number for the fallback). */
 export function createFieldDraft(type: RequirementType, label: string, existingKeys: readonly string[], n: number): FieldDraft {
-  return { type, fieldKey: generateFieldKey(label, existingKeys, n), label, helpText: "", isRequired: true, config: defaultConfig(type) };
+  return { type, fieldKey: generateFieldKey(label, existingKeys, n), label, isRequired: true, config: defaultConfig(type) };
 }
 
-/** Label, help text and required edits; the fieldKey is never derived again. */
-export const setField = (draft: FieldDraft, patch: Partial<Pick<FieldDraft, "label" | "helpText" | "isRequired">>): FieldDraft => ({ ...draft, ...patch });
+/**
+ * Label, help text and required edits; the fieldKey is never derived again. Help text as typed in the editor: an empty
+ * box omits the optional member (clearing removes it); any other text, including whitespace only, is kept and
+ * canonicalized by `toFieldInput` (whitespace-only becomes "").
+ */
+export const setField = (draft: FieldDraft, patch: Partial<Pick<FieldDraft, "label" | "helpText" | "isRequired">>): FieldDraft => {
+  const next = { ...draft, ...patch };
+  if ("helpText" in patch && (patch.helpText === undefined || patch.helpText === "")) delete next.helpText;
+  return next;
+};
 
 export const changeType = (draft: FieldDraft, type: RequirementType): FieldDraft =>
   draft.type === type ? draft : { ...draft, type, config: defaultConfig(type) };
@@ -114,7 +123,7 @@ export const toggleMime = (draft: FieldDraft, mime: string): FieldDraft => {
 
 /** An existing field (for example from a template version) as an editable draft. */
 export function fromFieldInput(input: FieldInput): FieldDraft {
-  const base = { type: input.type, fieldKey: input.fieldKey, label: input.label, helpText: input.helpText ?? "", isRequired: input.isRequired };
+  const base = { type: input.type, fieldKey: input.fieldKey, label: input.label, ...(input.helpText !== undefined ? { helpText: input.helpText } : {}), isRequired: input.isRequired };
   const c = input.config as Record<string, unknown>;
   const str = (v: unknown) => (v === undefined ? "" : String(v));
   switch (input.type) {
@@ -152,7 +161,11 @@ export function toFieldInput(draft: FieldDraft, position: number): FieldInputRes
 
   const fieldKey = text("fieldKey", "fieldKey", draft.fieldKey);
   const label = text("label", "label", draft.label);
-  const helpText = draft.helpText === "" ? "" : text("helpText", "helpText", draft.helpText);
+  const helpText = draft.helpText === undefined ? undefined : text("helpText", "helpText", draft.helpText);
+  // The caller owns positions; each must still satisfy the contract (C-2: non-integral INVALID, otherwise OUT_OF_RANGE).
+  const { minimum: minPosition, maximum: maxPosition } = bounds.field.position;
+  if (!Number.isInteger(position)) errors.push({ path: "position", code: "INVALID", class: 400 });
+  else if (position < minPosition || position > maxPosition) errors.push({ path: "position", code: "OUT_OF_RANGE", class: 400 });
   const relations: FieldProblem[] = [];
   let config: Record<string, unknown> | undefined;
   const c = draft.config;
@@ -233,7 +246,7 @@ export function toFieldInput(draft: FieldDraft, position: number): FieldInputRes
   if (errors.length > 0) return { ok: false, errors };
   if (relations.length > 0) return { ok: false, errors: relations };
   const value = {
-    fieldKey: fieldKey!, label: label!, ...(draft.helpText !== "" ? { helpText } : {}), isRequired: draft.isRequired, position, type: draft.type, config,
+    fieldKey: fieldKey!, label: label!, ...(helpText !== undefined ? { helpText } : {}), isRequired: draft.isRequired, position, type: draft.type, config,
   } as FieldInput;
   return { ok: true, value };
 }

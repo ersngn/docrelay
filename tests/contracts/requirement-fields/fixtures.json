@@ -751,6 +751,178 @@
    }
   },
   {
+   "id": "position-100",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 100,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].position",
+      "code": "OUT_OF_RANGE"
+     }
+    ]
+   }
+  },
+  {
+   "id": "position-negative",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": -1,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].position",
+      "code": "OUT_OF_RANGE"
+     }
+    ]
+   }
+  },
+  {
+   "id": "position-fraction",
+   "category": "S",
+   "clarification": "C-2",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 1.5,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].position",
+      "code": "INVALID"
+     }
+    ]
+   }
+  },
+  {
+   "id": "position-400-before-422",
+   "category": "N",
+   "clarification": "C-5",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 100,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 10,
+      "maxLength": 5
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].position",
+      "code": "OUT_OF_RANGE"
+     }
+    ]
+   }
+  },
+  {
+   "id": "helptext-explicit-empty",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "helpText": "",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": "valid",
+    "canonical": [
+     {
+      "fieldKey": "field_0",
+      "label": "Label",
+      "helpText": "",
+      "isRequired": true,
+      "position": 0,
+      "type": "short_text",
+      "config": {
+       "schemaVersion": 1,
+       "minLength": 0,
+       "maxLength": 200
+      }
+     }
+    ]
+   }
+  },
+  {
    "id": "maxfiles-11",
    "category": "S",
    "surfaces": [

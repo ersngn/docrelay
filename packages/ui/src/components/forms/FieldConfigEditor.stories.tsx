@@ -242,3 +242,32 @@ export const ErrorsAreAssociatedAndIdsUnique: Story = {
     await expect(optionGroups[optionGroups.length - 1]).toHaveAccessibleDescription(expect.stringContaining(t.errors.OUT_OF_RANGE));
   },
 };
+
+export const MultipleProblemsStayVisible: Story = {
+  tags: ["no-visual"],
+  render: (args) => (
+    <div className="grid gap-6">
+      <Controlled
+        initial={sample("single_choice", "Se\u00e7im")}
+        messages={args.messages}
+        serverErrors={[{ path: "config.options[0].label", code: "TOO_LONG" }, { path: "config.options[0].value", code: "INVALID_FORMAT" }]}
+      />
+      <Controlled
+        initial={{ ...sample("file", "Belge"), config: { type: "file", maxFiles: "1", maxMegabytes: "1", allowedMime: ["application/pdf", "image/png", "text/csv"] } }}
+        messages={args.messages}
+        serverErrors={[{ path: "config.allowedMime[0]", code: "INVALID" }, { path: "config.allowedMime[2]", code: "INVALID" }]}
+      />
+    </div>
+  ),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const t = FIELD_CONFIG_EDITOR_MESSAGES.tr;
+    const option = canvas.getByRole("textbox", { name: t.optionLabel(1) });
+    await expect(option).toHaveAccessibleDescription(expect.stringContaining(t.errors.TOO_LONG));
+    await expect(option).toHaveAccessibleDescription(expect.stringContaining(t.errors.INVALID_FORMAT));
+    const formats = canvas.getByRole("group", { name: t.allowedFormats });
+    await expect(formats).toHaveAccessibleDescription(expect.stringContaining(`PDF: ${t.errors.INVALID}`));
+    await expect(formats).toHaveAccessibleDescription(expect.stringContaining(`CSV: ${t.errors.INVALID}`));
+    await expect(canvas.queryByTestId("other-problems")).toBeNull();
+  },
+};

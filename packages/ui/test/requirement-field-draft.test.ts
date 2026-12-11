@@ -196,3 +196,48 @@ test("a native date input with unparsable (bad) input is reported, never dropped
   const draft = { ...createFieldDraft("date", "D", [], 1), config: { type: "date" as const, min: INVALID_DATE_INPUT, max: "" } };
   assert.deepEqual(toFieldInput(draft, 0), { ok: false, errors: [{ path: "config.min", code: "INVALID_FORMAT", class: 400 }] });
 });
+
+// Owner final review F-1: the caller-supplied position is checked against the generated contract bounds (400 stage).
+test("F-1: positions follow the contract bounds and codes", () => {
+  const draft = createFieldDraft("date", "D", [], 1);
+  assert.equal(toFieldInput(draft, 0).ok, true);
+  assert.equal(toFieldInput(draft, 99).ok, true);
+  for (const [position, code] of [[-1, "OUT_OF_RANGE"], [100, "OUT_OF_RANGE"], [1.5, "INVALID"], [Number.NaN, "INVALID"], [Number.POSITIVE_INFINITY, "INVALID"], [Number.NEGATIVE_INFINITY, "INVALID"], [-0.5, "INVALID"]] as const) {
+    assert.deepEqual(toFieldInput(draft, position), { ok: false, errors: [{ path: "position", code, class: 400 }] }, String(position));
+  }
+  // member order: fieldKey, label, helpText, isRequired, position, type, config
+  const both = { ...draft, label: "", config: { type: "date" as const, min: "0000-01-01", max: "" } };
+  assert.deepEqual(toFieldInput(both, 100), {
+    ok: false,
+    errors: [{ path: "label", code: "REQUIRED", class: 400 }, { path: "position", code: "OUT_OF_RANGE", class: 400 }, { path: "config.min", code: "INVALID_FORMAT", class: 400 }],
+  });
+  // a position problem (400) suppresses a relation problem (422)
+  const relation = { ...createFieldDraft("short_text", "A", [], 1), config: { type: "short_text" as const, minLength: "10", maxLength: "5" } };
+  assert.deepEqual(toFieldInputList([relation], [100]), { ok: false, status: 400, truncated: false, errors: [{ path: "fields[0].position", code: "OUT_OF_RANGE", class: 400 }] });
+  assert.deepEqual(toFieldInputList([draft], [Number.NaN]), { ok: false, status: 400, truncated: false, errors: [{ path: "fields[0].position", code: "INVALID", class: 400 }] });
+  assert.deepEqual(toFieldInputList([draft], [1.5]), { ok: false, status: 400, truncated: false, errors: [{ path: "fields[0].position", code: "INVALID", class: 400 }] });
+});
+
+// Owner final review F-2: an omitted helpText and an explicit "" are different and both survive a round trip.
+test("F-2: omitted and explicit empty help text round-trip unchanged", () => {
+  const omitted = { fieldKey: "a", label: "A", isRequired: true, position: 0, type: "date", config: { schemaVersion: 1 } } satisfies FieldInput;
+  const empty = { ...omitted, helpText: "" } satisfies FieldInput;
+  const text = { ...omitted, helpText: "x" } satisfies FieldInput;
+  for (const input of [omitted, empty, text]) {
+    const result = toFieldInput(fromFieldInput(input), 0);
+    assert.deepEqual(result.ok && result.value, input, JSON.stringify(input));
+  }
+  assert.equal(createFieldDraft("date", "D", [], 1).helpText, undefined);
+});
+
+test("F-2: editing help text: clearing the box omits the member; whitespace-only keeps an empty string", () => {
+  const draft = fromFieldInput({ fieldKey: "a", label: "A", helpText: "old", isRequired: true, position: 0, type: "date", config: { schemaVersion: 1 } });
+  const cleared = setField(draft, { helpText: "" });
+  assert.equal(cleared.helpText, undefined);
+  const r1 = toFieldInput(cleared, 0);
+  assert.equal(r1.ok && "helpText" in r1.value, false);
+  const spaces = toFieldInput(setField(draft, { helpText: "  " }), 0);
+  assert.equal(spaces.ok && spaces.value.helpText, "");
+  const typed = toFieldInput(setField(draft, { helpText: "a\r\nb" }), 0);
+  assert.equal(typed.ok && typed.value.helpText, "a\nb");
+});
