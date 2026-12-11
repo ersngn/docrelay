@@ -1,3 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <ItemGroup>
+    <!-- T01 D-1 / ADR-020: outcome constructors are internal; only the codec implementation may create outcomes.
+         A misuse guard, not a security boundary (TM-78 pins this exact set). -->
+    <InternalsVisibleTo Include="DocRelay.Templates.Infrastructure" />
+  </ItemGroup>
+
 </Project>

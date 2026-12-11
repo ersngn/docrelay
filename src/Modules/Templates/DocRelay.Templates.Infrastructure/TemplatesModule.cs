@@ -1,6 +1,8 @@
 using DocRelay.BuildingBlocks.Infrastructure.Modules;
 using DocRelay.BuildingBlocks.Infrastructure.Persistence;
+using DocRelay.Templates.Contracts.RequirementFields;
 using DocRelay.Templates.Infrastructure.Persistence;
+using DocRelay.Templates.Infrastructure.RequirementFields;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -18,5 +20,6 @@ public sealed class TemplatesModule : IModule
 
         services.AddDocRelayPersistence(configuration);
         services.AddTenantDbContext<TemplatesDbContext>(TemplatesDbContext.SchemaName);
+        services.AddSingleton<IRequirementFieldCodec, RequirementFieldCodec>();
     }
 }

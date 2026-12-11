@@ -53,3 +53,8 @@ ADR-017 (**Proposed**, 2026-12-01, D01-T03) proposes the production object stora
 conditional), the checksum-bound PUT upload mechanism, an isolated ClamAV scanner and a single EU region.
 It is **not accepted**: no provider, region, DPA, transfer, dependency or spend is approved, and remote
 verification is pending (`docs/architecture/storage-provider-verification-plan.md`).
+
+ADR-020 (**Proposed**, 2026-12-11, T01) records five clarifications of the version 1 requirement-field configuration
+contract (`FieldInput`): a 15-digit envelope for number bounds, integer-valued properties written as `1.0`, year 0000
+in date bounds, carriage returns in help texts, and the maximum number of reported validation errors. It is **not
+accepted**: the owner decides each clarification individually. ADR-019 is reserved for the OD-6 module-cycle decision.
