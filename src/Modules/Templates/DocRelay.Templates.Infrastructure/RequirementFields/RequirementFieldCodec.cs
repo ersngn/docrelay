@@ -72,7 +72,7 @@ public sealed class RequirementFieldCodec : IRequirementFieldCodec
                 }
 
                 var fieldProblems = new List<RequirementFieldProblem>();
-                var field = ParseField(element, $"{pathPrefix}[{index}]", fieldProblems);
+                var field = ParseField(element, new ProblemPath(pathPrefix, index), fieldProblems);
                 problems.AddRange(fieldProblems);
                 parsed.Add(field);
                 index++;
@@ -86,7 +86,7 @@ public sealed class RequirementFieldCodec : IRequirementFieldCodec
             // Stage 2 (422) only when the whole input passed stage 1.
             for (var i = 0; i < parsed.Count && problems.Count < maxProblems; i++)
             {
-                problems.AddRange(Relations(parsed[i], $"{pathPrefix}[{i}]"));
+                problems.AddRange(Relations(parsed[i], new ProblemPath(pathPrefix, i)));
                 if (problems.Count >= maxProblems && i < parsed.Count - 1)
                 {
                     return Fail(problems, true, maxProblems);
@@ -136,19 +136,19 @@ public sealed class RequirementFieldCodec : IRequirementFieldCodec
     }
 
     /// <summary>Stage 1 for one field. Problems are appended in contract member order, independent of input order.</summary>
-    private static ParsedField ParseField(JsonElement element, string path, List<RequirementFieldProblem> problems)
+    private static ParsedField ParseField(JsonElement element, ProblemPath path, List<RequirementFieldProblem> problems)
     {
         var field = new ParsedField();
         if (element.ValueKind != JsonValueKind.Object)
         {
-            Add(problems, path, Invalid);
+            Add(problems, path.Of(), Invalid);
             return field;
         }
 
         var members = Members(element, FieldMembers, out var structural);
         if (structural)
         {
-            Add(problems, path, Invalid);
+            Add(problems, path.Of(), Invalid);
         }
 
         // type first decides the config variant, but its problem is reported in member order.
@@ -181,7 +181,7 @@ public sealed class RequirementFieldCodec : IRequirementFieldCodec
 
         if (!members.TryGetValue("isRequired", out var isRequired))
         {
-            Add(problems, $"{path}.isRequired", Required);
+            Add(problems, path.Of("isRequired"), Required);
         }
         else if (isRequired.ValueKind is JsonValueKind.True or JsonValueKind.False)
         {
@@ -189,34 +189,34 @@ public sealed class RequirementFieldCodec : IRequirementFieldCodec
         }
         else
         {
-            Add(problems, $"{path}.isRequired", Invalid);
+            Add(problems, path.Of("isRequired"), Invalid);
         }
 
         field.Position = Integer(members, "position", 0, 99, path, problems) ?? 0;
 
         if (typeCode is not null)
         {
-            Add(problems, $"{path}.type", typeCode);
+            Add(problems, path.Of("type"), typeCode);
         }
 
         if (!members.TryGetValue("config", out var config))
         {
-            Add(problems, $"{path}.config", Required);
+            Add(problems, path.Of("config"), Required);
         }
         else if (type is { } fieldType)
         {
             field.Type = fieldType;
-            ParseConfig(config, fieldType, $"{path}.config", field, problems);
+            ParseConfig(config, fieldType, path.InConfig(), field, problems);
         }
 
         return field;
     }
 
-    private static void ParseConfig(JsonElement config, RequirementFieldType type, string path, ParsedField field, List<RequirementFieldProblem> problems)
+    private static void ParseConfig(JsonElement config, RequirementFieldType type, ProblemPath path, ParsedField field, List<RequirementFieldProblem> problems)
     {
         if (config.ValueKind != JsonValueKind.Object)
         {
-            Add(problems, path, Invalid);
+            Add(problems, path.Of(), Invalid);
             return;
         }
 
@@ -231,17 +231,17 @@ public sealed class RequirementFieldCodec : IRequirementFieldCodec
         var members = Members(config, allowed, out var structural);
         if (structural)
         {
-            Add(problems, path, Invalid);
+            Add(problems, path.Of(), Invalid);
         }
 
         if (!members.TryGetValue("schemaVersion", out var version))
         {
-            Add(problems, $"{path}.schemaVersion", Required);
+            Add(problems, path.Of("schemaVersion"), Required);
         }
         else if (version.ValueKind != JsonValueKind.Number
             || RequirementFieldRules.CheckInteger(RequirementFieldRules.ReadNumber(version.GetRawText()), 1, 1, out _) != FieldViolation.None)
         {
-            Add(problems, $"{path}.schemaVersion", Invalid);
+            Add(problems, path.Of("schemaVersion"), Invalid);
         }
 
         switch (type)
@@ -271,34 +271,34 @@ public sealed class RequirementFieldCodec : IRequirementFieldCodec
         }
     }
 
-    private static void Mime(Dictionary<string, JsonElement> members, string path, ParsedField field, List<RequirementFieldProblem> problems)
+    private static void Mime(Dictionary<string, JsonElement> members, ProblemPath path, ParsedField field, List<RequirementFieldProblem> problems)
     {
         if (!members.TryGetValue("allowedMime", out var list))
         {
-            Add(problems, $"{path}.allowedMime", Required);
+            Add(problems, path.Of("allowedMime"), Required);
             return;
         }
 
         if (list.ValueKind != JsonValueKind.Array)
         {
-            Add(problems, $"{path}.allowedMime", Invalid);
+            Add(problems, path.Of("allowedMime"), Invalid);
             return;
         }
 
         var count = list.GetArrayLength();
         if (count is < 1 or > RequirementFieldRules.MaxMime)
         {
-            Add(problems, $"{path}.allowedMime", OutOfRange);
+            Add(problems, path.Of("allowedMime"), OutOfRange);
             return;
         }
 
         var i = 0;
         foreach (var item in list.EnumerateArray())
         {
-            var itemPath = $"{path}.allowedMime[{i++}]";
+            var itemPath = path.InItem("allowedMime", i++);
             if (item.ValueKind != JsonValueKind.String || !TryString(item, out var value) || !RequirementFieldRules.AllowedMimeValues.Contains(value))
             {
-                Add(problems, itemPath, Invalid);
+                Add(problems, itemPath.Of(), Invalid);
                 continue;
             }
 
@@ -306,41 +306,41 @@ public sealed class RequirementFieldCodec : IRequirementFieldCodec
         }
     }
 
-    private static void Options(Dictionary<string, JsonElement> members, string path, ParsedField field, List<RequirementFieldProblem> problems)
+    private static void Options(Dictionary<string, JsonElement> members, ProblemPath path, ParsedField field, List<RequirementFieldProblem> problems)
     {
         if (!members.TryGetValue("options", out var list))
         {
-            Add(problems, $"{path}.options", Required);
+            Add(problems, path.Of("options"), Required);
             return;
         }
 
         if (list.ValueKind != JsonValueKind.Array)
         {
-            Add(problems, $"{path}.options", Invalid);
+            Add(problems, path.Of("options"), Invalid);
             return;
         }
 
         var count = list.GetArrayLength();
         if (count is < 1 or > RequirementFieldRules.MaxOptions)
         {
-            Add(problems, $"{path}.options", OutOfRange);
+            Add(problems, path.Of("options"), OutOfRange);
             return;
         }
 
         var i = 0;
         foreach (var option in list.EnumerateArray())
         {
-            var optionPath = $"{path}.options[{i++}]";
+            var optionPath = path.InItem("options", i++);
             if (option.ValueKind != JsonValueKind.Object)
             {
-                Add(problems, optionPath, Invalid);
+                Add(problems, optionPath.Of(), Invalid);
                 continue;
             }
 
             var optionMembers = Members(option, ["value", "label"], out var structural);
             if (structural)
             {
-                Add(problems, optionPath, Invalid);
+                Add(problems, optionPath.Of(), Invalid);
             }
 
             var value = Text(optionMembers, "value", TextMember.OptionValue, optionPath, problems, optional: false);
@@ -379,14 +379,13 @@ public sealed class RequirementFieldCodec : IRequirementFieldCodec
         return members;
     }
 
-    private static string? Text(Dictionary<string, JsonElement> members, string name, TextMember member, string path, List<RequirementFieldProblem> problems, bool optional)
+    private static string? Text(Dictionary<string, JsonElement> members, string name, TextMember member, ProblemPath path, List<RequirementFieldProblem> problems, bool optional)
     {
-        var memberPath = $"{path}.{name}";
         if (!members.TryGetValue(name, out var element))
         {
             if (!optional)
             {
-                Add(problems, memberPath, Required);
+                Add(problems, path.Of(name), Required);
             }
 
             return null;
@@ -394,21 +393,21 @@ public sealed class RequirementFieldCodec : IRequirementFieldCodec
 
         if (element.ValueKind != JsonValueKind.String)
         {
-            Add(problems, memberPath, Invalid);
+            Add(problems, path.Of(name), Invalid);
             return null;
         }
 
         // C-6 step 1–2: decoding fails on an unpaired surrogate escape.
         if (!TryString(element, out var received))
         {
-            Add(problems, memberPath, InvalidFormat);
+            Add(problems, path.Of(name), InvalidFormat);
             return null;
         }
 
         var violation = RequirementFieldRules.CheckText(member, received, out var canonical);
         if (violation != FieldViolation.None)
         {
-            Add(problems, memberPath, Code(violation));
+            Add(problems, path.Of(name), Code(violation));
             return null;
         }
 
@@ -429,32 +428,31 @@ public sealed class RequirementFieldCodec : IRequirementFieldCodec
         }
     }
 
-    private static int? Integer(Dictionary<string, JsonElement> members, string name, long min, long max, string path, List<RequirementFieldProblem> problems)
+    private static int? Integer(Dictionary<string, JsonElement> members, string name, long min, long max, ProblemPath path, List<RequirementFieldProblem> problems)
     {
-        var memberPath = $"{path}.{name}";
         if (!members.TryGetValue(name, out var element))
         {
-            Add(problems, memberPath, Required);
+            Add(problems, path.Of(name), Required);
             return null;
         }
 
         if (element.ValueKind != JsonValueKind.Number)
         {
-            Add(problems, memberPath, Invalid);
+            Add(problems, path.Of(name), Invalid);
             return null;
         }
 
         var violation = RequirementFieldRules.CheckInteger(RequirementFieldRules.ReadNumber(element.GetRawText()), min, max, out var value);
         if (violation != FieldViolation.None)
         {
-            Add(problems, memberPath, Code(violation));
+            Add(problems, path.Of(name), Code(violation));
             return null;
         }
 
         return (int)value;
     }
 
-    private static NumberToken? Bound(Dictionary<string, JsonElement> members, string name, string path, List<RequirementFieldProblem> problems)
+    private static NumberToken? Bound(Dictionary<string, JsonElement> members, string name, ProblemPath path, List<RequirementFieldProblem> problems)
     {
         if (!members.TryGetValue(name, out var element))
         {
@@ -463,21 +461,21 @@ public sealed class RequirementFieldCodec : IRequirementFieldCodec
 
         if (element.ValueKind != JsonValueKind.Number)
         {
-            Add(problems, $"{path}.{name}", Invalid);
+            Add(problems, path.Of(name), Invalid);
             return null;
         }
 
         var token = RequirementFieldRules.ReadNumber(element.GetRawText());
         if (!RequirementFieldRules.WithinEnvelope(token))
         {
-            Add(problems, $"{path}.{name}", InvalidFormat);
+            Add(problems, path.Of(name), InvalidFormat);
             return null;
         }
 
         return token;
     }
 
-    private static DateOnly? Date(Dictionary<string, JsonElement> members, string name, string path, List<RequirementFieldProblem> problems)
+    private static DateOnly? Date(Dictionary<string, JsonElement> members, string name, ProblemPath path, List<RequirementFieldProblem> problems)
     {
         if (!members.TryGetValue(name, out var element))
         {
@@ -486,13 +484,13 @@ public sealed class RequirementFieldCodec : IRequirementFieldCodec
 
         if (element.ValueKind != JsonValueKind.String)
         {
-            Add(problems, $"{path}.{name}", Invalid);
+            Add(problems, path.Of(name), Invalid);
             return null;
         }
 
         if (!TryString(element, out var text) || !RequirementFieldRules.TryReadDate(text, out var date))
         {
-            Add(problems, $"{path}.{name}", InvalidFormat);
+            Add(problems, path.Of(name), InvalidFormat);
             return null;
         }
 
@@ -500,11 +498,11 @@ public sealed class RequirementFieldCodec : IRequirementFieldCodec
     }
 
     /// <summary>Stage 2 (422) for one field, in contract member order.</summary>
-    private static List<RequirementFieldProblem> Relations(ParsedField field, string path)
+    private static List<RequirementFieldProblem> Relations(ParsedField field, ProblemPath path)
     {
         var problems = new List<RequirementFieldProblem>();
         void Rule(string member, string code) =>
-            problems.Add(new(RequirementFieldProblemClass.RuleViolation, $"{path}.config.{member}", code));
+            problems.Add(new(RequirementFieldProblemClass.RuleViolation, path.InConfig().Of(member), code));
 
         switch (field.Type)
         {
@@ -609,6 +607,36 @@ public sealed class RequirementFieldCodec : IRequirementFieldCodec
         FieldViolation.InvalidFormat => InvalidFormat,
         _ => Invalid,
     };
+
+    /// <summary>
+    /// A problem path that becomes a string only when a problem is reported (T01-T03 Stage A O-4): prefix, field index,
+    /// ".config", one list item ("options" or "allowedMime" with its index) and a member name. Integers are formatted
+    /// invariantly (the same digits as the former interpolation for these non-negative indices).
+    /// </summary>
+    private readonly record struct ProblemPath(string Prefix, int Field, bool Config = false, string? List = null, int Item = 0)
+    {
+        public ProblemPath InConfig() => this with { Config = true };
+
+        public ProblemPath InItem(string list, int item) => this with { List = list, Item = item };
+
+        public string Of(string? member = null)
+        {
+            var path = Prefix + "[" + Field.ToString(CultureInfo.InvariantCulture) + "]";
+            if (Config)
+            {
+                path += ".config";
+            }
+
+            if (List is not null)
+            {
+                path += "." + List + "[" + Item.ToString(CultureInfo.InvariantCulture) + "]";
+            }
+
+            return member is null ? path : path + "." + member;
+        }
+
+        public override string ToString() => Of();
+    }
 
     private static void Add(List<RequirementFieldProblem> problems, string path, string code) =>
         problems.Add(new(RequirementFieldProblemClass.InvalidRequest, path, code));

@@ -169,3 +169,31 @@ public sealed class RequirementFieldCheckTextAllocationTests
         return GC.GetAllocatedBytesForCurrentThread() - before;
     }
 }
+
+/// <summary>
+/// T01-T03 Stage A O-4 (approved 2026-12-12): error paths are built only when a problem is reported. On input that validates
+/// without problems, the allocation does not depend on the path prefix (every eager path string would contain it). Paths of
+/// reported problems are pinned by DT-1 across prefixes and caps.
+/// </summary>
+public sealed class RequirementFieldPathAllocationTests
+{
+    private static long Allocated(string prefix, byte[] input)
+    {
+        _ = RequirementFieldTestData.Codec.ParseList(input, prefix, 10);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var outcome = RequirementFieldTestData.Codec.ParseList(input, prefix, 10);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.True(outcome.Succeeded);
+        return allocated;
+    }
+
+    [Fact]
+    public void A_successful_parse_builds_no_path_strings()
+    {
+        var input = System.Text.Encoding.UTF8.GetBytes("""
+            [{"fieldKey":"a","label":"A","helpText":"h","isRequired":true,"position":0,"type":"single_choice","config":{"schemaVersion":1,"options":[{"value":"x","label":"X"},{"value":"y","label":"Y"}]}},
+             {"fieldKey":"b","label":"B","isRequired":true,"position":1,"type":"file","config":{"schemaVersion":1,"maxFiles":1,"maxBytes":10,"allowedMime":["text/csv"]}}]
+            """);
+        Assert.Equal(Allocated("f", input), Allocated(new string('p', 190), input));
+    }
+}
