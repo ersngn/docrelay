@@ -11,7 +11,10 @@
 - **Amends:**
   - ADR-015 §11 ("`backlog.py` and `progress.json` are unchanged");
   - `DEVELOPMENT_WORKFLOW.md` §1 ("Backlog selection is unchanged");
-  - `CLAUDE.md` ("`scripts/backlog.py next` unchanged").
+  - `CLAUDE.md` ("`scripts/backlog.py next` unchanged");
+  - the completion-record rule of `CLAUDE.md` and `implement-task`: a baseline completion now cites its merged
+    implementation commit and is recorded by a documentation PR after the merge (§12). This codifies the practice of
+    every record since F04; a candidate record inside an unmerged implementation PR is no longer possible.
 - **Supersedes for scheduling only:** the implementation sequences in ADR-014 (F04 amendment ordering) and ADR-015
   ("Implementation sequence"). Their dependency rules stay in force.
 
@@ -64,6 +67,33 @@ whose closeout is externally blocked. Story order was being chosen anew after ev
 9. **Change control.** Plan changes need a reason, a `revision` increment, validation, the applicable independent review
    and owner approval, and they take effect only when merged with a green `main` CI. The plan is not reordered after
    each completed story.
+10. **Resolving an owner-gate checkpoint.** This applies only to a `CHECKPOINT` of kind `owner_gate` (a gate with a
+    decision record, such as `GATE-OD6`). In this order: the active queue returns the checkpoint; the owner separately
+    authorizes, by name, a **gate-resolution work package** whose only scope is the gate's decision record (for
+    `GATE-OD6`: the ADR-019 design, the decision pinned in code); the design receives the mandatory independent
+    architect review; the owner accepts the exact reviewed decision text; the approval is recorded with the canonical
+    mechanism (`amendment_progress.json` `approvedGates`, citing that decision), by or on the explicit instruction of
+    the owner; that record is merged and `main` CI passes; only then does the ordinary queue advance (for `GATE-OD6`:
+    to B01). A gate-resolution work package never implements a gated story (B01, K01, W03 or any later entry), never
+    edits `dependency_amendments.csv`, the plan, its gate policy or any status, and never records the approval on its
+    own initiative; until the approval is merged with green `main` CI the queue stays stopped and no gated story
+    starts. A `human_gate` checkpoint (G04–G06) is resolved only by the owner's own `ownerApprovedGates` record, and an
+    `authorization` checkpoint only by the owner's change of the amendment status; neither has a work package.
+11. **G06 completion invariant.** G06, the final gate, is selectable only when every remaining MVP story and every
+    open `Approved` amendment item is complete; the selector enforces this independently of the plan's constraints,
+    and a G06 completion recorded while any of them is incomplete is invalid (`validate`, `next` and `show` refuse
+    it). Completing the queue does not prove production readiness, which keeps its own release gates and obligations.
+    Once G06 is complete the MVP plan is closed: an amendment item registered as `Approved` afterwards makes
+    `validate` fail closed until the owner approves a plan change for it (a new revision or scope). An `Approved`
+    amendment item that the owner later sets to another status leaves this invariant; that status change is itself an
+    owner-reviewed record change.
+12. **Verified baseline completions.** A `progress.json` completion counts only with a `mergedCommit` (a 7–40
+    character lowercase hex string) reachable from the default branch (the resolved commit for `next`/`show`;
+    `refs/remotes/origin/main` for candidate validation). Only the legacy records F01, F02 and F03 have none; no
+    historical identifier is invented and no record is rewritten. Baseline completions are recorded by a documentation
+    PR after the implementation merge, as for every record since F04 (verified from the history of `progress.json`);
+    that PR is validated as a candidate before its own merge. Reachability proves the commit is on the default
+    branch, not that it implemented the story: binding a record to its story's PR stays an owner-review control.
 
 ## Consequences
 

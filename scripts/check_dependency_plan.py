@@ -63,7 +63,17 @@ STATUS_LINE = re.compile(r"^- \*\*Status:\*\*.*$", re.MULTILINE)
 
 HIDDEN = re.compile(r"<!--|^\s*(```|~~~)", re.MULTILINE)
 FULLY_ACCEPTED = re.compile(r"- \*\*Status:\*\* (?:\*\*)?Accepted(?:\*\*)? by the owner on [0-9]{4}-[0-9]{2}-[0-9]{2}\.?")
+# Baseline completion records written before merge information was recorded (F01, F02 as in-PR candidates; F03 with the
+# ADR-015 acceptance). Exactly these three keep their historical shape; every other record cites its merged commit.
+LEGACY_BASELINE_COMPLETIONS = ("F01", "F02", "F03")
 HARD_STOP_GATES = ("GATE-OD6",)  # owner gates whose approval needs the exact acceptance form (BACKLOG-REPLAN-01 OR-6)
+# The decision each hard-stop gate must cite, pinned in code: a CSV edit can never point the gate at another Accepted ADR.
+HARD_STOP_DECISIONS = {"GATE-OD6": "docs/decisions/ADR-019-module-graph-contracts-cycles.md"}
+
+
+def full_sha(value: object) -> bool:
+    """A commit id as a record must give it: a string of 7-40 lowercase hex digits and nothing else."""
+    return isinstance(value, str) and SHA.fullmatch(value) is not None
 
 
 def status_paragraph(text: str) -> str | None:
@@ -123,7 +133,7 @@ class FileSource:
             return False
 
     def is_merged(self, commit: str) -> bool:
-        return git_is_merged(commit)
+        return git_is_merged(commit, self.root)
 
     def describe(self) -> dict:
         return {"kind": "candidate-tree", "root": str(self.root)}
@@ -295,12 +305,16 @@ def git_env() -> dict[str, str]:
                                                                                  "GIT_GRAFT_FILE": os.devnull}
 
 
-def git_is_merged(commit: str) -> bool:
+def git_is_merged(commit: str, root: Path = ROOT) -> bool:
+    """Candidate validation's merge check: `commit` is an ancestor of refs/remotes/origin/main in `root`'s repository.
+    DEFAULT_BRANCH_REF is honoured only with BACKLOG_SELECTOR_TEST=1 (tests); otherwise any override fails closed."""
     ref = os.environ.get("DEFAULT_BRANCH_REF", "refs/remotes/origin/main")  # full name: never shadowed by a local ref
-    if not ref.startswith("refs/remotes/") or not SHA.match(str(commit)):
+    if "DEFAULT_BRANCH_REF" in os.environ and os.environ.get("BACKLOG_SELECTOR_TEST") != "1":
+        return False
+    if not ref.startswith("refs/remotes/") or not full_sha(commit):
         return False
     result = subprocess.run(
-        ["git", "--no-replace-objects", "-C", str(ROOT), "merge-base", "--is-ancestor", commit, ref],
+        ["git", "--no-replace-objects", "-C", str(root), "merge-base", "--is-ancestor", commit, ref],
         capture_output=True, check=False, env=git_env())
     return result.returncode == 0
 
@@ -387,6 +401,9 @@ def evaluate_progress(graph, amendments, progress, amendment_progress, is_merged
         if not is_accepted(record["decision"], src):
             errors.append(f"gate {gate} cites {record['decision']}, whose Status is not Accepted")
             continue
+        if gate in HARD_STOP_DECISIONS and record["decision"] != HARD_STOP_DECISIONS[gate]:
+            errors.append(f"gate {gate} must cite {HARD_STOP_DECISIONS[gate]} (pinned for a hard-stop gate)")
+            continue
         if gate in HARD_STOP_GATES and not fully_accepted(record["decision"], src):
             errors.append(f"gate {gate} cites {record['decision']}, whose Status is not exactly "
                           "'- **Status:** **Accepted** by the owner on YYYY-MM-DD.' (a hard-stop gate needs full acceptance)")
@@ -406,8 +423,8 @@ def evaluate_progress(graph, amendments, progress, amendment_progress, is_merged
         if not record.get("evidence") or evidence_text(evidence, src) is None:
             errors.append(f"completed {item} needs an evidence file under docs/evidence")
             continue
-        commit = str(record.get("mergedCommit", ""))
-        if not SHA.match(commit) or not is_merged(commit):
+        commit = record.get("mergedCommit")
+        if not full_sha(commit) or not is_merged(commit):
             errors.append(f"completed {item} needs a mergedCommit reachable from the default branch")
             continue
         if not record.get("pr"):
@@ -425,9 +442,22 @@ def evaluate_progress(graph, amendments, progress, amendment_progress, is_merged
             continue
         verified.add(item)
 
+    for gate, decision in sorted(HARD_STOP_DECISIONS.items()):
+        if gate in gates and gates[gate]["decision"] != decision:
+            errors.append(f"owner gate {gate} must name the decision {decision} (pinned for a hard-stop gate)")
     for story, record in sorted(progress.get("completed", {}).items()):
         if not (isinstance(record, dict) and record.get("evidence")):
-            continue
+            continue  # an evidence-less record is rejected by backlog.check_integrity (validate, next, show)
+        # BACKLOG-REPLAN-01 owner correction B: a baseline completion counts only with a merge commit reachable from the
+        # default branch (the source's resolved commit for `next`/`show`; origin/main for candidate validation, where a
+        # completion PR cites the implementation merge that is already on main). Only the legacy records have none.
+        if "mergedCommit" in record:
+            commit = record["mergedCommit"]
+            if not full_sha(commit) or not is_merged(commit):
+                errors.append(f"progress.json {story} mergedCommit is not a commit reachable from the default branch")
+        elif story not in LEGACY_BASELINE_COMPLETIONS:
+            errors.append(f"progress.json {story} needs mergedCommit (its merged implementation PR); only "
+                          f"{', '.join(LEGACY_BASELINE_COMPLETIONS)} are legacy records without one")
         evidence = record["evidence"]
         if story in REQUIRED_SECURITY_TESTS and (absent := missing_security_tests(story, evidence, src)):
             errors.append(f"progress.json {story} evidence does not cite ADR-015 security tests {absent}")

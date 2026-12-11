@@ -843,3 +843,104 @@ accepts ADR-018 by replacing its Status paragraph with the exact line above (or 
 The plan is active only on the default branch with green `main` CI; the first selection is then T01. Nothing here
 starts T01, accepts ADR-019, resolves OD-6 or authorizes any external activity.
 
+
+## 19. Owner final-review corrections (2026-12-11)
+
+The owner reviewed PR #55 at `411a6f3` (CI run 48770329094), accepted the §18.2 dispositions and requested three
+focused corrections, a real Gitleaks scan and an activation verification. The 49 entries and the M1–M8 order are
+unchanged (`execution_plan.json` is not modified by this section). §18's counts are historical; §19.5 holds the final
+ones.
+
+### 19.1 Correction A — G06 completion invariant
+
+- **Reproduced before the change** (fixture: SC-11 removed, which still passed `validate`; I03 held by a `blocked`
+  record with independent progress; every other item complete; G04–G06 approved): `next` returned `NEXT` G06 while I03
+  was incomplete. G06's own prerequisites (B03, G03, G05, H02) never reach I03; only SC-11 did.
+- **Change:** the selector makes G06 wait on every remaining MVP story, every open `Approved` amendment item and every
+  other plan entry (`final_gate_requirements`), independently of the constraints. `validate` requires an enforced
+  constraint with `before ['*']` and `after ['G06']` (by shape, not id) and G06 as the last entry. A G06 completion
+  recorded while any required item is open is rejected by `validate`, `next` and `show` (security review M-1, below).
+- **Tests:** A1 (SC-11 missing), A2 (SC-11 `traceOnly`), A3 (deferred independent story with the approved plan), A4
+  (an incomplete `Approved` amendment item outside the plan: `BLOCKED` at G06), A5 (G06 selected, then `COMPLETE`, when
+  everything is satisfied), A6 (a premature G06 completion record). Queue completion is not production readiness
+  (ADR-018 §11).
+
+### 19.2 Correction B — baseline completion ancestry
+
+- **Reproduced before the change** (temporary repository, the unfixed scripts of `411a6f3`): a `progress.json` T01
+  record citing an unmerged commit was counted complete and `next` returned T02.
+- **Records inspected** (no record changed): F01, F02, F03 have no `mergedCommit`. F04 (`88de633`), F05 (`4d6ce37`),
+  I01 (`9a09d9f`), I02 (`a6a117f`), W01 (`7bbc684`), C01 (`15a66b6`) each cite a commit that is an ancestor of
+  `main`, and each record was added by a separate `docs(backlog): record … completion` commit after that merge
+  (`git merge-base --is-ancestor <mergedCommit> <recording commit>^` is true for all six).
+- **Change:** every `mergedCommit` present (a 7–40 character lowercase hex string) must be reachable from the default
+  branch, the resolved commit for `next`/`show` and `refs/remotes/origin/main` for `validate`; every record other than
+  exactly F01, F02 and F03 needs one. Amendment ancestry is unchanged.
+- **Governance (for the owner's confirmation):** this codifies the practice of every record since F04 (a documentation
+  PR after the implementation merge, validated as a candidate before its own merge). It closes the older
+  F01/F02-style candidate record inside an unmerged implementation PR; ADR-018 lists it under "Amends", and
+  `CLAUDE.md`, `implement-task` step 8 and `DEVELOPMENT_WORKFLOW.md` §1 say so. Reachability proves the commit is on
+  `main`, not that it implemented the story; that binding stays an owner-review control (ADR-018 §12).
+- **Tests:** B1 (a merged record counts), B2 (unreachable or invalid claims fail closed), B3 (a future record without
+  merge information fails in active selection and candidate validation), B4 (exactly the legacy three; a non-legacy
+  record losing its commit fails; a legacy record with a false claim fails), B5 (the real records verify, against this
+  checkout's history), B6 (`null`, integer, list, boolean, trailing newline, uppercase), B7 (the validate path's ref
+  override needs the test flag and uses the source's own repository).
+
+### 19.3 Correction C — resolving the OD-6 checkpoint
+
+ADR-018 §10, `EXECUTION_PLAN.md` ("Resolving a checkpoint"), the `implement-task` and `next-task` skills and
+`DEVELOPMENT_WORKFLOW.md` §1 now describe one workflow, only for a `CHECKPOINT` of kind `owner_gate`:
+1. the queue returns the checkpoint;
+2. the owner separately authorizes, by name, a gate-resolution work package (for `GATE-OD6`: the ADR-019 design);
+3. the mandatory independent architect review;
+4. the owner accepts the exact reviewed text (`- **Status:** **Accepted** by the owner on YYYY-MM-DD.`);
+5. the canonical `approvedGates` record, by or on the explicit instruction of the owner;
+6. merged with green `main` CI;
+7. only then the queue advances to B01.
+
+The package never implements B01, K01, W03 or a later entry and never edits `dependency_amendments.csv`, the plan, its
+gate policy or a status. `GATE-OD6`'s decision is pinned in code to ADR-019, for both the CSV row and the approval
+(security review m-1: a CSV edit could otherwise point the gate at the Accepted ADR-018). `human_gate` and
+`authorization` checkpoints have no work package. ADR-019 is not created and `GATE-OD6` is not approved.
+
+### 19.4 Activation verification and CI-gate check
+
+- **Disposable full clone of the candidate head** (`e9aa67d`, its `refs/remotes/origin/main` set to that commit; the
+  real CLI): ADR-018 **Proposed** → `next` and `show W02` exit 2 ("not Accepted … required first Status paragraph").
+  ADR-018 changed to exactly `- **Status:** **Accepted** by the owner on 2026-12-12.` in the clone only (one file,
+  +1/−6) → `next` returns `NEXT` T01 (M1, priority 1, plan revision 1, source `default-branch` at the resolved commit,
+  nothing deferred); `show B01` is not selectable (gate `GATE-OD6`); `show W02` has only the overridable `order`
+  reason. The clone was deleted; ADR-018 stays Proposed on the branch.
+- **CI-gate recipe** (`next-task` step 1, `implement-task` step 1, `EXECUTION_PLAN.md`): the newest automatic `push`
+  run of workflow `CI` on `main` for exactly the commit, `completed`/`success`, with the job named exactly `CI gate`
+  green; pull-request, manual, in-progress or other-commit runs never count. Exercised on the real `main` `a6789f7`:
+  run 48738839056, `CI gate` success.
+- **Post-merge activation smoke check** (`EXECUTION_PLAN.md`) is a mandatory prerequisite to T01.
+
+### 19.5 Verification (final)
+
+| Check | Result |
+|---|---|
+| Script tests (`python3 -m unittest discover -s scripts/tests -p 'test_*.py'`) | **297 tests, OK**: 220 existing (unchanged, including the 26 of `test_dependency_plan.py`), 77 selector tests (the original 63 plus A1–A6, B1–B7, C1) |
+| `backlog.py validate`, `check_dependency_plan.py`, `check_repo_hygiene.py` | OK, OK, passed |
+| Candidate plan validation and full-queue simulation (T-09) | unchanged order, no dependency violation |
+| Targeted negative controls (new only; the 59 earlier controls were not repeated) | **11 of 11 killed**: NC-R60 (invariant removed: A1, A2, A4; A3 keeps passing because SC-11 holds G06 there), NC-R61 (shape check: A1), NC-R62 (ancestry not verified: B2, B4), NC-R63 (merge information optional: B3, B4), NC-R64 (legacy set widened: B4), NC-R65 (premature G06 record: A6), NC-R66/NC-R67 (GATE-OD6 decision not pinned: C1), NC-R68 (loose commit matching: B6), NC-R69 (unflagged override: B7), NC-R70 (wrong repository: B7). Total across the work package: 70 controls, 70 killed |
+| `stories.csv`, `technical_tasks.csv`, `progress.json`, `amendment_progress.json`, `execution_plan.json` vs `411a6f3` | unchanged |
+
+### 19.6 Reviews of the corrections
+
+| Review | Blocker | Major | Resolution |
+|---|---|---|---|
+| `code-reviewer` (`e9aa67d`) | 0 | 0 | Minor 1 (B tightens the written candidate rule) → "Amends" entry and §19.2 governance note; history check done (six of six records post-merge). Minor 2/3 → checkpoint kinds and one CI recipe. Minor 4 → A3 docstring. Minor 5 → B5 deterministic. Nits fixed (function placement, A2 pinned to its error, ADR list formatting) |
+| `security-reviewer` (`e9aa67d`) | 0 | 1 | M-1 premature G06 completion → rejected (A6). m-1 → pinned decision (C1). m-2 → documented owner-review control (ADR-018 §12). m-3 → `owner_gate` only. m-4 → one precise CI recipe. m-5 → test-flag guard and source root (B7). m-6 → B5, B6. n-1 → `full_sha`. n-4 → workflow §9 row. n-5 not changed: the existing validator tests use evidence-less records by design, and `backlog.check_integrity` rejects them for `validate`, `next` and `show` |
+| `security-reviewer` confirmation (WIP after `e9aa67d`) | 0 | 0 | M-1 and m-1..m-6 resolved. N-2 amendment `mergedCommit` now typed like baseline records (B6 amendment cases). N-4 comment placement, N-5 B7 isolates its environment (`mock.patch.dict`), a sentence fragment in `EXECUTION_PLAN.md`: fixed. N-1 (after G06, a newly `Approved` amendment item makes `validate` fail closed until a plan change) and N-3 (an `Approved` item the owner sets to another status leaves the G06 invariant) are documented in ADR-018 §11 for the owner |
+
+### 19.7 Limitations and owner decisions
+
+- **For the owner's confirmation:** the codified completion-record rule (§19.2), and the two G06 notes in ADR-018 §11.
+- **Gitleaks:** 8.30.1 (official release archive, SHA-256 verified against the release's checksum file) over the whole
+  branch history relative to the base `a6789f7`; result in the PR and the final report.
+- **Unchanged limitations** (§18.5 "Not changed"): main CI does not run `next`; the owner-only nature of approval
+  records and plan changes is a convention; the selector cannot see CI (the selection workflow checks it).
+

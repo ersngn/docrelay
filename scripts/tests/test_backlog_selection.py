@@ -16,6 +16,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
@@ -62,6 +63,7 @@ class Fixture:
 
     def __init__(self, root: Path):
         self.root = root
+        self.merge_commit = "abcdef1"  # what fixture completions cite; make_repo sets a real commit
         for rel in COPY:
             src, dst = ROOT / rel, root / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
@@ -128,14 +130,14 @@ class Fixture:
         if item in items:
             ev = self.evidence(item)
             self.edit_json("amendment_progress.json", lambda d: d["completed"].__setitem__(item, {
-                "evidence": ev, "mergedCommit": "abcdef1", "pr": "#0"}))
+                "evidence": ev, "mergedCommit": self.merge_commit, "pr": "#0"}))
             return None
         ev = self.evidence(item)
 
         def record(d):
             if item in ep.HUMAN_GATES and item not in d["ownerApprovedGates"]:
                 d["ownerApprovedGates"].append(item)
-            d["completed"][item] = {"evidence": ev}
+            d["completed"][item] = {"evidence": ev, "mergedCommit": self.merge_commit}
             d["blocked"].pop(item, None)
         self.edit_json("progress.json", record)
         return None
@@ -203,7 +205,9 @@ def make_repo(test, accept=True):
     fx = Fixture(root)
     repo = GitRepo(root)
     first = repo.commit("records")
-    fx.edit_json("amendment_progress.json", lambda d: [r.__setitem__("mergedCommit", first) for r in d["completed"].values()])
+    fx.merge_commit = first  # a commit of this repository stands in for every merged implementation PR
+    for name in ("amendment_progress.json", "progress.json"):
+        fx.edit_json(name, lambda d: [r.__setitem__("mergedCommit", first) for r in d["completed"].values() if "mergedCommit" in r])
     if accept:
         fx.accept_plan()
     head = repo.commit("main")
@@ -292,7 +296,7 @@ class ResolverTests(FixtureTest):
 
     def test_T11_a_completion_record_without_GATE_OD6_is_rejected(self):
         fx = self.fixture()
-        fx.edit_json("progress.json", lambda d: d["completed"].__setitem__("W03", {"evidence": fx.evidence("W03")}))
+        fx.edit_json("progress.json", lambda d: d["completed"].__setitem__("W03", {"evidence": fx.evidence("W03"), "mergedCommit": fx.merge_commit}))
         state = cdp.resolve_state(fx.src, merged)
         self.assertTrue(any("W03 complete before amendment prerequisites ['GATE-OD6']" in e for e in state.errors), state.errors)
 
@@ -846,11 +850,226 @@ class HardeningTests(FixtureTest):
 
     def test_H07_integrity_checks_hold_under_python_O(self):
         fx = self.fixture()
-        fx.edit_json("progress.json", lambda d: d["completed"].__setitem__("T02", {"evidence": fx.evidence("T02")}))  # T01 open
+        fx.edit_json("progress.json", lambda d: d["completed"].__setitem__("T02", {"evidence": fx.evidence("T02"), "mergedCommit": fx.merge_commit}))  # T01 open
         program = (f"import sys; sys.path.insert(0, {str(SCRIPTS)!r}); import backlog, check_dependency_plan as c\n"
                    f"try:\n    backlog.cmd_next(c.FileSource({str(fx.root)!r}), lambda _c: True)\nexcept ValueError as e:\n    print('REFUSED', e)")
         run = subprocess.run([sys.executable, "-O", "-c", program], capture_output=True, text=True)
         self.assertIn("REFUSED T02 missing dependency evidence", run.stdout, run.stderr)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Owner final-review corrections (A: G06 completion invariant; B: baseline completion ancestry)
+# ---------------------------------------------------------------------------------------------------------------------
+
+class FinalGateTests(FixtureTest):
+    """G06 is never selectable while any required MVP story or authorized amendment item is incomplete (correction A)."""
+
+    def at_g06(self, mutate_plan=None, hold="I03"):
+        """Every other item complete except `hold` (deferred by a blocked record), G04-G06 approved."""
+        fx = self.fixture()
+        fx.edit_plan(lambda p: p.__setitem__("blockers", []))
+        if mutate_plan:
+            fx.edit_plan(mutate_plan)
+        if hold:
+            fx.edit_json("progress.json", lambda d: d["blocked"].__setitem__(hold, "fixture hold"))
+        for gate in ep.HUMAN_GATES:
+            fx.approve_human(gate)
+        return fx
+
+    @staticmethod
+    def drop_sc11(p):
+        p["constraints"] = [c for c in p["constraints"] if c["after"] != ["G06"]]
+
+    @staticmethod
+    def trace_sc11(p):
+        for c in p["constraints"]:
+            if c["after"] == ["G06"]:
+                c["traceOnly"] = True
+
+    def select_bypassing_validation(self, fx):
+        """The selector alone, on a plan that validation would refuse (defence in depth)."""
+        state = cdp.resolve_state(fx.src, merged)
+        result, deferred = ep.evaluate(fx.plan(), state, fx.src)
+        return result, deferred
+
+    def drive(self, fx):
+        """Complete everything the selector offers and approve each checkpoint, never selecting G06 early."""
+        for _ in range(120):
+            result, deferred = self.select_bypassing_validation(fx)
+            if result["status"] == "CHECKPOINT":
+                fx.complete(result["checkpoint"]["id"])
+                continue
+            if result["status"] != "NEXT":
+                return result, deferred
+            self.assertNotEqual("G06", result["id"], "G06 selected while I03 is incomplete")
+            fx.complete(result["id"])
+        raise AssertionError("did not terminate")
+
+    def test_A1_without_the_final_constraint_G06_still_waits_for_a_deferred_story(self):
+        fx = self.at_g06(self.drop_sc11)
+        with self.assertRaisesRegex(ValueError, r"enforced constraint with before \['\*'\] and after \['G06'\]"):
+            fx.validate()
+        result, deferred = self.drive(fx)
+        self.assertEqual("BLOCKED", result["status"])
+        self.assertEqual("behind", deferred["G06"]["class"])
+        self.assertIn("I03", deferred["G06"]["items"])
+
+    def test_A2_a_trace_only_final_constraint_is_rejected_and_never_relied_on(self):
+        fx = self.at_g06(self.trace_sc11)
+        with self.assertRaisesRegex(ValueError, r"needs an enforced constraint with before \['\*'\] and after \['G06'\]"):
+            fx.validate()
+        result, deferred = self.drive(fx)
+        self.assertEqual("behind", deferred["G06"]["class"])
+
+    def test_A3_a_deferred_independent_story_keeps_G06_unselectable_with_its_prerequisites_met(self):
+        """With SC-11 present (the approved plan). The constraint and the invariant both hold G06 here; A1 and A2 prove
+        the invariant alone (NC-R60 leaves this test passing, by design)."""
+        fx = self.at_g06()
+        result = fx.complete_until("G06")
+        self.assertEqual("BLOCKED", result["status"])
+        g06 = next(d for d in fx.next()["deferred"] if d["id"] == "G06")
+        self.assertEqual("behind", g06["class"])
+        state = cdp.resolve_state(fx.src, merged)
+        self.assertFalse([d for d in state.graph["G06"] if d not in state.complete])  # its own prerequisites are met
+        self.assertEqual(["I03"], result["pendingOwnerActions"])
+
+    def test_A4_an_incomplete_authorized_amendment_item_keeps_G06_unselectable(self):
+        fx = self.at_g06(hold=None)
+        self.assertNext(fx.complete_until("G06"), "G06")
+        state = cdp.resolve_state(fx.src, merged)
+        state.amendments = state.amendments + [{"id": "Z99-T01", "kind": "new_item", "target": "", "depends_on": "",
+                                                "status": "Approved", "title": "", "decision": "", "notes": ""}]
+        result, _ = ep.evaluate(fx.plan(), state, fx.src)
+        self.assertEqual(("BLOCKED", "G06"), (result["status"], result["item"]))
+        self.assertEqual([{"class": "hard", "items": ["Z99-T01"]}], result["reasons"])
+
+    def test_A6_a_G06_completion_recorded_while_a_required_item_is_open_is_rejected(self):
+        fx = self.at_g06()
+        fx.complete_until("G06")
+        fx.complete("G06")  # a forged or premature completion record: I03 is still open
+        for run in (fx.validate, fx.next):
+            with self.subTest(run.__name__), self.assertRaisesRegex(ValueError, r"G06 is recorded complete while required items are incomplete \['I03'\]"):
+                run()
+
+    def test_A5_G06_is_selected_when_every_required_item_and_approval_is_satisfied(self):
+        fx = self.at_g06(hold=None)
+        result = fx.complete_until("G06")
+        self.assertNext(result, "G06")
+        self.assertEqual([], result["selection"]["deferred"])
+        fx.complete("G06")
+        self.assertEqual("COMPLETE", fx.next()["status"])
+
+
+class BaselineAncestryTests(unittest.TestCase):
+    """Baseline completion records verify their merge commit like amendment records (correction B)."""
+
+    def repo_with(self, record_for_t01):
+        fx, repo, head = make_repo(self)
+        repo.git("checkout", "-q", "-b", "feature")
+        unmerged = repo.commit("an unmerged implementation")
+        repo.git("checkout", "-q", "work")
+        ev = fx.evidence("T01")
+        fx.edit_json("progress.json", lambda d: d["completed"].__setitem__("T01", record_for_t01(ev, fx.merge_commit, unmerged)))
+        repo.set_main(repo.commit("T01 completion record"))
+        return fx, repo
+
+    def test_B1_a_merged_baseline_completion_counts(self):
+        fx, repo = self.repo_with(lambda ev, merged_commit, _u: {"evidence": ev, "mergedCommit": merged_commit, "pr": "#0"})
+        self.assertEqual("T02", bl.cmd_next(repo.source())["id"])
+
+    def test_B2_an_unreachable_merge_claim_fails_closed_in_active_selection(self):
+        fx, repo = self.repo_with(lambda ev, _m, unmerged: {"evidence": ev, "mergedCommit": unmerged, "pr": "#0"})
+        with self.assertRaisesRegex(ValueError, "progress.json T01 mergedCommit is not a commit reachable"):
+            bl.cmd_next(repo.source())
+        for bad in ("not-a-sha", "", "0" * 40):
+            with self.subTest(bad):
+                fx.edit_json("progress.json", lambda d, b=bad: d["completed"]["T01"].__setitem__("mergedCommit", b))
+                repo.set_main(repo.commit(f"T01 claims {bad!r}"))
+                with self.assertRaisesRegex(ValueError, "progress.json T01 mergedCommit"):
+                    bl.cmd_next(repo.source())
+
+    def test_B3_a_future_baseline_record_without_merge_information_is_rejected(self):
+        fx, repo = self.repo_with(lambda ev, _m, _u: {"evidence": ev})
+        with self.assertRaisesRegex(ValueError, "progress.json T01 needs mergedCommit"):
+            bl.cmd_next(repo.source())
+        with self.assertRaisesRegex(ValueError, "progress.json T01 needs mergedCommit"):  # candidate validation as well
+            bl.cmd_validate(cdp.FileSource(repo.root), merged)
+
+    def test_B4_exactly_the_legacy_records_keep_their_historical_shape(self):
+        self.assertEqual(("F01", "F02", "F03"), cdp.LEGACY_BASELINE_COMPLETIONS)
+        progress = json.loads((ROOT / "docs/backlog/progress.json").read_text(encoding="utf-8"))
+        without = sorted(k for k, v in progress["completed"].items() if "mergedCommit" not in v)
+        self.assertEqual(["F01", "F02", "F03"], without)  # the real records: no invented identifiers
+        fx, repo, _ = make_repo(self)
+        self.assertEqual("T01", bl.cmd_next(repo.source())["id"])  # legacy records accepted, merged records verified
+        fx.edit_json("progress.json", lambda d: d["completed"]["F04"].pop("mergedCommit"))
+        repo.set_main(repo.commit("F04 record without merge information"))
+        with self.assertRaisesRegex(ValueError, "progress.json F04 needs mergedCommit"):
+            bl.cmd_next(repo.source())
+        fx.edit_json("progress.json", lambda d: d["completed"]["F01"].__setitem__("mergedCommit", "0" * 40))
+        repo.set_main(repo.commit("F01 legacy record with a false merge claim"))
+        with self.assertRaisesRegex(ValueError, "progress.json F01 mergedCommit"):  # present: always verified
+            bl.cmd_next(repo.source())
+
+    def test_B5_the_repository_records_verify(self):
+        """The real records, with real ancestry against this checkout's HEAD (which contains the base): deterministic
+        whatever the local origin/main freshness."""
+        def ancestor_of_head(commit):
+            return cdp.full_sha(commit) and subprocess.run(["git", "-C", str(ROOT), "merge-base", "--is-ancestor", commit, "HEAD"],
+                                                          capture_output=True).returncode == 0
+        state = cdp.resolve_state(cdp.FileSource(ROOT), ancestor_of_head)
+        self.assertFalse([e for e in state.errors if "progress.json" in e], state.errors)
+
+    def test_B6_malformed_merge_commits_fail_closed(self):
+        fx, repo, _ = make_repo(self)
+        for value in (None, 1234567, [fx.merge_commit], True, fx.merge_commit + "\n", fx.merge_commit.upper()):
+            for story in ("F04", "F01"):  # a merged record, and a legacy record that gains a (bad) merge claim
+                with self.subTest(story=story, value=value):
+                    fx.edit_json("progress.json", lambda d, s=story, v=value: d["completed"][s].__setitem__("mergedCommit", v))
+                    repo.set_main(repo.commit(f"{story} mergedCommit {value!r}"))
+                    with self.assertRaisesRegex(ValueError, f"progress.json {story} mergedCommit"):
+                        bl.cmd_next(repo.source())
+                    fx.edit_json("progress.json", lambda d, s=story: d["completed"][s].pop("mergedCommit") if s == "F01"
+                                 else d["completed"][s].__setitem__("mergedCommit", fx.merge_commit))
+        for value in (None, int(fx.merge_commit[:7], 16), [fx.merge_commit], fx.merge_commit + "\n"):  # amendment records too
+            with self.subTest(amendment=value):
+                fx.edit_json("amendment_progress.json", lambda d, v=value: d["completed"]["ENT-00"].__setitem__("mergedCommit", v))
+                repo.set_main(repo.commit(f"ENT-00 mergedCommit {value!r}"))
+                with self.assertRaisesRegex(ValueError, "completed ENT-00 needs a mergedCommit"):
+                    bl.cmd_next(repo.source())
+        fx.edit_json("amendment_progress.json", lambda d: d["completed"]["ENT-00"].__setitem__("mergedCommit", fx.merge_commit))
+
+    def test_B7_the_validate_path_ignores_an_unflagged_ref_override_and_uses_its_own_root(self):
+        fx, repo, head = make_repo(self)
+        repo.git("checkout", "-q", "-b", "feature")
+        unmerged = repo.commit("unmerged")
+        repo.git("update-ref", "refs/remotes/origin/feature", unmerged)
+        with mock.patch.dict(os.environ, {k: v for k, v in os.environ.items() if k not in ("DEFAULT_BRANCH_REF", "BACKLOG_SELECTOR_TEST")}, clear=True):
+            self.assertTrue(cdp.git_is_merged(head, repo.root))
+            self.assertFalse(cdp.git_is_merged(unmerged, repo.root))
+        clean = {k: v for k, v in os.environ.items() if k not in ("DEFAULT_BRANCH_REF", "BACKLOG_SELECTOR_TEST")}
+        with mock.patch.dict(os.environ, clean | {"DEFAULT_BRANCH_REF": "refs/remotes/origin/feature"}, clear=True):
+            self.assertFalse(cdp.git_is_merged(unmerged, repo.root))  # refused without the test flag
+        with mock.patch.dict(os.environ, clean | {"DEFAULT_BRANCH_REF": "refs/remotes/origin/feature", "BACKLOG_SELECTOR_TEST": "1"}, clear=True):
+            self.assertTrue(cdp.git_is_merged(unmerged, repo.root))
+        self.assertTrue(cdp.FileSource(repo.root).is_merged(head))
+        self.assertFalse(cdp.FileSource(repo.root).is_merged(unmerged))
+
+
+class HardStopDecisionTests(FixtureTest):
+    def test_C1_GATE_OD6_cannot_be_pointed_at_another_accepted_decision(self):
+        fx = self.fixture()
+        rows = fx.rows("dependency_amendments.csv")
+        for r in rows:
+            if r["id"] == "GATE-OD6":
+                r["decision"] = ADR018  # Accepted in this fixture
+        fx.write_rows("dependency_amendments.csv", rows)
+        with self.assertRaisesRegex(ValueError, "owner gate GATE-OD6 must name the decision docs/decisions/ADR-019"):
+            fx.validate()
+        fx.edit_json("amendment_progress.json", lambda d: d["approvedGates"].__setitem__("GATE-OD6", {
+            "decision": ADR018, "approvedOn": "2026-12-12", "approvedBy": "fixture", "record": "fixture"}))
+        with self.assertRaisesRegex(ValueError, "gate GATE-OD6 must cite docs/decisions/ADR-019"):
+            fx.next()
 
 
 # ---------------------------------------------------------------------------------------------------------------------

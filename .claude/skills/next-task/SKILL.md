@@ -6,14 +6,22 @@ disable-model-invocation: true
 Read CLAUDE.md. Start with git status. If the working tree is dirty or an open PR covers the item, stop and report.
 
 1. **Freshness.** `git fetch origin main`. Confirm that `git rev-parse refs/remotes/origin/main` equals the remote head
-   (`git ls-remote origin refs/heads/main`), and that the main CI run for that commit succeeded (`gh run list --branch main
-   --commit <sha>`). A cached `origin/main` alone does not prove freshness. If GitHub is unavailable, ask.
+   (`git ls-remote origin refs/heads/main`), and that the newest automatic `push` run of the `CI` workflow on `main` whose `headSha` is exactly that commit
+   (`gh run list --workflow CI --branch main --event push --commit <sha> --json databaseId,status,conclusion,headSha,createdAt`)
+   has `status` `completed` and `conclusion` `success`, and in it (`gh run view <databaseId> --json jobs`) the job named
+   exactly `CI gate` succeeded. A pull-request run, a manual `CI gate (manual <scope>)` run, a run in progress or a run for
+   another commit never counts. A cached
+   `origin/main` alone does not prove freshness. If GitHub is unavailable, ask. The selector itself runs from that
+   verified `main` checkout (the latest merged tooling), never from a feature branch.
 2. **Select.** Run `python3 scripts/backlog.py next` (never with `DEFAULT_BRANCH_REF` set). It reads every record from
    that one default-branch commit and follows the approved execution plan (`docs/backlog/EXECUTION_PLAN.md`, ADR-018).
    Confirm that its `selection.source.kind` is `default-branch` and `selection.source.commit` equals the remote head
    from step 1; otherwise stop.
    - `NEXT`: the item to work on (a backlog story or an `Approved` amendment item).
-   - `CHECKPOINT`: an owner action is required (a gate approval or an authorization). Report it and stop.
+   - `CHECKPOINT`: an owner action is required. Report it and stop; never start the gated item. Kind `owner_gate`
+     (for example `GATE-OD6`) is resolved only through an owner-authorized gate-resolution work package (ADR-018 §10);
+     kind `human_gate` only by the owner's `ownerApprovedGates` record; kind `authorization` only by the owner's
+     change of the amendment status.
    - `BLOCKED`: report the reasons and `pendingOwnerActions`, then stop. Never pick another item yourself.
    - Exit 2 (`BACKLOG INVALID`): report the cause and its remedy, then stop. There is no fallback.
 3. Read the `show` output and the affected requirements, architecture and contracts. Follow the implement-task workflow

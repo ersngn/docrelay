@@ -45,6 +45,40 @@ labelled `override-ref`.
 - **Overrides.** An owner instruction may override only plan **order**, and it is recorded in the evidence. Never while
   the queue is stopped, and never past an open hard-stop gate that guards an earlier entry.
 
+## Resolving a checkpoint (ADR-018 §10)
+
+This applies when `next` returns a `CHECKPOINT` of kind `owner_gate` (for example `GATE-OD6` at B01). A `human_gate` checkpoint
+(G04–G06) is resolved only by the owner's `ownerApprovedGates` record, and an `authorization` checkpoint only by the
+owner's change of the amendment status; neither has a work package.
+1. The active queue reports the checkpoint and stops.
+2. The owner separately authorizes, by name, a gate-resolution work package. Its only scope is the gate's decision
+   record (for `GATE-OD6`: the ADR-019 design; the decision path is pinned in code). It never edits
+   `dependency_amendments.csv`, the plan, its gate policy or any status.
+3. The design receives the mandatory independent architect review.
+4. The owner accepts the exact reviewed decision text (for `GATE-OD6`: `- **Status:** **Accepted** by the owner on
+   YYYY-MM-DD.` in ADR-019).
+5. The approval is recorded with the canonical mechanism, `amendment_progress.json` `approvedGates` citing the Accepted
+   decision, by or on the explicit instruction of the owner.
+6. That record is merged and `main` CI passes.
+7. Only then does the ordinary queue advance (to B01).
+
+The gate-resolution package never implements B01, K01, W03 or any later entry. During an unresolved checkpoint no gated
+story starts (enforced by the selector; the skills forbid working around it).
+
+## Activation smoke check (mandatory before T01)
+
+After the owner merges the plan PR with ADR-018 Accepted:
+1. `git fetch origin main`; the local `refs/remotes/origin/main` equals `git ls-remote origin refs/heads/main`.
+2. the newest automatic `push` run of the `CI` workflow on `main` whose `headSha` is exactly that commit
+   (`gh run list --workflow CI --branch main --event push --commit <sha> --json databaseId,status,conclusion,headSha,createdAt`)
+   has `status` `completed` and `conclusion` `success`, and in it (`gh run view <databaseId> --json jobs`) the job named
+   exactly `CI gate` succeeded. A pull-request run, a manual `CI gate (manual <scope>)` run, a run in progress or a run for
+   another commit never counts.
+3. From that `main` checkout, `python3 scripts/backlog.py next` returns `NEXT` T01 with `selection.source.kind`
+   `default-branch`, `selection.source.commit` equal to that commit and `planRevision` 1.
+
+T01 starts only after this check passes and only on the owner's instruction. A failure is reported, not worked around.
+
 ## Blocker policy (approved 2026-12-11, OR-4)
 
 | Item | Independent progress | Release |

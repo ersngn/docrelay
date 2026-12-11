@@ -18,6 +18,8 @@ PLAN_PATH = "docs/backlog/execution_plan.json"
 PLAN_DECISION = "docs/decisions/ADR-018-execution-plan-selection.md"  # the only decision that can activate the plan (OR-11)
 DEFAULT_REF = "refs/remotes/origin/main"  # full name: a local branch or tag called origin/main can never shadow it
 NON_BYPASSABLE = ("GATE-OD6", "G06")  # hard-stop gates (OR-4, OR-6): their policy can never allow independent progress
+FINAL_GATE = "G06"  # the final human gate: selectable only when every other required item is complete (owner correction A)
+
 HUMAN_GATES = ("G04", "G05", "G06")  # baseline stories that need owner approval (progress.json ownerApprovedGates)
 SELECTABLE_STATUS = "Approved"  # the only amendment new_item status that authorizes selection (§8.6)
 CATEGORIES = {"external", "legal", "owner_decision"}
@@ -27,6 +29,15 @@ OVERRIDABLE = {"order"}  # owner directive: an override may never bypass a const
 # An allowlist, not a blocklist (check_dependency_plan.fully_accepted): the whole first Status paragraph must be exactly
 # `- **Status:** **Accepted** by the owner on YYYY-MM-DD.` Any qualifier fails closed (T-19b, T-33).
 fully_accepted = cdp.fully_accepted
+
+
+def final_gate_requirements(plan: dict, state) -> set[str]:
+    """Every item that must be complete before G06, independent of any constraint: each remaining MVP story, each open
+    Approved amendment item and each other plan entry. It does not claim production readiness, which has its own gates."""
+    complete = state.complete
+    stories = {r["id"] for r in state.stories if r["phase"] == "MVP"}
+    authorized = {i for i, a in new_items_of(state).items() if a["status"] == SELECTABLE_STATUS}
+    return (stories | authorized | set(plan_order(plan))) - complete - {FINAL_GATE}
 
 
 class SourceError(Exception):
@@ -89,7 +100,7 @@ class GitRefSource:
 
     def is_merged(self, commit: str) -> bool:
         # Bound to the resolved SHA, never to a ref that could move between reads (T-31).
-        if not cdp.SHA.match(str(commit)):
+        if not cdp.full_sha(commit):
             return False
         return self._git("merge-base", "--is-ancestor", commit, self.sha, check=False).returncode == 0
 
@@ -298,9 +309,17 @@ def validate_plan(plan: dict, state, src, require_active: bool) -> tuple[list[st
         reachable = any(gate in graph.get(e, ()) for e in order) or gate in pos
         if reachable and gate not in policy and gate not in complete and gate not in state.approved_gates:
             errors.append(f"gate {gate} guards a plan entry but has no gatePolicy")
-    # G06 is the final human gate: it must stay the last entry, so nothing is ever ordered (or deferred) past it.
-    if "G06" in pos and "G06" not in complete and order[-1] != "G06":
-        errors.append("G06 must be the last plan entry (the final, non-bypassable human gate)")
+    # G06 is the final human gate: it must stay the last entry, with an enforced "everything before G06" constraint
+    # (checked by shape, not by id). The selector also enforces the completion invariant itself (evaluate), and a G06
+    # completion recorded while any required item is incomplete is invalid on every source.
+    if FINAL_GATE in complete and (open_required := sorted(final_gate_requirements(plan, state))):
+        errors.append(f"G06 is recorded complete while required items are incomplete {open_required}")
+    if FINAL_GATE in pos:
+        if order[-1] != FINAL_GATE:
+            errors.append("G06 must be the last plan entry (the final, non-bypassable human gate)")
+        if not any(isinstance(c, dict) and c.get("before") == ["*"] and c.get("after") == [FINAL_GATE] and not c.get("traceOnly")
+                   for c in plan.get("constraints", [])):
+            errors.append("the plan needs an enforced constraint with before ['*'] and after ['G06'] (every item before G06)")
     for gate in NON_BYPASSABLE:  # OR-4/OR-6: a plan revision can never make a hard stop bypassable
         if gate not in gates:
             errors.append(f"the hard-stop gate {gate} must stay registered")
@@ -392,10 +411,12 @@ def evaluate(plan: dict, state, src) -> tuple[dict, dict[str, dict]]:
     def gate_open(g: str) -> bool:
         return g not in complete
 
+    final_requirements = final_gate_requirements(plan, state)
     for entry in order:
         if entry in complete:
             continue
-        waits = sorted({d for d in graph.get(entry, ()) if d not in complete} | {d for d in constraints.get(entry, ()) if d not in complete})
+        waits = sorted({d for d in graph.get(entry, ()) if d not in complete} | {d for d in constraints.get(entry, ()) if d not in complete}
+                       | (final_requirements if entry == FINAL_GATE else set()))
         outside = [w for w in waits if w not in deferred]
         # 1. Prerequisites that nothing defers: a non-gate outside the plan blocks; a hard-stop gate is a checkpoint.
         if outside:
