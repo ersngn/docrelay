@@ -39,7 +39,7 @@ public sealed class RequirementFieldTrimCharacterizationTests
     [Fact]
     public void Random_valid_strings_match_a_rune_list_reference()
     {
-        var pool = new[] { "a", " ", "\u3000", "\u0085", "\u2028", "\U0001F600", "e\u0301", "\ufeff", "\t", "\u00a0" };
+        var pool = new[] { "a", " ", "\u3000", "\u0085", "\u2028", "\U0001F600", "e\u0301", "\uFEFF", "\t", "\u00A0", ((char)0xD800).ToString(), ((char)0xDC00).ToString() };
         var random = new Random(20261212);
         for (var i = 0; i < 20_000; i++)
         {
@@ -56,6 +56,17 @@ public sealed class RequirementFieldTrimCharacterizationTests
         Assert.Equal(FieldViolation.None, RequirementFieldRules.CheckText(TextMember.Label, high, out var canonical));
         Assert.Equal("a\ufffd", canonical);
         Assert.Equal("\ufffda", RequirementFieldRules.TrimW((char)0xDC00 + "a"));
+
+        // Interior and reversed positions (confirmation review m1): the replacement happens anywhere, not only at the edges.
+        var hi = (char)0xD800;
+        var lo = (char)0xDC00;
+        Assert.Equal("a\uFFFDb", RequirementFieldRules.TrimW("a" + hi + "b"));
+        Assert.Equal("\uFFFD\uFFFD", RequirementFieldRules.TrimW(lo.ToString() + hi));
+        Assert.Equal("a\uFFFDb", RequirementFieldRules.TrimW(" a" + lo + "b "));
+        Assert.Equal(FieldViolation.None, RequirementFieldRules.CheckText(TextMember.Label, "a" + hi + "b", out var inner));
+        Assert.Equal("a\uFFFDb", inner);
+        Assert.Equal(FieldViolation.None, RequirementFieldRules.CheckText(TextMember.HelpText, " a" + lo + "b ", out var help));
+        Assert.Equal("a\uFFFDb", help);
     }
 
     private static string Reference(string text)

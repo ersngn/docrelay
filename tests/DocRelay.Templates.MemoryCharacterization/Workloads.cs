@@ -11,7 +11,7 @@ internal static class Workloads
     [
         "ascii-compact", "fourbyte-compact", "bmp-escaped", "near-budget-padded", "normal-5-fields", "late-failure",
         "many-problems", "nfc-expansion", "escaped-strings", "duplicate-members", "malformed-late",
-        "edge-w", "crlf-help", "unknown-members", "repeated-known",
+        "edge-w", "crlf-help", "unknown-members", "repeated-known", "late-problems-100-fields",
     ];
 
     public static byte[] Build(string name) => name switch
@@ -32,6 +32,8 @@ internal static class Workloads
         "crlf-help" => CrLfHelp(),
         "unknown-members" => ManyMembers(unknown: true),
         "repeated-known" => ManyMembers(unknown: false),
+        // Confirmation review m6: one problem in each of 100 near-maximal fields (the cap decides how many fields are read).
+        "late-problems-100-fields" => Replace(Maximal("a", escaped: false), "\"isRequired\":true", "\"isRequired\":1", all: true),
         _ => throw new ArgumentOutOfRangeException(nameof(name)),
     };
 
@@ -124,9 +126,14 @@ internal static class Workloads
         return Encoding.UTF8.GetBytes(json.Append("}]}").ToString());
     }
 
-    private static byte[] Replace(byte[] body, string from, string to)
+    private static byte[] Replace(byte[] body, string from, string to, bool all = false)
     {
         var text = Encoding.UTF8.GetString(body);
+        if (all)
+        {
+            return Encoding.UTF8.GetBytes(text.Replace(from, to, StringComparison.Ordinal));
+        }
+
         var at = text.LastIndexOf(from, StringComparison.Ordinal);
         return Encoding.UTF8.GetBytes(text[..at] + to + text[(at + from.Length)..]);
     }

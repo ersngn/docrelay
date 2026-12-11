@@ -102,10 +102,16 @@ public sealed class RequirementFieldArchitectureTests
     [Fact] // TM-56
     public void Codec_and_helpers_are_stateless_and_call_no_io_clock_logger_or_pool()
     {
-        var codecTypes = Infrastructure.GetTypes().Where(static t => t.Namespace == typeof(RequirementFieldCodec).Namespace).ToList();
+        // Every type of the codec and of the Domain rules namespace (a new helper type is scanned automatically; confirmation review M-1).
+        var codecTypes = Infrastructure.GetTypes().Where(static t => t.Namespace == typeof(RequirementFieldCodec).Namespace)
+            .Concat(Domain.GetTypes().Where(static t => t.Namespace == typeof(RequirementFieldRules).Namespace && t != typeof(RequirementFieldRules)))
+            .ToList();
         // Compiler-generated lambda caches (<>c.<>9__N) are lazily initialized delegates, not state.
         static bool UserState(FieldInfo f) => f.IsStatic && !f.IsInitOnly && !f.IsLiteral && !f.DeclaringType!.IsDefined(typeof(CompilerGeneratedAttribute));
         Assert.NotNull(typeof(RequirementFieldCodec).GetConstructor(Type.EmptyTypes));
+        // The codec is a DI singleton shared by every request and tenant: it holds no instance state at all (primary-constructor
+        // captures and auto-property backing fields count as fields).
+        Assert.Empty(typeof(RequirementFieldCodec).GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic));
         foreach (var type in codecTypes.Append(typeof(RequirementFieldRules)))
         {
             Assert.DoesNotContain(type.GetFields(Everything), UserState);

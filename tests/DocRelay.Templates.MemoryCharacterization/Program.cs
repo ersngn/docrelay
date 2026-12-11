@@ -46,7 +46,7 @@ static void Orchestrate(string output)
         }
     }
 
-    foreach (var w in new[] { "many-problems", "ascii-compact" })
+    foreach (var w in new[] { "many-problems", "ascii-compact", "late-problems-100-fields" })
     {
         foreach (var maxProblems in new[] { "1", "100" })
         {
@@ -171,6 +171,7 @@ internal static class Measure
             GC.KeepAlive(kept);
         }
 
+        gc.Stop(); // confirmation review m4: the peak-live window ends before the retention measurement below
         // R-1: two-point retention (outcome alive vs released) and the computed size of the outcome's object graph.
         var held = Codec.ParseList(fields, "fields", maxProblems);
         var alive = GC.GetTotalMemory(true);
@@ -182,7 +183,6 @@ internal static class Measure
         var released = GC.GetTotalMemory(true);
         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
         var releasedPromoted = GC.GetGCMemoryInfo(GCKind.FullBlocking).PromotedBytes;
-        gc.Stop();
         process.Refresh();
         return new
         {

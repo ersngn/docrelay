@@ -19,19 +19,19 @@ public sealed class RequirementFieldDifferentialTests
     private static readonly int[] Caps = [1, 10, 100];
     private static readonly string[] Prefixes = ["fields", "", "x.y[3]"];
 
-    private static void AssertSame(string input, string label)
+    private static void AssertSame(string input, string label, bool allCombinations = true)
     {
         var bytes = Encoding.UTF8.GetBytes(input);
-        foreach (var cap in Caps)
+        foreach (var cap in allCombinations ? Caps : [10])
         {
-            foreach (var prefix in Prefixes)
+            foreach (var prefix in allCombinations ? Prefixes : ["fields"])
             {
                 var a = Codec.ParseList(bytes, prefix, cap);
                 var b = Reference.ParseList(bytes, prefix, cap);
                 var where = $"{label} cap={cap} prefix='{prefix}'";
                 Assert.True(a.Succeeded == b.Succeeded && a.Truncated == b.Truncated, where);
                 Assert.True(a.Problems.SequenceEqual(b.Problems), where);
-                Assert.Equal(a.Fields.Length, b.Fields.Length);
+                Assert.True(a.Fields.Length == b.Fields.Length, where);
                 for (var i = 0; i < a.Fields.Length; i++)
                 {
                     Assert.True(a.Fields[i].TypeWireValue == b.Fields[i].TypeWireValue && a.Fields[i].ConfigVersion == b.Fields[i].ConfigVersion, where);
@@ -191,7 +191,14 @@ public sealed class RequirementFieldDifferentialTests
                 json.Append("]}}");
             }
 
-            AssertSame(json.Append(']').ToString(), $"maximal {unit}");
+            var body = json.Append(']').ToString();
+            // Valid maximal bodies: cap and prefix only affect outcomes with problems, so one combination suffices.
+            AssertSame(body, $"maximal {unit}", allCombinations: false);
+            if (unit == "a")
+            {
+                // One invalid maximal body (a late problem in every field) with every cap and prefix (confirmation review m7).
+                AssertSame(body.Replace("\"isRequired\":true", "\"isRequired\":1", StringComparison.Ordinal), "maximal invalid");
+            }
         }
     }
 
@@ -230,6 +237,60 @@ public sealed class RequirementFieldDifferentialTests
         foreach (var f in list.Fields)
         {
             Assert.Equal(ReferenceCanonicalJson.Field(f.Field!, ReferenceCanonicalJson.Config(f.Field!.Config)), f.CanonicalFieldJson);
+        }
+    }
+}
+
+/// <summary>
+/// T01-T03 (confirmation review m5): the frozen reference copy must never call production Templates code, otherwise DT-1
+/// and DT-2 would silently compare production with itself.
+/// </summary>
+public sealed class ReferenceCopyIndependenceTests
+{
+    [Fact]
+    public void The_reference_copy_references_nothing_in_the_Templates_Domain_or_Infrastructure_assemblies()
+    {
+        var forbidden = new[] { typeof(DocRelay.Templates.Domain.RequirementFields.RequirementFieldRules).Assembly, typeof(DocRelay.Templates.Infrastructure.RequirementFields.RequirementFieldCodec).Assembly };
+        var types = typeof(ReferenceCodec).Assembly.GetTypes().Where(static t => t.Namespace?.StartsWith("DocRelay.UnitTests.Templates.Reference", StringComparison.Ordinal) == true).ToList();
+        Assert.Contains(typeof(ReferenceCodec), types);
+        const System.Reflection.BindingFlags All = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.DeclaredOnly;
+        var opcodes = typeof(System.Reflection.Emit.OpCodes).GetFields().Select(static f => (System.Reflection.Emit.OpCode)f.GetValue(null)!).ToDictionary(static o => o.Value);
+        foreach (var method in types.SelectMany(t => t.GetMethods(All).Cast<System.Reflection.MethodBase>().Concat(t.GetConstructors(All))))
+        {
+            var il = method.GetMethodBody()?.GetILAsByteArray();
+            for (var i = 0; il is not null && i < il.Length;)
+            {
+                var op = il[i] == 0xFE ? opcodes[unchecked((short)(0xFE00 | il[i + 1]))] : opcodes[il[i]];
+                i += il[i] == 0xFE ? 2 : 1;
+                switch (op.OperandType)
+                {
+                    case System.Reflection.Emit.OperandType.InlineMethod or System.Reflection.Emit.OperandType.InlineField or System.Reflection.Emit.OperandType.InlineType or System.Reflection.Emit.OperandType.InlineTok:
+                        var genericType = method.DeclaringType is { IsGenericType: true } dt ? dt.GetGenericArguments() : null;
+                        var genericMethod = method.IsGenericMethod ? method.GetGenericArguments() : null;
+                        var member = method.Module.ResolveMember(BitConverter.ToInt32(il, i), genericType, genericMethod);
+                        var assembly = member is Type t ? t.Assembly : member?.DeclaringType?.Assembly;
+                        Assert.False(forbidden.Contains(assembly), $"{method.DeclaringType!.Name}.{method.Name} references {member} in {assembly?.GetName().Name}");
+                        i += 4;
+                        break;
+                    case System.Reflection.Emit.OperandType.InlineSwitch:
+                        i += 4 + (4 * BitConverter.ToInt32(il, i));
+                        break;
+                    case System.Reflection.Emit.OperandType.InlineNone:
+                        break;
+                    case System.Reflection.Emit.OperandType.ShortInlineBrTarget or System.Reflection.Emit.OperandType.ShortInlineI or System.Reflection.Emit.OperandType.ShortInlineVar:
+                        i += 1;
+                        break;
+                    case System.Reflection.Emit.OperandType.InlineVar:
+                        i += 2;
+                        break;
+                    case System.Reflection.Emit.OperandType.InlineI8 or System.Reflection.Emit.OperandType.InlineR:
+                        i += 8;
+                        break;
+                    default:
+                        i += 4;
+                        break;
+                }
+            }
         }
     }
 }
