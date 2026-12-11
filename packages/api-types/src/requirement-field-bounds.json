@@ -1,0 +1,94 @@
+{
+  "types": [
+    "file",
+    "short_text",
+    "long_text",
+    "number",
+    "date",
+    "single_choice"
+  ],
+  "fieldsMaxItems": 100,
+  "field": {
+    "fieldKey": {
+      "minLength": 1,
+      "maxLength": 80,
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "label": {
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "helpText": {
+      "minLength": 0,
+      "maxLength": 2000
+    },
+    "position": {
+      "minimum": 0,
+      "maximum": 99
+    }
+  },
+  "config": {
+    "file": {
+      "maxFiles": {
+        "minimum": 1,
+        "maximum": 10
+      },
+      "maxBytes": {
+        "minimum": 1,
+        "maximum": 25000000
+      },
+      "allowedMime": {
+        "minItems": 1,
+        "maxItems": 6,
+        "enum": [
+          "application/pdf",
+          "image/jpeg",
+          "image/png",
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "text/csv"
+        ]
+      }
+    },
+    "short_text": {
+      "minLength": {
+        "minimum": 0,
+        "maximum": 200
+      },
+      "maxLength": {
+        "minimum": 1,
+        "maximum": 200
+      }
+    },
+    "long_text": {
+      "minLength": {
+        "minimum": 0,
+        "maximum": 5000
+      },
+      "maxLength": {
+        "minimum": 1,
+        "maximum": 5000
+      }
+    },
+    "number": {
+      "scale": {
+        "minimum": 0,
+        "maximum": 6
+      }
+    },
+    "single_choice": {
+      "options": {
+        "minItems": 1,
+        "maxItems": 100
+      },
+      "value": {
+        "minLength": 1,
+        "maxLength": 80
+      },
+      "label": {
+        "minLength": 1,
+        "maxLength": 160
+      }
+    }
+  }
+}
