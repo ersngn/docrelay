@@ -222,9 +222,74 @@ public static class RequirementFieldRules
         return true;
     }
 
+    /// <summary>
+    /// Removes leading and trailing W code points (ADR-020 C-6). Valid UTF-16 is scanned in place: the same instance is
+    /// returned when nothing is trimmed, otherwise one substring (T01-T03 Stage A O-1). Text with an unpaired surrogate
+    /// keeps the original rune-rebuild path, which replaces each unpaired surrogate by U+FFFD (the codec never passes such
+    /// text: it is rejected while decoding).
+    /// </summary>
     public static string TrimW(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
+        if (HasUnpairedSurrogate(text))
+        {
+            return TrimWRebuildingRunes(text);
+        }
+
+        var span = text.AsSpan();
+        var start = 0;
+        while (start < span.Length)
+        {
+            Rune.DecodeFromUtf16(span[start..], out var rune, out var length);
+            if (!IsW(rune.Value))
+            {
+                break;
+            }
+
+            start += length;
+        }
+
+        var end = span.Length;
+        while (end > start)
+        {
+            Rune.DecodeLastFromUtf16(span[start..end], out var rune, out var length);
+            if (!IsW(rune.Value))
+            {
+                break;
+            }
+
+            end -= length;
+        }
+
+        return start == 0 && end == span.Length ? text : text[start..end];
+    }
+
+    private static bool HasUnpairedSurrogate(string text)
+    {
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (char.IsLowSurrogate(text[i]))
+            {
+                return true;
+            }
+
+            if (char.IsHighSurrogate(text[i]))
+            {
+                if (i + 1 >= text.Length || !char.IsLowSurrogate(text[i + 1]))
+                {
+                    return true;
+                }
+
+                i++;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>The original rune-rebuild trim, kept for text with an unpaired surrogate (each one becomes U+FFFD).</summary>
+    private static string TrimWRebuildingRunes(string text)
+    {
         var runes = text.EnumerateRunes().ToList();
         var start = 0;
         var end = runes.Count;

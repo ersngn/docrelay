@@ -93,3 +93,47 @@ public sealed class RequirementFieldTrimCharacterizationTests
         return builder.ToString();
     }
 }
+
+/// <summary>
+/// T01-T03 Stage A O-1 (approved 2026-12-12): TrimW returns the original instance when nothing is trimmed (no allocation)
+/// and allocates only the result substring otherwise. Semantics are pinned by the characterization tests above and DT-1.
+/// </summary>
+public sealed class RequirementFieldTrimAllocationTests
+{
+    private static long Allocated(Func<string> action)
+    {
+        _ = action(); // warm
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        _ = action();
+        return GC.GetAllocatedBytesForCurrentThread() - before;
+    }
+
+    [Theory]
+    [InlineData("abc")]
+    [InlineData("\ufeffa\u200b")]
+    [InlineData("e\u0301 x \u3000 y")]
+    [InlineData("")]
+    public void Nothing_to_trim_returns_the_same_instance_without_allocating(string text)
+    {
+        Assert.Same(text, RequirementFieldRules.TrimW(text));
+        Assert.Equal(0, Allocated(() => RequirementFieldRules.TrimW(text)));
+    }
+
+    [Fact]
+    public void Supplementary_text_without_edge_whitespace_is_returned_as_is()
+    {
+        var text = string.Concat(Enumerable.Repeat("\U0001F600", 157));
+        Assert.Same(text, RequirementFieldRules.TrimW(text));
+        Assert.Equal(0, Allocated(() => RequirementFieldRules.TrimW(text)));
+    }
+
+    [Fact]
+    public void Trimming_allocates_only_the_result_string()
+    {
+        var text = "\u3000\u0085 " + new string('a', 150) + " \u3000";
+        var result = RequirementFieldRules.TrimW(text);
+        Assert.Equal(new string('a', 150), result);
+        // One string of 150 UTF-16 code units: 22 bytes of header and length plus 2 bytes per unit, rounded to 8.
+        Assert.Equal((22 + (2 * 150) + 7) & ~7, Allocated(() => RequirementFieldRules.TrimW(text)));
+    }
+}
