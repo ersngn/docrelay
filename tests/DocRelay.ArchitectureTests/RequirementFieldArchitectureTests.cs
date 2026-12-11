@@ -111,9 +111,25 @@ public sealed class RequirementFieldArchitectureTests
             Assert.DoesNotContain(type.GetFields(Everything), UserState);
         }
 
+        // T01-T03 (architect review MAJOR-5): no shared mutable buffer may hide behind a readonly static (a scratch
+        // StringBuilder or char[] would mix one request's text into another's canonical payload). Allowed: strings,
+        // primitives, enums, immutable and frozen collections. The existing constant name tables are listed explicitly.
+        string[] constantTables = ["RequirementFieldCodec.FieldMembers", "RequirementFieldV1Format.V1Types", "RequirementFieldV1Format.V1Mime", "RequirementFieldRules.AllowedMimeValues"];
+        static bool Immutable(Type t) => t == typeof(string) || t.IsPrimitive || t.IsEnum || t == typeof(decimal)
+            || (t.IsGenericType && t.GetGenericTypeDefinition().Namespace is "System.Collections.Immutable" or "System.Collections.Frozen");
+        foreach (var type in codecTypes.Append(typeof(RequirementFieldRules)).Where(static t => !t.IsDefined(typeof(CompilerGeneratedAttribute))))
+        {
+            foreach (var field in type.GetFields(Everything).Where(static f => f.IsStatic && !f.IsLiteral))
+            {
+                Assert.False(field.IsDefined(typeof(ThreadStaticAttribute)), $"{type.Name}.{field.Name} is [ThreadStatic]");
+                Assert.True(Immutable(field.FieldType) || constantTables.Contains($"{type.Name}.{field.Name}"),
+                    $"{type.Name}.{field.Name} is a static field of mutable type {field.FieldType.Name}");
+            }
+        }
+
         string[] forbidden =
         [
-            "Microsoft.EntityFrameworkCore", "Npgsql", "System.Net", "System.IO.File", "System.IO.Stream", "System.Buffers.ArrayPool",
+            "Microsoft.EntityFrameworkCore", "Npgsql", "System.Net", "System.IO.File", "System.IO.Stream", "System.Buffers.ArrayPool", "System.Buffers.MemoryPool",
             "Microsoft.Extensions.Logging", "System.TimeProvider", "System.DateTime.get_Now", "System.DateTime.get_UtcNow", "System.DateTime.get_Today",
             "System.DateTimeOffset.get_", "System.Diagnostics.Stopwatch", "System.Random",
         ];

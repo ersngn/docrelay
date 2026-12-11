@@ -57,6 +57,11 @@ public sealed class ProbeFieldsHandler(IRequirementFieldCodec codec, ProbeObserv
     {
         ArgumentNullException.ThrowIfNull(command);
         observations.Record("handler", command.FieldsJson);
+        if (observations.CheckRetention)
+        {
+            observations.CheckValidatorOutcomeAtHandler();
+        }
+
         var outcome = codec.ParseList(command.FieldsJson, ProbeLimits.PathPrefix, ProbeLimits.MaxProblems);
         if (outcome.Succeeded)
         {
@@ -98,8 +103,35 @@ public sealed class ProbeObservations
         }
     }
 
+    private WeakReference? _validatorOutcome;
+    private bool? _validatorOutcomeAliveAtHandler;
+
+    /// <summary>TM-81R: the validator's outcome, held weakly (identity only).</summary>
+    public void ValidatorOutcome(object outcome) => _validatorOutcome = new WeakReference(outcome);
+
+    /// <summary>TM-81R: at the handler's checkpoint, after a full blocking collection, is the validator's outcome still reachable?</summary>
+    public void CheckValidatorOutcomeAtHandler()
+    {
+        if (_validatorOutcome is null)
+        {
+            return;
+        }
+
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true);
+        GC.WaitForPendingFinalizers();
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true);
+        _validatorOutcomeAliveAtHandler = _validatorOutcome.IsAlive;
+    }
+
+    public bool? ValidatorOutcomeAliveAtHandler => _validatorOutcomeAliveAtHandler;
+
+    /// <summary>Retention checks run only when a test enables them (a full GC per request).</summary>
+    public bool CheckRetention { get; set; }
+
     public void Clear()
     {
+        _validatorOutcome = null;
+        _validatorOutcomeAliveAtHandler = null;
         lock (_gate)
         {
             _seen.Clear();

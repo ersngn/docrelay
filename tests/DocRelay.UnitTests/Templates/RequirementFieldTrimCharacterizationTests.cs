@@ -1,0 +1,84 @@
+using System.Text;
+using DocRelay.Templates.Domain.RequirementFields;
+
+namespace DocRelay.UnitTests.Templates;
+
+/// <summary>
+/// T01-T03 (architect review A5/A6, MINOR-1): characterization of the Domain W trimming and the public CheckText on
+/// inputs the codec never produces, pinned before any optimization. Every W code point at leading, trailing, both and
+/// interior positions; supplementary scalars next to the edges; an unpaired surrogate (today: replaced by U+FFFD).
+/// </summary>
+public sealed class RequirementFieldTrimCharacterizationTests
+{
+    private static readonly int[] W =
+        [0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0x85, 0xA0, 0x1680, .. Enumerable.Range(0x2000, 11), 0x2028, 0x2029, 0x202F, 0x205F, 0x3000];
+
+    [Fact]
+    public void Every_W_code_point_is_trimmed_at_the_edges_and_kept_inside()
+    {
+        foreach (var w in W)
+        {
+            var s = ((char)w).ToString();
+            Assert.Equal("ab", RequirementFieldRules.TrimW(s + "ab"));
+            Assert.Equal("ab", RequirementFieldRules.TrimW("ab" + s));
+            Assert.Equal("ab", RequirementFieldRules.TrimW(s + s + "ab" + s));
+            Assert.Equal("a" + s + "b", RequirementFieldRules.TrimW(s + "a" + s + "b" + s));
+            Assert.Equal("", RequirementFieldRules.TrimW(s + s));
+        }
+    }
+
+    [Fact]
+    public void Non_W_format_characters_and_supplementary_scalars_at_the_edges_are_kept()
+    {
+        Assert.Equal("\ufeffa\u200b", RequirementFieldRules.TrimW(" \ufeffa\u200b "));
+        Assert.Equal("\U0001F600a\U0001F600", RequirementFieldRules.TrimW("\u3000\U0001F600a\U0001F600\u0085"));
+        Assert.Equal("", RequirementFieldRules.TrimW(""));
+        Assert.Equal("\u180e", RequirementFieldRules.TrimW("\u180e"));
+    }
+
+    [Fact]
+    public void Random_valid_strings_match_a_rune_list_reference()
+    {
+        var pool = new[] { "a", " ", "\u3000", "\u0085", "\u2028", "\U0001F600", "e\u0301", "\ufeff", "\t", "\u00a0" };
+        var random = new Random(20261212);
+        for (var i = 0; i < 20_000; i++)
+        {
+            var text = string.Concat(Enumerable.Range(0, random.Next(0, 9)).Select(_ => pool[random.Next(pool.Length)]));
+            Assert.Equal(Reference(text), RequirementFieldRules.TrimW(text));
+        }
+    }
+
+    [Fact] // MINOR-1, A6: the decided behaviour of the public Domain API on an unpaired surrogate (never reached from the codec)
+    public void An_unpaired_surrogate_is_replaced_by_U_FFFD_today()
+    {
+        var high = "a" + (char)0xD800;
+        Assert.Equal("a\ufffd", RequirementFieldRules.TrimW(high));
+        Assert.Equal(FieldViolation.None, RequirementFieldRules.CheckText(TextMember.Label, high, out var canonical));
+        Assert.Equal("a\ufffd", canonical);
+        Assert.Equal("\ufffda", RequirementFieldRules.TrimW((char)0xDC00 + "a"));
+    }
+
+    private static string Reference(string text)
+    {
+        var runes = text.EnumerateRunes().ToList();
+        var start = 0;
+        var end = runes.Count;
+        while (start < end && W.Contains(runes[start].Value))
+        {
+            start++;
+        }
+
+        while (end > start && W.Contains(runes[end - 1].Value))
+        {
+            end--;
+        }
+
+        var builder = new StringBuilder();
+        for (var i = start; i < end; i++)
+        {
+            builder.Append(runes[i].ToString());
+        }
+
+        return builder.ToString();
+    }
+}

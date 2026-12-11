@@ -14,12 +14,21 @@ namespace DocRelay.Tests.RequirementConsumer.Infrastructure;
 /// </summary>
 public sealed class ProbeFieldsValidator : AbstractValidator<ProbeFieldsCommand>
 {
+    /// <summary>NoInlining: the weak reference is created in its own frame, so no stack slot of the rule keeps the outcome.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static void RecordWeakly(ProbeObservations observations, RequirementFieldListOutcome outcome) => observations.ValidatorOutcome(outcome);
+
     public ProbeFieldsValidator(IRequirementFieldCodec codec, ProbeObservations observations)
     {
         RuleFor(static c => c).Custom((command, context) =>
         {
             observations.Record("validator", command.FieldsJson);
             var outcome = codec.ParseList(command.FieldsJson, ProbeLimits.PathPrefix, ProbeLimits.MaxProblems);
+            if (observations.CheckRetention)
+            {
+                RecordWeakly(observations, outcome);
+            }
+
             foreach (var problem in outcome.Problems.Where(static p => p.Class == RequirementFieldProblemClass.InvalidRequest))
             {
                 context.AddFailure(new ValidationFailure(problem.Path, problem.Code) { ErrorCode = problem.Code });

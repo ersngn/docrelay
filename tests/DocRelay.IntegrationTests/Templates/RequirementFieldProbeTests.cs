@@ -255,3 +255,36 @@ public sealed class RequirementFieldProbeTests(PostgresFixture fixture) : IAsync
         return System.IO.Path.Combine(dir!.FullName, "tests", "contracts", "requirement-fields", "fixtures.json");
     }
 }
+
+/// <summary>
+/// T01-T03 TM-81R (architect review MAJOR-4): the validator's ParseList outcome must be unreachable by the time the
+/// handler parses again (C-9 memory model: "the validator's outcome is unreachable before the handler's call").
+/// Cumulative allocation counts cannot detect retention, so this is a lifetime assertion through a weak reference.
+/// </summary>
+public sealed class RequirementFieldRetentionTests(PostgresFixture fixture) : IAsyncLifetime
+{
+    private RequirementProbeKit _kit = null!;
+
+    public async ValueTask InitializeAsync() => _kit = await RequirementProbeKit.CreateAsync(fixture, nameof(RequirementFieldRetentionTests));
+
+    public ValueTask DisposeAsync() => _kit.DisposeAsync();
+
+    [Fact]
+    public async Task TM_81R_the_validator_outcome_is_collectable_before_the_handler_parses()
+    {
+        var observations = _kit.Default.Services.GetRequiredService<ProbeObservations>();
+        observations.Clear();
+        observations.CheckRetention = true;
+        try
+        {
+            using var response = await PostAsync(_kit.Owner.Browser, _kit.WorkspaceId,
+                """{"fields":[{"fieldKey":"a","label":"A","isRequired":true,"position":0,"type":"date","config":{"schemaVersion":1}}]}""");
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.False(observations.ValidatorOutcomeAliveAtHandler ?? true, "the validator's outcome is still reachable at the handler");
+        }
+        finally
+        {
+            observations.CheckRetention = false;
+        }
+    }
+}
