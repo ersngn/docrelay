@@ -109,6 +109,9 @@
     <Project Path="tests/DocRelay.PortalE2E.Fixtures/DocRelay.PortalE2E.Fixtures.csproj" />
     <Project Path="tests/DocRelay.Spikes.StorageScanner/DocRelay.Spikes.StorageScanner.csproj" />
     <Project Path="tests/DocRelay.Spikes.StorageRemote/DocRelay.Spikes.StorageRemote.csproj" />
+    <Project Path="tests/DocRelay.Tests.RequirementConsumer.Application/DocRelay.Tests.RequirementConsumer.Application.csproj" />
+    <Project Path="tests/DocRelay.Tests.RequirementConsumer.Endpoints/DocRelay.Tests.RequirementConsumer.Endpoints.csproj" />
+    <Project Path="tests/DocRelay.Tests.RequirementConsumer.Infrastructure/DocRelay.Tests.RequirementConsumer.Infrastructure.csproj" />
     <Project Path="tests/DocRelay.TimingCharacterization/DocRelay.TimingCharacterization.csproj" />
     <Project Path="tests/DocRelay.UnitTests/DocRelay.UnitTests.csproj" />
   </Folder>

@@ -103,6 +103,9 @@ internal sealed class TestApiHost : IAsyncDisposable
 
         builder.Services.AddPipelineProbe();
         Billing.EntitlementProbeRegistration.AddEntitlementProbe(builder.Services); // ENT-00 test-only gated probe
+        // T01-T03 test-only representative consumer (T01 design §5.4): never in the production catalog or openapi.yaml.
+        DocRelay.Tests.RequirementConsumer.Infrastructure.RequirementConsumerRegistration.AddRequirementConsumerProbe(builder.Services);
+        builder.Services.TryAddSingleton(new DocRelay.Tests.RequirementConsumer.Endpoints.ProbeBodyGate(4));
         // The in-memory probe has no database: a unit-of-work double replaces the PostgreSQL one, unless the caller runs real
         // tenant persistence (W01: its settings carry the isolated database's runtime connection string).
         if (!realTenantPersistence)
@@ -114,7 +117,8 @@ internal sealed class TestApiHost : IAsyncDisposable
             builder.Services.Replace(ServiceDescriptor.Singleton<IIdempotencyStore>(new InMemoryIdempotencyStore(TimeProvider.System)));
         }
 
-        var app = ApiHost.Build(builder, [.. ApiModuleCatalog.Endpoints, new PipelineProbeEndpoints(), new Billing.EntitlementProbeEndpoints()]);
+        var app = ApiHost.Build(builder, [.. ApiModuleCatalog.Endpoints, new PipelineProbeEndpoints(), new Billing.EntitlementProbeEndpoints(),
+            new DocRelay.Tests.RequirementConsumer.Endpoints.RequirementFieldsProbeEndpoints()]);
         await app.StartAsync();
         return new TestApiHost(app, ownedKeyDirectory);
     }

@@ -9,6 +9,8 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/Hosts/DocRelay.Api/DocRelay.Api.csproj" />
+    <ProjectReference Include="../DocRelay.Tests.RequirementConsumer.Infrastructure/DocRelay.Tests.RequirementConsumer.Infrastructure.csproj" />
+    <ProjectReference Include="../DocRelay.Tests.RequirementConsumer.Endpoints/DocRelay.Tests.RequirementConsumer.Endpoints.csproj" />
     <ProjectReference Include="../../src/Hosts/DocRelay.Worker/DocRelay.Worker.csproj" />
     <ProjectReference Include="../../src/Hosts/DocRelay.Migrator/DocRelay.Migrator.csproj" />
   </ItemGroup>

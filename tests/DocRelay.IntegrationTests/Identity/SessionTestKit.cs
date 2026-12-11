@@ -272,6 +272,10 @@ internal sealed class SessionBrowser
             request.Content = new ByteArrayContent(bytes.Body);
             request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(bytes.ContentType);
         }
+        else if (json is RawContent content)
+        {
+            request.Content = content.Content; // T01-T03: streamed bodies without Content-Length (chunked)
+        }
         else if (json is RawJson raw)
         {
             request.Content = new StringContent(raw.Text, Encoding.UTF8, raw.ContentType); // exact bytes (C01 body-shape tests)
@@ -303,3 +307,6 @@ internal sealed record RawJson(string Text, string ContentType = "application/js
 
 /// <summary>A request body sent as exact bytes (for example invalid UTF-8).</summary>
 internal sealed record RawBytes(byte[] Body, string ContentType = "application/json");
+
+/// <summary>A request body given as an HttpContent (for example a stream of unknown length, sent chunked).</summary>
+internal sealed record RawContent(HttpContent Content);
