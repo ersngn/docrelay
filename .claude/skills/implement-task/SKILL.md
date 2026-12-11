@@ -15,7 +15,9 @@ Target: $ARGUMENTS. Read CLAUDE.md and `docs/development/DEVELOPMENT_WORKFLOW.md
      complete early. An amendment item uses its registered scope and decision document.
    - **Owner-authorized work package:** proceed only if an explicit owner instruction names it. Its scope and
      acceptance criteria are that instruction. Do not use `backlog.py` to select it, and never record it in
-     `progress.json`.
+     `progress.json`. A work package never carries the scope of a plan entry, gate or amendment item (for example B01,
+     K01, W03, a G-series story, D01-T04 or the OD-6 decision): that work goes through `show` and its checks. The D01
+     remote-validation phases are explicitly owner-authorized work packages outside the plan.
 2. **Branch first** (workflow §1): create a fresh feature branch from the latest main, or verify the authorized
    existing branch (current branch, clean working tree, base). Never write task artifacts on main.
 3. **Ready check** (workflow §5): classify the risk level by actual impact (§2), confirm the acceptance criteria, scope

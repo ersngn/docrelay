@@ -4,10 +4,10 @@
   Execution Plan", 2026-12-11) and is not a baseline story: no `progress.json` or `amendment_progress.json` entry.
 - **Risk level:** HIGH (§13).
 - **Branch / baseline:** `task/BACKLOG-REPLAN-01`, from `main` `a6789f7` (the merge of PR #54).
-- **Status:** design **revision 3** (with the final confirmation's text fixes). It applies architect round 1, the focused
-  confirmation and the final check (§17). Revision 1 was
-  `1855fb2`; revision 2 was `bfc80ad`. No script, plan file, ADR or instruction has been changed. The proposed plan is
-  **not active**.
+- **Status:** design **revision 3** (`5626449`), approved by the owner on 2026-12-11 (OR-1..OR-11). It applies
+  architect round 1, the focused confirmation and the final check (§17). Revision 1 was `1855fb2`; revision 2 was
+  `bfc80ad`. **Implemented** on this branch (§18). The plan is **not active**: it becomes active only after ADR-018 is
+  Accepted by the owner, the PR is merged by the owner and `main` CI is green.
 
 ## 1. Prerequisites (verified 2026-12-11)
 
@@ -713,4 +713,108 @@ required:
 - the ADR-018 transition is OR-11, with the outage-window failure mode;
 - `pendingOwnerActions` includes `blocked` items;
 - the Nits: the (a)-only gate-id rule, the §14 test list, and the M-5 pointer.
+
+## 18. Implementation (2026-12-11)
+
+### 18.1 What changed
+
+| File | Change |
+|---|---|
+| `scripts/check_dependency_plan.py` | One record source for every read (`FileSource`, default: the candidate tree; symlinks refused); `safe_path`; public `resolve_state` (every `check()` error); the derived OD-6 assertion (B01 and every plan-gated story reach `GATE-OD6`); `is_accepted` reads the **first** Status paragraph only. Output unchanged on unchanged data (T-27) |
+| `scripts/execution_plan.py` (new) | `GitRefSource` (one resolved commit of `refs/remotes/origin/main`; regular files only; UTF-8; shallow, missing ref and missing file fail closed); `validate_plan`; the selector |
+| `scripts/backlog.py` | `next`/`show` read the default branch; `validate` reads the candidate tree; original story fields kept; `show` separates technical eligibility from selectability; integrity checks raise `ValueError` (hold under `python3 -O`) |
+| `docs/backlog/execution_plan.json`, `EXECUTION_PLAN.md` | Plan revision 1 (49 entries, M1–M8 as approved); policy and change log |
+| `docs/backlog/dependency_amendments.csv` | `GATE-OD6` owner gate (status Proposed, decision ADR-019 — not created) and the B01, K01, W03 edges |
+| `docs/decisions/ADR-018-execution-plan-selection.md` | **Proposed**; final text for the owner's acceptance |
+| `CLAUDE.md`, `DEVELOPMENT_WORKFLOW.md` §1/§9, `next-task` and `implement-task` skills, `README_SETUP.md`, `FIRST_DAY_START.md`, `START_HERE_v0.4.md` | Narrow updates; the "`next` unchanged" statements are removed |
+| `scripts/tests/test_backlog_selection.py` (new) | 57 tests |
+
+Unchanged (verified with `git diff a6789f7 --stat`): `stories.csv`, `technical_tasks.csv`, `acceptance_test_matrix.csv`,
+`progress.json`, `amendment_progress.json`, ADR-012, the SAD, application code, contracts, migrations, packages and CI
+workflows. No completion record is added for this work package.
+
+### 18.2 Deviations from design revision 3 (for the owner's confirmation)
+
+1. **Overrides: `order` only** (owner tightening in the approval), and never while the queue is stopped or past an open
+   hard-stop gate guarding an earlier entry (`queue-stopped`, `gate-ahead` reasons; review fix). Consequence: until
+   `GATE-OD6` is approved, no order override can start I04, U01, N01 or any later entry (consistent with OR-6).
+2. **`progressBlocked` plan key** (`{"independentProgress": true}`): the explicit policy that OR-9 requires for the
+   historical `blocked` semantics. Without it a `blocked` record stops the queue.
+3. **Strict acceptance for activation and `adr_accepted` releases:** the first Status paragraph must be exactly
+   `- **Status:** **Accepted** by the owner on YYYY-MM-DD.` (an allowlist; review fix — a blocklist missed ADR-011 and
+   ADR-017 style qualifiers). ADR-018's acceptance must use this form.
+4. **The plan's decision is pinned** to ADR-018 (review fix): `approval.decision` cannot name another Accepted ADR.
+5. **`GATE-OD6` and `G06` are enforced as non-bypassable** by `validate` (review fix); before, this was plan data.
+6. **Precedence (design §8.5 differed):** prerequisites that nothing defers are evaluated first (a non-gate blocks; a
+   hard-stop gate is a checkpoint), then a hold that does not allow independent progress (it stops the queue when its
+   item is reached, even if the item is also behind a deferral), then deferral. This is the conservative reading of
+   OR-9 ("a blocked record never overrides … hard-stop checkpoints"). It changes no result on today's data.
+7. **`is_accepted` (validator) reads the first Status paragraph only** (review fix: a later Status line in an appendix
+   could fake an approval). This tightens the validator; T-27 proves identical output on the pre-change data, and every
+   current gate decision (ADR-015) passes.
+8. **Default ref by full name** `refs/remotes/origin/main` (review fix: a local branch or tag `origin/main` shadowed it).
+   `DEFAULT_BRANCH_REF` accepts only `refs/remotes/...` names, is for tests only, and is labelled `override-ref`.
+
+### 18.3 Verification (commands run locally on the branch head; results)
+
+| Command | Result |
+|---|---|
+| `python3 -m unittest discover -s scripts/tests -p 'test_*.py'` | **277 tests, OK** (220 existing, unchanged, plus 57 new) |
+| `python3 scripts/backlog.py validate` | OK: 71 stories; 168 technical tasks; 9 completion records; plan revision 1 (approved), 49 entries |
+| `python3 scripts/check_dependency_plan.py` | OK; order to K01 now includes `ENT-00 -> GATE-OD6 -> T01` (data-driven) |
+| `python3 scripts/check_repo_hygiene.py` | passed |
+| `python3 scripts/backlog.py next` on the current `main` | exit 2: the plan is not on `main` (expected before merge) |
+
+The CI `hygiene` job (always on, `fetch-depth: 0`, required by `CI gate`) runs `unittest discover` over `scripts/tests`,
+so it runs every new test. T-27 and T-01 read the design baseline `a6789f7` from history.
+
+**Owner verification items** (tests): 1 unmerged plan inactive — T-05 (plan case), T-26; 2 unmerged completion does not
+unlock — T-05; 3 candidate validation before merge — T-26; 4 invalid default-branch evidence fails closed — T-06; 5 gated
+stories reach `GATE-OD6` — OV05, T-11; 6 OD-6 stops at B01 — T-10, T-29; 7 a blocked record cannot bypass a checkpoint —
+T-18; 8 deferral propagates through constraints — T-15; 9 D01 release not circular — T-19 (self-release rejected),
+OV09; 10 D01 dependants wait for completion — OV10; 11 D01-T04 and G01-T04 selected — T-20, T-09; 12 work packages never
+selectable — OV12, T-21; 13 full-queue simulation — T-09; 14 no validator invariant weakened — T-27, T-01; 15 49 items
+once — OV15; 16 Conditional, V2, V3 excluded — OV16, T-21; 17 deterministic across hash seeds — T-23; 18 `next` selects
+T01 after activation — OV18, T-08.
+
+**Full-queue simulation (T-09, blockers removed, both independent gates set to stop):** T01 T02 T03 W02 D01-T04
+[GATE-OD6] B01 B02 I04 U01 N01 K01 A01 K02 K03 A02 A03 R00 R02 W03 W04 D01 D02 D03 R01 D04 R03 K04 N02 N03 H01 I03 C02
+C03 K05 X01 B03 P01 P02 H03 H04 H05 H02 [G04] G04 G01-T04 G01 G02 [G05] G05 G03 [G06] G06 COMPLETE. No selection ever
+had an open prerequisite.
+
+**CLI examples (temporary repository whose `refs/remotes/origin/main` holds today's records with ADR-018 accepted):**
+- `next` → `NEXT` T01 (M1, priority 1, nothing deferred, source `default-branch` with the resolved commit).
+- `show W02` → technically eligible, not selectable; one reason `order`, overridable.
+- `show B01` → open prerequisite `GATE-OD6` (gate, not overridable).
+- After M1 is recorded → `CHECKPOINT` `GATE-OD6` at B01, action "owner approval of GATE-OD6 (amendment_progress.json
+  approvedGates, citing its Accepted ADR)".
+
+### 18.4 Negative controls
+
+47 single-mutation controls (each applied to a clean tree, the selection and validator suites run, then reverted):
+**47 killed**, each by its intended test. They cover the resolver (edges, scope check, merged-commit check), the
+source (working-tree reads, missing-ref fallback, ancestry against a moved ref, path normalization, symlinks,
+directories, short refs), selection order, gates and checkpoints, deferral through hard and constraint edges,
+precedence, blockers, blocked records, authorization, `show` overridability, plan validation (foreign ids, non-MVP,
+missing stories, order, shapes), acceptance (any-line, blocklist, partial), the pinned decision, the hard-stop policy,
+`pendingOwnerActions`/`remaining`, determinism (NC-R24 is probabilistic: set iteration with hash seeds) and the
+`python3 -O` integrity checks. In addition, T-05 was checked against a leak of each single input file (9 cases): every
+one is detected.
+
+### 18.5 Independent reviews of the implementation
+
+| Review | Blocker | Major | Resolution |
+|---|---|---|---|
+| `code-reviewer` (commit `85df76e`) | 0 | 5 | M-1 acceptance read any Status line → §18.2-3/7; M-2 decision not pinned → §18.2-4; M-3 `show` overridable while stopped → §18.2-1; M-4 OD-6/G06 bypassable through plan data → §18.2-5; M-5 T-05 vacuous for `stories.csv` → every case now proves it is effective, plus per-file leak controls. Minors fixed: pending actions behind a deferral, directory evidence, UTF-8 decoding, malformed shapes exit 2, release fields, T-01 and T-27 made independent, missing evidence (this section), nits |
+| `security-reviewer` (commit `85df76e`) | 0 | 2 | M-1 = code M-3; M-2 = code M-1 (+ allowlist). Minors fixed: Mi-1 = code M-4; Mi-2 = code M-2; Mi-3 ref shadowing → §18.2-8; Mi-4 symlinks → `FileSource` and `GitRefSource` refuse them; Mi-5 precedence → §18.2-6; Mi-6 conventions labelled (`EXECUTION_PLAN.md`, ADR-018, workflow §9); Mi-7 work packages never carry plan-entry scope (implement-task); Mi-8 asserts → `ValueError`; Mi-9 this section. HIGH confirmed |
+
+Not changed (recorded): main CI does not run `next` (an activation outage is visible only to the selection workflow);
+blocker evidence may live outside `docs/evidence` (the approved plan cites `docs/billing/PAY-01.md`).
+
+### 18.6 Owner checkpoint
+
+ADR-018 stays **Proposed**. Before merge the owner (1) reviews the final ADR-018 text and the plan in the PR, (2)
+accepts ADR-018 by replacing its Status paragraph with the exact line above (or instructs that edit), and (3) merges.
+The plan is active only on the default branch with green `main` CI; the first selection is then T01. Nothing here
+starts T01, accepts ADR-019, resolves OD-6 or authorizes any external activity.
 

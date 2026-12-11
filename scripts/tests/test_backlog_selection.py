@@ -29,12 +29,27 @@ ADR019 = "docs/decisions/ADR-019-module-graph-contracts-cycles.md"
 COPY = ["docs/backlog", "docs/api/API_Specification.md", "docs/decisions", "docs/evidence", "docs/billing/PAY-01.md"]
 OLD_FIELDS = ["id", "title", "phase", "eligibleMvp", "story", "dependencies", "missingDependencies", "ownerGate",
               "ownerGateApproved", "blockedReason", "criteria", "requirements", "screens", "operations", "tests", "tasks"]
+ACCEPTED_FORM = "**Accepted** by the owner on 2026-12-12."  # the only form that activates the plan (fully_accepted)
 GIT_ENV = {**os.environ, "GIT_AUTHOR_NAME": "fixture", "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
            "GIT_COMMITTER_NAME": "fixture", "GIT_COMMITTER_EMAIL": "fixture@example.invalid", "GIT_CONFIG_NOSYSTEM": "1"}
 
 
+BASELINE = "a6789f7"  # the design baseline (main before BACKLOG-REPLAN-01); hygiene CI checks out full history
+
+
 def merged(_commit):
     return True
+
+
+def at_baseline(path):
+    return subprocess.run(["git", "-C", str(ROOT), "show", f"{BASELINE}:{path}"], capture_output=True, text=True, check=True).stdout
+
+
+def old_validator(root):
+    """The validator module exactly as it was at the design baseline, bound to a fixture root."""
+    namespace = {"__name__": "old_validator", "__file__": str(Path(root) / "scripts" / "check_dependency_plan.py")}
+    exec(compile(at_baseline("scripts/check_dependency_plan.py"), "old_validator", "exec"), namespace)  # noqa: S102
+    return namespace
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -81,13 +96,15 @@ class Fixture:
         self.path(f"docs/backlog/{name}").write_text(buf.getvalue(), encoding="utf-8")
 
     def set_status(self, rel, status):
+        """Replace the whole first Status paragraph (the line and its continuation lines)."""
         p = self.path(rel)
         text = p.read_text(encoding="utf-8")
-        text = re.sub(r"^- \*\*Status:\*\*.*$", f"- **Status:** {status}", text, count=1, flags=re.MULTILINE)
+        paragraph = cdp.status_paragraph(text)
+        text = text.replace(paragraph, f"- **Status:** {status}", 1) if paragraph else f"- **Status:** {status}\n\n" + text
         p.write_text(text, encoding="utf-8")
 
     def accept_plan(self):
-        self.set_status(ADR018, "**Accepted** (fixture)")
+        self.set_status(ADR018, ACCEPTED_FORM)
         return self
 
     def evidence(self, item):
@@ -173,7 +190,7 @@ class GitRepo:
     def set_main(self, sha):
         self.git("update-ref", "refs/remotes/origin/main", sha)
 
-    def source(self, ref="origin/main"):
+    def source(self, ref=ep.DEFAULT_REF):
         return ep.GitRefSource(ref, repo=self.root)
 
 
@@ -209,11 +226,18 @@ class FixtureTest(unittest.TestCase):
 # ---------------------------------------------------------------------------------------------------------------------
 
 class ResolverTests(FixtureTest):
-    def test_T01_graph_parity_with_the_validator_and_the_csv_parser(self):
+    def test_T01_graph_parity_with_the_baseline_validator_and_an_independent_parse(self):
         state = cdp.resolve_state(cdp.FileSource(ROOT), merged)
-        self.assertEqual(cdp.amended_graph(cdp.baseline_graph(), cdp.read_csv("dependency_amendments.csv")), state.graph)
-        for row in cdp.read_csv("stories.csv"):
-            self.assertEqual(set(row["deps"].splitlines()), set(cdp.split(row["deps"])), row["id"])
+        old = old_validator(ROOT)  # the historical implementation, not the code under test
+        self.assertEqual(old["amended_graph"](old["baseline_graph"](), old["read_csv"]("dependency_amendments.csv")), state.graph)
+        with open(ROOT / "docs/backlog/stories.csv", encoding="utf-8-sig", newline="") as f:
+            raw = {r["id"]: {d.strip() for d in r["deps"].splitlines() if d.strip()} for r in csv.DictReader(f)}
+        for story, deps in raw.items():
+            self.assertTrue(deps <= state.graph[story], story)  # every baseline edge survives
+        for target in ("B01", "K01", "W03"):  # the registered OD-6 edges (OR-1)
+            self.assertIn("GATE-OD6", state.graph[target])
+        gate_row = next(r for r in csv.DictReader(io.StringIO((ROOT / "docs/backlog/dependency_amendments.csv").read_text(encoding="utf-8-sig"))) if r["id"] == "GATE-OD6")
+        self.assertEqual(("owner_gate", set(cdp.split(gate_row["depends_on"]))), ("owner_gate", state.graph["GATE-OD6"]))
 
     def test_T02_the_resolver_reports_every_validator_error_and_next_fails_closed(self):
         fx = self.fixture()
@@ -387,10 +411,36 @@ class SelectionTests(FixtureTest):
         fx = self.fixture(accept=False)
         with self.assertRaisesRegex(ValueError, "not Accepted"):
             fx.next()
-        fx.set_status(ADR018, "Accepted in part (fixture)")
-        with self.assertRaisesRegex(ValueError, "not Accepted"):
-            fx.next()
         self.assertTrue(fx.validate()[-1].startswith("OK"))  # candidate validation is still available
+        p = fx.path(ADR018)
+        proposed = p.read_text(encoding="utf-8")
+        spoofs = {
+            "a later Status line": proposed + "\n## Appendix\n\n- **Status:** " + ACCEPTED_FORM + "\n",
+            "partial": proposed.replace("- **Status:** Proposed", "- **Status:** Accepted in part by the owner on 2026-12-12. Proposed", 1),
+            "per decision (ADR-017 style)": proposed.replace("- **Status:** Proposed", "- **Status:** **Accepted** for D3 only; D1 pending. Proposed", 1),
+            "scoped (ADR-011 style)": proposed.replace("- **Status:** Proposed", "- **Status:** Accepted for design and sandbox implementation; **NOT approved for live charges**. Proposed", 1),
+            "with conditions (ADR-012 style)": proposed.replace("- **Status:** Proposed", "- **Status:** Accepted, with the owner's conditions below. Proposed", 1),
+            "a qualifier on a continuation line": re.sub(r"^- \*\*Status:\*\*.*$", "- **Status:** " + ACCEPTED_FORM + "\n  Only for M1.", proposed, count=1, flags=re.M),
+            "not by the owner": re.sub(r"^- \*\*Status:\*\*.*$", "- **Status:** **Accepted** by an agent on 2026-12-12.", proposed, count=1, flags=re.M),
+        }
+        for name, text in spoofs.items():
+            with self.subTest(name):
+                p.write_text(text, encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "not Accepted"):
+                    fx.next()
+        fx.accept_plan()
+        self.assertNext(fx.next(), "T01")
+
+    def test_T33b_the_plan_cannot_name_its_own_approving_decision(self):
+        fx = self.fixture(accept=False)
+        other = "docs/decisions/ADR-016-global-dispatch-queue-and-scheduler-role.md"  # an Accepted ADR
+        fx.edit_plan(lambda p: p["approval"].__setitem__("decision", other))
+        for run in (fx.validate, fx.next):
+            with self.subTest(run.__name__), self.assertRaisesRegex(ValueError, "the plan's decision must be"):
+                run()
+        fx.edit_plan(lambda p: p["approval"].__setitem__("decision", ep.PLAN_DECISION) or p["approval"].__setitem__("record", "docs/evidence/NOPE.md"))
+        with self.assertRaisesRegex(ValueError, "approval record"):
+            fx.validate()
 
     def test_T09_OV13_the_whole_queue_follows_the_plan_without_dependency_violations(self):
         fx = self.fixture()
@@ -530,7 +580,7 @@ class SelectionTests(FixtureTest):
         fx.path(decision).write_text("# fixture\n\n- **Status:** Accepted in part (D1 only)\n", encoding="utf-8")
         fx.edit_plan(lambda p: p["blockers"].__setitem__(0, p["blockers"][0] | {"release": {"type": "adr_accepted", "decision": decision}}))
         self.assertEqual("N02", fx.complete_until("N02")["id"])  # partial acceptance: D01 stays deferred
-        fx.set_status(decision, "**Accepted** (fixture)")
+        fx.set_status(decision, ACCEPTED_FORM)
         self.assertNext(fx.next(), "D01")
 
     def test_OV09_OV10_D01_is_released_manually_and_its_dependants_wait_for_its_completion(self):
@@ -613,6 +663,119 @@ class SelectionTests(FixtureTest):
 
 
 # ---------------------------------------------------------------------------------------------------------------------
+# Review hardening (code review M-3/M-4, security review M-1/Mi-1/Mi-5/Mi-8, code review m-2/m-6/m-7)
+# ---------------------------------------------------------------------------------------------------------------------
+
+class HardeningTests(FixtureTest):
+    def overridable(self, shown):
+        return [r for r in shown["plan"]["reasons"] if r["overridable"]]
+
+    def test_H01_show_never_offers_an_override_while_the_queue_is_stopped(self):
+        fx = self.fixture()
+        fx.complete_until("B01", approve=False)  # CHECKPOINT GATE-OD6 at B01
+        for item in ("I04", "U01", "N01", "K01", "G06"):
+            with self.subTest(item):
+                shown = fx.show(item)
+                self.assertEqual([], self.overridable(shown))
+                self.assertIn({"class": "queue-stopped", "status": "CHECKPOINT", "at": "B01", "overridable": False}, shown["plan"]["reasons"])
+                self.assertNotIn("None", json.dumps(shown["plan"]["reasons"]))
+        fx2 = self.fixture()
+        fx2.edit_plan(lambda p: p["blockers"].append({"item": "T01", "category": "external", "evidence": "docs/billing/PAY-01.md",
+                                                      "requiredAction": "fixture", "release": {"type": "manual"}, "independentProgress": False}))
+        shown = fx2.show("W02")
+        self.assertEqual([], self.overridable(shown))
+        self.assertIn({"class": "queue-stopped", "status": "BLOCKED", "at": "T01", "overridable": False}, shown["plan"]["reasons"])
+
+    def test_H02_an_order_override_never_moves_an_item_past_an_open_hard_stop_gate(self):
+        fx = self.fixture()
+        self.assertNext(fx.next(), "T01")
+        for item in ("I04", "U01", "N01", "A01"):  # after B01, which waits on GATE-OD6
+            with self.subTest(item):
+                shown = fx.show(item)
+                self.assertEqual([], self.overridable(shown))
+                self.assertIn({"class": "gate-ahead", "item": "GATE-OD6", "at": "B01", "overridable": False}, shown["plan"]["reasons"])
+        self.assertEqual(1, len(self.overridable(fx.show("W02"))))  # before the gate: order only
+
+    def test_H03_OD6_and_G06_can_never_be_made_bypassable_by_plan_data(self):
+        for gate in ep.NON_BYPASSABLE:
+            with self.subTest(gate):
+                fx = self.fixture()
+                fx.edit_plan(lambda p, g=gate: p["gatePolicy"].__setitem__(g, {"independentProgress": True}))
+                with self.assertRaisesRegex(ValueError, f"gatePolicy {gate} must be"):
+                    fx.validate()
+        fx = self.fixture()
+        rows = [r for r in fx.rows("dependency_amendments.csv") if r["id"] != "GATE-OD6" and r["depends_on"] != "GATE-OD6"]
+        fx.write_rows("dependency_amendments.csv", rows)
+        fx.edit_plan(lambda p: p["gatePolicy"].pop("GATE-OD6"))
+        with self.assertRaisesRegex(ValueError, "hard-stop gate GATE-OD6 must stay registered"):
+            fx.validate()
+
+    def test_H04_malformed_plan_shapes_are_rejected_not_crashed(self):
+        cases = [
+            lambda p: p["constraints"][0].__setitem__("before", "B01"),
+            lambda p: p["constraints"][0].__setitem__("traceOnly", "yes"),
+            lambda p: p["milestones"][0]["entries"].append({"id": "X"}),
+            lambda p: p.__setitem__("gatePolicy", []),
+            lambda p: p.__setitem__("blockers", {}),
+            lambda p: p.__setitem__("approval", []),
+            lambda p: p.__setitem__("revision", True),
+            lambda p: p["blockers"][0].__setitem__("release", {"type": "manual", "note": "x"}),
+            lambda p: p["blockers"][0].__setitem__("release", {"type": "adr_accepted", "decision": "docs/decisions/ADR-099-missing.md"}),
+            lambda p: p["blockers"][0].__setitem__("requiredAction", ""),
+            lambda p: p["blockers"][0].__setitem__("item", ["D01"]),
+        ]
+        for i, mutate in enumerate(cases):
+            with self.subTest(i):
+                fx = self.fixture()
+                fx.edit_plan(mutate)
+                with self.assertRaises(ValueError):
+                    fx.validate()
+
+    def test_H05_a_non_bypassable_hold_stops_the_queue_even_behind_a_deferred_item(self):
+        fx = self.fixture()
+        fx.edit_plan(lambda p: p["blockers"].append({"item": "D02", "category": "external", "evidence": "docs/billing/PAY-01.md",
+                                                     "requiredAction": "fixture", "release": {"type": "manual"}, "independentProgress": False}))
+        result = fx.complete_until("D02")
+        self.assertEqual(("BLOCKED", "D02"), (result["status"], result["item"]))  # D02 is also behind the deferred D01
+
+    def test_H06_pending_owner_actions_include_holds_behind_another_deferral_and_remaining_is_reported(self):
+        fx = self.fixture()
+        fx.edit_plan(lambda p: p["blockers"].append({"item": "D02", "category": "external", "evidence": "docs/billing/PAY-01.md",
+                                                     "requiredAction": "fixture", "release": {"type": "manual"}, "independentProgress": True}))
+        result = None
+        for _ in range(80):
+            result = fx.next()
+            if result["status"] == "NEXT":
+                fx.complete(result["id"])
+            elif result["status"] == "CHECKPOINT":
+                gate = result["checkpoint"]["id"]
+                fx.approve_human(gate) if gate in ep.HUMAN_GATES else fx.complete(gate)
+            else:
+                break
+        self.assertEqual("BLOCKED", result["status"])
+        self.assertEqual(["B02", "D01", "D02"], result["pendingOwnerActions"])  # D02 is held and also behind D01; G04 is behind D01
+        self.assertIn("D02", result["remaining"])
+        self.assertIn("G06", result["remaining"])
+
+    def test_H08_a_gate_approval_ignores_a_later_Status_line_in_its_decision(self):
+        fx = self.fixture()
+        fx.complete_until("B01", approve=False)
+        fx.approve_od6(adr_status="Proposed")
+        p = fx.path(ADR019)
+        p.write_text(p.read_text(encoding="utf-8") + "\n## Appendix\n\n- **Status:** **Accepted** (spoof)\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "GATE-OD6"):
+            fx.next()
+
+    def test_H07_integrity_checks_hold_under_python_O(self):
+        fx = self.fixture()
+        fx.edit_json("progress.json", lambda d: d["completed"].__setitem__("T02", {"evidence": fx.evidence("T02")}))  # T01 open
+        program = (f"import sys; sys.path.insert(0, {str(SCRIPTS)!r}); import backlog, check_dependency_plan as c\n"
+                   f"try:\n    backlog.cmd_next(c.FileSource({str(fx.root)!r}), lambda _c: True)\nexcept ValueError as e:\n    print('REFUSED', e)")
+        run = subprocess.run([sys.executable, "-O", "-c", program], capture_output=True, text=True)
+        self.assertIn("REFUSED T02 missing dependency evidence", run.stdout, run.stderr)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
 # Default-branch snapshot (temporary git repositories)
 # ---------------------------------------------------------------------------------------------------------------------
 
@@ -620,40 +783,91 @@ class SnapshotTests(unittest.TestCase):
     def test_OV18_after_activation_on_the_default_branch_next_selects_T01(self):
         fx, repo, head = make_repo(self)
         result = bl.cmd_next(repo.source())
-        self.assertNext = None
         self.assertEqual(("NEXT", "T01"), (result["status"], result["id"]))
-        self.assertEqual({"kind": "default-branch", "ref": "origin/main", "commit": head}, result["selection"]["source"])  # T-07
+        self.assertEqual({"kind": "default-branch", "ref": ep.DEFAULT_REF, "commit": head}, result["selection"]["source"])  # T-07
 
     def test_T05_OV01_OV02_only_the_default_branch_counts(self):
+        """Every input read by `next`: a working-tree (or unmerged-branch) change that WOULD change the result if it
+        were read is ignored. Each case first proves the change is effective on the working tree (not vacuous)."""
+        def spec(fx):  # a story that does not reach ENT-00 becomes plan-gated in the working tree (validator error)
+            graph = cdp.resolve_state(fx.src, merged).graph
+            row = next(r for r in fx.rows("stories.csv") if cdp.split(r["operations"]) and not cdp.reaches(graph, r["id"], "ENT-00"))
+            p = fx.path("docs/api/API_Specification.md")
+            op = cdp.split(row["operations"])[0]
+            p.write_text(p.read_text(encoding="utf-8") + f"\n#### {op} — GET `/fixture`\nPLAN_RESTRICTED\n", encoding="utf-8")
         cases = {
-            "completion": lambda fx: fx.complete("T01"),
-            "plan": lambda fx: fx.edit_plan(lambda p: p["milestones"][0].__setitem__("entries", ["W02", "T01", "T02", "T03", "D01-T04"])),
-            "stories": lambda fx: fx.write_rows("stories.csv", [r | {"deps": ""} if r["id"] == "T02" else r for r in fx.rows("stories.csv")]),
-            "decision": lambda fx: fx.set_status(ADR018, "Proposed"),
+            "progress (unmerged completion)": lambda fx: fx.complete("T01"),
+            "stories.csv": lambda fx: fx.write_rows("stories.csv", [r | {"deps": "T02"} if r["id"] == "T01" else r for r in fx.rows("stories.csv")]),
+            "technical_tasks.csv": lambda fx: fx.write_rows("technical_tasks.csv", fx.rows("technical_tasks.csv") + fx.rows("technical_tasks.csv")[:1]),
+            "amendment_progress.json": lambda fx: fx.edit_json("amendment_progress.json", lambda d: d["completed"].pop("ENT-00")),
+            "dependency_amendments.csv": lambda fx: fx.write_rows("dependency_amendments.csv", [r for r in fx.rows("dependency_amendments.csv") if r["id"] != "GATE-OD6"]),
+            "API_Specification.md": spec,
+            "decision (ADR-018)": lambda fx: fx.set_status(ADR018, "Proposed"),
             "evidence": lambda fx: fx.path("docs/evidence/C01.md").unlink(),
+            "plan (committed on an unmerged branch)": lambda fx: fx.edit_plan(lambda p: p["milestones"][0].__setitem__("entries", ["W02", "T01", "T02", "T03", "D01-T04"])),
         }
         for name, change in cases.items():
             with self.subTest(name):
                 fx, repo, _ = make_repo(self)
-                change(fx)  # working tree only
-                if name == "plan":
+                change(fx)
+                if name.startswith("plan"):
                     repo.git("checkout", "-q", "-b", "feature")
-                    repo.commit("an unmerged plan change")  # committed, but only on a feature branch
+                    repo.commit("an unmerged plan change")
+                try:  # the change is effective when the working tree is read
+                    working = bl.cmd_next(cdp.FileSource(repo.root), merged)
+                    effective = (working["status"], working.get("id")) != ("NEXT", "T01")
+                except (ValueError, KeyError):
+                    effective = True
+                self.assertTrue(effective, f"{name}: the working-tree change does not alter the result (vacuous case)")
                 result = bl.cmd_next(repo.source())
                 self.assertEqual(("NEXT", "T01"), (result["status"], result["id"]))
+
+    def test_T05b_a_local_branch_named_origin_main_never_shadows_the_default_branch(self):
+        fx, repo, head = make_repo(self)
+        fx.complete("T01")
+        repo.git("checkout", "-q", "-b", "feature")
+        unmerged = repo.commit("unmerged completion")
+        repo.git("branch", "origin/main", unmerged)  # refs/heads/origin/main
+        repo.git("tag", "origin/main", unmerged)
+        result = bl.cmd_next(repo.source())
+        self.assertEqual(("T01", head), (result["id"], result["selection"]["source"]["commit"]))
+        for bad in ("origin/main", "HEAD", "feature", "refs/heads/feature", "-p", "refs/remotes/../heads/feature"):
+            with self.subTest(bad), self.assertRaises(ep.SourceError):
+                ep.GitRefSource(bad, repo=repo.root)
+        repo.git("update-ref", "refs/remotes/fixture/other", head)
+        self.assertEqual("override-ref", ep.GitRefSource("refs/remotes/fixture/other", repo=repo.root).describe()["kind"])
+
+    def test_T05c_symlinks_and_directories_are_never_records(self):
+        fx, repo, _ = make_repo(self)
+        outside = repo.root / "outside.md"
+        outside.write_text("§10.37 PLAN_RESTRICTED\n", encoding="utf-8")
+        link = fx.path("docs/evidence/LINK-fixture.md")
+        link.symlink_to(outside)
+        (fx.path("docs/evidence/DIR-fixture.md")).mkdir()
+        (fx.path("docs/evidence/DIR-fixture.md") / "x").write_text("x", encoding="utf-8")
+        repo.set_main(repo.commit("a symlink and a directory under docs/evidence"))
+        for path in ("docs/evidence/LINK-fixture.md", "docs/evidence/DIR-fixture.md"):
+            with self.subTest(path):
+                self.assertIsNone(cdp.evidence_text(path, cdp.FileSource(repo.root)))
+                self.assertIsNone(cdp.evidence_text(path, repo.source()))
+                self.assertFalse(repo.source().exists(path))
+                with self.assertRaises(ep.SourceError):
+                    repo.source().read_text(path)
 
     def test_T06_OV04_missing_ref_shallow_history_missing_file_and_invalid_evidence_fail_closed(self):
         fx, repo, _ = make_repo(self)
         with self.assertRaisesRegex(ep.SourceError, "git fetch origin main"):
             ep.GitRefSource("refs/remotes/origin/nope", repo=repo.root)
+        with self.assertRaisesRegex(ep.SourceError, "full remote-tracking name"):
+            ep.GitRefSource("origin/main", repo=repo.root)
         (fx.path(ep.PLAN_PATH)).unlink()
         repo.set_main(repo.commit("plan removed"))
-        with self.assertRaisesRegex(ep.SourceError, "does not exist on origin/main"):
+        with self.assertRaisesRegex(ep.SourceError, "is not a regular file on refs/remotes/origin/main"):
             bl.cmd_next(repo.source())
         fx2, repo2, _ = make_repo(self)
         fx2.path("docs/evidence/C01.md").unlink()
         repo2.set_main(repo2.commit("evidence removed"))
-        with self.assertRaises(AssertionError):  # a completion whose evidence is missing on the default branch
+        with self.assertRaisesRegex(ValueError, "C01 evidence missing"):  # missing on the default branch
             bl.cmd_next(repo2.source())
         clone = Path(tempfile.mkdtemp(prefix="replan-shallow-"))
         self.addCleanup(shutil.rmtree, clone, ignore_errors=True)
@@ -661,7 +875,7 @@ class SnapshotTests(unittest.TestCase):
         subprocess.run(["git", "clone", "-q", "--depth", "1", "--branch", "main", f"file://{repo.root}", str(clone / "c")],
                        check=True, capture_output=True, env=GIT_ENV)
         with self.assertRaisesRegex(ep.SourceError, "shallow"):
-            ep.GitRefSource("origin/main", repo=clone / "c")
+            ep.GitRefSource(repo=clone / "c")
 
     def test_T06_cli_fails_closed_with_the_remedy(self):
         result = subprocess.run([sys.executable, str(SCRIPTS / "backlog.py"), "next"], capture_output=True, text=True,
@@ -675,7 +889,6 @@ class SnapshotTests(unittest.TestCase):
         fx, repo, _ = make_repo(self)
         fx.path(ep.PLAN_PATH).unlink()
         repo.set_main(repo.commit("default branch without a plan"))
-        Fixture.__init__  # noqa: B018 (documentation: the working tree below is the candidate)
         shutil.copy2(ROOT / ep.PLAN_PATH, fx.path(ep.PLAN_PATH))  # the candidate plan exists only in the working tree
         self.assertTrue(bl.cmd_validate(cdp.FileSource(repo.root), merged)[-1].startswith("OK"))
         with self.assertRaises(ep.SourceError):
@@ -742,37 +955,41 @@ class CompatibilityTests(FixtureTest):
         self.assertEqual(1, len(outputs))
 
     def test_T27_OV14_the_validator_is_unchanged_on_unchanged_data(self):
-        """Old (design-approved baseline) and new validators agree on the pre-change data, including on invalid data."""
-        old_source = subprocess.run(["git", "-C", str(ROOT), "show", "a6789f7:scripts/check_dependency_plan.py"],
-                                    capture_output=True, text=True, check=True).stdout
-        old_csv = subprocess.run(["git", "-C", str(ROOT), "show", "a6789f7:docs/backlog/dependency_amendments.csv"],
-                                 capture_output=True, text=True, check=True).stdout
+        """Old (design baseline) and new validators agree on the pre-change data: in-process on valid and invalid
+        inputs, and as command-line programs (stdout, stderr, exit code) in a temporary git repository."""
         fx = self.fixture()
-        fx.path("docs/backlog/dependency_amendments.csv").write_text(old_csv, encoding="utf-8")
-        namespace = {"__name__": "old_validator", "__file__": str(fx.root / "scripts" / "check_dependency_plan.py")}
-        exec(compile(old_source, "old_validator", "exec"), namespace)  # noqa: S102 (repository's own historical code)
-        old = type("Old", (), namespace)
+        fx.path("docs/backlog/dependency_amendments.csv").write_text(at_baseline("docs/backlog/dependency_amendments.csv"), encoding="utf-8")
+        old = old_validator(fx.root)
         src = fx.src
         inputs = (cdp.baseline_graph(src), cdp.read_csv("dependency_amendments.csv", src), cdp.read_json("progress.json", src),
                   cdp.read_json("amendment_progress.json", src), cdp.plan_gated_stories(src))
-        self.assertEqual(namespace["check"](*inputs, merged), cdp.check(*inputs, merged, src))
+        self.assertEqual(old["check"](*inputs, merged), cdp.check(*inputs, merged, src))
         for label, mutate in (("drop W03 entitlement edge", lambda a: [r for r in a if not (r["kind"] == "added_dependency" and r["target"] == "W03")]),
                               ("unknown dependency", lambda a: [dict(r, depends_on="F02;NOPE") if r["id"] == "W00" else r for r in a])):
             with self.subTest(label):
                 amendments = mutate(copy.deepcopy(inputs[1]))
-                try:
-                    expected = namespace["check"](inputs[0], amendments, *inputs[2:], merged)
-                except ValueError as e:
-                    expected = ("ValueError", str(e))
-                try:
-                    actual = cdp.check(inputs[0], amendments, *inputs[2:], merged, src)
-                except ValueError as e:
-                    actual = ("ValueError", str(e))
-                self.assertEqual(expected, actual)
-        self.assertEqual(namespace["topological"](namespace["amended_graph"](inputs[0], inputs[1]), ["K01"]),
+                outcomes = []
+                for run in (lambda: old["check"](inputs[0], amendments, *inputs[2:], merged),
+                            lambda: cdp.check(inputs[0], amendments, *inputs[2:], merged, src)):
+                    try:
+                        outcomes.append(run())
+                    except ValueError as e:
+                        outcomes.append(("ValueError", str(e)))
+                self.assertEqual(outcomes[0], outcomes[1])
+        self.assertEqual(old["topological"](old["amended_graph"](inputs[0], inputs[1]), ["K01"]),
                          cdp.topological(cdp.amended_graph(inputs[0], inputs[1]), ["K01"]))
-        del old
 
+        fx2, repo, _ = make_repo(self)
+        fx2.path("docs/backlog/dependency_amendments.csv").write_text(at_baseline("docs/backlog/dependency_amendments.csv"), encoding="utf-8")
+        (repo.root / "scripts").mkdir()
+        (repo.root / "scripts" / "old_validator.py").write_text(at_baseline("scripts/check_dependency_plan.py"), encoding="utf-8")
+        shutil.copy2(SCRIPTS / "check_dependency_plan.py", repo.root / "scripts" / "check_dependency_plan.py")
+        repo.set_main(repo.commit("pre-change data and both validators"))
+        env = {k: v for k, v in os.environ.items() if k != "DEFAULT_BRANCH_REF"}
+        runs = [subprocess.run([sys.executable, str(repo.root / "scripts" / name)], capture_output=True, text=True, env=env)
+                for name in ("old_validator.py", "check_dependency_plan.py")]
+        self.assertEqual(0, runs[0].returncode, runs[0].stderr)
+        self.assertEqual((runs[0].returncode, runs[0].stdout, runs[0].stderr), (runs[1].returncode, runs[1].stdout, runs[1].stderr))
 
 if __name__ == "__main__":
     unittest.main()

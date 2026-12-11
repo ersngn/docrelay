@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Read-only, dependency- and plan-driven backlog selection (BACKLOG-REPLAN-01). No GitHub or network writes.
 
-next / show  read every input from ONE resolved commit of the default branch ($DEFAULT_BRANCH_REF, default origin/main):
-             an unmerged plan or completion record never counts. They fail closed (exit 2) on any invalid input.
+next / show  read every input from ONE resolved commit of the default branch (refs/remotes/origin/main): an unmerged
+             plan or completion record never counts. They fail closed (exit 2) on any invalid input. Run
+             `git fetch origin main` first; the ref is only as fresh as the last fetch. $DEFAULT_BRANCH_REF (a full
+             refs/remotes/... name) exists for tests only; its output is labelled "override-ref".
 validate     checks the candidate tree (the working tree: CI and PRs), so a plan or completion PR can be validated before
              it is active.
 See docs/backlog/EXECUTION_PLAN.md and docs/evidence/BACKLOG-REPLAN-01.md §8.
@@ -24,27 +26,31 @@ def deps(row):
 
 def check_integrity(state):
     """The baseline CSV integrity rules of the original selector (kept), applied to the given source's records."""
+    def require(condition, message='invalid backlog records'):
+        if not condition:  # explicit: the checks hold under `python3 -O` too
+            raise ValueError(message)
+
     rows, tasks, progress = state.stories, state.tasks, state.progress
     by = {r['id']: r for r in rows}
-    assert len(by) == len(rows), 'duplicate story ID'
-    assert len({r['id'] for r in tasks}) == len(tasks), 'duplicate task ID'
-    assert all(d in by for r in rows for d in deps(r)), 'unknown dependency'
-    assert all(t['parent'] in by for t in tasks), 'unknown task parent'
-    assert progress['schemaVersion'] == 1
+    require(len(by) == len(rows), 'duplicate story ID')
+    require(len({r['id'] for r in tasks}) == len(tasks), 'duplicate task ID')
+    require(all(d in by for r in rows for d in deps(r)), 'unknown dependency')
+    require(all(t['parent'] in by for t in tasks), 'unknown task parent')
+    require(progress.get('schemaVersion') == 1, 'progress.json schemaVersion must be 1')
     done = progress['completed']; blocked = progress['blocked']; approved = progress['ownerApprovedGates']
-    assert isinstance(done, dict) and isinstance(blocked, dict) and isinstance(approved, list)
-    assert set(done) | set(blocked) <= set(by), 'unknown progress ID'
-    assert not set(done) & set(blocked), 'done and blocked overlap'
-    assert set(approved) <= GATES, 'unknown owner gate'
+    require(isinstance(done, dict) and isinstance(blocked, dict) and isinstance(approved, list))
+    require(set(done) | set(blocked) <= set(by), 'unknown progress ID')
+    require(not set(done) & set(blocked), 'done and blocked overlap')
+    require(set(approved) <= GATES, 'unknown owner gate')
     for id, evidence in done.items():
-        assert all(d in done for d in deps(by[id])), f'{id} missing dependency evidence'
-        assert id not in GATES or id in approved, f'{id} missing owner approval'
-        assert isinstance(evidence, dict) and evidence.get('evidence'), f'{id} missing evidence path'
-        assert cdp.evidence_text(evidence['evidence'], state.src) is not None, f'{id} evidence missing or outside evidence directory'
+        require(all(d in done for d in deps(by[id])), f'{id} missing dependency evidence')
+        require(id not in GATES or id in approved, f'{id} missing owner approval')
+        require(isinstance(evidence, dict) and evidence.get('evidence'), f'{id} missing evidence path')
+        require(cdp.evidence_text(evidence['evidence'], state.src) is not None, f'{id} evidence missing or outside evidence directory')
     visiting = set(); visited = set()
 
     def visit(id):
-        assert id not in visiting, f'cycle at {id}'
+        require(id not in visiting, f'cycle at {id}')
         if id in visited:
             return
         visiting.add(id)
@@ -108,7 +114,7 @@ def selection(src, is_merged=None):
 
 
 def default_source():
-    return ep.GitRefSource(os.environ.get('DEFAULT_BRANCH_REF', 'origin/main'))
+    return ep.GitRefSource(os.environ.get('DEFAULT_BRANCH_REF', ep.DEFAULT_REF))
 
 
 def cmd_next(src, is_merged=None):
@@ -122,8 +128,27 @@ def cmd_next(src, is_merged=None):
     return result | common
 
 
-def reasons_for(id, plan, state, next_id, deferred):
-    """Why `id` is not the selection; each reason says whether an owner instruction may override it (only 'order')."""
+def stop_gates_ahead(id, plan, state):
+    """Open hard-stop gates guarding an entry before `id`: an order override can never move `id` past one (OR-6)."""
+    order = ep.plan_order(plan); policy = plan.get('gatePolicy', {}); gates = ep.gates_of(state)
+    approved = set(state.progress['ownerApprovedGates'])
+    found = []
+    for entry in order[:order.index(id)] if id in order else []:
+        if entry in state.complete:
+            continue
+        guards = [g for g in sorted(state.graph.get(entry, ())) if g in gates and g not in state.complete]
+        if entry in ep.HUMAN_GATES and entry not in approved:
+            guards.append(entry)
+        for g in guards:
+            if not policy.get(g, {}).get('independentProgress', False) and (g, entry) not in found:
+                found.append((g, entry))
+    return found
+
+
+def reasons_for(id, plan, state, result, deferred):
+    """Why `id` is not the selection; each reason says whether an owner instruction may override it (only 'order',
+    and only while the queue is running and no hard-stop gate lies ahead)."""
+    next_id = result.get('id') if result['status'] == 'NEXT' else None
     reasons = []
     for d in technical(id, state):
         reasons.append({'class': d['class'], 'item': d['id'], 'overridable': False})
@@ -145,8 +170,15 @@ def reasons_for(id, plan, state, next_id, deferred):
         reasons.append({'class': 'complete', 'overridable': False})
     if id not in order and id not in state.complete:
         reasons.append({'class': 'not-planned', 'overridable': False})
-    if not reasons and id != next_id:
-        reasons.append({'class': 'order', 'detail': f'the plan selects {next_id} first', 'overridable': True})
+    if id in order and id not in state.complete:
+        for gate, at in stop_gates_ahead(id, plan, state):
+            reasons.append({'class': 'gate-ahead', 'item': gate, 'at': at, 'overridable': False})
+        if result['status'] in ('CHECKPOINT', 'BLOCKED'):
+            stop = result.get('checkpoint') or {'id': result.get('item')}
+            reasons.append({'class': 'queue-stopped', 'status': result['status'], 'at': stop.get('item') or stop.get('id'),
+                            'overridable': False})
+    if not reasons and id != next_id and next_id:
+        reasons.append({'class': 'order', 'detail': f'the plan selects {next_id} first', 'overridable': 'order' in ep.OVERRIDABLE})
     return reasons
 
 
@@ -162,7 +194,7 @@ def cmd_show(src, id, is_merged=None):
     out['technical'] = {'eligible': id not in state.complete and not open_deps, 'openPrerequisites': open_deps}
     out['plan'] = {'inPlan': id in order, 'milestone': ep.milestone_of(plan).get(id),
                    'priority': order.index(id) + 1 if id in order else None, 'selectable': id == next_id,
-                   'reasons': [] if id == next_id else reasons_for(id, plan, state, next_id, deferred),
+                   'reasons': [] if id == next_id else reasons_for(id, plan, state, result, deferred),
                    'currentSelection': {'status': 'NEXT', 'id': next_id} if next_id else result}
     out['source'] = src.describe()
     return out
@@ -199,5 +231,5 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (AssertionError, ValueError, KeyError, OSError, ep.SourceError, json.JSONDecodeError) as e:
+    except (AssertionError, ValueError, KeyError, TypeError, AttributeError, OSError, UnicodeError, ep.SourceError) as e:
         print(f'BACKLOG INVALID: {e}', file=sys.stderr); sys.exit(2)

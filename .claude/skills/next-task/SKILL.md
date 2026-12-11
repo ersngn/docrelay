@@ -5,7 +5,7 @@ disable-model-invocation: true
 ---
 Read CLAUDE.md. Start with git status. If the working tree is dirty or an open PR covers the item, stop and report.
 
-1. **Freshness.** `git fetch origin main`. Confirm that `git rev-parse origin/main` equals the remote head
+1. **Freshness.** `git fetch origin main`. Confirm that `git rev-parse refs/remotes/origin/main` equals the remote head
    (`git ls-remote origin refs/heads/main`), and that the main CI run for that commit succeeded (`gh run list --branch main
    --commit <sha>`). A cached `origin/main` alone does not prove freshness. If GitHub is unavailable, ask.
 2. **Select.** Run `python3 scripts/backlog.py next`. It reads every record from that one default-branch commit and

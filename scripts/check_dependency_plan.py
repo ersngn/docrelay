@@ -58,6 +58,21 @@ REQUIRED_EVIDENCE_PHRASES = {
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 SHA = re.compile(r"^[0-9a-f]{7,40}$")
 ACCEPTED = re.compile(r"^- \*\*Status:\*\*\s*(?:\*\*)?Accepted\b", re.MULTILINE)
+STATUS_LINE = re.compile(r"^- \*\*Status:\*\*.*$", re.MULTILINE)
+
+
+def status_paragraph(text: str) -> str | None:
+    """The FIRST `- **Status:**` line of a decision record and its continuation lines (until a blank line, a heading
+    or another top-level bullet). A later Status line (an appendix, an amendment) never counts."""
+    first = STATUS_LINE.search(text)
+    if first is None:
+        return None
+    lines = [first.group(0)]
+    for line in text[first.end():].split("\n")[1:]:
+        if not line.strip() or line.startswith(("- ", "#")):
+            break
+        lines.append(line)
+    return "\n".join(lines)
 
 
 # --- Record sources (BACKLOG-REPLAN-01 §8.4) -------------------------------------------------------------------------
@@ -81,12 +96,20 @@ class FileSource:
     def __init__(self, root: Path = ROOT):
         self.root = Path(root)
 
+    def _contained(self, path: str) -> Path:
+        """The file itself, refusing any symlink on the way (a record can never point outside its directory)."""
+        path = safe_path(path)
+        target = self.root / path
+        if target.resolve() != self.root.resolve() / path:
+            raise ValueError(f"record path {path!r} goes through a symbolic link")
+        return target
+
     def read_text(self, path: str) -> str:
-        return (self.root / safe_path(path)).read_text(encoding="utf-8")
+        return self._contained(path).read_text(encoding="utf-8")
 
     def exists(self, path: str) -> bool:
         try:
-            return (self.root / safe_path(path)).is_file()
+            return self._contained(path).is_file()
         except ValueError:
             return False
 
@@ -234,13 +257,16 @@ def missing_evidence_phrases(item: str, evidence: str, src=None) -> list[str]:
 
 
 def is_accepted(decision: object, src=None) -> bool:
-    """True when the decision file exists in the source and its top Status line reads Accepted."""
+    """True when the decision file exists in the source and its FIRST Status line reads Accepted."""
     src = src or DEFAULT_SOURCE
     try:
         path = safe_path(decision)
     except ValueError:
         return False
-    return src.exists(path) and ACCEPTED.search(src.read_text(path)) is not None
+    if not src.exists(path):
+        return False
+    paragraph = status_paragraph(src.read_text(path))
+    return paragraph is not None and ACCEPTED.match(paragraph) is not None
 
 
 def git_is_merged(commit: str) -> bool:

@@ -199,6 +199,8 @@ The main session stops and asks the owner when:
 | Local permission rules (`.claude/settings.json`: ask on push and PR creation, deny `gh pr merge`, force push, hard reset, `.env` and secrets) | **Enforced** locally by Claude Code, not on GitHub |
 | CI jobs and `CI gate`, architecture tests, hygiene, backlog and script checks, the change-aware classifier | **Enforced** as checks: they run and report. They do not block a merge, because the repository has no branch protection (GitHub API 403, private Free plan) |
 | Risk level, Definition of Ready/Done, review order, severity, stop rules, the single writer, model routing, owner approval and merge | **Convention** (instructions), verified by owner review |
+| Selection reads one default-branch commit; unmerged plans and completions never count; ADR-018 must be Accepted; `GATE-OD6`/`G06` stay non-bypassable; only plan order is overridable, never while stopped or past a hard-stop gate (`scripts/backlog.py`, `scripts/execution_plan.py`) | **Enforced** by the selector and `validate` (exit 2 on violation) |
+| Owner-only writes to `approvedGates`/`ownerApprovedGates`; owner-only plan, gate-policy and blocker-policy changes; `git fetch` freshness and green `main` CI before acting on a selection; `DEFAULT_BRANCH_REF` for tests only | **Convention**, verified by owner review (the tools check shape and history, not authorship or CI) |
 
 ## 10. Measurement
 

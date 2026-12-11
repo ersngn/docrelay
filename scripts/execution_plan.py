@@ -15,26 +15,28 @@ import subprocess
 import check_dependency_plan as cdp
 
 PLAN_PATH = "docs/backlog/execution_plan.json"
+PLAN_DECISION = "docs/decisions/ADR-018-execution-plan-selection.md"  # the only decision that can activate the plan (OR-11)
+DEFAULT_REF = "refs/remotes/origin/main"  # full name: a local branch or tag called origin/main can never shadow it
+NON_BYPASSABLE = ("GATE-OD6", "G06")  # hard-stop gates (OR-4, OR-6): their policy can never allow independent progress
 HUMAN_GATES = ("G04", "G05", "G06")  # baseline stories that need owner approval (progress.json ownerApprovedGates)
 SELECTABLE_STATUS = "Approved"  # the only amendment new_item status that authorizes selection (§8.6)
 CATEGORIES = {"external", "legal", "owner_decision"}
 RELEASE_TYPES = {"adr_accepted", "gate_approved", "manual"}
 OVERRIDABLE = {"order"}  # owner directive: an override may never bypass a constraint, dependency, gate or authorization
 
-
-STATUS_LINE = re.compile(r"^- \*\*Status:\*\*(?P<rest>.*)$", re.MULTILINE)
+# An allowlist, not a blocklist: the whole first Status paragraph must be exactly this one line. Any qualifier
+# ("in part", "for D3", "with conditions", "NOT approved for ...", sub-bullets) fails closed.
+FULLY_ACCEPTED = re.compile(r"- \*\*Status:\*\* (?:\*\*)?Accepted(?:\*\*)? by the owner on \d{4}-\d{2}-\d{2}\.?")
 
 
 def fully_accepted(decision: object, src) -> bool:
-    """Stricter than the validator's gate rule: the top Status line must read Accepted with no partial qualifier.
-
-    Used for the plan's own decision (ADR-018) and for `adr_accepted` blocker releases, where a partial or per-decision
-    acceptance (ADR-017 style) must never count (BACKLOG-REPLAN-01 T-19b, T-33).
-    """
+    """Stricter than the validator's gate rule, for the plan's own decision (ADR-018) and `adr_accepted` releases:
+    the first Status paragraph must read exactly `- **Status:** **Accepted** by the owner on YYYY-MM-DD.`
+    (BACKLOG-REPLAN-01 T-19b, T-33)."""
     if not cdp.is_accepted(decision, src):
         return False
-    line = STATUS_LINE.search(src.read_text(cdp.safe_path(decision)))
-    return line is not None and not re.search(r"\bpart|partial|in part", line.group("rest"), re.IGNORECASE)
+    paragraph = cdp.status_paragraph(src.read_text(cdp.safe_path(decision)))
+    return paragraph is not None and FULLY_ACCEPTED.fullmatch(paragraph.strip()) is not None
 
 
 class SourceError(Exception):
@@ -44,8 +46,10 @@ class SourceError(Exception):
 class GitRefSource:
     """One commit of the default branch: every read and every ancestry check uses the same resolved SHA."""
 
-    def __init__(self, ref: str = "origin/main", repo=None):
+    def __init__(self, ref: str = DEFAULT_REF, repo=None):
         self.repo = str(repo or cdp.ROOT)
+        if not isinstance(ref, str) or not ref.startswith("refs/remotes/") or any(c in ref for c in " ~^:?*[\\") or ".." in ref:
+            raise SourceError(f"the ref {ref!r} must be a full remote-tracking name (refs/remotes/...)")
         self.ref = ref
         shallow = self._git("rev-parse", "--is-shallow-repository", check=False)
         if shallow.returncode != 0:
@@ -58,24 +62,37 @@ class GitRefSource:
         self.sha = resolved.stdout.strip()
 
     def _git(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-        result = subprocess.run(["git", "-C", self.repo, *args], capture_output=True, text=True, check=False)
+        result = subprocess.run(["git", "-C", self.repo, *args], capture_output=True, text=True, encoding="utf-8",
+                                errors="strict", check=False)
         if check and result.returncode != 0:
             raise SourceError(f"git {args[0]} failed: {result.stderr.strip()[:200]}")
         return result
 
+    def _blob(self, path: str) -> str | None:
+        """The object id of a regular file at `path` in the resolved commit; None for a missing path, a directory, a
+        symbolic link or a submodule."""
+        listing = self._git("ls-tree", "-z", self.sha, "--", path, check=False)
+        if listing.returncode != 0 or not listing.stdout:
+            return None
+        meta, _, name = listing.stdout.rstrip("\0").partition("\t")
+        mode, kind, oid = meta.split(" ")
+        if name != path or kind != "blob" or mode not in ("100644", "100755"):
+            return None
+        return oid
+
     def read_text(self, path: str) -> str:
         path = cdp.safe_path(path)
-        result = self._git("show", f"{self.sha}:{path}", check=False)
-        if result.returncode != 0:
-            raise SourceError(f"{path} does not exist on {self.ref} ({self.sha[:12]}); run `git fetch origin main`")
-        return result.stdout
+        oid = self._blob(path)
+        if oid is None:
+            raise SourceError(f"{path} is not a regular file on {self.ref} ({self.sha[:12]}); run `git fetch origin main`")
+        return self._git("cat-file", "blob", oid).stdout
 
     def exists(self, path: str) -> bool:
         try:
             path = cdp.safe_path(path)
         except ValueError:
             return False
-        return self._git("cat-file", "-e", f"{self.sha}:{path}", check=False).returncode == 0
+        return self._blob(path) is not None
 
     def is_merged(self, commit: str) -> bool:
         # Bound to the resolved SHA, never to a ref that could move between reads (T-31).
@@ -84,7 +101,8 @@ class GitRefSource:
         return self._git("merge-base", "--is-ancestor", commit, self.sha, check=False).returncode == 0
 
     def describe(self) -> dict:
-        return {"kind": "default-branch", "ref": self.ref, "commit": self.sha}
+        kind = "default-branch" if self.ref == DEFAULT_REF else "override-ref"  # an override is for tests only
+        return {"kind": kind, "ref": self.ref, "commit": self.sha}
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -97,6 +115,11 @@ APPROVAL_KEYS = {"approvedOn", "record", "designCommit", "decision"}
 MILESTONE_KEYS = {"id", "title", "entries"}
 CONSTRAINT_KEYS = {"id", "before", "after", "traceOnly"}
 BLOCKER_KEYS = {"item", "category", "evidence", "requiredAction", "release", "independentProgress"}
+RELEASE_KEYS = {"adr_accepted": {"type", "decision"}, "gate_approved": {"type", "gate"}, "manual": {"type"}}
+
+
+def _str_list(value: object) -> bool:
+    return isinstance(value, list) and bool(value) and all(isinstance(v, str) and v for v in value)
 
 
 def load_plan(src) -> dict:
@@ -156,29 +179,37 @@ def validate_plan(plan: dict, state, src, require_active: bool) -> tuple[list[st
         return ["plan schemaVersion must be 1"], notices
     if extra := set(plan) - PLAN_KEYS:
         errors.append(f"plan has unknown keys {sorted(extra)}")
-    if not isinstance(plan.get("revision"), int) or plan["revision"] < 1:
+    if type(plan.get("revision")) is not int or plan["revision"] < 1:
         errors.append("plan revision must be a positive integer")
     if plan.get("status") not in ("approved", "proposed"):
         errors.append("plan status must be 'approved' or 'proposed'")
     if plan.get("scope") != "MVP":
         errors.append("plan scope must be 'MVP'")
-    approval = plan.get("approval") or {}
+    approval = plan.get("approval", {})
+    if not isinstance(approval, dict):
+        return errors + ["plan approval must be an object"], notices
     if set(approval) - APPROVAL_KEYS:
         errors.append(f"plan approval has unknown keys {sorted(set(approval) - APPROVAL_KEYS)}")
-    if plan.get("status") == "approved" and any(not approval.get(k) for k in APPROVAL_KEYS):
+    if plan.get("status") == "approved" and any(not isinstance(approval.get(k), str) or not approval.get(k) for k in APPROVAL_KEYS):
         errors.append("an approved plan needs approval.approvedOn, record, designCommit and decision")
+    if "decision" in approval and approval["decision"] != PLAN_DECISION:
+        errors.append(f"the plan's decision must be {PLAN_DECISION} (it cannot name its own approving record)")
+    if "record" in approval and not cdp.evidence_text(approval["record"], src):
+        errors.append(f"the plan's approval record {approval['record']!r} is not a file under docs/evidence")
     if require_active:
         if plan.get("status") != "approved":
             errors.append("the plan is not approved; active selection refuses a proposed plan")
-        elif not fully_accepted(approval.get("decision"), src):
-            errors.append(f"the plan's decision {approval.get('decision')} is not Accepted on this source; active selection refuses it")
+        elif not fully_accepted(PLAN_DECISION, src):
+            errors.append(f"the plan's decision {PLAN_DECISION} is not Accepted on this source (required first Status "
+                          "paragraph: '- **Status:** **Accepted** by the owner on YYYY-MM-DD.'); active selection refuses it")
 
     milestones = plan.get("milestones")
     if not isinstance(milestones, list) or not milestones:
         return errors + ["plan milestones must be a non-empty list"], notices
     seen_ids: set[str] = set()
     for m in milestones:
-        if not isinstance(m, dict) or set(m) - MILESTONE_KEYS or not m.get("id") or not isinstance(m.get("entries"), list):
+        if (not isinstance(m, dict) or set(m) - MILESTONE_KEYS or not isinstance(m.get("id"), str) or not m["id"]
+                or not isinstance(m.get("entries"), list) or not all(isinstance(e, str) for e in m["entries"])):
             errors.append(f"malformed milestone {m!r}")
             continue
         if m["id"] in seen_ids:
@@ -222,10 +253,15 @@ def validate_plan(plan: dict, state, src, require_active: bool) -> tuple[list[st
             elif dep not in gates:
                 errors.append(f"{entry} depends on {dep}, which is not complete, not a gate and not an earlier entry")
 
-    # Constraints.
+    # Constraints, gate policy and blockers must have the right shapes before any rule reads them (fail closed, exit 2).
+    for key, kind in (("constraints", list), ("gatePolicy", dict), ("blockers", list)):
+        if not isinstance(plan.get(key, kind()), kind):
+            return errors + [f"plan {key} must be a {kind.__name__}"], notices
     constraint_ids: set[str] = set()
     for c in plan.get("constraints", []):
-        if not isinstance(c, dict) or set(c) - CONSTRAINT_KEYS or not c.get("id") or not c.get("before") or not c.get("after"):
+        if (not isinstance(c, dict) or set(c) - CONSTRAINT_KEYS or not isinstance(c.get("id"), str) or not c["id"]
+                or not _str_list(c.get("before")) or not _str_list(c.get("after"))
+                or not isinstance(c.get("traceOnly", False), bool)):
             errors.append(f"malformed constraint {c!r}")
             continue
         if c["id"] in constraint_ids:
@@ -265,6 +301,11 @@ def validate_plan(plan: dict, state, src, require_active: bool) -> tuple[list[st
         reachable = any(gate in graph.get(e, ()) for e in order) or gate in pos
         if reachable and gate not in policy and gate not in complete and gate not in state.approved_gates:
             errors.append(f"gate {gate} guards a plan entry but has no gatePolicy")
+    for gate in NON_BYPASSABLE:  # OR-4/OR-6: a plan revision can never make a hard stop bypassable
+        if gate not in gates:
+            errors.append(f"the hard-stop gate {gate} must stay registered")
+        elif gate not in complete and policy.get(gate) != {"independentProgress": False}:
+            errors.append(f"gatePolicy {gate} must be {{'independentProgress': false}} (a non-bypassable hard stop)")
 
     # Blockers.
     blocked = set(state.progress.get("blocked", {}))
@@ -274,7 +315,7 @@ def validate_plan(plan: dict, state, src, require_active: bool) -> tuple[list[st
             errors.append(f"malformed blocker {b!r} (fields {sorted(BLOCKER_KEYS)})")
             continue
         item = b["item"]
-        if item not in pos:
+        if not isinstance(item, str) or item not in pos:
             errors.append(f"blocker names {item}, which is not a plan entry")
             continue
         if item in blocker_items:
@@ -286,17 +327,20 @@ def validate_plan(plan: dict, state, src, require_active: bool) -> tuple[list[st
             errors.append(f"blocker {item}: category must be one of {sorted(CATEGORIES)}")
         if not isinstance(b["independentProgress"], bool):
             errors.append(f"blocker {item}: independentProgress must be a boolean")
-        if not cdp.evidence_text(b["evidence"], src) and not src.exists(str(b["evidence"])):
+        if not isinstance(b["requiredAction"], str) or not b["requiredAction"]:
+            errors.append(f"blocker {item}: requiredAction must be a non-empty string")
+        if not isinstance(b["evidence"], str) or not src.exists(b["evidence"]):
             errors.append(f"blocker {item}: evidence {b['evidence']} does not exist")
         release = b["release"] if isinstance(b["release"], dict) else {}
         kind = release.get("type")
         if kind not in RELEASE_TYPES:
             errors.append(f"blocker {item}: release type must be one of {sorted(RELEASE_TYPES)}")
+        elif set(release) != RELEASE_KEYS[kind]:
+            errors.append(f"blocker {item}: a {kind} release has exactly the fields {sorted(RELEASE_KEYS[kind])}")
         elif kind == "adr_accepted":
-            try:
-                cdp.safe_path(release.get("decision"))
-            except ValueError:
-                errors.append(f"blocker {item}: unsafe or missing release decision path")
+            decision = release["decision"]
+            if not isinstance(decision, str) or not decision.startswith("docs/decisions/") or not src.exists(decision):
+                errors.append(f"blocker {item}: release decision {decision!r} is not a file under docs/decisions")
         elif kind == "gate_approved":
             gate = release.get("gate")
             if gate not in gates or gate == item:
@@ -309,6 +353,8 @@ def validate_plan(plan: dict, state, src, require_active: bool) -> tuple[list[st
         rule = plan["progressBlocked"]
         if not isinstance(rule, dict) or set(rule) != {"independentProgress"} or not isinstance(rule["independentProgress"], bool):
             errors.append("progressBlocked must be {'independentProgress': bool}")
+    if not isinstance(state.progress.get("blocked", {}), dict):
+        errors.append("progress.json 'blocked' must be an object")
     for item in sorted(blocked):
         if item not in pos and item not in complete:
             errors.append(f"progress.json blocks {item}, which is not a plan entry")
@@ -350,10 +396,8 @@ def evaluate(plan: dict, state, src) -> tuple[dict, dict[str, dict]]:
         if entry in complete:
             continue
         waits = sorted({d for d in graph.get(entry, ()) if d not in complete} | {d for d in constraints.get(entry, ()) if d not in complete})
-        if waits and all(w in deferred for w in waits):
-            deferred[entry] = {"class": "behind", "items": waits}
-            continue
         outside = [w for w in waits if w not in deferred]
+        # 1. Prerequisites that nothing defers: a non-gate outside the plan blocks; a hard-stop gate is a checkpoint.
         if outside:
             non_gates = [w for w in outside if w not in gates]
             if non_gates:
@@ -362,20 +406,29 @@ def evaluate(plan: dict, state, src) -> tuple[dict, dict[str, dict]]:
             if stop:
                 return {"status": "CHECKPOINT", "checkpoint": {"id": stop[0], "kind": "owner_gate", "item": entry,
                                                                "action": f"owner approval of {stop[0]} (amendment_progress.json approvedGates, citing its Accepted ADR)"}}, deferred
+        # 2. A non-bypassable hold on the entry itself stops the queue when the entry is reached, even if it also waits
+        #    behind a deferred item (it is never hidden by a deferral).
+        if entry in blocked and not blocked_independent:
+            return {"status": "BLOCKED", "item": entry, "reasons": [{"class": "blocked", "detail": blocked[entry]}]}, deferred
+        held = entry in blockers and not _blocker_released(blockers[entry], state, src)
+        if held and not blockers[entry]["independentProgress"]:
+            return {"status": "BLOCKED", "item": entry, "reasons": [{"class": "blocker", "requiredAction": blockers[entry]["requiredAction"]}]}, deferred
+        # 3. Deferral: behind a deferred item, behind an independent-progress gate, or held with independent progress.
+        if waits and not outside:
+            deferred[entry] = {"class": "behind", "items": waits}
+            continue
+        if outside:
             deferred[entry] = {"class": "gate", "gates": outside}
             continue
         if entry in blocked:
-            if blocked_independent:
-                deferred[entry] = {"class": "blocked", "reason": blocked[entry]}
-                continue
-            return {"status": "BLOCKED", "item": entry, "reasons": [{"class": "blocked", "detail": blocked[entry]}]}, deferred
-        if entry in blockers and not _blocker_released(blockers[entry], state, src):
+            deferred[entry] = {"class": "blocked", "reason": blocked[entry]}
+            continue
+        if held:
             b = blockers[entry]
-            if b["independentProgress"]:
-                deferred[entry] = {"class": "blocker", "category": b["category"], "requiredAction": b["requiredAction"],
-                                   "release": b["release"]["type"]}
-                continue
-            return {"status": "BLOCKED", "item": entry, "reasons": [{"class": "blocker", "requiredAction": b["requiredAction"]}]}, deferred
+            deferred[entry] = {"class": "blocker", "category": b["category"], "requiredAction": b["requiredAction"],
+                               "release": b["release"]["type"]}
+            continue
+        # 4. The entry's own gate and authorization.
         if entry in HUMAN_GATES and entry not in approved_human:
             if policy.get(entry, {}).get("independentProgress", False):
                 deferred[entry] = {"class": "gate", "gates": [entry]}
@@ -388,13 +441,17 @@ def evaluate(plan: dict, state, src) -> tuple[dict, dict[str, dict]]:
         return {"status": "NEXT", "id": entry}, deferred
     if all(e in complete for e in order):
         return {"status": "COMPLETE"}, deferred
-    pending = []
+    # Every pending owner action, in plan order: open gates that defer work, and every deferred entry that is held by a
+    # blocked record or an unreleased blocker (also when it additionally waits behind another deferred item).
+    pending: list[str] = []
     for entry, reason in deferred.items():
-        if reason["class"] in ("gate",):
+        if reason["class"] == "gate":
             pending.extend(g for g in reason["gates"] if g not in pending)
-        elif reason["class"] in ("blocker", "blocked"):
+        if (entry in blocked or (entry in blockers and not _blocker_released(blockers[entry], state, src))) and entry not in pending:
             pending.append(entry)
-    return {"status": "BLOCKED", "item": None, "reasons": [{"class": "deferred"}], "pendingOwnerActions": pending}, deferred
+    remaining = [e for e in order if e not in complete]
+    return {"status": "BLOCKED", "item": None, "reasons": [{"class": "deferred"}], "pendingOwnerActions": pending,
+            "remaining": remaining}, deferred
 
 
 def deferred_list(deferred: dict[str, dict]) -> list[dict]:

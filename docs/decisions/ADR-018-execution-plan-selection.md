@@ -2,7 +2,9 @@
 
 - **Status:** Proposed (2026-12-11). This is the final text for the owner's acceptance. The owner accepts it before the
   BACKLOG-REPLAN-01 implementation PR is merged (OR-11). Until it is Accepted on the default branch, `backlog.py next` and
-  `show` fail closed.
+  `show` fail closed. Acceptance replaces this whole Status paragraph with exactly one line,
+  `- **Status:** **Accepted** by the owner on YYYY-MM-DD.`, and changes nothing else in the text; any other wording
+  (a qualifier, a condition, a later Status line) leaves the plan inactive.
 - **Work package:** BACKLOG-REPLAN-01. Design approved by the owner on 2026-12-11 (design commit `5626449`, baseline
   `a6789f7`). Evidence: `docs/evidence/BACKLOG-REPLAN-01.md`.
 - **Amends:**
@@ -31,8 +33,9 @@ whose closeout is externally blocked. Story order was being chosen anew after ev
    - baseline dependencies;
    - amendment items, gates and edges (`added_dependency` edges are enforced whatever their status);
    - verified completions: merged commits reachable from the default branch.
-3. **Active selection reads one default-branch commit.** `next` and `show` resolve the default branch (`origin/main`) to
-   one commit and read every input from it: the records, the plan, the specification, ADRs and evidence.
+3. **Active selection reads one default-branch commit.** `next` and `show` resolve the default branch by its full name
+   (`refs/remotes/origin/main`, never shadowed by a local branch or tag) to one commit and read every input from it: the
+   records, the plan, the specification, ADRs and evidence. Only regular files count (no symbolic link or directory).
    - An unmerged plan or completion never counts.
    - A missing ref, a shallow history, a missing file or any validation error fails closed (exit 2), with no fallback.
    - The selection workflow fetches and checks the remote default branch and its CI first; a cached ref alone does not
@@ -42,7 +45,9 @@ whose closeout is externally blocked. Story order was being chosen anew after ev
 5. **Strict, deterministic order.** The selection is the first plan entry that is not complete and not deferred. A
    later entry is reached only through an explicit independent-progress rule (a plan blocker, the gate policy, or the
    historical `progress.json` `blocked` channel). Every such deferral also defers every hard and scheduling-constraint
-   dependant. Hard-stop gates (`GATE-OD6`, `G06`) are never bypassed.
+   dependant. Hard-stop gates (`GATE-OD6`, `G06`) are never bypassed: plan validation rejects any gate policy that
+   would let work continue past them, and a blocked record or blocker never hides them. A hold that does not allow
+   independent progress stops the queue when its item is reached, even if the item also waits behind a deferral.
 6. **Results.** `NEXT`, `CHECKPOINT` (an owner action is required), `BLOCKED` (with reasons and pending owner actions) or
    `COMPLETE`. Selection never authorizes, approves, merges or deploys anything.
 7. **Three work-item kinds:**
@@ -50,7 +55,9 @@ whose closeout is externally blocked. Story order was being chosen anew after ev
    - **Amendment items:** status `Approved`; completion through a post-merge record in `amendment_progress.json`.
    - **Owner-authorized work packages:** never selected, never recorded as completed.
 8. **Overrides.** An owner instruction may override only plan **order**, and only when it is recorded in the evidence.
-   It may never override a hard dependency, scheduling constraint, gate, authorization or non-bypassable blocker.
+   It may never override a hard dependency, scheduling constraint, gate, authorization or non-bypassable blocker, never
+   move an item past an open hard-stop gate that guards an earlier entry, and never apply while the queue is stopped
+   (`show` reports these as non-overridable `gate-ahead` and `queue-stopped` reasons).
 9. **Change control.** Plan changes need a reason, a `revision` increment, validation, the applicable independent review
    and owner approval, and they take effect only when merged with a green `main` CI. The plan is not reordered after
    each completed story.
@@ -61,6 +68,7 @@ whose closeout is externally blocked. Story order was being chosen anew after ev
 - OD-6 becomes the owner gate `GATE-OD6`, with hard edges from B01, K01 and W03. Every plan-gated story reaches it.
   ADR-019 (the OD-6 decision itself) is a separate owner-authorized work item and is not created here.
 - If this ADR is not Accepted on the default branch, active selection is unavailable. That is safe, because no work is
-  selected.
-- Owner-only writes to `approvedGates` and `ownerApprovedGates` and the owner's merge remain conventions, enforced by
-  review (see the evidence's enforced-versus-convention table).
+  selected. The plan can name no other decision: `approval.decision` must be this ADR.
+- Conventions, not enforced by the tools (`DEVELOPMENT_WORKFLOW.md` §9): owner-only writes to `approvedGates` and
+  `ownerApprovedGates`; owner-only plan, gate-policy and blocker-policy changes; the freshness and green-`main`-CI checks
+  before acting on a selection; the owner's merge. The selector reads the local ref; it cannot see CI.

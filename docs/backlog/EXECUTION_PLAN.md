@@ -14,12 +14,16 @@ cannot drift from it.
 **Activation.** The plan is active only after all of the following:
 - it is merged to `main`;
 - `main` CI is green;
-- its decision record, ADR-018, reads `Accepted` on `main`.
+- its decision record, ADR-018, reads exactly `- **Status:** **Accepted** by the owner on YYYY-MM-DD.` on `main`.
 
-Until then, `next` and `show` fail closed (exit 2).
+`next` and `show` enforce the first and third conditions: until ADR-018 is Accepted on the default branch they fail
+closed (exit 2). The green-CI condition is a **convention**: the selector cannot see CI, so the selection workflow checks
+it.
 
-**Freshness.** The selector reads the local `origin/main`. The selection workflow (`/next-task`) runs
-`git fetch origin main`, compares the ref with the remote head and checks that commit's `main` CI before using the result.
+**Freshness (convention).** The selector reads the local `refs/remotes/origin/main`, which is only as fresh as the last
+fetch. The selection workflow (`/next-task`) runs `git fetch origin main`, compares the ref with the remote head and
+checks that commit's `main` CI before using the result. `DEFAULT_BRANCH_REF` exists for tests only; its output is
+labelled `override-ref` and is never used for real selection.
 
 ## Selection rules (summary; ADR-018 and evidence §8.5)
 
@@ -34,10 +38,11 @@ Until then, `next` and `show` fail closed (exit 2).
 
   The deferral propagates through every hard prerequisite **and** every enforced constraint.
 - **Hard-stop gates.** `GATE-OD6` and `G06`. They produce `CHECKPOINT`, and a blocked record or a blocker never
-  bypasses them.
+  bypasses them. `validate` rejects a plan whose gate policy would let work continue past them (enforced).
 - **Amendment items.** Only those with status `Approved` are selected.
 - **Work packages.** They are never selected.
-- **Overrides.** An owner instruction may override only plan **order**, and it is recorded in the evidence.
+- **Overrides.** An owner instruction may override only plan **order**, and it is recorded in the evidence. Never while
+  the queue is stopped, and never past an open hard-stop gate that guards an earlier entry.
 
 ## Blocker policy (approved 2026-12-11, OR-4)
 
@@ -48,7 +53,7 @@ Until then, `next` and `show` fail closed (exit 2).
 | G04, G05 (human gates) | yes | the owner's approval in `progress.json` `ownerApprovedGates` |
 | GATE-OD6, G06 | **no** (hard stop) | the owner's approval: `amendment_progress.json` `approvedGates` citing the Accepted ADR-019, or `ownerApprovedGates` |
 
-Only the owner authorizes blocker-policy changes.
+Only the owner authorizes blocker-policy changes (a convention: the tools validate the policy's shape, not who wrote it).
 
 ## Change control
 
@@ -67,7 +72,7 @@ A new authorized amendment item must be integrated: `validate` rejects a plan th
 - preserves the canonical scope;
 - passes `validate`.
 
-**Review and approval:**
+**Review and approval (conventions, verified by owner review):**
 - `architect-reviewer` reviews changes to dependencies, gates, constraints, gate policy or selection rules.
 - **The owner approves every change**, including adding or releasing a blocker.
 - A change takes effect only when merged with green `main` CI.

@@ -15,7 +15,7 @@
 3. `docs/database/Database_Design.md`, `model.json`, `schema.reference.sql` — reference, not deployable migrations; reconcile API migration gaps first.
 4. `docs/api/API_Specification.md`, `openapi.yaml`, endpoint/permission/error catalogs — API contracts.
 5. `docs/design/UX_Screen_Spec.md`, design system, tokens; Figma reference in `docs/design/FIGMA.md`.
-6. `docs/backlog/stories.csv`, `technical_tasks.csv`, `acceptance_test_matrix.csv` — scope/order/criteria. `docs/backlog/progress.json` on merged default branch is completion authority; source CSV status is an immutable baseline.
+6. `docs/backlog/stories.csv`, `technical_tasks.csv`, `acceptance_test_matrix.csv` — scope/criteria. `docs/backlog/execution_plan.json` on merged default branch is order authority (policy `docs/backlog/EXECUTION_PLAN.md`, ADR-018). `docs/backlog/progress.json` on merged default branch is completion authority; source CSV status is an immutable baseline.
 7. `docs/decisions/` — approved changes supersede affected draft specs when explicit. If docs conflict, stop affected work and propose an ADR/migration/contract change; do not quietly redefine scope.
 
 ## Task execution
