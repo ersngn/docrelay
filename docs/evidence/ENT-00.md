@@ -845,7 +845,8 @@ integration and unit tests are identical to `dc09f5c` (`dc09f5c` changed two arc
 - locked restore with NuGet Audit on (no override anywhere): 0 NU19xx;
 - `dotnet list package --vulnerable --include-transitive`: 74 of 74 projects have none;
 - Release build: 0 warnings, 0 errors;
-- full suite without the `RemoteAws` category: **2,719 total, 2,716 passed, 0 failed, 3 skipped**. The skipped three are T-02 (e/f), (g) and (h), N/A because the default provider reads no data;
+- full suite without the `RemoteAws` category: **2,719 total, 2,716 passed, 0 failed, 3 N/A** (reported by the runner as
+  skipped). The three are T-02 (e/f), (g) and (h), N/A because the default provider reads no data. They are not "passed";
 - the earlier run at `8474425` was 2,718 total, 2,716 passed, 2 skipped. 2,678 before ENT-00 plus 40 = 2,718; the review fixes added (h), giving 2,719.
 
 **ENT-00 tests:**
@@ -855,7 +856,7 @@ integration and unit tests are identical to `dc09f5c` (`dc09f5c` changed two arc
 
 **After `dc09f5c`:**
 - comment wording in six test files;
-- one reviewed entry in `scripts/tests/test_ci_scope.py` (below);
+- one reviewed entry in `scripts/tests/test_ci_scope.py`, later replaced by a classifier rule (below and §22);
 - this evidence.
 
 **Repository:**
@@ -865,15 +866,16 @@ integration and unit tests are identical to `dc09f5c` (`dc09f5c` changed two arc
 - **Gitleaks 8.30.1** over `origin/main..HEAD`: no leaks.
 - **Change classification:** backend only, no frontend and no contract change.
 
-**Script test and the reviewed entry.** The repository's path-reference check first failed on comments that named
-repository paths, which were reworded. It then flagged ARCH-E4's real read of `docs/api/API_Specification.md`, which the
-classifier treats as documentation. That read is listed as one reviewed entry in `DOCUMENT_POINTERS`, with its
-justification, following the `BackendStandardsTests` precedent:
-- a specification-only change is covered by the always-on dependency-plan validator, which derives the same gated set from
-  this file;
-- the drift test re-checks on every backend run.
-
-The classifier logic is unchanged.
+**Script test (history; the current state is §22).**
+- **Comments:** the repository's path-reference check first failed on comments that named repository paths. They were
+  reworded.
+- **The real read:** the check then flagged ARCH-E4's real read of `docs/api/API_Specification.md`, which the classifier
+  then treated as documentation.
+- **`15c0da4`:** a reviewed `DOCUMENT_POINTERS` entry covered that read.
+- **`8d76458`:** the owner did not accept that entry. It was **removed**. `scripts/ci_scope.py` now classifies the
+  specification as a backend test input (one exact-path rule), so the read needs no exception.
+- **Policy:** `docs/development/CI_EXECUTION_POLICY.md` §2 lists the rule.
+- **CI tier:** because `scripts/ci_scope.py` itself changed, the change selects every scope.
 
 **CI:** the PR CI on the exact head is recorded on the PR and in the final report; recording it here would change the head.
 
@@ -939,3 +941,66 @@ The classifier logic is unchanged.
 - **Completion record:** after the owner's merge and a green `main` CI, a separate documentation PR records `amendment_progress.json` `completed.ENT-00` and sets the row status to `Completed`.
 - **Evidence for that record:** this file, citing **§10.37 PLAN_RESTRICTED** with P-01 and T-03.
 - **Until then:** no backlog file is changed.
+
+## 22. Final owner review and CI coverage correction (2026-12-11)
+
+**Owner disposition.** The implementation and verification report for head `15c0da4` (CI run 48725278990) was accepted,
+subject to one CI coverage correction. The following owner dispositions are final.
+
+- **N/A cases accepted.**
+  - T-02 (e/f) (data-reading workspace isolation), (g) (provider data-access failure) and (h) (cross-request cache) are
+    accepted as N/A for `NoEntitlementQuery` only.
+  - They stay **mandatory for B01's data-reading provider**; B01 does not inherit the N/A disposition.
+  - **Counts:** 2,719 total, 2,716 passed, 0 failed, 3 N/A. Not "2,719 passed".
+- **Negative controls accepted.**
+  - 19 killed.
+  - NC-E06 is equivalent for ENT-00, with the separate evidence that the existing C01 suite kills it (§17.5).
+  - The ENT-00 mutation count is not inflated by that C01 kill.
+- **Transaction-boundary limitations accepted** for the current always-denying provider (§18).
+  - ARCH-E3, the bootstrap exclusion and the existing production pipeline are kept.
+  - **B01 must establish a real joinable-transaction guarantee for its data-reading provider.**
+  - The delegate convention and the per-handler verification obligations stay.
+  - Static checks alone do not guarantee every future runtime invocation.
+- **OD-6** stays unresolved, with its deadline (§19). ADR-012, the SAD and the module-cycle enforcement are unchanged.
+
+**The original coverage gap.**
+- **What the entry relied on:** the `DOCUMENT_POINTERS` entry added in `15c0da4` treated a change to
+  `docs/api/API_Specification.md` as documentation-only, and relied on the always-on dependency-plan validator.
+- **Why that is not enough:** the validator checks only that each owning story **reaches** ENT-00. It does not check that
+  the specification's gated operations **equal** `EntitlementDimension` and `openapi.yaml`. A specification-only change
+  could therefore drift the entitlement inventory while documentation-only CI stayed green.
+
+**The correction** (commit `8d76458`).
+- **`scripts/ci_scope.py`:** one exact-path rule, `docs/api/API_Specification.md` → backend ("read by the entitlement-dimension
+  drift test, ENT-00 ARCH-E4").
+  - It sits in the block of executable inputs under `docs/`, next to the error catalog, the raw-SQL inventory and the
+    storage validation matrix, and before the generic documentation rule.
+  - Nothing else under `docs/` changes scope.
+  - The workflow, the gate and the conservative classification of CI orchestration files are unchanged.
+- **`scripts/tests/test_ci_scope.py`:**
+  - the ENT-00 `DOCUMENT_POINTERS` entry is **removed**; no other exception is touched;
+  - test 11 no longer asserts the old documentation-only result for the specification;
+  - the new test 11b proves:
+    - the specification alone selects the backend;
+    - together with `openapi.yaml` it gives the full scope;
+    - the PRD, the SAD, `Implementation_Guide.md`, the permission matrix, the endpoint catalog and an evidence file stay
+      documentation-only;
+  - test 17 still proves that a change to the classifier selects every scope;
+  - the path-reference guard passes **without** the exception, and is now anchored on ARCH-E4's real read
+    (`Path.Combine` segments of the specification), so it cannot pass vacuously.
+
+**Focused verification.**
+- **Script tests:** 220 of 220.
+- **Controlled drift test.** One temporary, uncommitted mutation: W03's `AcceptInvitation` no longer listed
+  `PLAN_RESTRICTED` or `QUOTA_EXCEEDED`, while `InviteMember` stayed gated. Results:
+  - **dependency-plan validator:** **passes**. W03 still reaches ENT-00; the gated stories are unchanged;
+  - **old classifier (`15c0da4`):** the change is documentation, no scope;
+  - **corrected classifier:** **backend**;
+  - **ARCH-E4:** **fails** ("Expected: AcceptInvitation").
+
+  The specification was restored byte-identical (same blob hash), and ARCH-E4 passes again. The approved operation
+  inventory is unchanged.
+- **Production code:** unchanged since `dc09f5c`. The §17 implementation evidence remains valid.
+
+**Remaining limitations:** §18. CI results for the final head are on the PR (see the final report).
+
