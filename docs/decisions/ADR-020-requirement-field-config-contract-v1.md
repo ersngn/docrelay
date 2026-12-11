@@ -8,8 +8,10 @@
   configuration: T02, T03, K01, K03, K05, A03, D02, R01, R02, R03 (T01 evidence §12).
 - **Identifier:** ADR-019 is reserved for the OD-6 module-cycle decision (`dependency_amendments.csv` `GATE-OD6`);
   ADR-020 was verified unused in `docs/`, `scripts/`, `.claude/` and `CLAUDE.md`.
-- **Owner decision recorded in this text:** MA-1 option A (2026-12-11): both the received text and the canonical text
-  must satisfy the contract's length limits.
+- **Owner decisions recorded in this text:** MA-1 option A (2026-12-11): both the received text and the canonical text
+  must satisfy the contract's length limits. The owner also approved the **directions** of C-1 to C-9 on 2026-12-11
+  (C-9 subject to a size verification, done below); the fallbacks therefore apply only if the owner declines a
+  clarification in this final text.
 - **Amends (on acceptance):** no OpenAPI schema keyword. The accepted clarifications are recorded in
   `API_Specification.md` §2 and in the `description` texts of the affected `openapi.yaml` schemas. C-9 additionally
   adds a documented `413` response (`PAYLOAD_TOO_LARGE`) to `createTemplate`, `replaceTemplateFields` and
@@ -36,13 +38,18 @@ normalization and size. Scratch experiments for T01 (evidence §2.1–§2.3) est
 - PostgreSQL rejects `\u0000` in `jsonb`;
 - `JsonDocument` keeps the last of duplicate members unless duplicates are disallowed;
 - JavaScript `"kıl".toUpperCase() === "kil".toUpperCase()` is `true`, `.NET` disagrees; `.NET` invariant ignore-case
-  comparison treats `"a"` and `"a​"` as equal;
+  comparison treats `"a"` and `"a\u200B"` as equal;
 - NFC can lengthen text: U+0958 becomes 2 code points, U+FB2C becomes 3 (identically in .NET and JavaScript); NFD
-  `"é"` shrinks to 1;
+  `"e\u0301"` shrinks to 1;
 - `ajv` (2020-12) counts `maxLength` in code points on the string as received: a 160-character label plus one trailing
   space is invalid; 158 characters plus two spaces is valid;
-- the largest schema-valid `createTemplate` body in normal encoding is 10.24 MiB; with every character
-  `\u`-escaped it is 30.77 MiB.
+- the largest valid `createTemplate` body is 10.24 MiB with 4-byte UTF-8 text and mandatory escapes only, but
+  **15.23 MiB as written by `System.Text.Json` with default options and 15.27 MiB by Python `json.dumps` defaults**
+  (both escape every non-ASCII character as `\uXXXX`; measured with Turkish `ş` text); with every character
+  `\u`-escaped, including ASCII letters, it is 30.77 MiB;
+- PostgreSQL rejects a raw control character (U+0001) inside JSON text ("must be escaped") and accepts it escaped;
+- .NET `Regex.IsMatch("abc\n", "^[a-z][a-z0-9_]*$")` is `true` (`$` matches before a final LF) while JavaScript's is
+  `false`.
 
 **Required by the contract or a standard, not clarifications** (the boundary): every OpenAPI bound on the text as
 received (MA-1 option A); min ≤ max and "ordered fields unique" (API §2); unknown members and `null` rejected (API §2);
@@ -90,7 +97,8 @@ backend; frontend; schema-validator coverage; tests (T01 evidence §14).
 - **Fallback (declined):** bounds are still decided on the token text and stored exactly; the 15-digit envelope and
   relation 3's magnitude rule are dropped (relation 3's scale rule stays); the TypeScript client may round values
   beyond 15 significant digits, which leaves API-24 unresolved for them (a later decision, e.g. a string-typed bound in
-  `schemaVersion` 2). Silent server-side rounding is never introduced.
+  `schemaVersion` 2). Silent server-side rounding is never introduced; a bound that the port type (`decimal`) cannot
+  represent exactly is still rejected (400 `INVALID_FORMAT`).
 - **Backend:** codec token parser; Domain relation rules. **Frontend:** digit counting on the typed string (never on
   a `Number`), locale decimal input (`1,5` → `1.5`), canonical decimal sent. **Schema validator:** sees values only;
   envelope fixtures are schema-valid and marked "400 by C-1"; values a double cannot carry are ".NET only".
@@ -141,8 +149,8 @@ backend; frontend; schema-validator coverage; tests (T01 evidence §14).
 - **Compatibility:** accepts CR that a rejection rule would refuse; received text longer than 2000 code points is
   rejected even when its normalized form would fit (MA-1 option A).
 - **Alternative:** reject CR — refuses ordinary Windows-pasted text.
-- **Fallback (declined):** CR is kept as sent and counted; C-6's `helpText` rule then also allows CR (fallback
-  interaction F-4/6).
+- **Fallback (declined):** CR is kept as sent and counted; C-6's `helpText` rule then also allows CR; the canonical
+  writer escapes it as `\r` (fallback interactions).
 - **Backend:** Domain text rule. **Frontend:** the same normalization before counting and sending. **Schema
   validator:** checks the received length (CR counts); fixtures with CR expect their LF canonical form.
 - **Tests:** TM-51, TM-72.
@@ -156,8 +164,11 @@ backend; frontend; schema-validator coverage; tests (T01 evidence §14).
     duplicate envelope member, `fields` not an array) → exactly **one** 400 error at `body`; an oversized body → 413
     (C-9).
   - Otherwise at most **10** errors per response, in **canonical order** (field index, then the contract's member
-    order, then array index), independent of input member order; the codec reports `Truncated` when more problems
-    exist and stops collecting once the cap is reached; consumers keep the cap across all fields and validators.
+    order, then array index), independent of input member order. The codec evaluates whole fields: after each field it
+    sorts that field's problems, and it stops only at a field boundary once at least `cap` problems are collected, so
+    the listed errors never depend on member order. `Truncated` is true when more than `cap` problems were found or
+    fields remained unevaluated when collection stopped. The cap (`maxProblems`) must be 1–100; any other value is a
+    programming error (`ArgumentOutOfRangeException`). Consumers keep the cap across all fields and validators.
   - The structural and value stage (400) runs first; the relation stage (422) runs only when the first found nothing.
   - A request with any problem never succeeds: the cap limits only what is listed.
   - Unknown member names are never echoed (errors at the parent path); paths never exceed 200 characters.
@@ -177,15 +188,20 @@ backend; frontend; schema-validator coverage; tests (T01 evidence §14).
   API §2 asks for trim/normalization and rejects whitespace-only mandatory strings. The C01 owner decision A was scoped
   to `externalRef` and is **not** applied here; this decision applies only to `FieldInput` members.
 - **Proposal — validation order for every text member (MA-1 option A):**
-  1. decode the JSON string from the raw UTF-8 (invalid UTF-8 or a malformed escape → 400 `INVALID_FORMAT`);
+  1. decode the JSON string from the raw UTF-8; input that is not well-formed JSON (invalid UTF-8, a malformed escape,
+     a syntax error, excessive depth) cannot be decoded member by member and yields exactly one 400 `INVALID_FORMAT`
+     at the caller's path prefix for the whole input;
   2. reject NUL (`INVALID`) and unpaired surrogate escapes (`INVALID_FORMAT`);
   3. **received length**: count the decoded string's Unicode code points (not UTF-8 bytes, escape lengths, UTF-16
      units or grapheme clusters) and check the OpenAPI limit (length 0 where at least 1 is required → `REQUIRED`;
      above the maximum → `TOO_LONG`);
   4. apply only the member's permitted normalization (table);
-  5. canonical checks, in this order, first failure reported: whitespace-only or empty → `REQUIRED`; option value edge
-     whitespace → `INVALID_FORMAT` (C-7); prohibited control or line-separator characters → `INVALID`; `fieldKey`
-     pattern → `INVALID_FORMAT`; **canonical length** above the maximum (for example after NFC expansion) → `TOO_LONG`;
+  5. canonical checks, in the owner's order, first failure reported: **canonical length** above the maximum (for example
+     after NFC expansion) → `TOO_LONG`; then, **for members with a minimum length of 1 only**, empty or whitespace-only →
+     `REQUIRED` (a whitespace-only `helpText` canonicalizes to `""` and is kept, not made absent); then the member rules:
+     option value edge whitespace → `INVALID_FORMAT` (C-7); prohibited control or line-separator characters → `INVALID`;
+     `fieldKey` must match `^[a-z][a-z0-9_]*$` as a **full-string** match (no trailing-LF tolerance, unlike .NET `$`) →
+     `INVALID_FORMAT` (control characters in a `fieldKey` therefore report `INVALID_FORMAT`);
   6. relations (C-8, C-1, C-3, min ≤ max) → 422;
   7. canonical output only after every check passes.
 
@@ -203,7 +219,8 @@ backend; frontend; schema-validator coverage; tests (T01 evidence §14).
   **W** is the explicit set of Unicode White_Space code points: U+0009–U+000D, U+0020, U+0085, U+00A0, U+1680,
   U+2000–U+200A, U+2028, U+2029, U+202F, U+205F, U+3000. Server and UI use this list (no platform `Trim`: .NET's
   includes U+0085 and excludes U+FEFF; JavaScript's the reverse). Because trimming runs before the control check, a
-  label of only U+0085 is `REQUIRED`, while `"a\u0085b"` is `INVALID`. No other Unicode category is banned; non-ASCII
+  label of only U+0085 is `REQUIRED`, while `"a\u0085b"` is `INVALID`. A label of only U+FEFF or U+200B is accepted
+  (format characters are not in W and are not banned). No other Unicode category is banned; non-ASCII
   text, format characters and emoji are allowed.
 - **Rationale:** the received limit is the contract (MA-1); NUL and unpaired surrogates are storage safety; control and
   line-separator characters carry no meaning in single-line display text; NFC gives one length and one equality for
@@ -217,7 +234,8 @@ backend; frontend; schema-validator coverage; tests (T01 evidence §14).
 - **Fallback (declined):** keep the received-length check (contract), trimming and the whitespace-only rule (API §2),
   and reject NUL and unpaired surrogates (storage safety: these cannot fall back); store other text as sent (no NFC, no
   control-character rule); the canonical length then equals the trimmed received length; C-8 compares labels after
-  trimming only (interaction F-6/8).
+  trimming only; the canonical writer escapes stored controls as `\u00XX`, which can make a maximal valid body about
+  15.2 MiB (inside the recommended 16 MiB C-9 budget, outside 12 MiB).
 - **Backend:** Domain text rules. **Frontend:** the same W set, NFC (`normalize("NFC")`), code-point counting on both
   received and normalized text; the UI does not test unassigned code points (the server decides). **Schema
   validator:** enforces the received limits; normalization, canonical-length and character rules are backend rules
@@ -260,12 +278,17 @@ backend; frontend; schema-validator coverage; tests (T01 evidence §14).
   maps to `PAYLOAD_TOO_LARGE` (`ProblemCatalog.ForFrameworkStatus`); the three operations document no 413; Contacts uses
   a 16 KiB limit with 400 `TOO_LONG` (unchanged by this ADR).
 - **Proposal:**
-  - **Budget 12 MiB (12 582 912 bytes)** for request bodies that carry `FieldInput` lists. Measured on the largest
-    schema-valid `createTemplate` body (100 fields, each `single_choice` with 100 options, every text member at its
-    received maximum, all text made of 4-byte UTF-8 characters, mandatory escapes only): **10.24 MiB**; the same body
-    with every text character as a 2-byte escape: 5.24 MiB. The budget leaves about 17 % for insignificant whitespace.
-  - **Intentional transport restriction:** a valid configuration written with gratuitous `\uXXXX` escapes can reach
-    30.77 MiB and is refused with 413; such a body already exceeds the host default.
+  - **Budget (recommended, revised after verification): 16 MiB (16 777 216 bytes)** for request bodies that carry
+    `FieldInput` lists. Measured on the largest valid `createTemplate` body (100 fields, each `single_choice` with 100
+    options, every text member at its received maximum): **10.24 MiB** with 4-byte UTF-8 text and mandatory escapes;
+    **15.23 MiB** as written by `System.Text.Json` defaults and **15.27 MiB** by Python `json.dumps` defaults, which
+    escape every non-ASCII character (BMP text, e.g. Turkish). The originally proposed 12 MiB would therefore refuse
+    maximal templates written by the platform's own default serializer; 16 MiB admits them with about 5 % margin.
+  - **Intentional transport restriction:** a valid configuration with every character escaped, ASCII letters included
+    (30.77 MiB), or with heavy pretty-printing of a maximal body, is refused with 413; the fully escaped form already
+    exceeds the host default.
+  - **Alternative kept for the owner:** 12 MiB, accepting that maximal templates from default-escaping serializers
+    (`System.Text.Json` and Python defaults) are refused; clients must then send UTF-8 without `\u` escapes.
   - Enforced on the **bytes actually read**, while reading (no `Content-Length`, chunked bodies included); a
     `Content-Length` above the budget is refused before reading; nothing beyond the budget is buffered.
   - Over the budget → **413 `PAYLOAD_TOO_LARGE`** (body-level Problem, no `errors[]`); documented as above.
@@ -273,23 +296,25 @@ backend; frontend; schema-validator coverage; tests (T01 evidence §14).
     `body`.
   - The transport budget is separate from the business limits (100 fields, 100 options, lengths), which remain 400/422
     field errors.
-  - **Memory is not the wire limit.** Per request: the body buffer (≤ 12 MiB; up to twice that transiently while a
-    body without `Content-Length` grows); two `ParseList` calls (validator and handler), each allocating the decoded
-    strings and the canonical strings (UTF-16), estimated at no more than 8 × the body size per call and dropped after
-    the validator call; peak live memory estimated at about 10 × the body size (≈ 120 MiB at the budget, far less for
-    realistic templates). The implementation must measure and enforce a declared bound (TM-81), and T02/K01 must add a
-    concurrency limit for these routes (for example at most 2 concurrent requests with bodies above 1 MiB per instance)
-    in addition to the existing per-session rate limits.
+  - **Memory is not the wire limit.** Per request: the body buffer (≤ the budget; up to twice that transiently while a
+    body without `Content-Length` grows); every `ParseList` call is counted — two (validator and handler), three if T02
+    fingerprints `createTemplate` canonically (O-T02-5); each allocates decoded and canonical strings (UTF-16), worst for
+    ASCII text, whose UTF-16 form is twice its UTF-8 size; the validator's outcome is unreachable before the handler's
+    call. The implementation declares both a ratio and an **absolute** bound at the budget, measured on an ASCII-maximal
+    and a 4-byte-maximal body, and sets the bound at the measured value plus a stated margin (TM-81). T02/K01 take a
+    concurrency permit for these routes **before or while buffering**, independently of authorization (a non-member must
+    not be able to force unbounded concurrent buffering), in addition to the existing per-session rate limits.
 - **Rationale:** a derived, bounded budget prevents unbounded buffering while accepting every valid body in normal
   encoding.
-- **Compatibility:** rejects bodies over 12 MiB that the host default would read; adds a documented 413.
+- **Compatibility:** rejects bodies over 16 MiB that the host default (30 000 000 bytes) would read; adds a documented
+  413.
 - **Alternative:** the 30 MB host default only (larger buffers and memory for no valid use); 33 MiB to admit fully
   escaped bodies (≈ 3× the memory for an encoding no client needs).
 - **Fallback (declined):** the host default (30 000 000 bytes, framework 413) stays the only limit, still enforced on
-  bytes read; memory estimates scale by about 2.4×; the concurrency limit remains required.
+  bytes read; memory estimates scale accordingly (about 1.8× of 16 MiB); the concurrency limit remains required.
 - **Backend:** consumer endpoint reader (T02, K01, the T01 probe). **Frontend:** none (an editor never approaches the
   budget). **Schema validator:** n/a.
-- **Tests:** TM-70, TM-71, TM-81.
+- **Tests:** TM-70, TM-71, TM-81, TM-92.
 
 ## Fallback interactions
 
@@ -300,14 +325,15 @@ backend; frontend; schema-validator coverage; tests (T01 evidence §14).
 | C-3 | none (the value stays rejected as unrepresentable) | TM-22 |
 | C-4 | C-6 `helpText` allows CR; canonical help text keeps CR | TM-51, TM-72 |
 | C-5 | T02/K01 cap obligation becomes 100 | TM-17, TM-43 |
-| C-6 | no NFC and no control rule (NUL and unpaired surrogates stay rejected); canonical length = trimmed received length; C-8 labels compared after trimming only | TM-12, TM-13, TM-48–TM-50, TM-73, TM-74 |
+| C-6 | no NFC and no control rule (NUL and unpaired surrogates stay rejected); canonical length = trimmed received length; C-8 labels compared after trimming only; stored controls written as `\u00XX` (a maximal body up to about 15.2 MiB: within 16 MiB, not within 12 MiB) | TM-12, TM-13, TM-48–TM-50, TM-73, TM-74 |
 | C-7 | values with edge whitespace accepted; C-8 value equality unchanged | TM-11, TM-74 |
 | C-8 | only option values unique | TM-15 |
-| C-9 | host default only | TM-70, TM-71, TM-81 |
+| C-9 | host default only | TM-70, TM-71, TM-81, TM-92 |
 
 **Never subject to fallback:** the received-length limits (contract), duplicate-member rejection (RFC 8259), NUL and
 unpaired-surrogate rejection (storage safety), whitespace-only mandatory strings (API §2), min ≤ max and unique option
-values (API §2, UX). A combination of declined clarifications that would contradict one of these is not implemented.
+values (API §2, UX), a value the port types cannot represent exactly → 400 `INVALID_FORMAT` (never rounded), and the
+canonical writer escaping every control character it writes (PostgreSQL rejects raw controls in JSON text). A combination of declined clarifications that would contradict one of these is not implemented.
 
 ## Consequences
 
