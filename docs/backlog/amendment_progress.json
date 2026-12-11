@@ -33,6 +33,17 @@
       "securityTests": "ADR-015 §10.20–§10.28, §10.39, §10.40",
       "verification": "Main push run 48060791493 attempt 2 (2026-12-10), range c9b3c78..9a09d9f, backend+frontend+contract, CI gate green, .NET 2192/2192; no pre-merge CI (billing), recorded as a process deviation in evidence §24",
       "scope": "Development completion. Production sending stays disabled until configured; the production gates and accepted limitations of evidence §22–§23 remain open"
+    },
+    "ENT-00": {
+      "evidence": "docs/evidence/ENT-00.md",
+      "mergedCommit": "f49aacc3d1a84525acec20a17893270a2dabbc39",
+      "pr": "#53",
+      "mergedOn": "2026-12-11",
+      "approvedHead": "2d14227816509bc64d732fa1a7b2af8a553980cc",
+      "securityTests": "ADR-015 §10.37 PLAN_RESTRICTED (ENT-00 part; the W01 part stays W01's): P-01 (all nine gated dimensions 409 PLAN_RESTRICTED from the production default, TR/EN, zero effect) and T-03 (an effect written before the check is rolled back), with positive controls P-02/T-03b and the transaction-sharing proof T-01; evidence §17.3–§17.4",
+      "verification": "Main push run 48734758533 on f49aacc (2026-12-11): CI gate green, all scopes, visual matrix compared; .NET 2719 total, 2716 passed, 0 failed, 3 N/A (T-02 (e/f), (g), (h): N/A only for NoEntitlementQuery). Pre-merge ready-for-review run 48732319855 on 2d14227 green. ENT-00 added 41 test cases; negative controls 19 of 20 killed (NC-E06 equivalent for ENT-00, killed separately by the C01 suite); script tests 220/220; vulnerability audit 74/74 clean",
+      "scope": "Fail-closed entitlement port only, proven through a test-only gated probe; no production gated operation exists yet. Accepted limitations (evidence §18, §22): the default cannot distinguish standalone from joinable transactions at runtime (ARCH-E3 and its bootstrap exclusion enforce it statically); the delegate case is convention-based; T-02 (e/f), (g), (h) are mandatory for B01",
+      "laterNote": "Not closed by ENT-00: B01 provider replacement, its provider-contract cases and a real joinable-transaction guarantee; each gated story's (W03, K01, K02, K04, K05, D02, B03) transaction-bound gate and replay semantics; OD-6 module-cycle architecture decision, required before the first of W03, K01, D02 or B01 (evidence §19)"
     }
   }
 }

@@ -7,8 +7,8 @@
 - **Risk level:** HIGH (§3).
 - **Branch / baseline:** `task/ENT-00-entitlement-port`, from `main` `9df9dac` (the merge of PR #52).
 - **Status:** design **revision 3** (`dcca7e5`), **approved by the owner on 2026-12-11** (§16). It applies architect rounds 1
-  and 2 (§15); revision 1 was `471ebe0`, revision 2 `5525eec`. **Implemented** (§17), reviewed, and awaiting the owner's
-  merge. **Not complete:** completion is recorded after the merge (§21).
+  and 2 (§15); revision 1 was `471ebe0`, revision 2 `5525eec`. **Implemented** (§17) and reviewed. **Merged** by the owner
+  as `f49aacc` (PR #53) with green `main` CI. **Completed** in `amendment_progress.json` (§23).
 
 ## 1. Closure gate and eligibility (verified 2026-12-11)
 
@@ -1003,4 +1003,96 @@ subject to one CI coverage correction. The following owner dispositions are fina
 - **Production code:** unchanged since `dc09f5c`. The §17 implementation evidence remains valid.
 
 **Remaining limitations:** §18. CI results for the final head are on the PR (see the final report).
+
+## 23. Formal completion (recorded 2026-12-11)
+
+**Merge:**
+
+| Item | Value |
+|---|---|
+| PR | #53, merged by the owner as `f49aacc3d1a84525acec20a17893270a2dabbc39` (2026-12-11 07:14 UTC) |
+| Approved head | `2d14227816509bc64d732fa1a7b2af8a553980cc`, the PR's head at merge |
+| Merge content | the parents are `9df9dac` and `2d14227`. The merge's tree (`065d7e5`) equals the tree of `2d14227`, so the merge contains exactly the reviewed content |
+| Pre-merge CI | the ready-for-review run 48732319855 on `2d14227`: `CI gate` green, every job selected and passed, including the visual matrix compare. Before it, the draft run 48731523476, also green |
+| Post-merge `main` push CI | run 48734758533 on `f49aacc`: **`CI gate` green**. Every job passed: hygiene, classification, backend, frontend, portal and marketing browser tests, identity end-to-end, OpenAPI check, and UI components with the visual matrix compare |
+
+**Results, verified from the `main` run's log (not copied from the PR):**
+- **.NET:** total 2,719, passed 2,716, failed 0, **N/A 3**. The three are T-02 (e/f), (g) and (h), N/A only for
+  `NoEntitlementQuery`.
+- **Test cases:** ENT-00 added 41 (2,678 → 2,719).
+
+**Results from the ENT-00 runs:**
+- **Negative controls:** 19 of 20 killed, run on the final code (§17.5). NC-E06 is equivalent for ENT-00 and is killed
+  separately by the existing C01 suite, which is not counted as an ENT-00 kill.
+- **Script tests:** 220 of 220.
+- **Vulnerability audit:** 74 of 74 projects clean.
+
+**Which evidence is which:**
+- **Historical:** the earlier negative-control runs, and the `8474425` and `15c0da4` counts.
+- **Final implementation evidence:** `dc09f5c` and §17.
+- **Final CI evidence:** this section.
+
+**Prerequisites verified on `f49aacc`:**
+- F03 is complete (`progress.json`).
+- GATE-ADR015 is approved, and ADR-015 is Accepted.
+- The amended dependency graph is acyclic (`check_dependency_plan.py`).
+- ADR-012 lockstep holds: Microsoft packages and dotnet-ef at 10.0.16, Cbor 11.0.1, SDK 10.0.405.
+- NuGet Audit is enabled, with no override in any props, targets or project file.
+- No Blocker or Major is open.
+
+**Canonical acceptance (ADR-015 §7, §10.37, A9.5).**
+
+| Requirement | Status | Evidence |
+|---|---|---|
+| `IEntitlementQuery` and `EntitlementDecision` in Billing.Contracts, dependency-free | met | ARCH-E1, U-02 |
+| `NoEntitlementQuery` registered by Billing.Infrastructure; `None` for every workspace and dimension | met | U-01, U-05, T-07, P-01 |
+| a plan-gated command checks the port inside its transaction | met **for the test-only probe** | P-06, T-01, U-03, ARCH-E3 |
+| `None` → 409 `PLAN_RESTRICTED`, with no side effect | met | P-01, T-03, P-03, T-04 |
+| a test-only gated probe proves it | met | §8, §17 |
+| the evidence cites **§10.37 PLAN_RESTRICTED** | met | P-01 and T-03 (§17.3), with the positive controls P-02 and T-03b (business effect and receipt observable when granted) and the transaction-sharing proof T-01 (§17.4) |
+
+**Scope of the proof.** ENT-00 proves the entitlement port through a **test-only gated probe**. No production plan-gated
+operation exists yet; each gated story must prove its own gate. W01's separate §10.37 evidence ("§10.37 W01 part":
+`S10_36`, `S10_37_W01_part_…`) is unchanged and remains W01's.
+
+**The CI coverage correction (accepted by the owner):**
+- `docs/api/API_Specification.md` is classified as a backend test input (`scripts/ci_scope.py`), with its classification
+  regression tests (test 11b and the anchored path-reference guard).
+- The ENT-00 `DOCUMENT_POINTERS` exception was removed.
+- The controlled `AcceptInvitation` drift test is recorded in §22.
+- Unchanged: the OpenAPI classification, the conservative CI-orchestration classification, and the documentation-only
+  classification of unrelated documents.
+
+**Accepted limitations (kept explicit; not satisfied by ENT-00):**
+- T-02 (e/f), (g) and (h) are N/A only for `NoEntitlementQuery`, and **mandatory for B01's data-reading provider**.
+- The default provider cannot tell a standalone transaction from a joinable one at runtime. ARCH-E3 and its bootstrap
+  exclusion stay in force, and **B01 must establish a real joinable-transaction guarantee**.
+- The delegate-invocation case is convention-based.
+- Static checks do not guarantee every future runtime invocation. **Every gated story must prove its own
+  transaction-bound enforcement and its replay semantics (OD-2's boundary).**
+
+**OD-6:** still unresolved. A separate module-cycle architecture decision is required before the first of W03, K01, D02 or
+B01. The owner's preferred direction is a narrowly constrained Contracts-only module-graph exception, subject to an
+independent architecture review. ADR-012, the SAD, the module-cycle enforcement and the architecture tests are unchanged.
+
+**Open obligations, unchanged:**
+- B01: provider replacement, contract verification and transaction guarantees;
+- every gated story's entitlement and replay verification;
+- OD-6;
+- K01: the recipient-snapshot behavioural test;
+- W04 and H04: lifecycle serialization;
+- AT-01;
+- D01-T04;
+- G01-T04 and its source-integrity proposal;
+- the Ops-surface design obligation;
+- deployment-level search redaction;
+- every production-readiness and legal gate.
+
+**Records changed by this completion:**
+- `docs/backlog/amendment_progress.json` `completed.ENT-00`;
+- the ENT-00 row's status in `docs/backlog/dependency_amendments.csv`: `Proposed` → `Completed`, following the W00,
+  F04-T04 and I01-T04 convention;
+- this section.
+
+There is no `progress.json` entry, and no code, test, contract or CI change.
 
