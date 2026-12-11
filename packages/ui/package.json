@@ -39,7 +39,9 @@
     "./side-nav": "./src/components/shell/SideNav.tsx",
     "./page-header": "./src/components/shell/PageHeader.tsx",
     "./recipient-shell": "./src/components/shell/RecipientShell.tsx",
-    "./ops-shell": "./src/components/shell/OpsShell.tsx"
+    "./ops-shell": "./src/components/shell/OpsShell.tsx",
+    "./field-config-editor": "./src/components/forms/FieldConfigEditor.tsx",
+    "./requirement-field-draft": "./src/requirement-fields/draft.ts"
   },
   "scripts": {
     "lint": "eslint .",

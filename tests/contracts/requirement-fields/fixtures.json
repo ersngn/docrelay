@@ -1,0 +1,2639 @@
+{
+ "version": 1,
+ "description": "Synthetic requirement-field fixtures (T01 design section 10.2). S: schema-representable; N: normalization or semantic (schema-valid, decided by the named clarification); L: lexeme-only (raw JSON text, .NET only). Expectations follow ADR-020 and the T01-T01 codec tests; T01-T03 verifies them against the .NET codec and ajv.",
+ "fixtures": [
+  {
+   "id": "valid-minimal-file",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "file",
+     "config": {
+      "schemaVersion": 1,
+      "maxFiles": 1,
+      "maxBytes": 1000,
+      "allowedMime": [
+       "application/pdf"
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "outcome": "valid",
+    "canonical": [
+     {
+      "fieldKey": "field_0",
+      "label": "Label",
+      "isRequired": true,
+      "position": 0,
+      "type": "file",
+      "config": {
+       "schemaVersion": 1,
+       "maxFiles": 1,
+       "maxBytes": 1000,
+       "allowedMime": [
+        "application/pdf"
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "valid-minimal-short_text",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": "valid",
+    "canonical": [
+     {
+      "fieldKey": "field_0",
+      "label": "Label",
+      "isRequired": true,
+      "position": 0,
+      "type": "short_text",
+      "config": {
+       "schemaVersion": 1,
+       "minLength": 0,
+       "maxLength": 200
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "valid-minimal-long_text",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "long_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 5000
+     }
+    }
+   ],
+   "expect": {
+    "outcome": "valid",
+    "canonical": [
+     {
+      "fieldKey": "field_0",
+      "label": "Label",
+      "isRequired": true,
+      "position": 0,
+      "type": "long_text",
+      "config": {
+       "schemaVersion": 1,
+       "minLength": 0,
+       "maxLength": 5000
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "valid-minimal-number",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "number",
+     "config": {
+      "schemaVersion": 1,
+      "scale": 0
+     }
+    }
+   ],
+   "expect": {
+    "outcome": "valid",
+    "canonical": [
+     {
+      "fieldKey": "field_0",
+      "label": "Label",
+      "isRequired": true,
+      "position": 0,
+      "type": "number",
+      "config": {
+       "schemaVersion": 1,
+       "scale": 0
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "valid-minimal-date",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "date",
+     "config": {
+      "schemaVersion": 1
+     }
+    }
+   ],
+   "expect": {
+    "outcome": "valid",
+    "canonical": [
+     {
+      "fieldKey": "field_0",
+      "label": "Label",
+      "isRequired": true,
+      "position": 0,
+      "type": "date",
+      "config": {
+       "schemaVersion": 1
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "valid-minimal-single_choice",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "single_choice",
+     "config": {
+      "schemaVersion": 1,
+      "options": [
+       {
+        "value": "yes",
+        "label": "Yes"
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "outcome": "valid",
+    "canonical": [
+     {
+      "fieldKey": "field_0",
+      "label": "Label",
+      "isRequired": true,
+      "position": 0,
+      "type": "single_choice",
+      "config": {
+       "schemaVersion": 1,
+       "options": [
+        {
+         "value": "yes",
+         "label": "Yes"
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "label-160",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": "valid",
+    "canonical": [
+     {
+      "fieldKey": "field_0",
+      "label": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "isRequired": true,
+      "position": 0,
+      "type": "short_text",
+      "config": {
+       "schemaVersion": 1,
+       "minLength": 0,
+       "maxLength": 200
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "label-161",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].label",
+      "code": "TOO_LONG"
+     }
+    ]
+   }
+  },
+  {
+   "id": "label-160-plus-space",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].label",
+      "code": "TOO_LONG"
+     }
+    ]
+   }
+  },
+  {
+   "id": "label-158-plus-2-spaces",
+   "category": "N",
+   "clarification": "C-6",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  ",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": "valid",
+    "canonical": [
+     {
+      "fieldKey": "field_0",
+      "label": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "isRequired": true,
+      "position": 0,
+      "type": "short_text",
+      "config": {
+       "schemaVersion": 1,
+       "minLength": 0,
+       "maxLength": 200
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "label-160-supplementary",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": "valid",
+    "canonical": [
+     {
+      "fieldKey": "field_0",
+      "label": "\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00",
+      "isRequired": true,
+      "position": 0,
+      "type": "short_text",
+      "config": {
+       "schemaVersion": 1,
+       "minLength": 0,
+       "maxLength": 200
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "label-161-supplementary",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].label",
+      "code": "TOO_LONG"
+     }
+    ]
+   }
+  },
+  {
+   "id": "label-empty",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].label",
+      "code": "REQUIRED"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fieldkey-80",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": "valid",
+    "canonical": [
+     {
+      "fieldKey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "label": "Label",
+      "isRequired": true,
+      "position": 0,
+      "type": "short_text",
+      "config": {
+       "schemaVersion": 1,
+       "minLength": 0,
+       "maxLength": 200
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "fieldkey-81",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].fieldKey",
+      "code": "TOO_LONG"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fieldkey-uppercase",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "Abc",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].fieldKey",
+      "code": "INVALID_FORMAT"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fieldkey-trailing-lf",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "abc\n",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].fieldKey",
+      "code": "INVALID_FORMAT"
+     }
+    ]
+   }
+  },
+  {
+   "id": "helptext-2000",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "helpText": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": "valid",
+    "canonical": [
+     {
+      "fieldKey": "field_0",
+      "label": "Label",
+      "helpText": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "isRequired": true,
+      "position": 0,
+      "type": "short_text",
+      "config": {
+       "schemaVersion": 1,
+       "minLength": 0,
+       "maxLength": 200
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "helptext-2001",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "helpText": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].helpText",
+      "code": "TOO_LONG"
+     }
+    ]
+   }
+  },
+  {
+   "id": "position-99",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 99,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": "valid",
+    "canonical": [
+     {
+      "fieldKey": "field_0",
+      "label": "Label",
+      "isRequired": true,
+      "position": 99,
+      "type": "short_text",
+      "config": {
+       "schemaVersion": 1,
+       "minLength": 0,
+       "maxLength": 200
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "position-100",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 100,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].position",
+      "code": "OUT_OF_RANGE"
+     }
+    ]
+   }
+  },
+  {
+   "id": "position-negative",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": -1,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].position",
+      "code": "OUT_OF_RANGE"
+     }
+    ]
+   }
+  },
+  {
+   "id": "position-fraction",
+   "category": "S",
+   "clarification": "C-2",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 1.5,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].position",
+      "code": "INVALID"
+     }
+    ]
+   }
+  },
+  {
+   "id": "position-400-before-422",
+   "category": "N",
+   "clarification": "C-5",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 100,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 10,
+      "maxLength": 5
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].position",
+      "code": "OUT_OF_RANGE"
+     }
+    ]
+   }
+  },
+  {
+   "id": "helptext-explicit-empty",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "helpText": "",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": "valid",
+    "canonical": [
+     {
+      "fieldKey": "field_0",
+      "label": "Label",
+      "helpText": "",
+      "isRequired": true,
+      "position": 0,
+      "type": "short_text",
+      "config": {
+       "schemaVersion": 1,
+       "minLength": 0,
+       "maxLength": 200
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "maxfiles-11",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "file",
+     "config": {
+      "schemaVersion": 1,
+      "maxFiles": 11,
+      "maxBytes": 1000,
+      "allowedMime": [
+       "application/pdf"
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].config.maxFiles",
+      "code": "OUT_OF_RANGE"
+     }
+    ]
+   }
+  },
+  {
+   "id": "maxbytes-25000000",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "file",
+     "config": {
+      "schemaVersion": 1,
+      "maxFiles": 1,
+      "maxBytes": 25000000,
+      "allowedMime": [
+       "application/pdf"
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "outcome": "valid",
+    "canonical": [
+     {
+      "fieldKey": "field_0",
+      "label": "Label",
+      "isRequired": true,
+      "position": 0,
+      "type": "file",
+      "config": {
+       "schemaVersion": 1,
+       "maxFiles": 1,
+       "maxBytes": 25000000,
+       "allowedMime": [
+        "application/pdf"
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "maxbytes-25000001",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "file",
+     "config": {
+      "schemaVersion": 1,
+      "maxFiles": 1,
+      "maxBytes": 25000001,
+      "allowedMime": [
+       "application/pdf"
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].config.maxBytes",
+      "code": "OUT_OF_RANGE"
+     }
+    ]
+   }
+  },
+  {
+   "id": "allowedmime-empty",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "file",
+     "config": {
+      "schemaVersion": 1,
+      "maxFiles": 1,
+      "maxBytes": 1000,
+      "allowedMime": []
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].config.allowedMime",
+      "code": "OUT_OF_RANGE"
+     }
+    ]
+   }
+  },
+  {
+   "id": "allowedmime-unsupported",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "file",
+     "config": {
+      "schemaVersion": 1,
+      "maxFiles": 1,
+      "maxBytes": 1000,
+      "allowedMime": [
+       "image/gif"
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].config.allowedMime[0]",
+      "code": "INVALID"
+     }
+    ]
+   }
+  },
+  {
+   "id": "shorttext-maxlength-201",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 201
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].config.maxLength",
+      "code": "OUT_OF_RANGE"
+     }
+    ]
+   }
+  },
+  {
+   "id": "scale-7",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "number",
+     "config": {
+      "schemaVersion": 1,
+      "scale": 7
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].config.scale",
+      "code": "OUT_OF_RANGE"
+     }
+    ]
+   }
+  },
+  {
+   "id": "options-empty",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "single_choice",
+     "config": {
+      "schemaVersion": 1,
+      "options": []
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].config.options",
+      "code": "OUT_OF_RANGE"
+     }
+    ]
+   }
+  },
+  {
+   "id": "option-value-81",
+   "category": "S",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "single_choice",
+     "config": {
+      "schemaVersion": 1,
+      "options": [
+       {
+        "value": "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv",
+        "label": "L"
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].config.options[0].value",
+      "code": "TOO_LONG"
+     }
+    ]
+   }
+  },
+  {
+   "id": "label-trim-w",
+   "category": "N",
+   "clarification": "C-6",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "\u00a0 Label\u3000",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": "valid",
+    "canonical": [
+     {
+      "fieldKey": "field_0",
+      "label": "Label",
+      "isRequired": true,
+      "position": 0,
+      "type": "short_text",
+      "config": {
+       "schemaVersion": 1,
+       "minLength": 0,
+       "maxLength": 200
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "label-nfc-expansion",
+   "category": "N",
+   "clarification": "C-6",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].label",
+      "code": "TOO_LONG"
+     }
+    ]
+   }
+  },
+  {
+   "id": "label-step5-order",
+   "category": "N",
+   "clarification": "C-6",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0958\u0001",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].label",
+      "code": "TOO_LONG"
+     }
+    ]
+   }
+  },
+  {
+   "id": "label-only-nel",
+   "category": "N",
+   "clarification": "C-6",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "\u0085",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].label",
+      "code": "REQUIRED"
+     }
+    ]
+   }
+  },
+  {
+   "id": "label-inner-nel",
+   "category": "N",
+   "clarification": "C-6",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "a\u0085b",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].label",
+      "code": "INVALID"
+     }
+    ]
+   }
+  },
+  {
+   "id": "label-line-separator",
+   "category": "N",
+   "clarification": "C-6",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "a\u2028b",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].label",
+      "code": "INVALID"
+     }
+    ]
+   }
+  },
+  {
+   "id": "label-bom-only",
+   "category": "N",
+   "clarification": "C-6",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "\ufeff",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": "valid",
+    "canonical": [
+     {
+      "fieldKey": "field_0",
+      "label": "\ufeff",
+      "isRequired": true,
+      "position": 0,
+      "type": "short_text",
+      "config": {
+       "schemaVersion": 1,
+       "minLength": 0,
+       "maxLength": 200
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "label-zwsp-only",
+   "category": "N",
+   "clarification": "C-6",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "\u200b",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": "valid",
+    "canonical": [
+     {
+      "fieldKey": "field_0",
+      "label": "\u200b",
+      "isRequired": true,
+      "position": 0,
+      "type": "short_text",
+      "config": {
+       "schemaVersion": 1,
+       "minLength": 0,
+       "maxLength": 200
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "helptext-crlf",
+   "category": "N",
+   "clarification": "C-4",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "helpText": "a\r\nb\rc\nd\te",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": "valid",
+    "canonical": [
+     {
+      "fieldKey": "field_0",
+      "label": "Label",
+      "helpText": "a\nb\nc\nd\te",
+      "isRequired": true,
+      "position": 0,
+      "type": "short_text",
+      "config": {
+       "schemaVersion": 1,
+       "minLength": 0,
+       "maxLength": 200
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "helptext-crlf-inside-2000",
+   "category": "N",
+   "clarification": "C-4",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "helpText": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": "valid",
+    "canonical": [
+     {
+      "fieldKey": "field_0",
+      "label": "Label",
+      "helpText": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "isRequired": true,
+      "position": 0,
+      "type": "short_text",
+      "config": {
+       "schemaVersion": 1,
+       "minLength": 0,
+       "maxLength": 200
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "helptext-crlf-inside-2001",
+   "category": "S",
+   "clarification": "C-4",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "helpText": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].helpText",
+      "code": "TOO_LONG"
+     }
+    ]
+   }
+  },
+  {
+   "id": "helptext-whitespace-only",
+   "category": "N",
+   "clarification": "C-6",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "helpText": " \u3000 ",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": "valid",
+    "canonical": [
+     {
+      "fieldKey": "field_0",
+      "label": "Label",
+      "helpText": "",
+      "isRequired": true,
+      "position": 0,
+      "type": "short_text",
+      "config": {
+       "schemaVersion": 1,
+       "minLength": 0,
+       "maxLength": 200
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "helptext-control",
+   "category": "N",
+   "clarification": "C-6",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "helpText": "a\u0001b",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].helpText",
+      "code": "INVALID"
+     }
+    ]
+   }
+  },
+  {
+   "id": "helptext-nfd",
+   "category": "N",
+   "clarification": "C-6",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "helpText": "e\u0301",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": "valid",
+    "canonical": [
+     {
+      "fieldKey": "field_0",
+      "label": "Label",
+      "helpText": "\u00e9",
+      "isRequired": true,
+      "position": 0,
+      "type": "short_text",
+      "config": {
+       "schemaVersion": 1,
+       "minLength": 0,
+       "maxLength": 200
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "option-value-edge-space",
+   "category": "N",
+   "clarification": "C-7",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "single_choice",
+     "config": {
+      "schemaVersion": 1,
+      "options": [
+       {
+        "value": " a",
+        "label": "L"
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].config.options[0].value",
+      "code": "INVALID_FORMAT"
+     }
+    ]
+   }
+  },
+  {
+   "id": "option-value-whitespace-only",
+   "category": "N",
+   "clarification": "C-7",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "single_choice",
+     "config": {
+      "schemaVersion": 1,
+      "options": [
+       {
+        "value": " \t",
+        "label": "L"
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].config.options[0].value",
+      "code": "REQUIRED"
+     }
+    ]
+   }
+  },
+  {
+   "id": "option-value-nfd-unchanged",
+   "category": "N",
+   "clarification": "C-7",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "single_choice",
+     "config": {
+      "schemaVersion": 1,
+      "options": [
+       {
+        "value": "e\u0301",
+        "label": "e\u0301"
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "outcome": "valid",
+    "canonical": [
+     {
+      "fieldKey": "field_0",
+      "label": "Label",
+      "isRequired": true,
+      "position": 0,
+      "type": "single_choice",
+      "config": {
+       "schemaVersion": 1,
+       "options": [
+        {
+         "value": "e\u0301",
+         "label": "\u00e9"
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "option-values-case-distinct",
+   "category": "N",
+   "clarification": "C-8",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "single_choice",
+     "config": {
+      "schemaVersion": 1,
+      "options": [
+       {
+        "value": "A",
+        "label": "x"
+       },
+       {
+        "value": "a",
+        "label": "y"
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "outcome": "valid",
+    "canonical": [
+     {
+      "fieldKey": "field_0",
+      "label": "Label",
+      "isRequired": true,
+      "position": 0,
+      "type": "single_choice",
+      "config": {
+       "schemaVersion": 1,
+       "options": [
+        {
+         "value": "A",
+         "label": "x"
+        },
+        {
+         "value": "a",
+         "label": "y"
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "option-labels-turkish-distinct",
+   "category": "N",
+   "clarification": "C-8",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "single_choice",
+     "config": {
+      "schemaVersion": 1,
+      "options": [
+       {
+        "value": "1",
+        "label": "k\u0131l"
+       },
+       {
+        "value": "2",
+        "label": "kil"
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "outcome": "valid",
+    "canonical": [
+     {
+      "fieldKey": "field_0",
+      "label": "Label",
+      "isRequired": true,
+      "position": 0,
+      "type": "single_choice",
+      "config": {
+       "schemaVersion": 1,
+       "options": [
+        {
+         "value": "1",
+         "label": "k\u0131l"
+        },
+        {
+         "value": "2",
+         "label": "kil"
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "option-labels-duplicate-after-trim",
+   "category": "N",
+   "clarification": "C-8",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "single_choice",
+     "config": {
+      "schemaVersion": 1,
+      "options": [
+       {
+        "value": "1",
+        "label": "Evet"
+       },
+       {
+        "value": "2",
+        "label": "Evet "
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 422,
+    "errors": [
+     {
+      "path": "fields[0].config.options[1].label",
+      "code": "INVALID"
+     }
+    ]
+   }
+  },
+  {
+   "id": "option-values-duplicate",
+   "category": "N",
+   "clarification": "C-8",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "single_choice",
+     "config": {
+      "schemaVersion": 1,
+      "options": [
+       {
+        "value": "1",
+        "label": "a"
+       },
+       {
+        "value": "1",
+        "label": "b"
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 422,
+    "errors": [
+     {
+      "path": "fields[0].config.options[1].value",
+      "code": "INVALID"
+     }
+    ]
+   }
+  },
+  {
+   "id": "allowedmime-duplicate",
+   "category": "N",
+   "clarification": "C-8",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "file",
+     "config": {
+      "schemaVersion": 1,
+      "maxFiles": 1,
+      "maxBytes": 1000,
+      "allowedMime": [
+       "application/pdf",
+       "text/csv",
+       "application/pdf"
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 422,
+    "errors": [
+     {
+      "path": "fields[0].config.allowedMime[2]",
+      "code": "INVALID"
+     }
+    ]
+   }
+  },
+  {
+   "id": "minlength-gt-maxlength",
+   "category": "N",
+   "clarification": "API 2",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 10,
+      "maxLength": 5
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 422,
+    "errors": [
+     {
+      "path": "fields[0].config.maxLength",
+      "code": "OUT_OF_RANGE"
+     }
+    ]
+   }
+  },
+  {
+   "id": "number-min-gt-max",
+   "category": "N",
+   "clarification": "API 2",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "number",
+     "config": {
+      "schemaVersion": 1,
+      "scale": 0,
+      "min": 5,
+      "max": -5
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 422,
+    "errors": [
+     {
+      "path": "fields[0].config.max",
+      "code": "OUT_OF_RANGE"
+     }
+    ]
+   }
+  },
+  {
+   "id": "number-bound-fraction-over-scale",
+   "category": "N",
+   "clarification": "C-1",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "number",
+     "config": {
+      "schemaVersion": 1,
+      "scale": 1,
+      "min": 1.25
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 422,
+    "errors": [
+     {
+      "path": "fields[0].config.min",
+      "code": "OUT_OF_RANGE"
+     }
+    ]
+   }
+  },
+  {
+   "id": "number-bound-magnitude-plus-scale",
+   "category": "N",
+   "clarification": "C-1",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "number",
+     "config": {
+      "schemaVersion": 1,
+      "scale": 6,
+      "max": 9999999999
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 422,
+    "errors": [
+     {
+      "path": "fields[0].config.max",
+      "code": "OUT_OF_RANGE"
+     }
+    ]
+   }
+  },
+  {
+   "id": "number-bounds-canonical",
+   "category": "N",
+   "clarification": "C-1",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "number",
+     "config": {
+      "schemaVersion": 1,
+      "scale": 6,
+      "min": 1e-06,
+      "max": 999999999.999999
+     }
+    }
+   ],
+   "expect": {
+    "outcome": "valid",
+    "canonical": [
+     {
+      "fieldKey": "field_0",
+      "label": "Label",
+      "isRequired": true,
+      "position": 0,
+      "type": "number",
+      "config": {
+       "schemaVersion": 1,
+       "scale": 6,
+       "min": 1e-06,
+       "max": 999999999.999999
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "number-bound-16-digits",
+   "category": "N",
+   "clarification": "C-1",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "number",
+     "config": {
+      "schemaVersion": 1,
+      "scale": 6,
+      "min": 1234567890.123456
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].config.min",
+      "code": "INVALID_FORMAT"
+     }
+    ]
+   }
+  },
+  {
+   "id": "number-bound-1e15",
+   "category": "N",
+   "clarification": "C-1",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "number",
+     "config": {
+      "schemaVersion": 1,
+      "scale": 0,
+      "min": 1000000000000000.0
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].config.min",
+      "code": "INVALID_FORMAT"
+     }
+    ]
+   }
+  },
+  {
+   "id": "date-year-zero",
+   "category": "N",
+   "clarification": "C-3",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "date",
+     "config": {
+      "schemaVersion": 1,
+      "min": "0000-01-01"
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].config.min",
+      "code": "INVALID_FORMAT"
+     }
+    ]
+   }
+  },
+  {
+   "id": "date-leap-2024",
+   "category": "S",
+   "clarification": "C-3",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "date",
+     "config": {
+      "schemaVersion": 1,
+      "min": "2024-02-29",
+      "max": "9999-12-31"
+     }
+    }
+   ],
+   "expect": {
+    "outcome": "valid",
+    "canonical": [
+     {
+      "fieldKey": "field_0",
+      "label": "Label",
+      "isRequired": true,
+      "position": 0,
+      "type": "date",
+      "config": {
+       "schemaVersion": 1,
+       "min": "2024-02-29",
+       "max": "9999-12-31"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "date-invalid-2023-02-29",
+   "category": "S",
+   "clarification": "C-3",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "date",
+     "config": {
+      "schemaVersion": 1,
+      "min": "2023-02-29"
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].config.min",
+      "code": "INVALID_FORMAT"
+     }
+    ]
+   }
+  },
+  {
+   "id": "date-min-gt-max",
+   "category": "N",
+   "clarification": "API 2",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "date",
+     "config": {
+      "schemaVersion": 1,
+      "min": "2026-02-01",
+      "max": "2026-01-31"
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 422,
+    "errors": [
+     {
+      "path": "fields[0].config.max",
+      "code": "OUT_OF_RANGE"
+     }
+    ]
+   }
+  },
+  {
+   "id": "stage-400-before-422",
+   "category": "N",
+   "clarification": "C-5",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 10,
+      "maxLength": 5
+     }
+    },
+    {
+     "fieldKey": "field_0",
+     "label": "",
+     "isRequired": true,
+     "position": 1,
+     "type": "date",
+     "config": {
+      "schemaVersion": 1
+     }
+    }
+   ],
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[1].label",
+      "code": "REQUIRED"
+     }
+    ]
+   }
+  },
+  {
+   "id": "number-bound-31-digits-lexeme",
+   "category": "L",
+   "surfaces": [
+    "server"
+   ],
+   "raw": "[{\"fieldKey\":\"n\",\"label\":\"N\",\"isRequired\":true,\"position\":0,\"type\":\"number\",\"config\":{\"schemaVersion\":1,\"min\":0.1000000000000000000000000000001,\"scale\":6}}]",
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].config.min",
+      "code": "INVALID_FORMAT"
+     }
+    ]
+   }
+  },
+  {
+   "id": "integer-1.0-lexeme",
+   "category": "L",
+   "surfaces": [
+    "server"
+   ],
+   "raw": "[{\"fieldKey\":\"n\",\"label\":\"N\",\"isRequired\":true,\"position\":1.0,\"type\":\"date\",\"config\":{\"schemaVersion\":1e0}}]",
+   "expect": {
+    "outcome": "valid",
+    "canonical": [
+     {
+      "fieldKey": "n",
+      "label": "N",
+      "isRequired": true,
+      "position": 1,
+      "type": "date",
+      "config": {
+       "schemaVersion": 1
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "integer-fraction-beyond-double",
+   "category": "L",
+   "surfaces": [
+    "server"
+   ],
+   "raw": "[{\"fieldKey\":\"n\",\"label\":\"N\",\"isRequired\":true,\"position\":1.0000000000000000000001,\"type\":\"date\",\"config\":{\"schemaVersion\":1}}]",
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].position",
+      "code": "INVALID"
+     }
+    ]
+   }
+  },
+  {
+   "id": "duplicate-member",
+   "category": "L",
+   "surfaces": [
+    "server"
+   ],
+   "raw": "[{\"fieldKey\":\"a\",\"fieldKey\":\"b\",\"label\":\"L\",\"isRequired\":false,\"position\":0,\"type\":\"date\",\"config\":{\"schemaVersion\":1}}]",
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0]",
+      "code": "INVALID"
+     }
+    ]
+   }
+  },
+  {
+   "id": "unpaired-surrogate-escape",
+   "category": "L",
+   "surfaces": [
+    "server"
+   ],
+   "raw": "[{\"fieldKey\":\"a\",\"label\":\"a\\ud800\",\"isRequired\":false,\"position\":0,\"type\":\"date\",\"config\":{\"schemaVersion\":1}}]",
+   "expect": {
+    "outcome": 400,
+    "errors": [
+     {
+      "path": "fields[0].label",
+      "code": "INVALID_FORMAT"
+     }
+    ]
+   }
+  }
+ ]
+}
