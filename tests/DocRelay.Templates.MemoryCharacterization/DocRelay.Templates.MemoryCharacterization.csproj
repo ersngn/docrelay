@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    T01-T03 memory and performance characterization of the production requirement-field codec (ADR-020 C-9, TM-81).
+    Test-only console tool, never part of a host: no src/ project references it and it exposes nothing over the
+    network. It uses only .NET runtime diagnostics (GC APIs, an in-process EventListener for allocation sampling and GC
+    events, process counters). Run in Release through `dotnet run -c Release` followed by the mode; each workload runs in its own
+    child process so process-level peaks are not shared. Synthetic data only.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsTestProject>false</IsTestProject>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Remove="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Modules/Templates/DocRelay.Templates.Infrastructure/DocRelay.Templates.Infrastructure.csproj" />
+  </ItemGroup>
+
+</Project>
