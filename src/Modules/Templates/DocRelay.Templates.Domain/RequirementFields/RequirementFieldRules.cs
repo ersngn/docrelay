@@ -314,13 +314,53 @@ public static class RequirementFieldRules
 
     private static string Nfc(string text) => text.Normalize(NormalizationForm.FormC);
 
-    private static bool AllW(string text) => text.EnumerateRunes().All(static r => IsW(r.Value));
+    // T01-T03 Stage A O-2: plain loops over the rune enumerator (a struct): no LINQ, no boxing, no capturing closure.
+    private static bool AllW(string text)
+    {
+        foreach (var rune in text.EnumerateRunes())
+        {
+            if (!IsW(rune.Value))
+            {
+                return false;
+            }
+        }
 
-    private static int FirstRune(string text) => text.EnumerateRunes().First().Value;
+        return true;
+    }
 
-    private static int LastRune(string text) => text.EnumerateRunes().Last().Value;
+    private static int FirstRune(string text)
+    {
+        foreach (var rune in text.EnumerateRunes())
+        {
+            return rune.Value;
+        }
 
-    private static bool HasRune(string text, Func<int, bool> predicate) => text.EnumerateRunes().Any(r => predicate(r.Value));
+        throw new InvalidOperationException("The text is empty.");
+    }
+
+    private static int LastRune(string text)
+    {
+        var last = -1;
+        foreach (var rune in text.EnumerateRunes())
+        {
+            last = rune.Value;
+        }
+
+        return last >= 0 ? last : throw new InvalidOperationException("The text is empty.");
+    }
+
+    private static bool HasRune(string text, Func<int, bool> predicate)
+    {
+        foreach (var rune in text.EnumerateRunes())
+        {
+            if (predicate(rune.Value))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>
     /// Reads a JSON number token (already grammar-valid) into sign, significant digits and power of ten, without

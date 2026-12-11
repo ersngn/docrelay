@@ -137,3 +137,35 @@ public sealed class RequirementFieldTrimAllocationTests
         Assert.Equal((22 + (2 * 150) + 7) & ~7, Allocated(() => RequirementFieldRules.TrimW(text)));
     }
 }
+
+/// <summary>
+/// T01-T03 Stage A O-2 (approved 2026-12-12): the C-6 checks on already-canonical text allocate nothing beyond the required
+/// NFC call (no LINQ, no boxed rune enumerators, no closures) and return the received instance as the canonical text.
+/// </summary>
+public sealed class RequirementFieldCheckTextAllocationTests
+{
+    [Theory]
+    [InlineData(TextMember.Label, "Vergi levhas\u0131 \U0001F600")]
+    [InlineData(TextMember.OptionLabel, "Anonim \u015eirket")]
+    [InlineData(TextMember.HelpText, "line one\nline\ttwo")]
+    [InlineData(TextMember.OptionValue, "as_1")]
+    [InlineData(TextMember.FieldKey, "vergi_levhasi")]
+    public void Canonical_text_is_checked_without_allocating(TextMember member, string text)
+    {
+        Assert.Equal(FieldViolation.None, RequirementFieldRules.CheckText(member, text, out var canonical));
+        Assert.Same(text, canonical);
+        // The only allowed allocation is the required NFC call itself (C-6; labels and help texts): the runtime's
+        // string.Normalize allocates a small constant for non-ASCII input even when it returns the same instance.
+        var normalized = member is TextMember.Label or TextMember.OptionLabel or TextMember.HelpText;
+        var nfc = normalized ? Allocated(() => text.Normalize(System.Text.NormalizationForm.FormC)) : 0;
+        Assert.Equal(nfc, Allocated(() => RequirementFieldRules.CheckText(member, text, out _)));
+    }
+
+    private static long Allocated(Action action)
+    {
+        action(); // warm
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        action();
+        return GC.GetAllocatedBytesForCurrentThread() - before;
+    }
+}
