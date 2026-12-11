@@ -4,7 +4,8 @@
   BACKLOG-REPLAN-01 implementation PR is merged (OR-11). Until it is Accepted on the default branch, `backlog.py next` and
   `show` fail closed. Acceptance replaces this whole Status paragraph with exactly one line,
   `- **Status:** **Accepted** by the owner on YYYY-MM-DD.`, and changes nothing else in the text; any other wording
-  (a qualifier, a condition, a later Status line) leaves the plan inactive.
+  (a qualifier, a condition, a continuation line) leaves the plan inactive. Only the Status bullet in a record's header
+  counts (before the first `##` section, not inside a comment or code block).
 - **Work package:** BACKLOG-REPLAN-01. Design approved by the owner on 2026-12-11 (design commit `5626449`, baseline
   `a6789f7`). Evidence: `docs/evidence/BACKLOG-REPLAN-01.md`.
 - **Amends:**
@@ -46,7 +47,8 @@ whose closeout is externally blocked. Story order was being chosen anew after ev
    later entry is reached only through an explicit independent-progress rule (a plan blocker, the gate policy, or the
    historical `progress.json` `blocked` channel). Every such deferral also defers every hard and scheduling-constraint
    dependant. Hard-stop gates (`GATE-OD6`, `G06`) are never bypassed: plan validation rejects any gate policy that
-   would let work continue past them, and a blocked record or blocker never hides them. A hold that does not allow
+   would let work continue past them (and G06 must stay the last entry), a blocked record or blocker never hides them,
+   and a `GATE-OD6` approval is valid only when its ADR carries the exact acceptance line above. A hold that does not allow
    independent progress stops the queue when its item is reached, even if the item also waits behind a deferral.
 6. **Results.** `NEXT`, `CHECKPOINT` (an owner action is required), `BLOCKED` (with reasons and pending owner actions) or
    `COMPLETE`. Selection never authorizes, approves, merges or deploys anything.
@@ -56,8 +58,9 @@ whose closeout is externally blocked. Story order was being chosen anew after ev
    - **Owner-authorized work packages:** never selected, never recorded as completed.
 8. **Overrides.** An owner instruction may override only plan **order**, and only when it is recorded in the evidence.
    It may never override a hard dependency, scheduling constraint, gate, authorization or non-bypassable blocker, never
-   move an item past an open hard-stop gate that guards an earlier entry, and never apply while the queue is stopped
-   (`show` reports these as non-overridable `gate-ahead` and `queue-stopped` reasons).
+   move an item past an open hard-stop gate or a stopping hold on an earlier entry, never bring forward an item the
+   selector would not select at its own turn (its own blocker, hold, gate or authorization), and never apply while the
+   queue is stopped (`show` reports these as non-overridable reasons).
 9. **Change control.** Plan changes need a reason, a `revision` increment, validation, the applicable independent review
    and owner approval, and they take effect only when merged with a green `main` CI. The plan is not reordered after
    each completed story.

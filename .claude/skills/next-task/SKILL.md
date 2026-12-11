@@ -8,8 +8,10 @@ Read CLAUDE.md. Start with git status. If the working tree is dirty or an open P
 1. **Freshness.** `git fetch origin main`. Confirm that `git rev-parse refs/remotes/origin/main` equals the remote head
    (`git ls-remote origin refs/heads/main`), and that the main CI run for that commit succeeded (`gh run list --branch main
    --commit <sha>`). A cached `origin/main` alone does not prove freshness. If GitHub is unavailable, ask.
-2. **Select.** Run `python3 scripts/backlog.py next`. It reads every record from that one default-branch commit and
-   follows the approved execution plan (`docs/backlog/EXECUTION_PLAN.md`, ADR-018).
+2. **Select.** Run `python3 scripts/backlog.py next` (never with `DEFAULT_BRANCH_REF` set). It reads every record from
+   that one default-branch commit and follows the approved execution plan (`docs/backlog/EXECUTION_PLAN.md`, ADR-018).
+   Confirm that its `selection.source.kind` is `default-branch` and `selection.source.commit` equals the remote head
+   from step 1; otherwise stop.
    - `NEXT`: the item to work on (a backlog story or an `Approved` amendment item).
    - `CHECKPOINT`: an owner action is required (a gate approval or an authorization). Report it and stop.
    - `BLOCKED`: report the reasons and `pendingOwnerActions`, then stop. Never pick another item yourself.

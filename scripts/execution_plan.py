@@ -24,19 +24,9 @@ CATEGORIES = {"external", "legal", "owner_decision"}
 RELEASE_TYPES = {"adr_accepted", "gate_approved", "manual"}
 OVERRIDABLE = {"order"}  # owner directive: an override may never bypass a constraint, dependency, gate or authorization
 
-# An allowlist, not a blocklist: the whole first Status paragraph must be exactly this one line. Any qualifier
-# ("in part", "for D3", "with conditions", "NOT approved for ...", sub-bullets) fails closed.
-FULLY_ACCEPTED = re.compile(r"- \*\*Status:\*\* (?:\*\*)?Accepted(?:\*\*)? by the owner on \d{4}-\d{2}-\d{2}\.?")
-
-
-def fully_accepted(decision: object, src) -> bool:
-    """Stricter than the validator's gate rule, for the plan's own decision (ADR-018) and `adr_accepted` releases:
-    the first Status paragraph must read exactly `- **Status:** **Accepted** by the owner on YYYY-MM-DD.`
-    (BACKLOG-REPLAN-01 T-19b, T-33)."""
-    if not cdp.is_accepted(decision, src):
-        return False
-    paragraph = cdp.status_paragraph(src.read_text(cdp.safe_path(decision)))
-    return paragraph is not None and FULLY_ACCEPTED.fullmatch(paragraph.strip()) is not None
+# An allowlist, not a blocklist (check_dependency_plan.fully_accepted): the whole first Status paragraph must be exactly
+# `- **Status:** **Accepted** by the owner on YYYY-MM-DD.` Any qualifier fails closed (T-19b, T-33).
+fully_accepted = cdp.fully_accepted
 
 
 class SourceError(Exception):
@@ -48,7 +38,7 @@ class GitRefSource:
 
     def __init__(self, ref: str = DEFAULT_REF, repo=None):
         self.repo = str(repo or cdp.ROOT)
-        if not isinstance(ref, str) or not ref.startswith("refs/remotes/") or any(c in ref for c in " ~^:?*[\\") or ".." in ref:
+        if not isinstance(ref, str) or not ref.startswith("refs/remotes/") or any(c in ref for c in " ~^:?*[\\@{}") or ".." in ref:
             raise SourceError(f"the ref {ref!r} must be a full remote-tracking name (refs/remotes/...)")
         self.ref = ref
         shallow = self._git("rev-parse", "--is-shallow-repository", check=False)
@@ -56,14 +46,17 @@ class GitRefSource:
             raise SourceError("git is unavailable or this is not a git repository")
         if shallow.stdout.strip() == "true":
             raise SourceError("the clone is shallow; run `git fetch --unshallow origin` (merge ancestry needs full history)")
+        if self._git("symbolic-ref", "-q", ref, check=False).returncode == 0:
+            raise SourceError(f"the ref {ref!r} is a symbolic reference; it must name the fetched default-branch commit")
         resolved = self._git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", check=False)
         if resolved.returncode != 0 or not resolved.stdout.strip():
             raise SourceError(f"the ref {ref!r} does not exist; run `git fetch origin main`")
         self.sha = resolved.stdout.strip()
 
     def _git(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-        result = subprocess.run(["git", "-C", self.repo, *args], capture_output=True, text=True, encoding="utf-8",
-                                errors="strict", check=False)
+        # No replace objects or grafts, no inherited GIT_* variables: the reads are exactly the resolved commit's tree.
+        result = subprocess.run(["git", "--no-replace-objects", "-C", self.repo, *args], capture_output=True, text=True,
+                                encoding="utf-8", errors="strict", check=False, env=cdp.git_env())
         if check and result.returncode != 0:
             raise SourceError(f"git {args[0]} failed: {result.stderr.strip()[:200]}")
         return result
@@ -192,6 +185,10 @@ def validate_plan(plan: dict, state, src, require_active: bool) -> tuple[list[st
         errors.append(f"plan approval has unknown keys {sorted(set(approval) - APPROVAL_KEYS)}")
     if plan.get("status") == "approved" and any(not isinstance(approval.get(k), str) or not approval.get(k) for k in APPROVAL_KEYS):
         errors.append("an approved plan needs approval.approvedOn, record, designCommit and decision")
+    if isinstance(approval.get("approvedOn"), str) and not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", approval["approvedOn"]):
+        errors.append("plan approval.approvedOn must be YYYY-MM-DD")
+    if isinstance(approval.get("designCommit"), str) and not re.fullmatch(r"[0-9a-f]{7,40}", approval["designCommit"]):
+        errors.append("plan approval.designCommit must be a commit SHA")
     if "decision" in approval and approval["decision"] != PLAN_DECISION:
         errors.append(f"the plan's decision must be {PLAN_DECISION} (it cannot name its own approving record)")
     if "record" in approval and not cdp.evidence_text(approval["record"], src):
@@ -301,6 +298,9 @@ def validate_plan(plan: dict, state, src, require_active: bool) -> tuple[list[st
         reachable = any(gate in graph.get(e, ()) for e in order) or gate in pos
         if reachable and gate not in policy and gate not in complete and gate not in state.approved_gates:
             errors.append(f"gate {gate} guards a plan entry but has no gatePolicy")
+    # G06 is the final human gate: it must stay the last entry, so nothing is ever ordered (or deferred) past it.
+    if "G06" in pos and "G06" not in complete and order[-1] != "G06":
+        errors.append("G06 must be the last plan entry (the final, non-bypassable human gate)")
     for gate in NON_BYPASSABLE:  # OR-4/OR-6: a plan revision can never make a hard stop bypassable
         if gate not in gates:
             errors.append(f"the hard-stop gate {gate} must stay registered")
@@ -323,7 +323,7 @@ def validate_plan(plan: dict, state, src, require_active: bool) -> tuple[list[st
         blocker_items.add(item)
         if item in blocked:
             errors.append(f"{item} is both in progress.json 'blocked' and a plan blocker")
-        if b["category"] not in CATEGORIES:
+        if not isinstance(b["category"], str) or b["category"] not in CATEGORIES:
             errors.append(f"blocker {item}: category must be one of {sorted(CATEGORIES)}")
         if not isinstance(b["independentProgress"], bool):
             errors.append(f"blocker {item}: independentProgress must be a boolean")
@@ -333,7 +333,7 @@ def validate_plan(plan: dict, state, src, require_active: bool) -> tuple[list[st
             errors.append(f"blocker {item}: evidence {b['evidence']} does not exist")
         release = b["release"] if isinstance(b["release"], dict) else {}
         kind = release.get("type")
-        if kind not in RELEASE_TYPES:
+        if not isinstance(kind, str) or kind not in RELEASE_TYPES:
             errors.append(f"blocker {item}: release type must be one of {sorted(RELEASE_TYPES)}")
         elif set(release) != RELEASE_KEYS[kind]:
             errors.append(f"blocker {item}: a {kind} release has exactly the fields {sorted(RELEASE_KEYS[kind])}")
@@ -343,7 +343,7 @@ def validate_plan(plan: dict, state, src, require_active: bool) -> tuple[list[st
                 errors.append(f"blocker {item}: release decision {decision!r} is not a file under docs/decisions")
         elif kind == "gate_approved":
             gate = release.get("gate")
-            if gate not in gates or gate == item:
+            if not isinstance(gate, str) or gate not in gates or gate == item:
                 errors.append(f"blocker {item}: release gate must be another existing gate")
         if release.get("item") == item or release.get("gate") == item:
             errors.append(f"blocker {item}: a release may never be the item's own completion or gate")

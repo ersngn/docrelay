@@ -22,8 +22,9 @@ it.
 
 **Freshness (convention).** The selector reads the local `refs/remotes/origin/main`, which is only as fresh as the last
 fetch. The selection workflow (`/next-task`) runs `git fetch origin main`, compares the ref with the remote head and
-checks that commit's `main` CI before using the result. `DEFAULT_BRANCH_REF` exists for tests only; its output is
-labelled `override-ref` and is never used for real selection.
+checks that commit's `main` CI before using the result, and confirms the output's `source.commit` equals the remote
+head. `DEFAULT_BRANCH_REF` exists for tests only: it is refused unless `BACKLOG_SELECTOR_TEST=1`, and its output is
+labelled `override-ref`.
 
 ## Selection rules (summary; ADR-018 and evidence §8.5)
 
@@ -51,7 +52,7 @@ labelled `override-ref` and is never used for real selection.
 | D01 (closeout) | yes | **manual**. An owner-approved plan change, made after the remote validation is recorded (owner-authorized work packages outside the plan, run only after D01-T04 is complete) and ADR-017 D1–D8 are decided. D01's completion is a separate step; its dependants wait for it |
 | B02 | yes | **manual**. An owner-approved plan change, made once Paddle sandbox access is available |
 | G04, G05 (human gates) | yes | the owner's approval in `progress.json` `ownerApprovedGates` |
-| GATE-OD6, G06 | **no** (hard stop) | the owner's approval: `amendment_progress.json` `approvedGates` citing the Accepted ADR-019, or `ownerApprovedGates` |
+| GATE-OD6, G06 | **no** (hard stop) | the owner's approval: `amendment_progress.json` `approvedGates` citing ADR-019 whose Status is exactly `- **Status:** **Accepted** by the owner on YYYY-MM-DD.` (GATE-OD6), or `ownerApprovedGates` (G06, which stays the last entry) |
 
 Only the owner authorizes blocker-policy changes (a convention: the tools validate the policy's shape, not who wrote it).
 

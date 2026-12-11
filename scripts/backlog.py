@@ -4,12 +4,14 @@
 next / show  read every input from ONE resolved commit of the default branch (refs/remotes/origin/main): an unmerged
              plan or completion record never counts. They fail closed (exit 2) on any invalid input. Run
              `git fetch origin main` first; the ref is only as fresh as the last fetch. $DEFAULT_BRANCH_REF (a full
-             refs/remotes/... name) exists for tests only; its output is labelled "override-ref".
+             refs/remotes/... name, honoured only with BACKLOG_SELECTOR_TEST=1) exists for tests only; its output is
+             labelled "override-ref".
 validate     checks the candidate tree (the working tree: CI and PRs), so a plan or completion PR can be validated before
              it is active.
 See docs/backlog/EXECUTION_PLAN.md and docs/evidence/BACKLOG-REPLAN-01.md §8.
 """
 import argparse
+import dataclasses
 import json
 import os
 import sys
@@ -114,7 +116,11 @@ def selection(src, is_merged=None):
 
 
 def default_source():
-    return ep.GitRefSource(os.environ.get('DEFAULT_BRANCH_REF', ep.DEFAULT_REF))
+    override = os.environ.get('DEFAULT_BRANCH_REF')
+    if override is not None and os.environ.get('BACKLOG_SELECTOR_TEST') != '1':
+        raise ep.SourceError('DEFAULT_BRANCH_REF is for tests only (set BACKLOG_SELECTOR_TEST=1 in a test); '
+                             'real selection always reads refs/remotes/origin/main')
+    return ep.GitRefSource(override if override is not None else ep.DEFAULT_REF)
 
 
 def cmd_next(src, is_merged=None):
@@ -145,6 +151,17 @@ def stop_gates_ahead(id, plan, state):
     return found
 
 
+def when_reached(id, plan, state, src):
+    """The selector's result for `id` if every earlier plan entry were complete: an order override may only bring an
+    item forward that the selector itself would select at its turn (its own blocker or hold, an authorization, a gate)."""
+    order = ep.plan_order(plan)
+    if id not in order or id in state.complete:
+        return None
+    simulated = dataclasses.replace(state, complete=set(state.complete) | set(order[:order.index(id)]))
+    reached, _ = ep.evaluate(plan, simulated, src)
+    return None if reached == {'status': 'NEXT', 'id': id} else reached
+
+
 def reasons_for(id, plan, state, result, deferred):
     """Why `id` is not the selection; each reason says whether an owner instruction may override it (only 'order',
     and only while the queue is running and no hard-stop gate lies ahead)."""
@@ -171,12 +188,26 @@ def reasons_for(id, plan, state, result, deferred):
     if id not in order and id not in state.complete:
         reasons.append({'class': 'not-planned', 'overridable': False})
     if id in order and id not in state.complete:
+        blockers = {b['item']: b for b in plan.get('blockers', [])}
+        if id in blockers and not ep._blocker_released(blockers[id], state, state.src):
+            reasons.append({'class': 'blocker', 'item': id, 'release': blockers[id]['release']['type'], 'overridable': False})
         for gate, at in stop_gates_ahead(id, plan, state):
             reasons.append({'class': 'gate-ahead', 'item': gate, 'at': at, 'overridable': False})
+        for entry in order[:order.index(id)]:  # a hold that stops the queue before `id` is reached
+            if entry in state.complete:
+                continue
+            held = entry in blockers and not blockers[entry]['independentProgress'] and not ep._blocker_released(blockers[entry], state, state.src)
+            stopped = entry in state.progress['blocked'] and not plan.get('progressBlocked', {}).get('independentProgress', False)
+            if held or stopped:
+                reasons.append({'class': 'hold-ahead', 'at': entry, 'overridable': False})
+        reached = when_reached(id, plan, state, state.src)
+        if reached is not None:
+            reasons.append({'class': 'when-reached', 'result': reached['status'],
+                            'detail': reached.get('checkpoint') or reached.get('reasons') or reached.get('id'), 'overridable': False})
         if result['status'] in ('CHECKPOINT', 'BLOCKED'):
-            stop = result.get('checkpoint') or {'id': result.get('item')}
-            reasons.append({'class': 'queue-stopped', 'status': result['status'], 'at': stop.get('item') or stop.get('id'),
-                            'overridable': False})
+            stop = result.get('checkpoint') or {}
+            at = stop.get('item') or result.get('item') or 'every remaining entry is deferred'
+            reasons.append({'class': 'queue-stopped', 'status': result['status'], 'at': at, 'overridable': False})
     if not reasons and id != next_id and next_id:
         reasons.append({'class': 'order', 'detail': f'the plan selects {next_id} first', 'overridable': 'order' in ep.OVERRIDABLE})
     return reasons

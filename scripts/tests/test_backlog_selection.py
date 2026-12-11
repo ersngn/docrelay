@@ -34,7 +34,8 @@ GIT_ENV = {**os.environ, "GIT_AUTHOR_NAME": "fixture", "GIT_AUTHOR_EMAIL": "fixt
            "GIT_COMMITTER_NAME": "fixture", "GIT_COMMITTER_EMAIL": "fixture@example.invalid", "GIT_CONFIG_NOSYSTEM": "1"}
 
 
-BASELINE = "a6789f7"  # the design baseline (main before BACKLOG-REPLAN-01); hygiene CI checks out full history
+BASELINE = "a6789f7"  # the design baseline (main before BACKLOG-REPLAN-01). T-01 and T-27 read it from git history:
+# they need a full clone (the CI hygiene job uses fetch-depth 0); in a shallow clone they error rather than pass.
 
 
 def merged(_commit):
@@ -112,7 +113,8 @@ class Fixture:
         self.path(rel).write_text(f"fixture evidence for {item}\n", encoding="utf-8")
         return rel
 
-    def approve_od6(self, adr_status="**Accepted** (fixture)"):
+    def approve_od6(self, adr_status=None):
+        adr_status = adr_status or ACCEPTED_FORM
         p = self.path(ADR019)
         p.write_text(f"# ADR-019 fixture\n\n- **Status:** {adr_status}\n", encoding="utf-8")
         self.edit_json("amendment_progress.json", lambda d: d["approvedGates"].__setitem__("GATE-OD6", {
@@ -723,6 +725,11 @@ class HardeningTests(FixtureTest):
             lambda p: p["blockers"][0].__setitem__("release", {"type": "adr_accepted", "decision": "docs/decisions/ADR-099-missing.md"}),
             lambda p: p["blockers"][0].__setitem__("requiredAction", ""),
             lambda p: p["blockers"][0].__setitem__("item", ["D01"]),
+            lambda p: p["blockers"][0].__setitem__("category", ["external"]),
+            lambda p: p["blockers"][0].__setitem__("release", {"type": ["manual"]}),
+            lambda p: p["blockers"][0].__setitem__("release", {"type": "gate_approved", "gate": ["G04"]}),
+            lambda p: p["approval"].__setitem__("approvedOn", "11/12/2026"),
+            lambda p: p["approval"].__setitem__("designCommit", "not-a-sha"),
         ]
         for i, mutate in enumerate(cases):
             with self.subTest(i):
@@ -765,6 +772,67 @@ class HardeningTests(FixtureTest):
         p.write_text(p.read_text(encoding="utf-8") + "\n## Appendix\n\n- **Status:** **Accepted** (spoof)\n", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "GATE-OD6"):
             fx.next()
+        # The validator's own rule for every gate (the hard-stop gates add the exact form on top of it).
+        decision = "docs/decisions/ADR-099-fixture.md"
+        fx.path(decision).write_text("# fixture\n\n- **Status:** Proposed\n\n## Appendix\n\n- **Status:** **Accepted**\n", encoding="utf-8")
+        self.assertFalse(cdp.is_accepted(decision, fx.src))
+        fx.path(decision).write_text("# fixture\n\n- **Status:** **Accepted** by the owner on 2026-11-29.\n", encoding="utf-8")
+        self.assertTrue(cdp.is_accepted(decision, fx.src))
+
+    def test_H09_an_item_with_its_own_active_blocker_is_never_order_overridable(self):
+        fx = self.fixture()
+        self.assertNext(fx.complete_until("B01"), "B01")
+        d01 = fx.show("D01")
+        self.assertEqual([], self.overridable(d01))
+        self.assertIn({"class": "blocker", "item": "D01", "release": "manual", "overridable": False}, d01["plan"]["reasons"])
+        self.assertEqual("when-reached", d01["plan"]["reasons"][-1]["class"])
+
+    def test_H10_a_hold_ahead_that_stops_the_queue_prevents_an_override(self):
+        fx = self.fixture()
+        fx.edit_plan(lambda p: p["blockers"].append({"item": "T03", "category": "external", "evidence": "docs/billing/PAY-01.md",
+                                                     "requiredAction": "fixture", "release": {"type": "manual"}, "independentProgress": False}))
+        self.assertNext(fx.next(), "T01")
+        w02 = fx.show("W02")
+        self.assertEqual([], self.overridable(w02))
+        self.assertIn({"class": "hold-ahead", "at": "T03", "overridable": False}, w02["plan"]["reasons"])
+
+    def test_H11_independent_gates_add_no_gate_ahead(self):
+        fx = self.fixture()
+        fx.edit_plan(lambda p: p.__setitem__("blockers", []))
+        self.assertNext(fx.complete_until("H02"), "H02")
+        g02 = fx.show("G02")  # after G04 (independent): only the order reason, overridable
+        self.assertFalse([r for r in g02["plan"]["reasons"] if r["class"] == "gate-ahead"], g02["plan"]["reasons"])
+        self.assertEqual(["order"], [r["class"] for r in g02["plan"]["reasons"] if r["overridable"]])
+
+    def test_H12_a_conditional_or_hidden_acceptance_never_opens_a_hard_stop_or_activates_the_plan(self):
+        for status in ("Accepted, with the owner's conditions below (2026-12-12). Not approved for B01.",
+                       "**Accepted** for D3 only; D1 pending.", "**Accepted** (fixture)"):
+            with self.subTest(status):
+                fx = self.fixture()
+                fx.complete_until("B01", approve=False)
+                fx.approve_od6(adr_status=status)
+                with self.assertRaisesRegex(ValueError, "GATE-OD6 .*not exactly"):
+                    fx.next()
+        fx = self.fixture(accept=False)
+        p = fx.path(ADR018)
+        text = p.read_text(encoding="utf-8")
+        for hidden in ("<!--\n- **Status:** " + ACCEPTED_FORM + "\n\n-->\n", "```\n- **Status:** " + ACCEPTED_FORM + "\n\n```\n"):
+            with self.subTest(hidden[:4]):
+                p.write_text(text.replace("\n\n- **Status:** Proposed", "\n\n" + hidden + "- **Status:** Proposed", 1), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "not Accepted"):
+                    fx.next()
+
+    def test_H13_G06_must_stay_the_last_entry(self):
+        fx = self.fixture()
+        def move_i03_after_g06(p):  # I03 is not a hard prerequisite of G06; only SC-11 orders it before G06
+            for m in p["milestones"]:
+                if "I03" in m["entries"]:
+                    m["entries"].remove("I03")
+            p["milestones"][-1]["entries"].append("I03")
+            p["constraints"] = [c for c in p["constraints"] if c["id"] != "SC-11"]
+        fx.edit_plan(move_i03_after_g06)
+        with self.assertRaisesRegex(ValueError, "G06 must be the last plan entry"):
+            fx.validate()
 
     def test_H07_integrity_checks_hold_under_python_O(self):
         fx = self.fixture()
@@ -805,6 +873,14 @@ class SnapshotTests(unittest.TestCase):
             "decision (ADR-018)": lambda fx: fx.set_status(ADR018, "Proposed"),
             "evidence": lambda fx: fx.path("docs/evidence/C01.md").unlink(),
             "plan (committed on an unmerged branch)": lambda fx: fx.edit_plan(lambda p: p["milestones"][0].__setitem__("entries", ["W02", "T01", "T02", "T03", "D01-T04"])),
+            "blocker evidence": lambda fx: fx.path("docs/billing/PAY-01.md").unlink(),
+        }
+        effects = {  # what the working tree yields: a specific error, or a different selection
+            "progress (unmerged completion)": "NEXT T02", "stories.csv": "cycle at T01", "technical_tasks.csv": "duplicate task ID",
+            "amendment_progress.json": "B01 depends on ENT-00", "dependency_amendments.csv": "GATE-OD6",
+            "API_Specification.md": "must depend (transitively) on ENT-00", "decision (ADR-018)": "is not Accepted",
+            "evidence": "C01 evidence missing", "plan (committed on an unmerged branch)": "NEXT W02",
+            "blocker evidence": "evidence docs/billing/PAY-01.md does not exist",
         }
         for name, change in cases.items():
             with self.subTest(name):
@@ -813,12 +889,12 @@ class SnapshotTests(unittest.TestCase):
                 if name.startswith("plan"):
                     repo.git("checkout", "-q", "-b", "feature")
                     repo.commit("an unmerged plan change")
-                try:  # the change is effective when the working tree is read
+                try:  # the change is effective when the working tree is read (not vacuous): its specific effect
                     working = bl.cmd_next(cdp.FileSource(repo.root), merged)
-                    effective = (working["status"], working.get("id")) != ("NEXT", "T01")
-                except (ValueError, KeyError):
-                    effective = True
-                self.assertTrue(effective, f"{name}: the working-tree change does not alter the result (vacuous case)")
+                    observed = f"{working['status']} {working.get('id')}"
+                except (ValueError, KeyError) as e:
+                    observed = str(e)
+                self.assertIn(effects[name], observed, f"{name}: the working-tree change does not have its effect")
                 result = bl.cmd_next(repo.source())
                 self.assertEqual(("NEXT", "T01"), (result["status"], result["id"]))
 
@@ -836,6 +912,25 @@ class SnapshotTests(unittest.TestCase):
                 ep.GitRefSource(bad, repo=repo.root)
         repo.git("update-ref", "refs/remotes/fixture/other", head)
         self.assertEqual("override-ref", ep.GitRefSource("refs/remotes/fixture/other", repo=repo.root).describe()["kind"])
+        with self.assertRaises(ep.SourceError):
+            ep.GitRefSource("refs/remotes/origin/main@{1}", repo=repo.root)
+
+    def test_T05d_symbolic_refs_replace_objects_and_git_variables_never_change_the_snapshot(self):
+        fx, repo, head = make_repo(self)
+        fx.complete("T01")
+        repo.git("checkout", "-q", "-b", "feature")
+        unmerged = repo.commit("unmerged completion")
+        repo.git("replace", head, unmerged)  # git would otherwise read the unmerged tree for the resolved commit
+        self.assertEqual(("T01", head), (bl.cmd_next(repo.source())["id"], bl.cmd_next(repo.source())["selection"]["source"]["commit"]))
+        os.environ["GIT_DIR"] = str(Path(tempfile.gettempdir()) / "no-such-repo")
+        try:
+            self.assertEqual("T01", bl.cmd_next(repo.source())["id"])
+        finally:
+            del os.environ["GIT_DIR"]
+        repo.git("replace", "-d", head)
+        repo.git("symbolic-ref", "refs/remotes/origin/main", "refs/heads/feature")
+        with self.assertRaisesRegex(ep.SourceError, "symbolic reference"):
+            repo.source()
 
     def test_T05c_symlinks_and_directories_are_never_records(self):
         fx, repo, _ = make_repo(self)
@@ -878,8 +973,12 @@ class SnapshotTests(unittest.TestCase):
             ep.GitRefSource(repo=clone / "c")
 
     def test_T06_cli_fails_closed_with_the_remedy(self):
+        refused = subprocess.run([sys.executable, str(SCRIPTS / "backlog.py"), "next"], capture_output=True, text=True,
+                                 env={**os.environ, "DEFAULT_BRANCH_REF": "refs/remotes/origin/main"})
+        self.assertEqual(2, refused.returncode)
+        self.assertIn("DEFAULT_BRANCH_REF is for tests only", refused.stderr)
         result = subprocess.run([sys.executable, str(SCRIPTS / "backlog.py"), "next"], capture_output=True, text=True,
-                                env={**os.environ, "DEFAULT_BRANCH_REF": "refs/remotes/origin/does-not-exist"})
+                                env={**os.environ, "DEFAULT_BRANCH_REF": "refs/remotes/origin/does-not-exist", "BACKLOG_SELECTOR_TEST": "1"})
         self.assertEqual(2, result.returncode)
         self.assertEqual("", result.stdout)
         self.assertIn("BACKLOG INVALID", result.stderr)

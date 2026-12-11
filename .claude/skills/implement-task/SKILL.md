@@ -7,7 +7,9 @@ disable-model-invocation: true
 Target: $ARGUMENTS. Read CLAUDE.md and `docs/development/DEVELOPMENT_WORKFLOW.md`; that workflow is canonical.
 
 1. **Identify the work item** (workflow §1).
-   - **Backlog story or amendment item:** `git fetch origin main`, then run `python3 scripts/backlog.py show <id>`. It
+   - **Backlog story or amendment item:** `git fetch origin main`; confirm that `refs/remotes/origin/main` equals the
+     remote head (`git ls-remote origin refs/heads/main`) and that its main CI succeeded; then run
+     `python3 scripts/backlog.py show <id>` and confirm `source.kind` is `default-branch` with that commit. It
      must report `plan.selectable: true` (the same item `next` selects). Otherwise proceed only if every reason is
      `overridable` (only `order`) **and** the owner's instruction explicitly overrides the plan order; record the
      instruction and reason in the evidence. Never proceed past a hard dependency, scheduling constraint, gate,

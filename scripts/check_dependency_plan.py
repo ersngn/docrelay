@@ -61,11 +61,20 @@ ACCEPTED = re.compile(r"^- \*\*Status:\*\*\s*(?:\*\*)?Accepted\b", re.MULTILINE)
 STATUS_LINE = re.compile(r"^- \*\*Status:\*\*.*$", re.MULTILINE)
 
 
+HIDDEN = re.compile(r"<!--|^\s*(```|~~~)", re.MULTILINE)
+FULLY_ACCEPTED = re.compile(r"- \*\*Status:\*\* (?:\*\*)?Accepted(?:\*\*)? by the owner on [0-9]{4}-[0-9]{2}-[0-9]{2}\.?")
+HARD_STOP_GATES = ("GATE-OD6",)  # owner gates whose approval needs the exact acceptance form (BACKLOG-REPLAN-01 OR-6)
+
+
 def status_paragraph(text: str) -> str | None:
     """The FIRST `- **Status:**` line of a decision record and its continuation lines (until a blank line, a heading
-    or another top-level bullet). A later Status line (an appendix, an amendment) never counts."""
+    or another top-level bullet). It must be in the record's header: before the first `## ` section, and with no HTML
+    comment or code fence before it (a hidden or later Status line never counts)."""
     first = STATUS_LINE.search(text)
     if first is None:
+        return None
+    before = text[:first.start()]
+    if re.search(r"^## ", before, re.MULTILINE) or HIDDEN.search(before):
         return None
     lines = [first.group(0)]
     for line in text[first.end():].split("\n")[1:]:
@@ -269,11 +278,28 @@ def is_accepted(decision: object, src=None) -> bool:
     return paragraph is not None and ACCEPTED.match(paragraph) is not None
 
 
+def fully_accepted(decision: object, src=None) -> bool:
+    """Stricter than is_accepted: the first Status paragraph is exactly one line,
+    `- **Status:** **Accepted** by the owner on YYYY-MM-DD.` (an allowlist; any qualifier, condition or continuation
+    fails). Used for hard-stop gates, the plan's decision (ADR-018) and `adr_accepted` blocker releases."""
+    if not is_accepted(decision, src):
+        return False
+    paragraph = status_paragraph((src or DEFAULT_SOURCE).read_text(safe_path(decision)))
+    return paragraph is not None and FULLY_ACCEPTED.fullmatch(paragraph.strip()) is not None
+
+
+def git_env() -> dict[str, str]:
+    """The environment for git: no inherited GIT_* variables (repository, object directory, alternates)."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | {"GIT_NO_REPLACE_OBJECTS": "1"}
+
+
 def git_is_merged(commit: str) -> bool:
-    ref = os.environ.get("DEFAULT_BRANCH_REF", "origin/main")
+    ref = os.environ.get("DEFAULT_BRANCH_REF", "refs/remotes/origin/main")  # full name: never shadowed by a local ref
+    if not ref.startswith("refs/remotes/") or not SHA.match(str(commit)):
+        return False
     result = subprocess.run(
-        ["git", "-C", str(ROOT), "merge-base", "--is-ancestor", commit, ref],
-        capture_output=True, check=False)
+        ["git", "--no-replace-objects", "-C", str(ROOT), "merge-base", "--is-ancestor", commit, ref],
+        capture_output=True, check=False, env=git_env())
     return result.returncode == 0
 
 
@@ -358,6 +384,10 @@ def evaluate_progress(graph, amendments, progress, amendment_progress, is_merged
             continue
         if not is_accepted(record["decision"], src):
             errors.append(f"gate {gate} cites {record['decision']}, whose Status is not Accepted")
+            continue
+        if gate in HARD_STOP_GATES and not fully_accepted(record["decision"], src):
+            errors.append(f"gate {gate} cites {record['decision']}, whose Status is not exactly "
+                          "'- **Status:** **Accepted** by the owner on YYYY-MM-DD.' (a hard-stop gate needs full acceptance)")
             continue
         valid_gates.add(gate)
 

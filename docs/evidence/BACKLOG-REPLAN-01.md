@@ -727,7 +727,7 @@ required:
 | `docs/backlog/dependency_amendments.csv` | `GATE-OD6` owner gate (status Proposed, decision ADR-019 — not created) and the B01, K01, W03 edges |
 | `docs/decisions/ADR-018-execution-plan-selection.md` | **Proposed**; final text for the owner's acceptance |
 | `CLAUDE.md`, `DEVELOPMENT_WORKFLOW.md` §1/§9, `next-task` and `implement-task` skills, `README_SETUP.md`, `FIRST_DAY_START.md`, `START_HERE_v0.4.md` | Narrow updates; the "`next` unchanged" statements are removed |
-| `scripts/tests/test_backlog_selection.py` (new) | 57 tests |
+| `scripts/tests/test_backlog_selection.py` (new) | 63 tests |
 
 Unchanged (verified with `git diff a6789f7 --stat`): `stories.csv`, `technical_tasks.csv`, `acceptance_test_matrix.csv`,
 `progress.json`, `amendment_progress.json`, ADR-012, the SAD, application code, contracts, migrations, packages and CI
@@ -753,13 +753,25 @@ workflows. No completion record is added for this work package.
    could fake an approval). This tightens the validator; T-27 proves identical output on the pre-change data, and every
    current gate decision (ADR-015) passes.
 8. **Default ref by full name** `refs/remotes/origin/main` (review fix: a local branch or tag `origin/main` shadowed it).
-   `DEFAULT_BRANCH_REF` accepts only `refs/remotes/...` names, is for tests only, and is labelled `override-ref`.
+   A symbolic ref is refused; git runs with `--no-replace-objects` and without inherited `GIT_*` variables.
+   `DEFAULT_BRANCH_REF` accepts only `refs/remotes/...` names without `@{`, is refused unless `BACKLOG_SELECTOR_TEST=1`,
+   and is labelled `override-ref`. The validate path's merge check uses the full name too.
+9. **`GATE-OD6` approval needs the exact acceptance line** in ADR-019 (second review round: a conditional ADR-019 such
+   as "Accepted, with conditions" opened the hard stop). Other gates (ADR-015) keep the validator's rule.
+10. **Only the header Status bullet counts**: before the first `##` section and not after an HTML comment or code
+    fence (second round: a commented-out Accepted line activated the plan).
+11. **`show` derives overridability from the selector itself** (second round: `show D01` at B01 offered an order
+    override although D01's own manual blocker was active). Non-overridable reasons now include the item's own
+    blocker, a stopping hold on an earlier entry (`hold-ahead`) and `when-reached` (the selector's result for the item
+    if every earlier entry were complete: anything but selecting it is non-overridable).
+12. **G06 must stay the last plan entry** (second round: its hard stop depended on SC-11, which validation did not
+    require).
 
 ### 18.3 Verification (commands run locally on the branch head; results)
 
 | Command | Result |
 |---|---|
-| `python3 -m unittest discover -s scripts/tests -p 'test_*.py'` | **277 tests, OK** (220 existing, unchanged, plus 57 new) |
+| `python3 -m unittest discover -s scripts/tests -p 'test_*.py'` | **283 tests, OK** (220 existing, unchanged, plus 63 new) |
 | `python3 scripts/backlog.py validate` | OK: 71 stories; 168 technical tasks; 9 completion records; plan revision 1 (approved), 49 entries |
 | `python3 scripts/check_dependency_plan.py` | OK; order to K01 now includes `ENT-00 -> GATE-OD6 -> T01` (data-driven) |
 | `python3 scripts/check_repo_hygiene.py` | passed |
@@ -791,15 +803,19 @@ had an open prerequisite.
 
 ### 18.4 Negative controls
 
-47 single-mutation controls (each applied to a clean tree, the selection and validator suites run, then reverted):
-**47 killed**, each by its intended test. They cover the resolver (edges, scope check, merged-commit check), the
+57 single-mutation controls (each applied to a clean tree, the selection and validator suites run, then reverted):
+**57 killed**, each by its intended test. (In the final run NC-R34, an any-line `is_accepted`, first survived: the new
+strict `GATE-OD6` rule also rejected the spoof. A direct `is_accepted` assertion was added to H08, and NC-R34 was re-run
+and killed.) They cover the resolver (edges, scope check, merged-commit check), the
 source (working-tree reads, missing-ref fallback, ancestry against a moved ref, path normalization, symlinks,
 directories, short refs), selection order, gates and checkpoints, deferral through hard and constraint edges,
 precedence, blockers, blocked records, authorization, `show` overridability, plan validation (foreign ids, non-MVP,
 missing stories, order, shapes), acceptance (any-line, blocklist, partial), the pinned decision, the hard-stop policy,
-`pendingOwnerActions`/`remaining`, determinism (NC-R24 is probabilistic: set iteration with hash seeds) and the
-`python3 -O` integrity checks. In addition, T-05 was checked against a leak of each single input file (9 cases): every
-one is detected.
+`pendingOwnerActions`/`remaining`, determinism (NC-R24 is probabilistic: set iteration with hash seeds), the
+`python3 -O` integrity checks, and the second-round fixes (own blocker, `when-reached`, `hold-ahead`, strict `GATE-OD6`
+acceptance, hidden Status lines, replace objects, symbolic refs, `GIT_*` variables, G06 last, the test-only override).
+In addition, T-05 was checked against a leak of each single input file (9 cases): every one is detected; each T-05
+case now asserts its specific working-tree effect.
 
 ### 18.5 Independent reviews of the implementation
 
@@ -808,8 +824,15 @@ one is detected.
 | `code-reviewer` (commit `85df76e`) | 0 | 5 | M-1 acceptance read any Status line → §18.2-3/7; M-2 decision not pinned → §18.2-4; M-3 `show` overridable while stopped → §18.2-1; M-4 OD-6/G06 bypassable through plan data → §18.2-5; M-5 T-05 vacuous for `stories.csv` → every case now proves it is effective, plus per-file leak controls. Minors fixed: pending actions behind a deferral, directory evidence, UTF-8 decoding, malformed shapes exit 2, release fields, T-01 and T-27 made independent, missing evidence (this section), nits |
 | `security-reviewer` (commit `85df76e`) | 0 | 2 | M-1 = code M-3; M-2 = code M-1 (+ allowlist). Minors fixed: Mi-1 = code M-4; Mi-2 = code M-2; Mi-3 ref shadowing → §18.2-8; Mi-4 symlinks → `FileSource` and `GitRefSource` refuse them; Mi-5 precedence → §18.2-6; Mi-6 conventions labelled (`EXECUTION_PLAN.md`, ADR-018, workflow §9); Mi-7 work packages never carry plan-entry scope (implement-task); Mi-8 asserts → `ValueError`; Mi-9 this section. HIGH confirmed |
 
+| `code-reviewer` focused confirmation (`7d7b955`) | 0 | 0 | All earlier findings resolved (m-1 recorded as deviation 6). Minors fixed: `GATE-OD6` strict acceptance (deviation 9), full ref in the validate path, T-05 effects asserted per case plus blocker evidence, test that independent gates add no `gate-ahead` (H11); nits fixed (`at` never null, `@{` refused, unhashable values rejected, shallow-clone note) |
+| `security-reviewer` focused confirmation (`7d7b955`) | 0 | 1 | N-1 `show D01` overridable despite its own blocker → deviation 11 (H09, H10). Minors fixed: N-2 conditional ADR-019 → deviation 9 (H12); N-3 hidden Status → deviation 10 (H12); N-4 symbolic refs, replace objects, `GIT_*`, override flag, skills check `source.commit` → deviation 8 (T-05d); N-5 G06 last → deviation 12 (H13); workflow §9 wording (overridability reported, acting is convention); approval field formats. HIGH confirmed |
+
 Not changed (recorded): main CI does not run `next` (an activation outage is visible only to the selection workflow);
-blocker evidence may live outside `docs/evidence` (the approved plan cites `docs/billing/PAY-01.md`).
+blocker evidence may live outside `docs/evidence` (the approved plan cites `docs/billing/PAY-01.md`); a qualifier in a
+separate header bullet (for example a hypothetical `- **Acceptance scope:**`) is not parsed — the exact Status line is
+the acceptance, and who writes it is a convention; an `adr_accepted` release may name an already-Accepted ADR (a no-op
+blocker); on a case-insensitive local filesystem `validate` may accept a path variant that fails on the default branch
+(fail-closed for selection).
 
 ### 18.6 Owner checkpoint
 
