@@ -2,10 +2,10 @@
 
 - **Work package:** BACKLOG-REPLAN-01. It is owner-authorized (directive "BACKLOG-REPLAN-01: Dependency-Driven Hybrid
   Execution Plan", 2026-12-11) and is not a baseline story: no `progress.json` or `amendment_progress.json` entry.
-- **Risk level:** HIGH (§12).
+- **Risk level:** HIGH (§13).
 - **Branch / baseline:** `task/BACKLOG-REPLAN-01`, from `main` `a6789f7` (the merge of PR #54).
-- **Status:** design revision 1, before the architect review. No script, plan file or instruction is changed. The
-  proposed plan is **not active**.
+- **Status:** design **revision 2**. It applies architect round 1 (§18). Revision 1 was `1855fb2`. No script, plan file,
+  ADR or instruction has been changed. The proposed plan is **not active**.
 
 ## 1. Prerequisites (verified 2026-12-11)
 
@@ -14,13 +14,13 @@
 | PR #53 (ENT-00 implementation) | merged as `f49aacc3d1a84525acec20a17893270a2dabbc39`; reviewed head `2d14227816509bc64d732fa1a7b2af8a553980cc`; `main` run 48734758533 green |
 | PR #54 (ENT-00 completion) | merged by the owner as `a6789f7`; its tree equals the reviewed head `62de09caaaef237eb24a9a9d5c0f71e61c4b7d85`; `main` push run 48738839056 green |
 | ENT-00 | `amendment_progress.json` `completed.ENT-00` on `main`; `check_dependency_plan.py` verifies it |
-| Repository | clean; `main` = `a6789f7` |
-| Open PRs | only the dependabot PRs #31 and #35 (not touched) |
-| Worktrees | the owner's and earlier tasks' worktrees exist and are not touched. This work uses the existing `/Users/eg/docrelay-c01` worktree only |
+| Repository and PRs | clean; `main` = `a6789f7`; only the dependabot PRs #31 and #35 are open (not touched) |
+| Worktrees | the existing worktrees are not touched; this work uses `/Users/eg/docrelay-c01` only |
+| Current selector defect (reproduced) | `python3 scripts/backlog.py next` returns **D01**, the first eligible story in CSV order, even though D01's closeout is externally blocked (§6) |
 
-## 2. Project-state inventory (computed from `main` with the validator's own graph functions)
+## 2. Project-state inventory (computed on `main` with the validator's own graph functions)
 
-**Baseline counts.** These match the owner's independent inventory.
+**Baseline counts.** These match the owner's independent inventory. The architect independently recomputed them.
 
 | Measure | Value |
 |---|---|
@@ -29,46 +29,48 @@
 | Remaining baseline MVP | 47 stories, 298 points, 1,162 original hours |
 | `progress.json` `blocked` | empty |
 
-**Amendment items** (`dependency_amendments.csv`, `amendment_progress.json`):
+**Amendment items:**
+- **Approved gate:** GATE-ADR015.
+- **Completed and verified:** W00, F04-T04, I01-T04, ENT-00.
+- **Open, CSV status `Approved` ("approved and registered", owner, 2026-12-10):**
+  - D01-T04 (no parent);
+  - G01-T04 (parent G01, so it blocks G01's completion).
 
-| Item | Kind | State |
-|---|---|---|
-| GATE-ADR015 | owner_gate | approved |
-| W00, F04-T04, I01-T04, ENT-00 | new_item | completed (verified merged) |
-| D01-T04 | new_item, no parent | **open**, Approved |
-| G01-T04 | new_item, parent G01 | **open**, Approved; it blocks G01's completion |
-
-**Category separation:**
-- **Partially completed:** D01. D01-T01, D01-T02 and D01-T03 are merged (#17–#19), as are the remote-validation preparation
-  (#20), the remote test harness (#21) and test-infrastructure reliability (#22). D01 is **not complete**: ADR-017 is
-  Proposed, the remote validation has not run, and the legal gates are open.
+**Categories:**
+- **Partially completed:** D01. D01-T01 to D01-T03, the remote-validation preparation, the remote harness and the
+  reliability work are merged (#17–#22). D01 is **not complete**: ADR-017 is Proposed, the remote validation has not run,
+  and the legal gates are open.
 - **Human gates:**
-  - G04, G05 and G06 (`progress.json` `ownerApprovedGates`; none approved);
+  - G04, G05 and G06 (`ownerApprovedGates`; none approved);
   - the ADR-017 D1–D8 decisions;
   - the commercial gates (0 of 13 live-payment approvals, 0 of 2 lead-collection approvals, from
     `check_commercial_readiness.py status`).
-- **Owner decision pending:** OD-6, the module-cycle decision (ENT-00 evidence §19).
-- **Separate tracks, not MVP queue items:**
-  - the commercial workstream (PAY-01..03, COM-01..02, MKT-05..06);
+- **Owner decision pending:** OD-6, required before the first of W03, K01, D02 or B01 (ENT-00 evidence §19).
+- **Separate tracks, never plan entries:**
+  - the commercial workstream (PAY-*, COM-*, MKT-05/06);
   - the marketing track (MKT-*);
-  - the P1 remediation deferrals (P2).
-- **Non-MVP:** Conditional, V2 and V3 stories are excluded.
+  - work packages (P1-*, CI-OPT-01, BACKLOG-REPLAN-01, …);
+  - the P1 P2 deferrals.
+- **Non-MVP:** Conditional, V2 and V3 are excluded.
 
-**Remaining estimate.** The 1,162 hours are original estimates, not a forecast (§11).
+**Effort figures** are original estimates (§12). D01's full 5 points and 20 hours are counted, although D01-T01 to D01-T03
+are merged.
 
 ## 3. Amended dependency graph (summary)
 
-**Graph semantics** come from `check_dependency_plan.py`: the baseline `deps`, plus amendment `new_item` and `owner_gate`
-nodes, `added_dependency` edges, and the parent edge for a `new_item` that has a target.
+**Semantics** come from `check_dependency_plan.py`:
+- the baseline `deps`;
+- amendment `new_item` and `owner_gate` nodes, plus a parent edge for a `new_item` with a target;
+- `added_dependency` edges. **Every `added_dependency` row is enforced whatever its CSV status**, which is the conservative
+  reading.
 
-**Completion** is complete only when:
-- the item is recorded in `progress.json`;
-- or it is an approved gate citing an Accepted ADR;
-- or it is a verified amendment completion whose merged commit is reachable from `origin/main` and whose prerequisites
-  are complete.
+**Completion:**
+- `progress.json`;
+- or an approved gate citing an Accepted ADR;
+- or a verified amendment completion: a merged commit reachable from the default branch, with its prerequisites complete.
 
-**Open direct prerequisites of every remaining item.** Items already complete are omitted, so an empty cell means the item
-is technically eligible now.
+**Open direct prerequisites** (completed ones omitted; an empty cell means technically eligible now; the table was
+recomputed independently by the architect):
 
 | Item | Open direct prerequisites | Item | Open direct prerequisites |
 |---|---|---|---|
@@ -76,12 +78,12 @@ is technically eligible now.
 | T02 | T01 | D03 | D02 |
 | T03 | T02 | R01 | A03, D03 |
 | W02 | — | D04 | D03, R01, W04 |
-| B01 | — | R03 | D04, K03, R01, R02 |
+| B01 | — (+ GATE-OD6 under OR-1 (c)) | R03 | D04, K03, R01, R02 |
 | B02 | B01 | K04 | K02, R03 |
 | I04 | — | N02 | K02, N01, W02 |
 | U01 | — | N03 | N02, R03 |
 | N01 | — | H01 | K03, R03, U01 |
-| K01 | T03, W02 | I03 | — |
+| K01 | T03, W02 (+ GATE-OD6) | I03 | — |
 | A01 | K01 | C02 | — |
 | K02 | A01, B01, K01, N01 | C03 | D01 |
 | K03 | K01 | K05 | C02, K02 |
@@ -89,10 +91,10 @@ is technically eligible now.
 | A03 | A02, K03 | B03 | B02, I04 |
 | R00 | A03 | P01 | D03, I04, U01 |
 | R02 | A03, T01 | P02 | P01, W04 |
-| W03 | — | H03 | I04 |
+| W03 | — (+ GATE-OD6) | H03 | I04 |
 | W04 | I04, W03 | H04 | B03, H03, U01 |
 | D01-T04 | — | H05 | H03, P02 |
-| D01 | — (closeout is externally blocked, §7) | H02 | — |
+| D01 | — (closeout externally blocked, §6) | H02 | — |
 | G04 | B02, D01 | G01-T04 | — |
 | G01 | A02, D01-T04, D04, G01-T04, H03, R03, W04 | G02 | D03, P01 |
 | G05 | G01, G02, G04, H01, N03, R03 | G03 | B03, C03, H01, H04, H05, K05, N03, X01 |
@@ -100,430 +102,547 @@ is technically eligible now.
 
 **Notable facts:**
 - **Plan-gated stories:** B03, D02, K01, K02, K04, K05 and W03. All of them reach ENT-00, which is complete.
-- **Direct D01 dependants:** C03, D02, G04. Transitively, most of M5–M8 depends on D01.
-- **B01 → K01 is not a hard edge.** K01 does not reach B01; B01 before K01 is a scheduling preference (§5.2).
-- **D01-T04 has no parent** on purpose. G01 depends on it, and D01 does not.
+- **B01 → K01** is a scheduling preference, not a hard edge.
+- **D01-T04** has no parent; only G01 depends on it.
 
 ## 4. Proposed MVP execution order
 
-**The owner's draft is valid.** It contains every one of the 47 remaining MVP stories and both open amendment items (D01-T04, G01-T04) exactly
-once. It has no Conditional, V2 or V3 item, no unknown or duplicate item, and **no item scheduled before a hard
-prerequisite**. The draft was checked mechanically against the amended graph.
+**The owner's draft is valid.** The architect's reproduction R-1 confirms it mechanically:
+- it contains every one of the 47 remaining MVP stories, plus D01-T04 and G01-T04, exactly once (49 entries);
+- no entry precedes a hard prerequisite;
+- no non-MVP, commercial or work-package id is present.
 
-**The proposed plan** is the owner's draft plus explicit checkpoints and blocker policy. It has one recommended move
-(D-2), shown here.
+**Proposed plan:** the plan entries are **items only**. Gates are not entries; they act through the graph and the gate
+policy (§8.3).
 
-| Milestone | Order (priority within the plan is left to right, milestone by milestone) |
+| Milestone | Entries in priority order |
 |---|---|
-| M0 Governance | BACKLOG-REPLAN-01 (this work package; not a plan entry) |
+| M0 Governance | BACKLOG-REPLAN-01 (work package; never an entry) |
 | M1 Templates and workspace | T01 → T02 → T03 → W02 → **D01-T04** (D-2) |
-| M2 Commercial and security foundation | **CP-OD6** (checkpoint) → B01 → B02 → I04 → U01 → N01 |
+| M2 Commercial and security foundation | B01 → B02 → I04 → U01 → N01 (GATE-OD6 before B01: §8.3) |
 | M3 First Collection workflow | K01 → A01 → K02 → K03 → A02 → A03 |
 | M4 Scalar submission and team management | R00 → R02 → W03 → W04 |
 | M5 Secure document pipeline and review | D01 (closeout) → D02 → D03 → R01 → D04 → R03 |
 | M6 Product operations and automation | K04 → N02 → N03 → H01 → I03 → C02 → C03 → K05 → X01 |
 | M7 Commercial and platform operations | B03 → P01 → P02 → H03 → H04 → H05 → H02 |
-| M8 Production readiness and launch | **CP-G04** → G04 → G01-T04 → G01 → G02 → **CP-G05** → G05 → G03 → **CP-G06** → G06 |
+| M8 Production readiness and launch | G04 → G01-T04 → G01 → G02 → G05 → G03 → G06 |
 
 ### 4.1 Differences from the owner's draft
 
 | # | Change | Rationale |
 |---|---|---|
-| D-1 | **Checkpoints become explicit plan entries:** CP-OD6 (before B01, and constrained before K01, W03, D02), CP-G04, CP-G05 and CP-G06 | the owner's policy "OD-6 before B01 and any other applicable gated story"; the existing human gates G04–G06. A checkpoint is never a story and never skippable (§8) |
-| D-2 | **D01-T04 moves from M5 to the end of M1** (recommended; owner decision OR-2) | it is a small, approved harness defect fix (`FileRunStore.TryClaim`) that the owner prefers "before further remote storage verification". D01's remote validation is an external, long-lead activity that can be prepared on the owner's timeline without concurrent application implementation, but only with a fixed harness. Done in M5, it would delay that preparation until the whole M1–M4 path finishes. It is not a hard dependency of anything except G01 |
-| D-3 | **Blocker policy per item, not a reorder.** B02, D01 and G04 are marked `independentProgress: true` while externally blocked. All other items stop the queue when blocked | the owner's policy: D01, B02 and G04 preparation must not delay independent application development. Their hard dependants stay deferred (§8.3) |
+| D-1 | **OD-6 is a hard prerequisite, `GATE-OD6`** (recommended OR-1 (c)), not a plan entry. The G04–G06 human gates stay story gates. Neither is a plan entry | ENT-00 §19 states it as **required before** the first of W03, K01, D02 or B01, which is a precondition, not a preference. As plan entries, checkpoints became global barriers that could ask for a gate whose story is itself deferred (architect M-1, M-6) |
+| D-2 | **D01-T04 moves from the start of M5 to the end of M1** (OR-2) | it is a small, approved harness fix that the owner prefers "before further remote storage verification". The remote verification is external and owner-paced, and should not wait for M1–M4 to finish. It is a hard prerequisite only of G01 |
+| D-3 | **An explicit gate and blocker policy, not a reorder** (OR-4) | the owner's policy: D01, B02 and G04 preparation must not delay independent development |
 
-If the owner rejects D-2, D01-T04 stays first in M5. Nothing else in the selection design changes.
+### 4.2 Scheduling constraints
 
-### 4.2 Scheduling constraints that are not hard dependencies
+Every scheduling constraint is plan data, not a canonical edge. The architect noted that one marked `traceOnly` is already
+implied by hard edges or by other constraints, and the validator checks that.
 
-These are recorded in the plan. They are **not** canonical dependency edges; no `dependency_amendments.csv` row is added.
-
-| ID | Constraint | Owner preference |
+| ID | Constraint | Type |
 |---|---|---|
-| SC-1 | CP-OD6 before B01, K01, W03 and D02 (and so before every later gated story) | "OD-6 before B01 and before any other applicable gated story" |
-| SC-2 | B01 before K01 | "B01 before K01, to enable genuine manual Collection testing" |
-| SC-3 | U01 and N01 before K01 | "U01 and N01 before the first Collection milestone" |
-| SC-4 | T01, T02, T03 and W02 before K01 | already hard (K01 → T03, W02 → T02 → T01); recorded only for traceability |
-| SC-5 | I04 before A02, W04 and H03 | already hard |
-| SC-6 | R02 before D02 | "R02 before the storage-dependent submission workflow" |
-| SC-7 | W03 and W04 before D04 | already hard (D04 → W04 → W03) |
-| SC-8 | D01-T04 before D01 (closeout) | "prefer D01-T04 remediation before further remote storage verification" |
-| SC-9 | D01 before D02, C03 and G04 | already hard |
-| SC-10 | G01-T04 before G01 | already hard (parent edge) |
-| SC-11 | every other plan entry before G06 | "all required MVP and release gates before G06" |
-
-The validator rejects a constraint that contradicts the order, or one that is already implied by a hard edge, unless it is
-marked `traceOnly`.
+| SC-2 | B01 before K01 | enforced (owner: "genuine manual Collection testing") |
+| SC-3 | U01 and N01 before K01 | enforced (owner: "before the first Collection milestone") |
+| SC-6 | R02 before D02 | enforced (owner: "R02 before the storage-dependent submission workflow") |
+| SC-8 | D01-T04 before D01 | enforced (owner: "D01-T04 before further remote storage verification") |
+| SC-11 | every other entry before G06 | enforced (owner: "all required MVP and release gates before G06"); `"*"` is allowed only in `before`, and its `after` must be the last entry |
+| SC-1 | GATE-OD6 before B01, K01, W03, D02 | `traceOnly` under OR-1 (c) (hard edges); **enforced** under (a) |
+| SC-4, SC-5, SC-7, SC-9, SC-10 | T01–T03 and W02 before K01; I04 before A02, W04 and H03; W03 and W04 before D04; D01 before D02, C03 and G04; G01-T04 before G01 | `traceOnly`: already hard |
 
 ## 5. Milestone outcomes
 
-The acceptance tests are those of `acceptance_test_matrix.csv` that become closable when all their stories are complete. A
-closable test is not automatically run: each closing story owns it.
+A test listed here becomes closable when all of its stories are complete; its closing stories own running it. The
+architect verified all 40 placements.
 
 | Milestone | Demonstration outcome | Acceptance tests closable |
 |---|---|---|
 | M1 | A Member defines the six requirement types and publishes an immutable template version; workspace settings exist; the D01 harness race is fixed | — |
-| M2 | OD-6 is decided. Trials and entitlements (sandbox only) replace the fail-closed default, with the ENT-00 contract cases (e)–(h) passing. Provider feasibility is recorded. MFA and step-up work; an audit history is visible; invitation email is delivered by the Worker | — |
-| M3 | An owner creates a Collection from a template and sends it; a recipient opens it through a link with OTP and sees the checklist and summary. **The first end-to-end manual Collection** | AT-01, API-04..08, API-23 |
-| M4 | Recipients submit scalar answers; team invitations and role and resource permissions work | API-24 |
-| M5 | Files are uploaded, scanned, quarantined or promoted, versioned, previewed, downloaded and reviewed | AT-03, AT-06, AT-10, AT-14, API-02, API-03, API-09..14, API-25 |
-| M6 | Lifecycle, reminders, dashboard, password recovery, groups, CSV import, batches and ZIP export | AT-02, AT-07, AT-08, AT-09, AT-11, API-15..17, API-20 |
-| M7 | Sandbox checkout and webhooks, retention and privacy requests, platform admin, job and privacy operations, help centre | AT-12, API-01, API-18, API-19, API-21, API-22, API-26 |
-| M8 | Legal, trademark and pricing decisions; hardening; observability and restore; pilot; performance; production launch (each gated by a human) | AT-04, AT-05, AT-13 |
+| M2 | OD-6 is decided. B01 (sandbox only) replaces the fail-closed default and passes the ENT-00 contract cases (e)–(h). B02 feasibility is recorded. MFA and step-up work; the audit history works; invitation email is delivered | — |
+| M3 | **The first end-to-end manual Collection:** an owner creates one from a template and sends it; a recipient opens it through a link with OTP and sees the checklist and summary | AT-01, API-04..08, API-23 |
+| M4 | Scalar submission; team invitations and role and resource permissions | API-24 |
+| M5 | Upload, scan and quarantine, versions, preview and download, review | AT-03, AT-06, AT-10, AT-14, API-02, API-03, API-09..14, API-25 |
+| M6 | Lifecycle, reminders, dashboard, password recovery, groups, CSV import, batches, ZIP export | AT-02, AT-07, AT-08, AT-09, AT-11, API-15..17, API-20 |
+| M7 | Sandbox checkout and webhooks, retention and privacy, platform admin, job and privacy operations, help centre | AT-12, API-01, API-18, API-19, API-21, API-22, API-26 |
+| M8 | Legal and pricing decision, hardening, observability and restore, pilot, performance, launch (each human-gated) | AT-04, AT-05, AT-13 |
 
 ## 6. External blockers and human gates
 
-| Item | Category | Evidence | Required owner or external action | Release condition | Independent progress |
+**Rule:** a blocker's release condition names an **external precondition**. It is never the item's own completion, and
+never the record that resolves the same item's gate (architect M-1, M-5).
+
+| Item | Category | Evidence | Required owner or external action | Release (structured) | Independent progress |
 |---|---|---|---|---|---|
-| D01 (closeout) | external validation, legal, owner decision | `D01-REMOTE-VALIDATION-PREPARATION.md` §12–§13; `D01-REMOTE-TEST-HARNESS.md`; ADR-017 (Proposed) | sandbox account and phase authorizations; spending ceilings; image and test-dependency approvals; ADR-017 D1–D8; region, transfers, DPA and the KVKK standard contract (counsel); a production ClamAV line; a security review | ADR-017 Accepted, the remote validation recorded, the legal gates approved, and D01 closeout evidence merged | **yes**: items that do not depend on D01 proceed |
-| B02 | external feasibility | `docs/billing/PAY-01.md`, `PADDLE_SANDBOX_PLAN.md`; ADR-011 (sandbox only); `commercial_gates.json` | Paddle feasibility and acceptance as a provider; the fiscal review (COM-01 belongs to the commercial track) | a feasibility record merged with the owner's acceptance | **yes**: only B03 and G04 depend on it |
-| G04 | human gate, legal | `docs/compliance/*`; `progress.json` `ownerApprovedGates` | legal, trademark, domain, pricing and tax decisions | `G04` in `ownerApprovedGates` | **yes**: G01-T04, G01 and G02 do not depend on it |
-| G05, G06 | human gate | `progress.json` `ownerApprovedGates` | pilot and launch approval | listed in `ownerApprovedGates` | no: these are the last steps |
-| CP-OD6 | owner decision | ENT-00 evidence §19 | an architecture decision record (Accepted ADR) on module-graph cycles | the checkpoint is resolved (§8.2) | no: mandatory before B01, K01, W03 and D02 |
-| Live payments, lead collection | commercial gates | `check_commercial_readiness.py` | not part of the MVP queue (commercial track) | — | not applicable |
+| D01 (closeout) | external validation, legal | `D01-REMOTE-VALIDATION-PREPARATION.md` §12–§13; `D01-REMOTE-TEST-HARNESS.md`; ADR-017 (Proposed) | sandbox account and phase authorizations; spending ceilings; image and test-dependency approvals; ADR-017 D1–D8; region, transfers, DPA, the KVKK standard contract; a ClamAV production line; a security review | `adr_accepted`: ADR-017 Status Accepted on the default branch. D01 then becomes selectable, and its closeout work performs and records the validation | **yes** |
+| B02 | external feasibility | `docs/billing/PAY-01.md`, `PADDLE_SANDBOX_PLAN.md`; ADR-011 | Paddle sandbox access available to the project | `manual`: an owner-approved plan change that releases the blocker | **yes** |
+| G04 | human gate (legal, trademark, pricing, tax) | `docs/compliance/*` | the owner's approval of the G04 gate (`ownerApprovedGates`) | the gate itself (§8.3), with no separate blocker | **yes** (gate policy) |
+| G05 | human gate (pilot) | `ownerApprovedGates` | the owner's pilot approval | the gate | **yes** (gate policy; G03 does not depend on G05) |
+| G06 | human gate (launch) | `ownerApprovedGates` | the owner's launch approval | the gate | no (last entry) |
+| GATE-OD6 | owner decision (ADR) | ENT-00 §19; `amendment_progress.json` ENT-00 laterNote | an Accepted, dedicated ADR on module-graph cycles, recorded in `approvedGates` | the gate | **owner choice OR-6** |
+
+**Transitive cost of independent progress** (architect Mi-4):
+- **B02 blocked:** B03, H04, G03, G04, G05 and G06 are deferred.
+- **D01 blocked after M4:** only N02, I03, C02, K05, B03 (if B02 is clear), H03, H04, H02 and G01-T04 remain selectable.
+  Every other remaining item depends on D01, or on items that depend on it.
 
 **Readiness levels:**
-- **Implementation readiness:** the selector's eligibility.
-- **Completion readiness:** merged evidence that satisfies the criteria.
+- **Implementation readiness:** the selector.
+- **Completion readiness:** merged evidence.
 - **Production readiness:** the G-series and the commercial and legal gates.
 
-Nothing in this work package authorizes cloud resources, spending, remote tests, legal approvals or payments.
+Nothing here authorizes cloud resources, spending, remote tests, legal approvals or payments.
 
 ## 7. Deferred obligations and deadlines
 
-| Obligation | Owner item | Deadline (plan position) |
+| Obligation | Where | Deadline |
 |---|---|---|
-| OD-6 module-cycle decision | CP-OD6 | before B01 (M2), and before K01, W03 and D02 |
-| B01 provider replacement; ENT-00 contract cases (e)–(h); joinable-transaction guarantee; no cache | B01 | B01 completion |
+| OD-6 module-cycle decision | GATE-OD6 | before B01 (M2), and before K01, W03 and D02 |
+| B01 provider replacement; ENT-00 contract cases (e)–(h); a joinable-transaction guarantee; no cache | B01 | B01 completion |
 | Each gated story's transaction-bound entitlement and replay verification (OD-2 boundary) | W03, K01, K02, K04, K05, D02, B03 | each story's completion |
-| K01 behavioural recipient-snapshot test (C01 criterion 2) | K01 | K01 completion |
-| W04 and H04 lifecycle serialization (C01 amendment) | W04, H04 | their completion |
-| AT-01 and every acceptance test | §5 | the milestone where it becomes closable |
-| D01-T04 | D01-T04 | M1 (D-2), or M5 if D-2 is rejected; always before D01 closeout and G01 |
+| K01 behavioural recipient-snapshot test | K01 | K01 completion |
+| W04 and H04 lifecycle serialization | W04, H04 | their completion |
+| AT-01 and every acceptance test | §5 | the closing milestone |
+| D01-T04 | D01-T04 | M1 (D-2), else M5; always before D01 (SC-8) and G01 |
 | G01-T04 and its proposed source-integrity check | G01-T04 | before G01 |
-| P1 foundation-remediation production items and P2 deferrals | G01, G02, G06 | before G06 |
-| Ops-surface accessible distinction (C01 §20.2) | H03 / H05 (Ops surface) | when the Ops surface is designed |
-| Deployment-level `?search=` redaction | G01 / G06 | before production |
+| P1 production-readiness items and P2 deferrals | G01, G02, G06 | before G06 |
+| Ops-surface accessible distinction | Ops surface (H03, H05) | when the Ops surface is designed |
+| `?search=` deployment redaction | G01, G06 | before production |
 | Storage verification and legal gates | D01, G04 | D01 closeout; G04 |
-| Billing sandbox / live separation (ADR-011) | B01, B02, B03, commercial track | throughout; live only after the commercial gates |
-| Human approvals G04, G05, G06 | CP-G04, CP-G05, CP-G06 | M8 |
+| Billing sandbox / live separation (ADR-011) | B01–B03, commercial track | throughout |
+| Human approvals G04, G05, G06 | `ownerApprovedGates` | M8 |
 
-None of these is marked complete or implicitly authorized by this work package.
+None of these is marked complete or implicitly authorized.
 
-## 8. Execution-plan representation and selection
+## 8. Design
 
-### 8.1 Files
+### 8.1 Invariants
 
-- **`docs/backlog/execution_plan.json`:** the machine-readable scheduling authority. It holds references and policy only,
-  with no story text, criteria, estimates or dependency lists.
-- **`docs/backlog/EXECUTION_PLAN.md`:** the human-readable policy (milestone purpose, change control, blocker policy). It
-  does not repeat the order; it points to the JSON.
+| ID | Invariant |
+|---|---|
+| I-1 | `next` never selects an item with an open hard prerequisite, an unapproved gate, an unauthorized amendment item, an open enforced constraint, or a non-bypassable blocker |
+| I-2 | Every input of `next` and `show` comes from **one** tree-ish, the default branch. A record that exists only in a working tree or an unmerged branch never counts |
+| I-3 | Fail closed: any validation error, a missing ref, file or history, or malformed data gives exit 2 with no selection and no fallback to CSV order |
+| I-4 | Determinism: the output depends only on the committed records and the ref (no clock, randomness, hash order or network) |
+| I-5 | Strict order: the result is the first plan entry that is not complete and not deferred. A bypass happens only through an explicit independent-progress blocker or gate policy, and it defers every transitive hard **and** enforced-constraint dependant |
+| I-6 | Work packages, commercial items and non-MVP stories are never selected |
+| I-7 | Completion state stays in `progress.json` and `amendment_progress.json`. The plan never records completion or resolves a gate |
+| I-8 | The validator's existing behaviour and output are unchanged |
 
-Completion state stays in `progress.json` and `amendment_progress.json`. Neither file is changed by this design.
-
-### 8.2 Schema (version 1)
+### 8.2 Plan representation (`docs/backlog/execution_plan.json`, schema version 1)
 
 ```json
 {
   "schemaVersion": 1,
   "id": "BACKLOG-REPLAN-01",
+  "revision": 1,
   "status": "approved",
-  "approval": { "approvedOn": "YYYY-MM-DD", "record": "docs/evidence/BACKLOG-REPLAN-01.md", "designCommit": "<sha>" },
+  "approval": { "approvedOn": "YYYY-MM-DD", "record": "docs/evidence/BACKLOG-REPLAN-01.md", "decision": "docs/decisions/ADR-018-execution-plan-selection.md" },
   "scope": "MVP",
   "milestones": [
     { "id": "M1", "title": "Templates and workspace", "entries": ["T01", "T02", "T03", "W02", "D01-T04"] },
-    { "id": "M2", "title": "Commercial and security foundation", "entries": ["CP-OD6", "B01", "B02", "I04", "U01", "N01"] },
+    { "id": "M2", "title": "Commercial and security foundation", "entries": ["B01", "B02", "I04", "U01", "N01"] },
     { "id": "M3", "title": "First Collection workflow", "entries": ["K01", "A01", "K02", "K03", "A02", "A03"] },
     { "id": "M4", "title": "Scalar submission and team management", "entries": ["R00", "R02", "W03", "W04"] },
     { "id": "M5", "title": "Secure document pipeline and review", "entries": ["D01", "D02", "D03", "R01", "D04", "R03"] },
     { "id": "M6", "title": "Product operations and automation",
       "entries": ["K04", "N02", "N03", "H01", "I03", "C02", "C03", "K05", "X01"] },
     { "id": "M7", "title": "Commercial and platform operations", "entries": ["B03", "P01", "P02", "H03", "H04", "H05", "H02"] },
-    { "id": "M8", "title": "Production readiness and launch",
-      "entries": ["CP-G04", "G04", "G01-T04", "G01", "G02", "CP-G05", "G05", "G03", "CP-G06", "G06"] }
+    { "id": "M8", "title": "Production readiness and launch", "entries": ["G04", "G01-T04", "G01", "G02", "G05", "G03", "G06"] }
   ],
-  "checkpoints": {
-    "CP-OD6": { "kind": "owner_decision", "title": "OD-6 module-cycle architecture decision",
-                "resolution": { "type": "owner_gate", "gate": "GATE-OD6" } },
-    "CP-G04": { "kind": "human_gate", "resolution": { "type": "baseline_gate", "story": "G04" } },
-    "CP-G05": { "kind": "human_gate", "resolution": { "type": "baseline_gate", "story": "G05" } },
-    "CP-G06": { "kind": "human_gate", "resolution": { "type": "baseline_gate", "story": "G06" } }
-  },
   "constraints": [
-    { "id": "SC-1", "before": ["CP-OD6"], "after": ["B01", "K01", "W03", "D02"] },
     { "id": "SC-2", "before": ["B01"], "after": ["K01"] },
     { "id": "SC-3", "before": ["U01", "N01"], "after": ["K01"] },
     { "id": "SC-6", "before": ["R02"], "after": ["D02"] },
     { "id": "SC-8", "before": ["D01-T04"], "after": ["D01"] },
-    { "id": "SC-11", "before": ["*"], "after": ["G06"] }
+    { "id": "SC-11", "before": ["*"], "after": ["G06"] },
+    { "id": "SC-4", "before": ["T03", "W02"], "after": ["K01"], "traceOnly": true }
   ],
+  "gatePolicy": {
+    "GATE-OD6": { "independentProgress": false },
+    "G04": { "independentProgress": true },
+    "G05": { "independentProgress": true },
+    "G06": { "independentProgress": false }
+  },
   "blockers": [
     { "item": "D01", "category": "external", "evidence": "docs/evidence/D01-REMOTE-VALIDATION-PREPARATION.md",
-      "requiredAction": "ADR-017 decisions, sandbox authorization, legal gates", "release": "D01 closeout merged",
+      "requiredAction": "ADR-017 decisions, sandbox authorization, legal gates",
+      "release": { "type": "adr_accepted", "decision": "docs/decisions/ADR-017-production-object-storage-scanner-and-region.md" },
       "independentProgress": true },
     { "item": "B02", "category": "external", "evidence": "docs/billing/PAY-01.md",
-      "requiredAction": "provider feasibility and acceptance", "release": "feasibility record merged",
-      "independentProgress": true },
-    { "item": "G04", "category": "human_gate", "evidence": "docs/compliance/APPROVALS.md",
-      "requiredAction": "legal, trademark, pricing and tax decisions", "release": "G04 owner-approved",
-      "independentProgress": true }
+      "requiredAction": "Paddle sandbox access available to the project",
+      "release": { "type": "manual" }, "independentProgress": true }
   ]
 }
 ```
 
-**How checkpoints resolve.** A checkpoint is resolved only through an **existing** owner-only approval record. Nothing in
-the plan file itself resolves it.
-- **CP-OD6** → an owner gate `GATE-OD6`, a new `owner_gate` row in `dependency_amendments.csv` with **no** dependency
-  edges. It is approved only when the owner records it in `amendment_progress.json` `approvedGates`, citing an Accepted ADR.
-  The validator already enforces this (OR-1).
-- **CP-G04, CP-G05, CP-G06** → `progress.json` `ownerApprovedGates`, as `backlog.py` already does.
+**Validation rules (fail closed; every rule has a test, T-22):**
+- `schemaVersion` is 1, and unknown keys are rejected at every level.
+- `revision` is an integer; `status` is `approved` or `proposed`. `next` and `show` require `approved`; `validate` accepts
+  both, so a proposed plan can be reviewed in its PR.
+- `approval` has every field when the status is `approved`.
+- Milestone ids are unique; entry lists are non-empty; every entry appears exactly once.
+- Every entry is a baseline **MVP** story or an amendment `new_item`. Gates, Conditional, V2, V3, commercial, marketing
+  and work-package ids are rejected.
+- The plan contains every remaining MVP story and every open, authorized `new_item`. A completed item may stay; it is
+  skipped.
+- No entry precedes a hard prerequisite that is itself an entry. A prerequisite outside the plan must be a gate, or
+  complete.
+- **Constraints:**
+  - ids are unique, and every referenced id is an entry;
+  - `"*"` appears only in `before`, and the `after` of a `"*"` constraint is the last entry;
+  - an enforced constraint must hold in the order, and must not be implied by hard edges or other constraints. If it is
+    implied, it must be `traceOnly`, and a `traceOnly` constraint must be implied.
+- **`gatePolicy` keys** are gates: an `owner_gate` in the CSV, or G04, G05 or G06.
+- **Blockers:**
+  - the required fields are present, and `category` is from an enumeration;
+  - the `release.type` is `adr_accepted` (with an existing decision path), `gate_approved` or `manual`;
+  - a release never names the item's own completion or its own gate;
+  - an item is never both in `progress.json` `blocked` and a plan blocker;
+  - **a blocker on an item that has become complete is retired**: `validate` reports a notice, not an error. A completion
+    PR therefore never has to edit the plan.
 
-**How blockers release.** A blocker entry is plan data. Releasing it is a plan change (§10). A blocker on an item that is
-already complete is invalid.
+### 8.3 Gates and OD-6
 
-### 8.3 Shared resolver (no duplicated graph logic)
+**OR-1 (c), recommended:**
+- `GATE-OD6` becomes an `owner_gate` row in `dependency_amendments.csv`, with `added_dependency` rows B01 → GATE-OD6,
+  K01 → GATE-OD6 and W03 → GATE-OD6. D02 follows through B01.
+- Its `decision` is a **dedicated new ADR file**, fixed when the gate is registered. It is not an existing Accepted ADR:
+  the validator reads only the top Status line, so an amendment inside an already-accepted ADR would make the gate
+  approvable too early.
+- The validator then rejects a B01, K01 or W03 completion recorded without the approved gate (T-11).
+- `show` reports the gate as a `gate` prerequisite.
+- **Owner-only approval** stays a convention (ADR-015 §11; WORKFLOW §9). It is listed as such in §8.7.
 
-- **One home for the graph semantics:** `check_dependency_plan.py`. The `check_progress` computation that today builds
-  the verified completion set internally becomes a public function, `resolve_state(...)`. It returns the amended graph,
-  the **verified complete set** (baseline completions, approved gates, verified amendment completions) and the errors.
-- **Validator behaviour and output are unchanged.** Its 26 existing tests stay as they are; new tests pin
-  `resolve_state`.
-- **New module `scripts/execution_plan.py`** loads and validates the plan against that state, and implements
-  `select(...)`. It is pure: it takes the loaded data and does no I/O of its own beyond the loader.
-- **`backlog.py` consumes both.** Its private baseline-only graph and `eligible()` are replaced. Its CSV integrity
-  assertions stay.
+The alternatives are (a), a gate with no edges, enforced only by the plan constraint SC-1, and (b), a plan-local decision
+field. Neither is recommended: they leave B01 "technically eligible" and the completion records unchecked.
 
-### 8.4 Read-only sources and fail-closed loading
+**Gate evaluation in the selector:** an unapproved gate prerequisite (GATE-OD6) and an unapproved human-gated story (G04,
+G05, G06) are evaluated **after** the deferral and blocker checks (architect M-1). So a gate whose story is deferred is
+never requested. An unapproved gate:
+- with `independentProgress: false` → `CHECKPOINT` (a stop);
+- with `independentProgress: true` → the item and its dependants are deferred, and the result lists the gate as a pending
+  owner action.
 
-| Command | Records read | On failure |
-|---|---|---|
-| `next`, `show` | the **default branch** (`git show $DEFAULT_BRANCH_REF:<path>`, default `origin/main`) for `progress.json`, `amendment_progress.json`, `dependency_amendments.csv` and `execution_plan.json` | exit 2 with `BACKLOG INVALID: …`; no fallback to the working tree or to CSV order |
-| `validate` | the working tree (CI validates the PR's own files) | exit 2 |
+**OD-6 scope, owner choice OR-6:**
+- **(i)** `GATE-OD6` with `independentProgress: false` stops the queue when B01 is reached. I04, U01 and N01 wait.
+- **(ii)** `true`: B01 and everything depending on it are deferred, while I04, U01, N01 and later independent items can
+  proceed.
 
-Reading the default branch is what makes "an unmerged completion record never unlocks a dependent story" and "an unmerged
-plan is never active" true **by construction**. The amendment-completion check of merged-commit ancestry also stays.
+The recommendation is **(i)**, which is closest to the owner's "OD-6 before B01" and keeps the plan strictly ordered.
 
-### 8.5 Selection algorithm (deterministic; read-only)
+### 8.4 Shared resolver and the record source
+
+- **The graph semantics have one home, `check_dependency_plan.py`.**
+- **A record-source abstraction** (`RecordSource`: `read_text(path)`) replaces the module-level file reads for **every**
+  input of the resolver and the plan loader. That covers `stories.csv`, `dependency_amendments.csv`, `progress.json`,
+  `amendment_progress.json`, `API_Specification.md` (the gated set), the decision ADRs (Accepted status), the evidence
+  files (security-test and phrase checks) and `execution_plan.json` (architect M-3).
+- **Two implementations:**
+  - `FileSource(root)`, the default. It is used by `validate` and by every existing test, so the validator's behaviour
+    and output are unchanged (I-8).
+  - `GitRefSource(ref)`. It reads through `git show <ref>:<constant path>`. A path is never built from user input (N-2).
+    It resolves the ref to a commit SHA once, so every read comes from the same commit.
+- **`resolve_state(source, is_merged)`** returns the amended graph, the verified complete set, the approved gates and
+  **all** of `check()`'s errors (graph premises, progress, scope; Mi-3). `next` fails closed if there is any error.
+- **`scripts/execution_plan.py`** (new) validates the plan against that state and implements `select()`. It is pure.
+- **`backlog.py`** keeps its CSV integrity assertions and CLI, and replaces its private graph and `eligible()` with these
+  modules. The `progress.json` `blocked` channel, used for the F04 hold, is kept as a **non-bypassable** blocker
+  (architect M-5).
+
+### 8.5 Selection algorithm (deterministic, read-only)
 
 ```
-state  = resolve_state(default branch)                   # errors -> fail closed
-plan   = validate_plan(load(default branch), state)      # errors -> fail closed; status must be "approved"
-deferred = {}                                            # entries skipped behind an independent-progress blocker
-for entry in plan.order:                                 # milestones in order, entries in order
-    if entry is complete (state) or a resolved checkpoint: continue
-    if entry is a checkpoint (unresolved):               return CHECKPOINT(entry, action, deferred)
-    waits = open hard prerequisites (graph) ∪ open constraint predecessors (plan)
-    if waits ⊆ deferred:                                 deferred[entry] = "behind " + waits; continue
-    if waits:                                            return BLOCKED(entry, waits)   # unreachable when the plan is valid
-    if entry has an active blocker:
-        if blocker.independentProgress:                  deferred[entry] = blocker; continue
-        else:                                            return BLOCKED(entry, blocker)
-    if entry is a human-gated story and the gate is not approved: return CHECKPOINT(entry gate)
-    if entry is an amendment item that is not authorized (§8.6): return CHECKPOINT(authorization)
+src      = GitRefSource($DEFAULT_BRANCH_REF or "origin/main")     # resolved once to a commit SHA
+state    = resolve_state(src)                 # any error -> exit 2
+plan     = validate_plan(src, state)          # any error or status != approved -> exit 2
+deferred = ordered map entry -> reasons       # insertion order = plan order
+for entry in plan.order:
+    if entry in state.complete: continue
+    waits = open hard prerequisites ∪ open predecessors of enforced constraints   (sorted)
+    if waits and all(w in deferred for w in waits):                             # non-empty guard (M-2)
+        deferred[entry] = {"class": "behind", "items": waits}; continue
+    if entry in progress.blocked:             return BLOCKED(entry, class=blocker, overridable=False)
+    if entry has a plan blocker:
+        if blocker.independentProgress:       deferred[entry] = {"class": "blocker", ...}; continue
+        else:                                 return BLOCKED(entry, class=blocker, overridable=False)
+    if waits:                                 # a prerequisite outside the deferral set (N-1)
+        g = unapproved gate among waits
+        if g and policy(g).independentProgress: deferred[entry] = {"class": "gate", "gate": g}; continue
+        if g:                                 return CHECKPOINT(gate g, action)
+        return BLOCKED(entry, waits)          # e.g. an unauthorized item outside the plan
+    if entry is G04/G05/G06 and not approved:
+        if policy(entry).independentProgress: deferred[entry] = {"class": "gate", "gate": entry}; continue
+        else:                                 return CHECKPOINT(gate entry)
+    if entry is a new_item and status != "Approved": return CHECKPOINT(authorization, entry)
     return NEXT(entry, milestone, priority, deferred)
-return COMPLETE (every MVP entry done) or BLOCKED(all remaining deferred, with blockers)
+return COMPLETE if every entry is complete else BLOCKED(all remaining deferred, with reasons)
 ```
 
-**Properties:**
-- strict plan order;
-- no skipping of checkpoints, constraints or non-bypassable blockers;
-- a bypass only through an explicit `independentProgress` blocker, which **also defers every hard or constraint
-  dependant** of the blocked item;
-- the result lists every deferred item and its reason;
-- the output depends only on the committed records: no clock, randomness or network.
+**Notes:**
+- Every collection is iterated in plan order or sorted order (I-4).
+- `deferred` is reported in full, with reasons.
 
-### 8.6 Amendment-item authorization (no reinterpretation of `Proposed`)
+### 8.6 Amendment-item authorization (no reinterpretation; architect M-7)
 
 | State | Meaning |
 |---|---|
-| owner_gate in `approvedGates` (Accepted ADR) | an approved gate (complete) |
-| new_item in `completed` (merged, verified) | a completed amendment |
-| new_item, status `Approved` | authorized work (D01-T04, G01-T04) |
-| new_item, status `Proposed`, citing an ADR whose Status is Accepted and whose gate is approved | authorized under that ADR (the W00, F04-T04, I01-T04 and ENT-00 precedent) |
-| any other `Proposed` new_item | **not authorized**: the selector returns an authorization checkpoint, never the item |
+| `new_item` with a verified record in `amendment_progress.json` `completed` | complete |
+| `new_item` with CSV status `Approved` and no record | authorized and selectable. The owner is asked to confirm that "approved and registered" means authorized to implement (OR-7) |
+| `new_item` with CSV status `Completed` but **no** verified record | **not** complete, and not selectable: an authorization CHECKPOINT asks for the completion record |
+| any other `new_item` status, including `Proposed` | not authorized: an authorization CHECKPOINT. There is no inference from ADR text |
+| `owner_gate` | complete only when it is in `approvedGates` with an Accepted, cited ADR (the existing validator) |
+| `added_dependency` | enforced whatever its status |
 
-**Work packages** (for example BACKLOG-REPLAN-01 or P1-*) are never plan entries and are never selected; they keep their
-separate owner-authorization rule.
+**Workflow category.** An amendment item is a third work-item kind, next to backlog stories and work packages. It is
+selected by the plan. Its completion is recorded **after the merge** in `amendment_progress.json`, through a separate
+documentation PR, as for ENT-00 (#54). WORKFLOW §1 and implement-task step 8 are amended to say so (§9).
 
-## 9. CLI compatibility and instruction changes
+### 8.7 Enforced versus convention
 
-**`backlog.py next`:**
-- **Output when an item is ready:** the same story JSON fields as today, plus a `selection` object (milestone, priority,
-  `deferred` with reasons).
-- **New result types:** `{"status":"CHECKPOINT",…}` and `{"status":"BLOCKED",…}`, each with actionable reasons.
-- **`NO_READY_MVP`:** kept when everything is complete.
-- **Exit codes:** unchanged (0, or 2 when invalid).
+| Rule | Enforced by | Convention |
+|---|---|---|
+| hard prerequisites, gates, authorization, enforced constraints, non-bypassable blockers | the selector (T-03, T-10, T-12, T-13, T-18, T-20) | — |
+| default-branch-only inputs | `GitRefSource` (T-05) | the `DEFAULT_BRANCH_REF` override is **test-only**. Setting it to `HEAD` would count unmerged records; the skills never set it |
+| the plan is approved | `status` and `approval` fields (T-16 on schema); the default-branch reading (an unmerged plan is invisible) | any PR can write `"status":"approved"`. The **owner's merge** of that PR is the approval act |
+| owner-only gate approvals (`approvedGates`, `ownerApprovedGates`) | the validator checks form and the Accepted ADR | that only the owner writes them (ADR-015 §11) |
+| plan changes reviewed and approved | — | §10; the owner merges |
+| owner overrides recorded | — | implement-task records the override and its reason in the evidence |
+| a dependent story never starts from an unmerged completion | `GitRefSource` plus the merged-commit check | — |
+| fetching before selection | — | the next-task skill runs `git fetch origin main` first |
 
-**`backlog.py show <id>`:**
-- It accepts a baseline story, an amendment item or a checkpoint.
-- **New fields:** `technical` (eligible, open prerequisites, with each one's state) and `plan` (milestone, priority,
-  constraints, blockers, selectable now: yes or no, and why).
+### 8.8 Failure modes
 
-**`backlog.py validate`:** the baseline integrity checks as today, plus plan validation. The output line gains the number of
-plan entries.
+| Failure | Outcome |
+|---|---|
+| `origin/main` missing, a file absent on the ref, shallow history, or git missing | exit 2: `BACKLOG INVALID: <cause>`, with the remedy (`git fetch origin main`, `git fetch --unshallow`); no JSON, no fallback (T-06) |
+| stale `origin/main` | `next` prints `source: {ref, commit}` (T-07), so staleness is visible; the skill fetches first |
+| two PRs, a completion and a plan change, each valid alone but invalid together on `main` | `next` and `validate` on `main` fail closed for everyone. Recovery: a plan-change PR that restores validity (§10); `main` CI's hygiene job reports it immediately |
+| the plan changes while an item is in progress | the in-progress PR is unaffected. After its merge, the next `next` uses the new plan |
+| `next` repeats an item that has an open PR | the selector does not read GitHub; the next-task skill's existing open-PR check stops it |
+| malformed JSON or CSV | exit 2 |
+| `resolve_state` errors (for example a broken amendment record) | exit 2 with every validator error listed |
+| subtask granularity | the selector is story-level. While a story's subtasks (for example C01-T01 to T03) are being delivered, `next` returns the parent; subtask order belongs in the story's evidence (Mi-7) |
 
-**Instruction changes (narrow):**
+### 8.9 CLI (backward compatible)
+
+**Result vocabulary for `next`:**
+- `NEXT`: the **existing story JSON fields**, plus `selection` (milestone, priority, `source`, `deferred`).
+- `{"status":"CHECKPOINT", …}`.
+- `{"status":"BLOCKED", …}`, which keeps the `remaining` key of today's `NO_READY_MVP`.
+- `{"status":"COMPLETE"}`.
+
+`NO_READY_MVP` is retired. Today it means "nothing eligible", which the new statuses split into CHECKPOINT and BLOCKED
+(Mi-2).
+
+**`NEXT` for an amendment item** has `id`, `title`, `kind: "amendment_item"`, `parent`, `decision`, `notes`, and empty
+`criteria` and `tasks`. The skill reads the parent's criteria and the decision document.
+
+**`eligibleMvp` and `missingDependencies`** keep their names and now use the amended graph and the default-branch records
+(documented).
+
+**`show <id>`** accepts a story, an amendment item or a gate. It reports:
+- `technical`: open prerequisites, each with its class and state;
+- `plan`: milestone, priority and `selectable`. **`selectable` is true if and only if the id equals `next`'s selection**
+  (M-10);
+- `reasons[]`: each with a `class` (hard, gate, authorization, constraint, order, blocker, behind) and
+  `overridable: bool`. Only `order`, `constraint` and independent-progress `blocker` reasons are overridable by an owner
+  instruction.
+
+**`validate`:** today's checks, plus plan validation on the working tree. Output: `OK: … ; plan revision N, M entries`.
+
+## 9. Agent-instruction and governance changes
 
 | File | Change |
 |---|---|
-| `CLAUDE.md` | §"Task execution": `next` follows the approved execution plan; records are read from the default branch. **Line 54's "`scripts/backlog.py next` unchanged" conflicts with this work package and needs the owner's explicit amendment (OR-3)** |
-| `.claude/skills/next-task/SKILL.md` | follow the selector's result. For CHECKPOINT or BLOCKED, report and stop; never pick another story. An owner override must be named in the owner's instruction and recorded in the evidence |
-| `.claude/skills/implement-task/SKILL.md` | step 1 adds: `show <id>` must report `plan.selectable: yes`, or the owner's instruction must explicitly override the plan order (recorded). Hard dependencies, checkpoints and human gates are never overridable there |
-| `docs/development/DEVELOPMENT_WORKFLOW.md` | §1: selection follows the approved plan; plan changes follow §10 |
-| `README_SETUP.md` | no change needed (no selector reference) |
+| **ADR-018 (new, short): "Execution-plan selection governance"** | **Decision:** selection follows the approved `execution_plan.json`, read from the default branch. The ADR-014 and ADR-015 implementation sequences are historical and superseded for scheduling. The ADR-015 §11 statement "`backlog.py` … unchanged" is amended. Amendment items become a third work-item kind. **Status:** Proposed in the implementation PR; the owner accepts it (architect M-8) |
+| `CLAUDE.md` | §"Task execution": `next` follows the approved plan, and records come from the default branch. **Line 54's "`scripts/backlog.py next` unchanged" is amended narrowly (OR-3)**; the MVP IDs stay intact |
+| `docs/development/DEVELOPMENT_WORKFLOW.md` | §1: three work-item kinds; selection by the plan; plan changes per §10; line 21 "Backlog selection is unchanged" replaced |
+| `.claude/skills/next-task/SKILL.md` | `git fetch origin main` first. Follow the selector: on `CHECKPOINT` or `BLOCKED`, report and stop; never pick another item. An owner override must be named in the owner's instruction and recorded |
+| `.claude/skills/implement-task/SKILL.md` | **Step 1:** `show <id>` must report `selectable: true`, or the owner's instruction must override only overridable reasons (recorded). Hard prerequisites, gates, authorization and non-bypassable blockers are never overridable. **Step 8:** amendment items are completed by a post-merge `amendment_progress.json` record; work packages have no record |
+| `README_SETUP.md`, `FIRST_DAY_START.md`, `START_HERE_v0.4.md` | onboarding references to `backlog.py next` ("expected F01") updated to the plan-driven selection |
+| `.claude/rules/marketing.md`, ADR-011 l.36 | reviewed: still true (the marketing and commercial tracks are not selected). No change |
+| `MANIFEST_v0.4.json` | its sha256 for `scripts/backlog.py` becomes stale. It is a historical v0.4 manifest that no check reads; this is recorded, with no change |
 
-**Unchanged:** HIGH design approval, reviews, CI, merge boundaries, the no-auto-merge rule and gate approvals.
+**Unchanged:**
+- HIGH design approval;
+- reviews and CI;
+- merge boundaries and gate approvals;
+- no auto-merge and no automatic authorization.
 
-## 10. Plan change control (`EXECUTION_PLAN.md`)
+## 10. Plan change control (`docs/backlog/EXECUTION_PLAN.md`)
 
 **When the plan may change:**
 - a demonstrated dependency correction;
-- a new external blocker or a blocker release;
+- an external blocker, or its release;
 - a material risk;
 - a critical defect;
 - an explicit owner reprioritization.
 
-A new mandatory amendment must be integrated into the plan (the validator rejects an open, authorized amendment item that
-the plan does not contain).
+**Mandatory integration:** a new, authorized amendment item must be added, and the validator rejects a plan that misses one.
 
-**Every change must:**
-- state its reason and the affected items;
-- preserve the canonical scope;
-- pass `validate`;
-- be reviewed (architect review if it touches dependencies, checkpoints or the selection rules);
-- be approved by the owner;
-- be merged and verified on `main` **before** `next` uses it, which §8.4 guarantees.
+**Every change:**
+- increments `revision`;
+- states its reason and the affected items in `EXECUTION_PLAN.md`'s change log;
+- preserves the canonical scope;
+- passes `validate`.
+
+**Reviews and approval:**
+- **Architect review** for changes to dependencies, gates, constraints, gate policy or selection rules.
+- **Owner approval** for every change, including adding or releasing a blocker (Mi-8).
+- **Merged and verified** on `main` before `next` sees it. This is structural: I-2.
 
 The plan is **not** reordered after each completed story.
 
-## 11. Effort: baseline estimates versus a remaining-work forecast
+## 11. Verification matrix (implemented test-first after approval; adopted from the architect review)
 
-**Original estimates** (`stories.csv`; preserved, not replaced):
+| # | Invariant | Setup | Expected | Negative control |
+|---|---|---|---|---|
+| T-01 | graph parity | repo + fixtures | `resolve_state` graph = `amended_graph`; backlog CSV parsing = `split()` | parse `deps` with `;` only; drop `added_dependency` |
+| T-02 | resolver errors = validator errors | fixture: invalid F03 scope amendment; a broken premise | `next` exits 2 | `resolve_state` omits `check_scope` or `check_graph` |
+| T-03 | amendment prerequisites | fixtures without ENT-00 or I01-T04 | B01, K01, W03 or I01 never selected; `show` gives `hard` | ignore `added_dependency` |
+| T-04 | unmerged amendment completion | `is_merged` → False | not complete; dependants not selectable | skip `is_merged` |
+| T-05 | default-branch-only inputs (I-2) | temp git repo: `origin/main` = P0; the working tree changes progress, plan, `stories.csv` deps, ADR Status, evidence (one parametrized case per file) | the selection follows P0 for every file | read one of the files from the working tree |
+| T-06 | fail closed on the ref (I-3) | no `origin/main`; file absent on the ref; shallow history | exit 2, `BACKLOG INVALID`, the remedy text, no JSON | working-tree fallback |
+| T-07 | truthful source | normal run | the output carries the ref and commit SHA | field omitted |
+| T-08 | a ready entry is not deferred | fixture with no blockers | the first incomplete entry is `NEXT` | `waits ⊆ deferred` without the non-empty guard |
+| T-09 | strict order (I-5) | repo plan, blockers and gate policy stripped; complete entries one by one, approving gates when they are reached | the sequence equals the plan order | CSV-order selection |
+| T-10 | GATE-OD6 resolution | unapproved; approved citing a Proposed ADR; approved citing the dedicated Accepted ADR | CHECKPOINT; CHECKPOINT; B01 | gate treated as complete; Accepted check skipped |
+| T-11 | OD-6 on completion records (OR-1 (c)) | `progress.json` marks B01 complete without GATE-OD6 | `check_dependency_plan` error | edge removed |
+| T-12 | SC-2 | B01 open, K01 technically eligible | K01 not selected; `show K01` gives `constraint`, overridable | constraints ignored |
+| T-13 | non-bypassable blocker | plan blocker on N01 with `independentProgress: false` | BLOCKED(N01); no later item | every blocker treated as bypassable |
+| T-14 | hard-dependant deferral | M1–M4 complete; D01 blocker with independent progress | `NEXT` = N02; `deferred` is exactly D01, D02, D03, R01, D04, R03 and K04, in order, with reasons | dependants not deferred |
+| T-15 | constraint-dependant deferral | fixture constraint X before Y, no hard edge; X blocked with independent progress | Y deferred | deferral through hard edges only |
+| T-16 | a gate behind a deferral (M-1) | D01 deferred; every independent item up to H02 complete | G01-T04 selected; no G04 approval request | gate evaluated before deferral |
+| T-17 | gate and blocker coherence | G04 gate unapproved with gate policy independent progress | G01-T04 selectable; G04 listed as a pending owner action | a release equal to the gate record is accepted |
+| T-18 | `progress.json` `blocked` honoured | X in `blocked` | never `NEXT`; reason given | `blocked` ignored |
+| T-19 | blocker lifecycle | blocked item completed; self-referential release; `adr_accepted` with the ADR Accepted | retired with a notice; rejected; released | — |
+| T-20 | amendment authorization | statuses `Approved`, `Proposed` (with ADR text), CSV `Completed` without a record | `Approved` → `NEXT`; the others → authorization CHECKPOINT | `Proposed` or CSV `Completed` accepted |
+| T-21 | foreign ids rejected | the plan contains BACKLOG-REPLAN-01, P1-D, PAY-01, MKT-01, Z01, V01 or GATE-OD6 | `validate` fails, naming the id | unknown ids allowed |
+| T-22 | schema rules (§8.2) | one fixture per rule | each fails with the item named | each rule removed |
+| T-23 | determinism (I-4) | subprocesses with `PYTHONHASHSEED` 0, 1, 2 and random | byte-identical output | set iteration over `deferred` |
+| T-24 | CLI compatibility | `next`, `show F01`, `show` unknown, `show D01-T04`, `show GATE-OD6`, `validate` | existing fields kept; exit codes 0 and 2; documented statuses | a field removed |
+| T-25 | `show` selectability | an item that is technically eligible but not first | `selectable: false`, class `order`, overridable | selectable = eligible |
+| T-26 | `validate` uses the working tree | a branch whose `origin/main` lacks `execution_plan.json` | `validate` and the repo tests pass | `validate` reads `origin/main` |
+| T-27 | validator unchanged (I-8) | the 26 existing tests; `check_dependency_plan.py` stdout before and after on the repo | unchanged | output differs |
+| T-28 | D01-T04 completion (corrected V-03) | complete D01-T04 | only G01's open set and D01's SC-8 selectability change | SC-8 ignored |
+| T-29 | the current-state simulation (repo) | the real records and plan | `next` = T01 now; the full simulation reaches B01 → CHECKPOINT(GATE-OD6) (OR-6 (i)) | — |
 
-| Milestone | Stories | Points | Original hours |
+**Repo-state tests** use `FileSource`, because on the implementing PR `origin/main` has no plan yet. Only T-05 and T-06
+use temporary git repositories.
+
+## 12. Effort: original estimates versus actual remaining work
+
+**Original estimates** (`stories.csv`; preserved):
+
+| Milestone | Entries | Points | Original hours |
 |---|---|---|---|
-| M1 | 4 + D01-T04 | 21 | 80 |
-| M2 | 5 + CP-OD6 | 31 | 118 |
+| M1 | T01, T02, T03, W02 + D01-T04 | 21 | 80 |
+| M2 | B01, B02, I04, U01, N01 (+ the OD-6 ADR) | 31 | 118 |
 | M3 | 6 | 39 | 154 |
 | M4 | 4 | 21 | 80 |
 | M5 | 6 | 42 | 164 |
 | M6 | 9 | 60 | 230 |
 | M7 | 7 | 45 | 178 |
-| M8 | 6 + G01-T04 + 3 gates | 39 | 158 |
-| **Total** | 47 + 2 items | **298** | **1,162** |
+| M8 | 6 + G01-T04 | 39 | 158 |
+| **Total** | 47 + 2 | **298** | **1,162** |
 
 **Measured history** (merged PRs #1–#54, 2026-11-28 → 2026-12-11):
 - **Baseline delivered:** 9 MVP stories (57 points; 220 original hours) in 14 calendar days.
-- **Non-baseline work delivered alongside:** the P1 foundation remediation (#24–#30, #36), D01 preparation and harness
-  (#17–#22), CI and workflow optimisation (#25, #27), the CVE hotfix and .NET servicing (#48, #49), ENT-00 (#53, #54), the
-  marketing preview, and completion records.
-- **Not available:** effort hours are not recorded in the repository, so an actual hours-per-point figure cannot be
-  measured. The recent HIGH stories took 2–4 review rounds each (C01, ENT-00 evidence).
+- **Non-baseline work alongside:** the P1 remediation, D01 preparation and harness, CI and workflow optimisation, the CVE
+  hotfix and .NET servicing, ENT-00, the marketing preview and completion records.
+- **Effort hours are not recorded,** so actual effort per point is **unmeasured**. The recent HIGH stories took several
+  review rounds each (the C01 and ENT-00 evidence).
 
-**Forecast position.**
-- **What is not given:** no throughput or calendar forecast is given.
-- **What is known:** the remaining 298 points carry at least the original 1,162 hours, plus:
-  - D01-T04 and G01-T04 (no estimate in the backlog);
+**Forecast position:**
+- **Original estimate:** 1,162 hours. **Actual remaining effort: unmeasured** (Mi-6).
+- **Not estimated in the backlog:**
+  - D01-T04;
+  - G01-T04;
   - the OD-6 ADR;
-  - D01 closeout and its external validation (separate, owner-paced, unestimated);
-  - the per-story verification overhead observed so far, measured qualitatively from the evidence: architect and
-    security reviews, negative controls and evidence.
-- **Not estimated:** owner and external durations (legal, Paddle, AWS sandbox, counsel).
-- **If wanted:** the owner may ask for a forecast after M1 completes, using M1's measured elapsed time.
+  - the ADR-018 and BACKLOG-REPLAN-01 implementation;
+  - D01 closeout's external validation;
+  - owner and external durations.
+- **No throughput or calendar forecast is given.** One can be computed after M1 from its measured elapsed time, if the
+  owner asks.
 
-## 12. Risk: HIGH
+## 13. Risk: HIGH
 
-Under `DEVELOPMENT_WORKFLOW.md` §2 this work package changes **repository approval gates** and **selection governance**,
-the mechanism that decides which work starts. It also changes agent instructions, and a selector error could start work
-before its prerequisites.
+**Why HIGH:** this changes **repository approval gates** and **selection governance**, the mechanism that decides which
+work starts. It also adds an ADR, amends three governance statements, and a selector error could start work before its
+prerequisites.
 
-**CI classification:**
-- `docs/backlog/*` and `scripts/*` are classified as documentation or scripts. They are executed **always-on** by the
-  hygiene job (`backlog.py validate`, `check_dependency_plan.py`, the script tests), so the plan and the scripts are
-  validated on every PR.
-- **No classifier change is needed.** The conservative CI-orchestration rule is untouched.
-
-## 13. Verification matrix (design; implemented test-first after approval)
-
-All tests use fixtures (synthetic CSV and JSON) unless they are marked "repo".
-
-| ID | Scenario | Expected |
-|---|---|---|
-| V-01 | the baseline graph (repo) | identical to `stories.csv` `deps`; no file changed |
-| V-02 | amended prerequisites (repo) | `resolve_state` returns the same graph as `check_dependency_plan.amended_graph` |
-| V-03 | an amendment completion unlocks only its intended dependants | completing D01-T04 (fixture) changes the eligibility of D01 and G01 only |
-| V-04 | I01 with I01-T04 incomplete (fixture) | I01 not eligible; I01-T04 reported as missing |
-| V-05 | F04 without W00 or F04-T04 (fixture) | not eligible |
-| V-06 | B01 and every gated story without ENT-00 (fixture) | not eligible |
-| V-07 | a completion record present only in the working tree, or with an unmerged commit | does not unlock (§8.4; the commit check) |
-| V-08 | an unresolved CP-OD6 | `next` returns CHECKPOINT; B01, K01, W03 and D02 are never returned |
-| V-09 | D01 blocked with `independentProgress` | items independent of D01 are selected; D02, C03 and G04 (and their dependants) are reported as deferred |
-| V-10 | D01 incomplete without a blocker entry | the queue stops at D01 (no bypass) |
-| V-11 | B01 incomplete, K01 technically eligible (fixture) | K01 not selected (SC-2) |
-| V-12 | G01 with D01-T04 or G01-T04 incomplete | not selectable |
-| V-13 | the plan contains a Conditional, V2 or V3 item | validation fails |
-| V-14 | determinism | the same input gives byte-identical output on repeated runs |
-| V-15 | the plan has an unknown, duplicate or missing remaining MVP item, a missing open amendment item, or an entry ordered before a hard prerequisite | validation fails with the item named |
-| V-16 | the plan is missing, or its `status` is not `approved` | `next` exits 2; no CSV-order fallback |
-| V-17 | a full simulation (repo state) | completing entries one by one in plan order selects exactly the plan order, with checkpoints at CP-OD6, CP-G04, CP-G05 and CP-G06, and no deferral when there are no blockers |
-| V-18 | a constraint that contradicts the order, or a blocker on a completed item | validation fails |
-| V-19 | a `Proposed` amendment item without an Accepted ADR or approved gate | an authorization checkpoint, never selected |
-| V-20 | the existing `check_dependency_plan.py` tests | all 26 unchanged and passing |
-| V-21 | CLI compatibility | the `next` story JSON keeps every existing field; `show F01` still works; exit codes unchanged |
-
-**Negative controls (planned):**
-
-| NC | Mutation | Must be killed by |
-|---|---|---|
-| NC-R01 | the resolver ignores `added_dependency` | V-02, V-04, V-06 |
-| NC-R02 | a checkpoint is treated as complete | V-08, V-17 |
-| NC-R03 | the working-tree progress is read in `next` | V-07 |
-| NC-R04 | constraints are ignored | V-11, V-17 |
-| NC-R05 | a blocker is bypassed without `independentProgress` | V-10 |
-| NC-R06 | dependants of a deferred item are not deferred | V-09 |
-| NC-R07 | the plan's `approved` status is not checked | V-16 |
-| NC-R08 | a `Proposed` item is treated as authorized | V-19 |
-| NC-R09 | missing remaining MVP items are accepted | V-15 |
-| NC-R10 | ordering is not deterministic (for example, set iteration) | V-14 |
+**CI classification** (architect-verified):
+- `docs/backlog/*`, `scripts/*`, `.claude/*`, `*.md` and `docs/decisions/*.md` are executed **always-on** by the hygiene
+  job (`backlog.py validate`, `check_dependency_plan.py`, the script tests, with full git history).
+- **No classifier change.** The conservative CI-orchestration rule is untouched.
 
 ## 14. Files proposed for the implementation PR
 
 | File | Change |
 |---|---|
-| `scripts/check_dependency_plan.py` | expose `resolve_state` (refactor; no change in behaviour or output) |
-| `scripts/execution_plan.py` | new: plan loading, validation and selection |
-| `scripts/backlog.py` | use the shared resolver and the plan; read the default branch for `next` and `show`; keep the CLI |
-| `scripts/tests/test_backlog_selection.py` + fixtures | new: V-01..V-21 |
-| `docs/backlog/execution_plan.json` | new (approved plan) |
-| `docs/backlog/EXECUTION_PLAN.md` | new (policy) |
-| `docs/backlog/dependency_amendments.csv` | **only if OR-1 = (a):** one `owner_gate` row `GATE-OD6` with no edges |
-| `CLAUDE.md`, `.claude/skills/next-task/SKILL.md`, `.claude/skills/implement-task/SKILL.md`, `docs/development/DEVELOPMENT_WORKFLOW.md` | narrow edits (§9) |
+| `scripts/check_dependency_plan.py` | `RecordSource` injection (default `FileSource`); a public `resolve_state`; behaviour and output unchanged |
+| `scripts/execution_plan.py` | new: `GitRefSource`, plan validation, selection |
+| `scripts/backlog.py` | the shared resolver and plan; default-branch source for `next` and `show`; compatible CLI; `blocked` kept |
+| `scripts/tests/test_backlog_selection.py`, `scripts/tests/fixtures/backlog/*` | new: T-01..T-29 |
+| `docs/backlog/execution_plan.json` | new (status `approved`; active only after the owner's merge) |
+| `docs/backlog/EXECUTION_PLAN.md` | new (policy and change log) |
+| `docs/backlog/dependency_amendments.csv` | under OR-1 (c): the `GATE-OD6` `owner_gate` row and three `added_dependency` rows |
+| `docs/decisions/ADR-018-execution-plan-selection.md` | new (Proposed; the owner accepts) |
+| `CLAUDE.md`, `docs/development/DEVELOPMENT_WORKFLOW.md`, the two skills, `README_SETUP.md`, `FIRST_DAY_START.md`, `START_HERE_v0.4.md` | narrow edits (§9) |
 | `docs/evidence/BACKLOG-REPLAN-01.md` | implementation evidence |
 
 **Not changed:**
 - `stories.csv`, `technical_tasks.csv`, `acceptance_test_matrix.csv`;
 - `progress.json`, `amendment_progress.json`;
-- any canonical dependency edge;
 - the CI workflow and classifier;
-- application code.
+- application code;
+- packages.
 
 ## 15. Owner decisions
 
 | ID | Decision | Recommendation |
 |---|---|---|
-| OR-1 | How CP-OD6 resolves | **(a)** register `GATE-OD6` as an `owner_gate` row with no edges, approved through `amendment_progress.json` `approvedGates` (an Accepted ADR, owner-only; the existing validator rules). (b) a plan-local decision field (new mechanism; not recommended) |
-| OR-2 | D01-T04 position | **end of M1 (D-2)**; the alternative is the start of M5 (owner draft) |
-| OR-3 | `CLAUDE.md` line 54 "`backlog.py next` unchanged" | amend it narrowly: "`next` follows the approved execution plan (BACKLOG-REPLAN-01)". The MVP IDs stay intact |
-| OR-4 | Blocker policy | B02, D01 and G04 with `independentProgress: true`; every other blocker stops the queue |
-| OR-5 | `next` and `show` read the records from the default branch | yes (§8.4) |
+| OR-1 | How OD-6 is enforced | **(c)** `GATE-OD6` as an `owner_gate` plus hard edges from B01, K01 and W03, with a dedicated new ADR. (a) a gate with no edges plus constraint SC-1; (b) a plan-local field |
+| OR-2 | D01-T04 position | **end of M1 (D-2)**; the alternative is the start of M5 |
+| OR-3 | `CLAUDE.md` line 54 | amend it narrowly: `next` follows the approved execution plan |
+| OR-4 | Blocker and gate policy | D01 and B02 blockers with independent progress; G04 and G05 gates with independent progress; GATE-OD6 per OR-6; G06 stops |
+| OR-5 | `next` and `show` read only the default branch | yes |
+| OR-6 | GATE-OD6 scope | **(i) a stop at B01** (strict order); (ii) independent progress for I04, U01, N01 and later independent items |
+| OR-7 | "Approved and registered" amendment items (D01-T04, G01-T04) | confirm they are authorized to implement when the plan selects them |
+| OR-8 | ADR-018 | accept a short governance ADR superseding the ADR-014 and ADR-015 implementation sequences for scheduling |
 
 ## 16. Non-goals
 
 The following are not part of this work package:
 - T01 or any product implementation;
-- OD-6's decision itself;
-- any change to completion records or canonical dependencies;
+- OD-6's decision or its ADR content;
+- any change to completion records or baseline CSVs;
 - automatic authorization, GitHub writes, background orchestration or parallel execution;
-- a new application dependency;
+- application dependencies;
 - cloud, spending, remote tests, legal approvals or payments.
+
+## 17. Architect review record
+
+**Round 1, on revision 1 (`1855fb2`).**
+- **Result:** no Blocker; 11 Major, 8 Minor, 2 Nit. Verdict: approve after corrections.
+- **Verified first:**
+  - R-1 printed `[]` and `49 49 []`;
+  - R-2: 0 of 13 and 0 of 2;
+  - R-3: both validators OK, and `next` = D01;
+  - the cited lines: ADR-015 l.596, WORKFLOW l.21, ADR-014 l.202–206, `CLAUDE.md` l.54, START_HERE/FIRST_DAY references,
+    and "approved and registered".
+
+| Finding | Disposition in revision 2 |
+|---|---|
+| M-1 checkpoint versus independent progress (G04–G06) | gates are not plan entries; gate evaluation comes after deferral; gate policy; a release never equals a gate record (§6, §8.3, §8.5; T-16, T-17) |
+| M-2 empty `waits` deferred | non-empty guard (§8.5; T-08) |
+| M-3 mixed trees | `RecordSource` for every input (§8.4; T-05) |
+| M-4 stale or absent ref | source reporting, fail closed with a remedy, skill fetch, test-only override, temp-repo tests (§8.7, §8.8; T-06, T-07) |
+| M-5 blocker lifecycle and the `blocked` channel | structured external releases; completion retires a blocker; `blocked` is non-bypassable; overlaps rejected (§6, §8.2, §8.4; T-18, T-19) |
+| M-6 OD-6 as a precondition | OR-1 (c) hard edges; a dedicated ADR; scope OR-6 (§8.3; T-10, T-11) |
+| M-7 authorization reinterpretation | only `Approved`; CSV `Completed` without a record not complete; a third work-item kind; OR-7 (§8.6; T-20) |
+| M-8 ADR and workflow statements | ADR-018; WORKFLOW, `CLAUDE.md` and onboarding edits (§9; OR-8) |
+| M-9 HIGH note contents | invariants §8.1, enforced vs convention §8.7, failure modes §8.8 |
+| M-10 `show` selectability | `selectable` iff equal to `next`; classed, overridable reasons (§8.9; T-25) |
+| M-11 matrix | the architect's T-01..T-28 adopted, plus T-29 (§11) |
+| Mi-1..Mi-8, N-1, N-2 | §8.2 rules; §8.9 vocabulary; §8.4 resolve_state errors; §6 transitive impact; §9 inventory; §12 wording; §8.8 subtasks; §10 blocker review; §8.5; §8.4 constant paths |
