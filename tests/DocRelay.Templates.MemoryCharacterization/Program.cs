@@ -46,6 +46,17 @@ static void Orchestrate(string output)
         }
     }
 
+    foreach (var w in new[] { "many-problems", "ascii-compact" })
+    {
+        foreach (var maxProblems in new[] { "1", "100" })
+        {
+            runs.Add(["single", w, "1", maxProblems]);
+        }
+    }
+
+    runs.Add(["pooled", "near-budget-padded"]);
+    runs.Add(["surrogate"]);
+
     foreach (var w in new[] { "ascii-compact", "fourbyte-compact", "bmp-escaped", "normal-5-fields", "many-problems" })
     {
         runs.Add(["attribution", w]);
