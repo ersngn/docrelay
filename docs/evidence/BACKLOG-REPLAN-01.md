@@ -943,4 +943,3 @@ gate policy or a status. `GATE-OD6`'s decision is pinned in code to ADR-019, for
   branch history relative to the base `a6789f7`; result in the PR and the final report.
 - **Unchanged limitations** (§18.5 "Not changed"): main CI does not run `next`; the owner-only nature of approval
   records and plan changes is a convention; the selector cannot see CI (the selection workflow checks it).
-

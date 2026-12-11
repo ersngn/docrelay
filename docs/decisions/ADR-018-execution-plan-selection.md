@@ -1,11 +1,6 @@
 # ADR-018: Execution-plan selection governance
 
-- **Status:** Proposed (2026-12-11). This is the final text for the owner's acceptance. The owner accepts it before the
-  BACKLOG-REPLAN-01 implementation PR is merged (OR-11). Until it is Accepted on the default branch, `backlog.py next` and
-  `show` fail closed. Acceptance replaces this whole Status paragraph with exactly one line,
-  `- **Status:** **Accepted** by the owner on YYYY-MM-DD.`, and changes nothing else in the text; any other wording
-  (a qualifier, a condition, a continuation line) leaves the plan inactive. Only the Status bullet in a record's header
-  counts (before the first `##` section, not inside a comment or code block).
+- **Status:** **Accepted** by the owner on 2026-12-11.
 - **Work package:** BACKLOG-REPLAN-01. Design approved by the owner on 2026-12-11 (design commit `5626449`, baseline
   `a6789f7`). Evidence: `docs/evidence/BACKLOG-REPLAN-01.md`.
 - **Amends:**

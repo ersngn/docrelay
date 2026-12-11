@@ -110,6 +110,11 @@ class Fixture:
         self.set_status(ADR018, ACCEPTED_FORM)
         return self
 
+    def propose_plan(self):
+        """ADR-018 before acceptance, independent of the repository's own (accepted) status."""
+        self.set_status(ADR018, "Proposed (fixture).")
+        return self
+
     def evidence(self, item):
         rel = f"docs/evidence/{item}-fixture.md"
         self.path(rel).write_text(f"fixture evidence for {item}\n", encoding="utf-8")
@@ -208,8 +213,7 @@ def make_repo(test, accept=True):
     fx.merge_commit = first  # a commit of this repository stands in for every merged implementation PR
     for name in ("amendment_progress.json", "progress.json"):
         fx.edit_json(name, lambda d: [r.__setitem__("mergedCommit", first) for r in d["completed"].values() if "mergedCommit" in r])
-    if accept:
-        fx.accept_plan()
+    fx.accept_plan() if accept else fx.propose_plan()
     head = repo.commit("main")
     repo.set_main(head)
     return fx, repo, head
@@ -220,7 +224,7 @@ class FixtureTest(unittest.TestCase):
         root = Path(tempfile.mkdtemp(prefix="replan-"))
         self.addCleanup(shutil.rmtree, root, ignore_errors=True)
         fx = Fixture(root)
-        return fx.accept_plan() if accept else fx
+        return fx.accept_plan() if accept else fx.propose_plan()
 
     def assertNext(self, result, item):
         self.assertEqual("NEXT", result["status"], result)
