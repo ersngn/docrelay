@@ -47,6 +47,16 @@ public sealed class RequirementFieldMemoryTests
         { "normal-5-fields", 3, 10, 908, 82992 },
     };
 
+    /// <summary>
+    /// The outcome each workload must produce, so a broken workload cannot pass by measuring a cheap early failure
+    /// (code review CR-3): fields accepted, or the number of problems.
+    /// </summary>
+    private static readonly Dictionary<string, (int Fields, int Problems)> ExpectedOutcome = new()
+    {
+        ["ascii-compact"] = (100, 0), ["fourbyte-compact"] = (100, 0), ["bmp-escaped"] = (100, 0), ["edge-w"] = (100, 0),
+        ["near-budget-padded"] = (100, 0), ["late-problems-100-fields"] = (0, 100), ["normal-5-fields"] = (5, 0),
+    };
+
     [Theory]
     [MemberData(nameof(Bounds))]
     public void TM_81_every_warmed_sample_stays_within_the_fixed_bound(string workload, int calls, int maxProblems, int codecInputBytes, long bound)
@@ -55,6 +65,16 @@ public sealed class RequirementFieldMemoryTests
         var ratioBound = (double)bound / codecInputBytes;
         using var result = Run(workload, calls, maxProblems);
         var root = result.RootElement;
+        // The child measured exactly what was asked, and the workload produced its expected outcome.
+        Assert.Equal(workload, root.GetProperty("workload").GetString());
+        Assert.Equal(calls, root.GetProperty("calls").GetInt32());
+        Assert.Equal(maxProblems, root.GetProperty("maxProblems").GetInt32());
+        Assert.Equal(10, root.GetProperty("warmup").GetInt32());
+        Assert.Equal(10, root.GetProperty("iterations").GetInt32());
+        var expected = ExpectedOutcome[workload];
+        Assert.Equal(expected.Problems == 0, root.GetProperty("succeeded").GetBoolean());
+        Assert.Equal(expected.Fields, root.GetProperty("fields").GetInt32());
+        Assert.Equal(expected.Problems, root.GetProperty("problems").GetInt32());
         Assert.Equal(codecInputBytes, root.GetProperty("codecInputBytes").GetInt32()); // the denominator is pinned
         var samples = root.GetProperty("samples").EnumerateArray().Select(static s => s.GetInt64()).ToArray();
         Assert.Equal(10, samples.Length);
@@ -84,10 +104,17 @@ public sealed class RequirementFieldMemoryTests
 
         using var child = Process.Start(start)!;
         var error = child.StandardError.ReadToEndAsync();
-        var output = child.StandardOutput.ReadToEnd();
-        child.WaitForExit();
+        var output = child.StandardOutput.ReadToEndAsync();
+        // Bounded: a hung harness fails the test instead of stalling the run (CR-6, security n-3).
+        if (!child.WaitForExit(TimeSpan.FromMinutes(5)))
+        {
+            child.Kill(entireProcessTree: true);
+            Assert.Fail($"the harness did not finish within 5 minutes: {workload} x{calls}");
+        }
+
+        child.WaitForExit(); // drains the redirected streams
         Assert.True(child.ExitCode == 0, $"harness exited with {child.ExitCode}: {error.Result}");
-        return JsonDocument.Parse(output);
+        return JsonDocument.Parse(output.Result);
     }
 
     private static string HarnessPath()

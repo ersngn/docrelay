@@ -44,6 +44,7 @@ switch (mode)
 static void Calibrate(string output)
 {
     var self = Environment.ProcessPath!;
+    var dll = typeof(Measure).Assembly.Location;
     using var file = new StreamWriter(output);
     foreach (var (workload, cap) in Measure.AssertedWorkloads)
     {
@@ -52,14 +53,25 @@ static void Calibrate(string output)
             for (var process = 0; process < 3; process++)
             {
                 var start = new ProcessStartInfo(self) { RedirectStandardOutput = true, UseShellExecute = false };
+                if (Path.GetFileNameWithoutExtension(self) == "dotnet")
+                {
+                    start.ArgumentList.Add(dll);
+                }
+
                 foreach (var a in new[] { "samples", workload, calls.ToString(), "10", "10", cap.ToString() })
                 {
                     start.ArgumentList.Add(a);
                 }
 
                 using var child = Process.Start(start)!;
-                file.WriteLine(child.StandardOutput.ReadToEnd().Trim());
+                var line = child.StandardOutput.ReadToEnd().Trim();
                 child.WaitForExit();
+                if (child.ExitCode != 0 || line.Length == 0)
+                {
+                    throw new InvalidOperationException($"calibration child failed: {workload} x{calls} exit {child.ExitCode}");
+                }
+
+                file.WriteLine(line);
             }
         }
     }
@@ -111,7 +123,7 @@ static void Orchestrate(string output)
             continue;
         }
 
-        var start = new ProcessStartInfo(self.EndsWith("dotnet", StringComparison.Ordinal) ? self : self) { RedirectStandardOutput = true, UseShellExecute = false };
+        var start = new ProcessStartInfo(self) { RedirectStandardOutput = true, UseShellExecute = false };
         if (self.EndsWith("dotnet", StringComparison.Ordinal))
         {
             start.ArgumentList.Add(dll);
@@ -194,6 +206,7 @@ internal static class Measure
         return new
         {
             kind = "samples", workload, calls, maxProblems, warmup, iterations, httpBodyBytes = body.Length, codecInputBytes = fields.Length,
+            succeeded = kept!.Succeeded, problems = kept.Problems.Length, fields = kept.Fields.Length,
             runtime = RuntimeInformation.FrameworkDescription, arch = RuntimeInformation.ProcessArchitecture.ToString(), os = RuntimeInformation.OSDescription,
             tieredCompilation = System.Environment.GetEnvironmentVariable("DOTNET_TieredCompilation") ?? "default", samples,
         };

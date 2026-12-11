@@ -142,6 +142,11 @@ public sealed class RequirementFieldArchitectureTests
                 foreach (var operand in Operands(method))
                 {
                     var target = operand as Type ?? operand.DeclaringType;
+                    while (target is { IsGenericType: true, IsGenericTypeDefinition: false })
+                    {
+                        target = target.GetGenericTypeDefinition();
+                    }
+
                     if (target is not null && target.Assembly.GetName().Name!.StartsWith("DocRelay.", StringComparison.Ordinal)
                         && target.Assembly != Contracts && !target.IsGenericParameter && scanned.Add(target))
                     {
@@ -203,9 +208,25 @@ public sealed class RequirementFieldArchitectureTests
             "System.Threading.", "System.Console", "System.Diagnostics.Debug", "System.Diagnostics.Trace", "System.Diagnostics.Activity",
             "System.Diagnostics.Tracing", "System.Environment", "System.Runtime.CompilerServices.Unsafe", "System.Runtime.InteropServices.Marshal",
             "System.Runtime.InteropServices.MemoryMarshal", "System.Runtime.InteropServices.NativeMemory",
+            // Stage A reviews: no uninitialized memory (another request's freed data), no process-lifetime intern pool, no
+            // escape hatch into the backing array of an immutable (possibly static) collection, no reflection (security m-2;
+            // code review nit). CollectionsMarshal is allowed: the compiler emits SetCount/AsSpan for collection expressions,
+            // and it reaches only List/Dictionary instances, which can never be static state here (mutable static types fail
+            // above). ImmutableCollectionsMarshal.AsImmutableArray (compiler-emitted, wraps a fresh array) is allowed.
+            "System.GC.AllocateUninitializedArray", "System.String.Intern", "System.Runtime.InteropServices.ImmutableCollectionsMarshal.AsArray",
+            "System.Reflection.", "System.Type.GetField", "System.Type.GetProperty", "System.Type.GetMethod", "System.Type.GetMember",
+            "System.Type.GetConstructor", "System.Type.InvokeMember", "System.Activator",
         ];
+        static bool SkipsLocalsInit(MemberInfo m) => m.IsDefined(typeof(SkipLocalsInitAttribute), inherit: false);
+        foreach (var type in scanned)
+        {
+            Assert.False(type.Module.IsDefined(typeof(SkipLocalsInitAttribute)), $"{type.Module.Name} skips locals initialization");
+            Assert.False(SkipsLocalsInit(type), $"{type.FullName} skips locals initialization");
+        }
+
         foreach (var method in scanned.SelectMany(static t => t.GetMethods(Everything).Cast<MethodBase>().Concat(t.GetConstructors(Everything))))
         {
+            Assert.False(SkipsLocalsInit(method), $"{method.DeclaringType!.Name}.{method.Name} skips locals initialization");
             foreach (var operand in Operands(method))
             {
                 var name = operand is Type t ? t.FullName : $"{operand.DeclaringType?.FullName}.{operand.Name}";

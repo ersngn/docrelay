@@ -107,17 +107,55 @@ public sealed class ProbeObservations
     private bool? _validatorOutcomeAliveAtHandler;
 
     /// <summary>
-    /// TM-81R: the validator's outcome AND its payload (the Fields backing array and each validated field), held weakly
-    /// (identity only). A validator that keeps only the payload is caught too (Stage A confirmation m-10).
+    /// TM-81R: the validator's outcome AND its whole payload graph, held weakly (identity only): the Fields backing array,
+    /// each validated field, its record, config, option and MIME arrays, options, and every per-request string (field
+    /// key, label, help text, option value and label, both canonical JSON strings). A validator that keeps any part of it
+    /// is caught (Stage A confirmation m-10; code review CR-4). Interned instances (literals such as the type wire
+    /// value, canonical MIME values and the empty string) are process-lifetime by design and are not tracked.
     /// </summary>
     public void ValidatorOutcome(RequirementFieldListOutcome outcome)
     {
         ArgumentNullException.ThrowIfNull(outcome);
         var references = new List<WeakReference> { new(outcome) };
+        void Track(object? value)
+        {
+            if (value is not null && !(value is string s && ReferenceEquals(string.IsInterned(s), s)))
+            {
+                references.Add(new WeakReference(value));
+            }
+        }
+
         if (System.Runtime.InteropServices.ImmutableCollectionsMarshal.AsArray(outcome.Fields) is { } array)
         {
-            references.Add(new WeakReference(array));
-            references.AddRange(array.Select(static f => new WeakReference(f)));
+            Track(array);
+            foreach (var validated in array)
+            {
+                Track(validated);
+                Track(validated.CanonicalConfigJson);
+                Track(validated.CanonicalFieldJson);
+                var field = validated.Field;
+                Track(field);
+                Track(field.FieldKey);
+                Track(field.Label);
+                Track(field.HelpText);
+                Track(field.Config);
+                switch (field.Config)
+                {
+                    case SingleChoiceFieldConfig choice:
+                        Track(System.Runtime.InteropServices.ImmutableCollectionsMarshal.AsArray(choice.Options));
+                        foreach (var option in choice.Options)
+                        {
+                            Track(option);
+                            Track(option.Value);
+                            Track(option.Label);
+                        }
+
+                        break;
+                    case FileFieldConfig file:
+                        Track(System.Runtime.InteropServices.ImmutableCollectionsMarshal.AsArray(file.AllowedMime));
+                        break;
+                }
+            }
         }
 
         lock (_gate)
@@ -162,7 +200,14 @@ public sealed class ProbeObservations
     }
 
     /// <summary>Retention checks run only when a test enables them (a full GC per request).</summary>
-    public bool CheckRetention { get; set; }
+    private volatile bool _checkRetention;
+
+    /// <summary>Set by the test thread, read on the request thread.</summary>
+    public bool CheckRetention
+    {
+        get => _checkRetention;
+        set => _checkRetention = value;
+    }
 
     public void Clear()
     {

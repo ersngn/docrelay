@@ -133,6 +133,7 @@ public sealed class RequirementFieldTrimAllocationTests
         var text = "\u3000\u0085 " + new string('a', 150) + " \u3000";
         var result = RequirementFieldRules.TrimW(text);
         Assert.Equal(new string('a', 150), result);
+        Assert.True(Environment.Is64BitProcess, "the expected size below is the 64-bit string layout");
         // One string of 150 UTF-16 code units: 22 bytes of header and length plus 2 bytes per unit, rounded to 8.
         Assert.Equal((22 + (2 * 150) + 7) & ~7, Allocated(() => RequirementFieldRules.TrimW(text)));
     }
