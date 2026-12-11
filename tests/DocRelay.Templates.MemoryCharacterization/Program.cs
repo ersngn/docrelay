@@ -14,7 +14,13 @@ var mode = args.Length > 0 ? args[0] : "all";
 switch (mode)
 {
     case "single":
-        Console.WriteLine(JsonSerializer.Serialize(Measure.Single(args[1], int.Parse(args[2]))));
+        Console.WriteLine(JsonSerializer.Serialize(Measure.Single(args[1], int.Parse(args[2]), args.Length > 3 ? int.Parse(args[3]) : 10)));
+        break;
+    case "pooled":
+        Console.WriteLine(JsonSerializer.Serialize(Measure.Pooled(args[1])));
+        break;
+    case "surrogate":
+        Console.WriteLine(JsonSerializer.Serialize(Measure.Surrogate()));
         break;
     case "attribution":
         Console.WriteLine(JsonSerializer.Serialize(Measure.Attribution(args[1])));
@@ -105,13 +111,14 @@ internal static class Measure
     private static string ThisAssembly() => typeof(RequirementFieldCodec).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "";
 
     /// <summary>One workload, a sequence of `calls` ParseList calls per iteration with the probe's lifetimes.</summary>
-    public static object Single(string workload, int calls)
+    public static object Single(string workload, int calls, int maxProblems = 10)
     {
+        var warmup = int.TryParse(System.Environment.GetEnvironmentVariable("T01_WARMUP"), out var w) ? w : Warmup;
         var body = Workloads.Build(workload);
         var fields = Workloads.FieldsOf(body);
-        for (var i = 0; i < Warmup; i++)
+        for (var i = 0; i < warmup; i++)
         {
-            _ = Codec.ParseList(fields, "fields", 10);
+            _ = Codec.ParseList(fields, "fields", maxProblems);
         }
 
         using var gc = new GcListener();
@@ -135,7 +142,7 @@ internal static class Measure
             {
                 var before = GC.GetAllocatedBytesForCurrentThread();
                 var watch = Stopwatch.StartNew();
-                var outcome = Codec.ParseList(fields, "fields", 10);
+                var outcome = Codec.ParseList(fields, "fields", maxProblems);
                 watch.Stop();
                 perCall.Add(GC.GetAllocatedBytesForCurrentThread() - before);
                 wall.Add(watch.Elapsed.TotalMilliseconds);
@@ -153,6 +160,17 @@ internal static class Measure
             GC.KeepAlive(kept);
         }
 
+        // R-1: two-point retention (outcome alive vs released) and the computed size of the outcome's object graph.
+        var held = Codec.ParseList(fields, "fields", maxProblems);
+        var alive = GC.GetTotalMemory(true);
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        var alivePromoted = GC.GetGCMemoryInfo(GCKind.FullBlocking).PromotedBytes;
+        var computed = held.Succeeded ? OutcomeSize(held) : 0;
+        GC.KeepAlive(held);
+        held = null;
+        var released = GC.GetTotalMemory(true);
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        var releasedPromoted = GC.GetGCMemoryInfo(GCKind.FullBlocking).PromotedBytes;
         gc.Stop();
         process.Refresh();
         return new
@@ -163,8 +181,10 @@ internal static class Measure
             throughputMBps = fields.Length / 1e6 / (wall.Average() / 1000),
             gcCollections = new { gen0 = GC.CollectionCount(0) - counts0.Item1, gen1 = GC.CollectionCount(1) - counts0.Item2, gen2 = GC.CollectionCount(2) - counts0.Item3 },
             gcPauseMsTotal = (GC.GetTotalPauseDuration() - pause0).TotalMilliseconds,
-            maxPostGcHeapBytes = gc.MaxPostGcHeap, lohAllocatedSampledBytes = gc.LohSampled, gcCommittedMaxBytes = committed.Max(),
-            workingSetMaxSampledBytes = gc.MaxWorkingSetSampled, iterations = Iterations, warmup = Warmup,
+            maxPostGcHeapBytes = gc.MaxPostGcHeap, maxPromotedBytes = gc.MaxPromoted, lohAllocatedSampledBytes = gc.LohSampled, gcCommittedMaxBytes = committed.Max(),
+            workingSetMaxSampledBytes = gc.MaxWorkingSetSampled, iterations = Iterations, warmup, maxProblems,
+            retainedTwoPointBytes = alive - released, retainedPromotedTwoPointBytes = alivePromoted - releasedPromoted, retainedComputedBytes = computed,
+            tieredCompilation = System.Environment.GetEnvironmentVariable("DOTNET_TieredCompilation") ?? "default",
         };
     }
 
@@ -315,6 +335,84 @@ internal static class Measure
         };
     }
 
+    /// <summary>R-1: size of the outcome's distinct objects (strings by identity, records, arrays), 64-bit layout.</summary>
+    private static long OutcomeSize(RequirementFieldListOutcome outcome)
+    {
+        var seen = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        long size = 0;
+        long Str(string? s) => s is null || !seen.Add(s) ? 0 : 22 + (2L * s.Length) + 7 & ~7L;
+        long Obj(object o, long bytes) => seen.Add(o) ? bytes : 0;
+        size += Obj(outcome, 48) + 24 + (8L * outcome.Fields.Length) + 7 & ~7L;
+        foreach (var v in outcome.Fields)
+        {
+            size += Obj(v, 48) + Str(v.TypeWireValue) + Str(v.CanonicalConfigJson) + Str(v.CanonicalFieldJson);
+            var f = v.Field;
+            size += Obj(f, 56) + Str(f.FieldKey) + Str(f.Label) + Str(f.HelpText);
+            switch (f.Config)
+            {
+                case SingleChoiceFieldConfig c:
+                    size += Obj(c, 24) + (24 + (8L * c.Options.Length) + 7 & ~7L);
+                    foreach (var o in c.Options)
+                    {
+                        size += Obj(o, 32) + Str(o.Value) + Str(o.Label);
+                    }
+
+                    break;
+                case FileFieldConfig file:
+                    size += Obj(file, 32) + (24 + (8L * file.AllowedMime.Length) + 7 & ~7L);
+                    break;
+                default:
+                    size += Obj(f.Config, 48);
+                    break;
+            }
+        }
+
+        return size;
+    }
+
+    /// <summary>R-3: allocation of the first and the second JsonDocument.Parse of a workload in a fresh process.</summary>
+    public static object Pooled(string workload)
+    {
+        var fields = Workloads.FieldsOf(Workloads.Build(workload));
+        long Measure1()
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            using (JsonDocument.Parse(fields, new JsonDocumentOptions { MaxDepth = 5 }))
+            {
+            }
+
+            return GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+
+        var first = Measure1();
+        var second = Measure1();
+        return new { kind = "pooled", workload, fieldsBytes = fields.Length, firstParseAllocatedBytes = first, secondParseAllocatedBytes = second };
+    }
+
+    /// <summary>R-6: today's behaviour of the public Domain rules on an interior/trailing unpaired surrogate.</summary>
+    public static object Surrogate()
+    {
+        var input = "a" + (char)0xD800;
+        var violation = RequirementFieldRules.CheckText(TextMember.Label, input, out var canonical);
+        string prototype;
+        try
+        {
+            prototype = string.Join(",", Prototype.TrimW(input).Normalize(System.Text.NormalizationForm.FormC).Select(static c => ((int)c).ToString("x4")));
+        }
+        catch (Exception ex)
+        {
+            prototype = "throws " + ex.GetType().Name;
+        }
+
+        return new
+        {
+            kind = "surrogate", productionViolation = violation.ToString(),
+            productionCanonical = string.Join(",", canonical.Select(static c => ((int)c).ToString("x4"))),
+            productionTrimW = string.Join(",", RequirementFieldRules.TrimW(input).Select(static c => ((int)c).ToString("x4"))),
+            prototypeTrimWThenNfc = prototype,
+        };
+    }
+
     private static void Add(List<(TextMember, string)> texts, JsonElement e, string name, TextMember member)
     {
         if (e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String)
@@ -437,6 +535,10 @@ internal sealed class GcListener : EventListener
 
     private volatile bool _on;
     private long _maxPostGcHeap;
+    private long _maxPromoted;
+
+    /// <summary>R-2: the largest promoted (surviving, live) size reported after a GC during the window.</summary>
+    public long MaxPromoted => Interlocked.Read(ref _maxPromoted);
     private long _lohSampled;
     private readonly Dictionary<string, long> _byType = [];
 
@@ -509,6 +611,20 @@ internal sealed class GcListener : EventListener
 
             long seen;
             while (total > (seen = Interlocked.Read(ref _maxPostGcHeap)) && Interlocked.CompareExchange(ref _maxPostGcHeap, total, seen) != seen)
+            {
+            }
+
+            long promoted = 0;
+            foreach (var name in new[] { "TotalPromotedSize0", "TotalPromotedSize1", "TotalPromotedSize2", "TotalPromotedSize3", "TotalPromotedSize4" })
+            {
+                var i = e.PayloadNames!.IndexOf(name);
+                if (i >= 0)
+                {
+                    promoted += Convert.ToInt64(e.Payload[i]);
+                }
+            }
+
+            while (promoted > (seen = Interlocked.Read(ref _maxPromoted)) && Interlocked.CompareExchange(ref _maxPromoted, promoted, seen) != seen)
             {
             }
         }

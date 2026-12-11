@@ -11,6 +11,7 @@ internal static class Workloads
     [
         "ascii-compact", "fourbyte-compact", "bmp-escaped", "near-budget-padded", "normal-5-fields", "late-failure",
         "many-problems", "nfc-expansion", "escaped-strings", "duplicate-members", "malformed-late",
+        "edge-w", "crlf-help", "unknown-members", "repeated-known",
     ];
 
     public static byte[] Build(string name) => name switch
@@ -26,6 +27,11 @@ internal static class Workloads
         "escaped-strings" => Maximal("\u015f", escaped: true, helpTextUnits: 2000),
         "duplicate-members" => Replace(Maximal("a", escaped: false), "\"isRequired\":true,", "\"isRequired\":true,\"isRequired\":true,"),
         "malformed-late" => Truncate(Maximal("a", escaped: false)),
+        // Architect review MAJOR-6: workloads that exercise trimming and the structural classification.
+        "edge-w" => EdgeW(),
+        "crlf-help" => CrLfHelp(),
+        "unknown-members" => ManyMembers(unknown: true),
+        "repeated-known" => ManyMembers(unknown: false),
         _ => throw new ArgumentOutOfRangeException(nameof(name)),
     };
 
@@ -75,6 +81,47 @@ internal static class Workloads
         var options = string.Join(',', Enumerable.Range(0, 100).Select(static i => $"{{\"value\":\"\",\"label\":\"L{i}\"}}"));
         var field = "{\"fieldKey\":\"\",\"label\":\"\",\"isRequired\":1,\"position\":-1,\"type\":\"single_choice\",\"config\":{\"schemaVersion\":1,\"options\":[" + options + "]}}";
         return Encoding.UTF8.GetBytes("{\"fields\":[" + string.Join(',', Enumerable.Repeat(field, 100)) + "]}");
+    }
+
+    /// <summary>Maximal shape whose labels, option labels and help texts carry W at both edges (trimmed on every member).</summary>
+    private static byte[] EdgeW()
+    {
+        const string W = "\u3000\u0085 ";
+        var json = new StringBuilder("{\"fields\":[");
+        for (var i = 0; i < 100; i++)
+        {
+            json.Append(i == 0 ? "" : ",").Append("{\"fieldKey\":\"k").Append(i.ToString("D2")).Append("\",\"label\":\"").Append(W).Append('a', 150).Append(W)
+                .Append("\",\"helpText\":\"").Append(W).Append('a', 1990).Append(W).Append("\",\"isRequired\":true,\"position\":").Append(i)
+                .Append(",\"type\":\"single_choice\",\"config\":{\"schemaVersion\":1,\"options\":[");
+            for (var o = 0; o < 100; o++)
+            {
+                json.Append(o == 0 ? "" : ",").Append("{\"value\":\"v").Append(o.ToString("D2")).Append("\",\"label\":\"").Append(W).Append(o.ToString("D3")).Append('a', 150).Append(W).Append("\"}");
+            }
+
+            json.Append("]}}");
+        }
+
+        return Encoding.UTF8.GetBytes(json.Append("]}").ToString());
+    }
+
+    /// <summary>Help texts of 1000 CR LF pairs (2000 received code points, 1000 canonical).</summary>
+    private static byte[] CrLfHelp()
+    {
+        var help = string.Concat(Enumerable.Repeat("\\r\\n", 1000));
+        var field = "{\"fieldKey\":\"k\",\"label\":\"L\",\"helpText\":\"x" + help[..^4] + "y\",\"isRequired\":true,\"position\":0,\"type\":\"date\",\"config\":{\"schemaVersion\":1}}";
+        return Encoding.UTF8.GetBytes("{\"fields\":[" + string.Join(',', Enumerable.Repeat(field, 100)) + "]}");
+    }
+
+    /// <summary>One field object with 200 000 unknown members, or 200 000 repetitions of a known member.</summary>
+    private static byte[] ManyMembers(bool unknown)
+    {
+        var json = new StringBuilder("{\"fields\":[{\"fieldKey\":\"k\",\"label\":\"L\",\"isRequired\":true,\"position\":0,\"type\":\"date\",\"config\":{\"schemaVersion\":1}");
+        for (var i = 0; i < 200_000; i++)
+        {
+            json.Append(unknown ? $",\"u{i}\":1" : ",\"label\":\"L\"");
+        }
+
+        return Encoding.UTF8.GetBytes(json.Append("}]}").ToString());
     }
 
     private static byte[] Replace(byte[] body, string from, string to)
