@@ -19,7 +19,10 @@ public sealed class RequirementFieldMemoryTests
     /// PROVISIONAL bounds (§8.16 m-9): calibrated locally on .NET 10.0.15 Arm64 macOS at 0749dfe
     /// (docs/evidence/T01-T03/tm81-calibration-0749dfe.jsonl: 3 processes x 10 samples per row). Bound = ceil(maximum
     /// sample x 1.04); margin 4% = max(largest spread 0.052%, tier floor 3.8%) rounded up to a whole percent (cap 15%).
-    /// They are replaced only through a reviewed commit after a Linux x64 .NET 10.0.16 calibration.
+    /// Confirmed on the candidate 4f5abf3 (tm81-calibration-4f5abf3.jsonl; `src/` identical to 0749dfe): every one of its 630
+    /// samples is within these bounds (largest maximum difference +31 491 B, 0.04%; largest spread 0.065%), so the
+    /// committed constants are kept and none is raised. They are replaced only through a reviewed commit after a Linux
+    /// x64 .NET 10.0.16 calibration.
     /// </summary>
     public static TheoryData<string, int, int, int, long> Bounds() => new()
     {
