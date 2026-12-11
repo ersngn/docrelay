@@ -19,11 +19,13 @@ Read-only; no network. Exit 1 on any failure.
 from __future__ import annotations
 
 import csv
+import io
 import json
 import os
 import re
 import subprocess
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
@@ -36,6 +38,7 @@ REGISTRY_DEPENDENT = ["F04", "F04-T04", "W01", "N01"]
 GATED_BY_ADR015 = ["W00", "W01", "I01-T04"]
 W00_MUST_NOT_REACH = ["F04", "I01", "I02", "W01"]
 HELD_UNTIL_W00 = "F04"
+OD6_GATE = "GATE-OD6"
 # ADR-015 §10: completion evidence must cite each security test the item owns as "§10.N".
 REQUIRED_SECURITY_TESTS = {
     "W00": [5, 11, 12, 14],
@@ -57,32 +60,72 @@ SHA = re.compile(r"^[0-9a-f]{7,40}$")
 ACCEPTED = re.compile(r"^- \*\*Status:\*\*\s*(?:\*\*)?Accepted\b", re.MULTILINE)
 
 
-def read_csv(name: str) -> list[dict[str, str]]:
-    with (BACKLOG / name).open(encoding="utf-8-sig", newline="") as f:
-        return list(csv.DictReader(f))
+# --- Record sources (BACKLOG-REPLAN-01 §8.4) -------------------------------------------------------------------------
+# Every file the resolver reads goes through one source, so a selection can never mix trees. FileSource reads the
+# candidate (working) tree and is the default: `validate`, CI and the existing tests. execution_plan.GitRefSource reads
+# one resolved commit of the default branch for `next` and `show`.
 
 
-def read_json(name: str) -> dict:
-    return json.loads((BACKLOG / name).read_text(encoding="utf-8"))
+def safe_path(path: object) -> str:
+    """A repository-relative POSIX path taken from a record. Fails closed on anything that could escape the tree."""
+    if not isinstance(path, str) or not path or "\0" in path or "\\" in path or path.startswith(("/", "-")):
+        raise ValueError(f"unsafe record path {path!r}")
+    if any(part in ("", ".", "..") for part in path.split("/")):
+        raise ValueError(f"unsafe record path {path!r}")
+    return path
+
+
+class FileSource:
+    """The candidate tree on disk (the working tree by default)."""
+
+    def __init__(self, root: Path = ROOT):
+        self.root = Path(root)
+
+    def read_text(self, path: str) -> str:
+        return (self.root / safe_path(path)).read_text(encoding="utf-8")
+
+    def exists(self, path: str) -> bool:
+        try:
+            return (self.root / safe_path(path)).is_file()
+        except ValueError:
+            return False
+
+    def is_merged(self, commit: str) -> bool:
+        return git_is_merged(commit)
+
+    def describe(self) -> dict:
+        return {"kind": "candidate-tree", "root": str(self.root)}
+
+
+DEFAULT_SOURCE = FileSource()
+
+
+def read_csv(name: str, src=None) -> list[dict[str, str]]:
+    text = (src or DEFAULT_SOURCE).read_text(f"docs/backlog/{name}")
+    return list(csv.DictReader(io.StringIO(text.lstrip("\ufeff"), newline="")))
+
+
+def read_json(name: str, src=None) -> dict:
+    return json.loads((src or DEFAULT_SOURCE).read_text(f"docs/backlog/{name}"))
 
 
 def split(value: str) -> list[str]:
     return [p.strip() for p in value.replace("\n", ";").split(";") if p.strip()]
 
 
-def baseline_graph() -> dict[str, set[str]]:
-    return {r["id"]: set(split(r["deps"])) for r in read_csv("stories.csv")}
+def baseline_graph(src=None) -> dict[str, set[str]]:
+    return {r["id"]: set(split(r["deps"])) for r in read_csv("stories.csv", src)}
 
 
-def plan_gated_stories() -> set[str]:
+def plan_gated_stories(src=None) -> set[str]:
     """Stories owning an operation whose documented errors include QUOTA_EXCEEDED or PLAN_RESTRICTED."""
-    spec = API_SPEC.read_text(encoding="utf-8")
+    spec = (src or DEFAULT_SOURCE).read_text("docs/api/API_Specification.md")
     gated = {
         m.group(1)
         for m in re.finditer(r"#### (\w+) — \w+ `[^`]+`(.*?)(?=\n#### |\n## |\Z)", spec, re.S)
         if "QUOTA_EXCEEDED" in m.group(2) or "PLAN_RESTRICTED" in m.group(2)
     }
-    return {r["id"] for r in read_csv("stories.csv") if gated & set(split(r["operations"]))}
+    return {r["id"] for r in read_csv("stories.csv", src) if gated & set(split(r["operations"]))}
 
 
 def amendment_items(amendments: list[dict[str, str]], *kinds: str) -> dict[str, dict[str, str]]:
@@ -163,17 +206,41 @@ def topological(graph: dict[str, set[str]], focus: list[str]) -> list[str]:
     return order
 
 
-def missing_security_tests(item: str, evidence: Path) -> list[int]:
+def evidence_text(evidence: object, src=None) -> str | None:
+    """The text of an evidence file named by a record, or None when it is not a readable file under docs/evidence."""
+    src = src or DEFAULT_SOURCE
+    if isinstance(evidence, os.PathLike):
+        evidence = Path(evidence).as_posix()  # callers may pass a relative Path (existing API)
+    try:
+        path = safe_path(evidence)
+    except ValueError:
+        return None
+    if not path.startswith("docs/evidence/") or not src.exists(path):
+        return None
+    return src.read_text(path)
+
+
+def missing_security_tests(item: str, evidence: str, src=None) -> list[int]:
     required = REQUIRED_SECURITY_TESTS.get(item, [])
     if not required:
         return []
-    text = evidence.read_text(encoding="utf-8") if evidence.is_file() else ""
+    text = evidence_text(evidence, src) or ""
     return [n for n in required if not re.search(rf"§10\.{n}(?!\d)", text)]
 
 
-def missing_evidence_phrases(item: str, evidence: Path) -> list[str]:
-    text = evidence.read_text(encoding="utf-8") if evidence.is_file() else ""
+def missing_evidence_phrases(item: str, evidence: str, src=None) -> list[str]:
+    text = evidence_text(evidence, src) or ""
     return [phrase for phrase in REQUIRED_EVIDENCE_PHRASES.get(item, []) if phrase not in text]
+
+
+def is_accepted(decision: object, src=None) -> bool:
+    """True when the decision file exists in the source and its top Status line reads Accepted."""
+    src = src or DEFAULT_SOURCE
+    try:
+        path = safe_path(decision)
+    except ValueError:
+        return False
+    return src.exists(path) and ACCEPTED.search(src.read_text(path)) is not None
 
 
 def git_is_merged(commit: str) -> bool:
@@ -216,10 +283,21 @@ def check_graph(baseline, amendments, gated_stories) -> tuple[list[str], dict[st
     for story in sorted(gated_stories):
         if not reaches(graph, story, "ENT-00"):
             errors.append(f"plan-gated story {story} must depend (transitively) on ENT-00")
+    # BACKLOG-REPLAN-01 OR-1: once registered, the OD-6 module-cycle gate protects B01 and every plan-gated story. The
+    # edges exist only for B01, K01 and W03; every other protected item must reach the gate through the graph.
+    if OD6_GATE in graph:
+        for item in sorted({"B01"} | set(gated_stories)):
+            if not reaches(graph, item, OD6_GATE):
+                errors.append(f"{item} must depend (transitively) on {OD6_GATE} (OD-6 module-cycle decision)")
     return errors, graph
 
 
-def check_progress(graph, amendments, progress, amendment_progress, is_merged: Callable[[str], bool]) -> list[str]:
+def check_progress(graph, amendments, progress, amendment_progress, is_merged: Callable[[str], bool], src=None) -> list[str]:
+    return evaluate_progress(graph, amendments, progress, amendment_progress, is_merged, src)[0]
+
+
+def evaluate_progress(graph, amendments, progress, amendment_progress, is_merged: Callable[[str], bool], src=None):
+    """Errors, the verified amendment completions and the valid gate approvals (one computation for both tools)."""
     errors: list[str] = []
     gates = amendment_items(amendments, "owner_gate")
     items = amendment_items(amendments, "new_item")
@@ -245,11 +323,14 @@ def check_progress(graph, amendments, progress, amendment_progress, is_merged: C
         if not DATE.match(record["approvedOn"]):
             errors.append(f"gate {gate} approvedOn must be YYYY-MM-DD")
             continue
-        decision = (ROOT / record["decision"]).resolve()
-        if record["decision"] != gates[gate]["decision"] or not decision.is_file():
+        try:
+            decision_exists = (src or DEFAULT_SOURCE).exists(safe_path(record["decision"]))
+        except ValueError:
+            decision_exists = False
+        if record["decision"] != gates[gate]["decision"] or not decision_exists:
             errors.append(f"gate {gate} must cite its decision file {gates[gate]['decision']}")
             continue
-        if not ACCEPTED.search(decision.read_text(encoding="utf-8")):
+        if not is_accepted(record["decision"], src):
             errors.append(f"gate {gate} cites {record['decision']}, whose Status is not Accepted")
             continue
         valid_gates.add(gate)
@@ -263,8 +344,8 @@ def check_progress(graph, amendments, progress, amendment_progress, is_merged: C
         if item not in items:
             errors.append(f"completed {item} is not a new_item in dependency_amendments.csv")
             continue
-        evidence = (ROOT / str(record.get("evidence", ""))).resolve()
-        if not record.get("evidence") or not evidence.is_relative_to(EVIDENCE) or not evidence.is_file():
+        evidence = str(record.get("evidence", ""))
+        if not record.get("evidence") or evidence_text(evidence, src) is None:
             errors.append(f"completed {item} needs an evidence file under docs/evidence")
             continue
         commit = str(record.get("mergedCommit", ""))
@@ -278,10 +359,10 @@ def check_progress(graph, amendments, progress, amendment_progress, is_merged: C
         if missing:
             errors.append(f"completed {item} has incomplete prerequisites {missing}")
             continue
-        if absent := missing_security_tests(item, evidence):
+        if absent := missing_security_tests(item, evidence, src):
             errors.append(f"completed {item} evidence does not cite ADR-015 security tests {absent}")
             continue
-        if missing_phrases := missing_evidence_phrases(item, evidence):
+        if missing_phrases := missing_evidence_phrases(item, evidence, src):
             errors.append(f"completed {item} evidence lacks required statements {missing_phrases}")
             continue
         verified.add(item)
@@ -289,10 +370,10 @@ def check_progress(graph, amendments, progress, amendment_progress, is_merged: C
     for story, record in sorted(progress.get("completed", {}).items()):
         if not (isinstance(record, dict) and record.get("evidence")):
             continue
-        evidence = (ROOT / record["evidence"]).resolve()
-        if story in REQUIRED_SECURITY_TESTS and (absent := missing_security_tests(story, evidence)):
+        evidence = record["evidence"]
+        if story in REQUIRED_SECURITY_TESTS and (absent := missing_security_tests(story, evidence, src)):
             errors.append(f"progress.json {story} evidence does not cite ADR-015 security tests {absent}")
-        if missing := missing_evidence_phrases(story, evidence):
+        if missing := missing_evidence_phrases(story, evidence, src):
             errors.append(f"progress.json {story} evidence lacks required statements {missing}")
 
     amendment_nodes = set(items) | set(gates)
@@ -304,7 +385,7 @@ def check_progress(graph, amendments, progress, amendment_progress, is_merged: C
 
     if "W00" not in verified and HELD_UNTIL_W00 not in progress.get("blocked", {}):
         errors.append(f"{HELD_UNTIL_W00} must stay in progress.json 'blocked' until W00 is verifiably complete")
-    return errors
+    return errors, verified, valid_gates
 
 
 def check_scope(amendments) -> list[str]:
@@ -314,12 +395,51 @@ def check_scope(amendments) -> list[str]:
     return []
 
 
-def check(baseline, amendments, progress, amendment_progress, gated_stories=None, is_merged=git_is_merged) -> list[str]:
-    gated_stories = plan_gated_stories() if gated_stories is None else gated_stories
+def check(baseline, amendments, progress, amendment_progress, gated_stories=None, is_merged=git_is_merged, src=None) -> list[str]:
+    return evaluate(baseline, amendments, progress, amendment_progress, gated_stories, is_merged, src)[0]
+
+
+def evaluate(baseline, amendments, progress, amendment_progress, gated_stories=None, is_merged=git_is_merged, src=None):
+    """All of check()'s errors, the amended graph, the verified amendment completions and the valid gate approvals."""
+    gated_stories = plan_gated_stories(src) if gated_stories is None else gated_stories
     errors, graph = check_graph(baseline, amendments, gated_stories)
     if graph is None:
-        return errors
-    return errors + check_progress(graph, amendments, progress, amendment_progress, is_merged) + check_scope(amendments)
+        return errors, None, set(), set()
+    progress_errors, verified, valid_gates = evaluate_progress(graph, amendments, progress, amendment_progress, is_merged, src)
+    return errors + progress_errors + check_scope(amendments), graph, verified, valid_gates
+
+
+@dataclass
+class State:
+    """The resolved backlog state of one source (BACKLOG-REPLAN-01 §8.4): what is complete is decided here only."""
+
+    errors: list[str]
+    graph: dict[str, set[str]] | None
+    complete: set[str]
+    approved_gates: set[str]
+    stories: list[dict[str, str]]
+    amendments: list[dict[str, str]]
+    progress: dict
+    amendment_progress: dict
+    gated: set[str] = field(default_factory=set)
+
+
+def resolve_state(src=None, is_merged: Callable[[str], bool] | None = None) -> State:
+    """The amended graph and the verified complete set of one source, with every error check() would report."""
+    src = src or DEFAULT_SOURCE
+    is_merged = is_merged or src.is_merged
+    stories = read_csv("stories.csv", src)
+    amendments = read_csv("dependency_amendments.csv", src)
+    progress = read_json("progress.json", src)
+    amendment_progress = read_json("amendment_progress.json", src)
+    gated = plan_gated_stories(src)
+    baseline = {r["id"]: set(split(r["deps"])) for r in stories}
+    try:
+        errors, graph, verified, valid_gates = evaluate(baseline, amendments, progress, amendment_progress, gated, is_merged, src)
+    except (KeyError, ValueError) as error:
+        return State([str(error)], None, set(), set(), stories, amendments, progress, amendment_progress, gated)
+    complete = set(progress.get("completed", {})) | set(valid_gates) | set(verified)
+    return State(errors, graph, complete, set(valid_gates), stories, amendments, progress, amendment_progress, gated)
 
 
 def main() -> int:

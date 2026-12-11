@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 1,
+  "id": "BACKLOG-REPLAN-01",
+  "revision": 1,
+  "status": "approved",
+  "approval": {
+    "approvedOn": "2026-12-11",
+    "record": "docs/evidence/BACKLOG-REPLAN-01.md",
+    "designCommit": "5626449",
+    "decision": "docs/decisions/ADR-018-execution-plan-selection.md"
+  },
+  "scope": "MVP",
+  "milestones": [
+    { "id": "M1", "title": "Templates and workspace", "entries": ["T01", "T02", "T03", "W02", "D01-T04"] },
+    { "id": "M2", "title": "Commercial and security foundation", "entries": ["B01", "B02", "I04", "U01", "N01"] },
+    { "id": "M3", "title": "First Collection workflow", "entries": ["K01", "A01", "K02", "K03", "A02", "A03"] },
+    { "id": "M4", "title": "Scalar submission and team management", "entries": ["R00", "R02", "W03", "W04"] },
+    { "id": "M5", "title": "Secure document pipeline and review", "entries": ["D01", "D02", "D03", "R01", "D04", "R03"] },
+    { "id": "M6", "title": "Product operations and automation", "entries": ["K04", "N02", "N03", "H01", "I03", "C02", "C03", "K05", "X01"] },
+    { "id": "M7", "title": "Commercial and platform operations", "entries": ["B03", "P01", "P02", "H03", "H04", "H05", "H02"] },
+    { "id": "M8", "title": "Production readiness and launch", "entries": ["G04", "G01-T04", "G01", "G02", "G05", "G03", "G06"] }
+  ],
+  "constraints": [
+    { "id": "SC-2", "before": ["B01"], "after": ["K01"] },
+    { "id": "SC-3", "before": ["U01", "N01"], "after": ["K01"] },
+    { "id": "SC-6", "before": ["R02"], "after": ["D02"] },
+    { "id": "SC-8", "before": ["D01-T04"], "after": ["D01"] },
+    { "id": "SC-11", "before": ["*"], "after": ["G06"] },
+    { "id": "SC-4", "before": ["T03", "W02"], "after": ["K01"], "traceOnly": true },
+    { "id": "SC-5", "before": ["I04"], "after": ["A02", "W04", "H03"], "traceOnly": true },
+    { "id": "SC-7", "before": ["W03", "W04"], "after": ["D04"], "traceOnly": true },
+    { "id": "SC-9", "before": ["D01"], "after": ["D02", "C03", "G04"], "traceOnly": true },
+    { "id": "SC-10", "before": ["G01-T04"], "after": ["G01"], "traceOnly": true }
+  ],
+  "gatePolicy": {
+    "GATE-OD6": { "independentProgress": false },
+    "G04": { "independentProgress": true },
+    "G05": { "independentProgress": true },
+    "G06": { "independentProgress": false }
+  },
+  "progressBlocked": { "independentProgress": true },
+  "blockers": [
+    {
+      "item": "D01",
+      "category": "external",
+      "evidence": "docs/evidence/D01-REMOTE-VALIDATION-PREPARATION.md",
+      "requiredAction": "Remote validation recorded (owner-authorized work packages outside the plan, after D01-T04) and ADR-017 D1-D8 decided; then an owner-approved plan change releases this blocker",
+      "release": { "type": "manual" },
+      "independentProgress": true
+    },
+    {
+      "item": "B02",
+      "category": "external",
+      "evidence": "docs/billing/PAY-01.md",
+      "requiredAction": "Paddle sandbox access available to the project; then an owner-approved plan change releases this blocker",
+      "release": { "type": "manual" },
+      "independentProgress": true
+    }
+  ]
+}

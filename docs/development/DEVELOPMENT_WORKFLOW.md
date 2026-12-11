@@ -9,8 +9,12 @@
 ## 1. Work items
 
 A task is either:
-- a **backlog story** (or agreed subtask), selected with `python3 scripts/backlog.py next` or `show <id>`, with
-  completion recorded in `docs/backlog/progress.json` only as CLAUDE.md describes; or
+- a **backlog story** (or agreed subtask), selected by `python3 scripts/backlog.py next` from the approved execution
+  plan (`docs/backlog/EXECUTION_PLAN.md`, ADR-018), with completion recorded in `docs/backlog/progress.json` only as
+  CLAUDE.md describes; or
+- an **amendment item** (a `new_item` in `docs/backlog/dependency_amendments.csv` with status `Approved`, for example
+  D01-T04 or G01-T04), selected by the plan like a story, with completion recorded after merge in
+  `docs/backlog/amendment_progress.json` by a separate documentation PR (ADR-015 §11); or
 - an **owner-authorized work package** (for example P1-x, CI-OPT-01, DEV-OPT-01): an explicit owner instruction names
   it and its scope. It is not in the backlog, `backlog.py` is not used to select it, and it never gets a
   `progress.json` entry. Its acceptance criteria are the owner's instruction. An owner instruction that names a
@@ -18,7 +22,9 @@ A task is either:
   instruction, no task starts.
 
 Both use one branch (`task/<id>-<slug>`, or a cloud-assigned `claude/*` branch), one PR, and the evidence file
-`docs/evidence/<id>.md`. Backlog selection is unchanged.
+`docs/evidence/<id>.md`. Selection follows the approved plan; an owner instruction may override only plan *order*
+(recorded in the evidence), never a dependency, scheduling constraint, gate or authorization. Plan changes follow
+`docs/backlog/EXECUTION_PLAN.md` (reason, revision, review, owner approval, merge and green main CI).
 
 **Branch first.** Before writing any task artifact (design note, evidence file, code), create the isolated feature
 branch from the latest main, or verify the authorized existing one: the current branch, a clean working tree, and its

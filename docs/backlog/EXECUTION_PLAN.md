@@ -1,0 +1,83 @@
+# Execution plan: policy and change control
+
+The machine-readable plan is `docs/backlog/execution_plan.json`. **It is the scheduling authority** (ADR-018,
+BACKLOG-REPLAN-01). This document holds the policy and the change log. The order itself lives only in the JSON, so it
+cannot drift from it.
+
+## Candidate validation versus active selection
+
+| | Reads | Purpose |
+|---|---|---|
+| `python3 scripts/backlog.py validate` | the **candidate tree** (the working tree; CI, PRs) | checks a proposed plan or completion before it is merged. A candidate is never active |
+| `python3 scripts/backlog.py next` / `show <id>` | **one resolved commit of the default branch** (`origin/main`) for every input: records, plan, specification, ADRs, evidence | the active selection. An unmerged plan or completion never counts |
+
+**Activation.** The plan is active only after all of the following:
+- it is merged to `main`;
+- `main` CI is green;
+- its decision record, ADR-018, reads `Accepted` on `main`.
+
+Until then, `next` and `show` fail closed (exit 2).
+
+**Freshness.** The selector reads the local `origin/main`. The selection workflow (`/next-task`) runs
+`git fetch origin main`, compares the ref with the remote head and checks that commit's `main` CI before using the result.
+
+## Selection rules (summary; ADR-018 and evidence §8.5)
+
+- **Order.** Strict plan order: the first entry that is not complete and not deferred.
+- **Hard prerequisites.** These are the baseline dependencies, amendment edges and gates of the shared resolver
+  (`check_dependency_plan.py`). They are never bypassed.
+- **Scheduling constraints.** These are enforced like prerequisites. They are plan data, not canonical edges.
+- **Independent progress.** Only these may defer an item and let independent work continue:
+  - a plan blocker with `independentProgress: true`;
+  - a gate whose policy allows it;
+  - a `progress.json` `blocked` record, when the plan's `progressBlocked` allows it.
+
+  The deferral propagates through every hard prerequisite **and** every enforced constraint.
+- **Hard-stop gates.** `GATE-OD6` and `G06`. They produce `CHECKPOINT`, and a blocked record or a blocker never
+  bypasses them.
+- **Amendment items.** Only those with status `Approved` are selected.
+- **Work packages.** They are never selected.
+- **Overrides.** An owner instruction may override only plan **order**, and it is recorded in the evidence.
+
+## Blocker policy (approved 2026-12-11, OR-4)
+
+| Item | Independent progress | Release |
+|---|---|---|
+| D01 (closeout) | yes | **manual**. An owner-approved plan change, made after the remote validation is recorded (owner-authorized work packages outside the plan, run only after D01-T04 is complete) and ADR-017 D1–D8 are decided. D01's completion is a separate step; its dependants wait for it |
+| B02 | yes | **manual**. An owner-approved plan change, made once Paddle sandbox access is available |
+| G04, G05 (human gates) | yes | the owner's approval in `progress.json` `ownerApprovedGates` |
+| GATE-OD6, G06 | **no** (hard stop) | the owner's approval: `amendment_progress.json` `approvedGates` citing the Accepted ADR-019, or `ownerApprovedGates` |
+
+Only the owner authorizes blocker-policy changes.
+
+## Change control
+
+**When the plan may change:**
+- a demonstrated dependency correction;
+- an external blocker, or its release;
+- a material risk;
+- a critical defect;
+- an explicit owner reprioritization.
+
+A new authorized amendment item must be integrated: `validate` rejects a plan that misses one.
+
+**Every change:**
+- states its reason and the affected items in the change log below;
+- increments `revision`;
+- preserves the canonical scope;
+- passes `validate`.
+
+**Review and approval:**
+- `architect-reviewer` reviews changes to dependencies, gates, constraints, gate policy or selection rules.
+- **The owner approves every change**, including adding or releasing a blocker.
+- A change takes effect only when merged with green `main` CI.
+
+**Not allowed:**
+- The plan is **not** reordered after each completed story.
+- An override never changes the plan.
+
+## Change log
+
+| Revision | Date | Change | Reason | Approval |
+|---|---|---|---|---|
+| 1 | 2026-12-11 | The initial dependency-driven hybrid plan: 49 entries (47 remaining MVP stories, D01-T04, G01-T04) in M1–M8; GATE-OD6; constraints SC-2, SC-3, SC-6, SC-8, SC-11 (and the traceOnly SC-4, SC-5, SC-7, SC-9, SC-10); gate policy; D01 and B02 blockers | BACKLOG-REPLAN-01 | owner design approval 2026-12-11 (design `5626449`); ADR-018 (activation on acceptance) |

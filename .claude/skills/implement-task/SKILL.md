@@ -7,9 +7,12 @@ disable-model-invocation: true
 Target: $ARGUMENTS. Read CLAUDE.md and `docs/development/DEVELOPMENT_WORKFLOW.md`; that workflow is canonical.
 
 1. **Identify the work item** (workflow §1).
-   - **Backlog story:** run `python3 scripts/backlog.py show <story-id>` and compare eligibility with the `next`
-     output and the merged progress. Do not proceed if a dependency is missing or a human gate is unapproved. For a
-     requested subtask, use its parent's criteria and do not mark the parent complete early.
+   - **Backlog story or amendment item:** `git fetch origin main`, then run `python3 scripts/backlog.py show <id>`. It
+     must report `plan.selectable: true` (the same item `next` selects). Otherwise proceed only if every reason is
+     `overridable` (only `order`) **and** the owner's instruction explicitly overrides the plan order; record the
+     instruction and reason in the evidence. Never proceed past a hard dependency, scheduling constraint, gate,
+     authorization or blocker reason. For a requested subtask, use its parent's criteria and do not mark the parent
+     complete early. An amendment item uses its registered scope and decision document.
    - **Owner-authorized work package:** proceed only if an explicit owner instruction names it. Its scope and
      acceptance criteria are that instruction. Do not use `backlog.py` to select it, and never record it in
      `progress.json`.
@@ -28,6 +31,7 @@ Target: $ARGUMENTS. Read CLAUDE.md and `docs/development/DEVELOPMENT_WORKFLOW.md
 6. **Review by level** (§3): LOW needs no reviewer agent. MEDIUM and HIGH: run the `/review-task` procedure. Fix the
    findings per §6. Stop on the escalation conditions of §7.
 7. **Acceptance verification and final diff review** (`git diff <base>...<head>`) for every level.
-8. Record a candidate completion only for a backlog story whose criteria all pass. Follow the CLAUDE.md push and PR
+8. Record a candidate completion only for a backlog story whose criteria all pass (amendment items: their completion is
+   recorded after the merge in `amendment_progress.json` by a separate documentation PR; work packages: no record). Follow the CLAUDE.md push and PR
    rules: never merge or continue to another task. Return a concise handoff with the task ID, risk level, changed
    files, tests (passed, failed, not run), review findings and their resolution, risks, SHA, branch and PR.
