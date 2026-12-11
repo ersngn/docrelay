@@ -54,7 +54,7 @@ class GitRefSource:
         self.sha = resolved.stdout.strip()
 
     def _git(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-        # No replace objects or grafts, no inherited GIT_* variables: the reads are exactly the resolved commit's tree.
+        # No replace objects, no grafts (cdp.git_env), no inherited GIT_* variables: exactly the resolved commit's history.
         result = subprocess.run(["git", "--no-replace-objects", "-C", self.repo, *args], capture_output=True, text=True,
                                 encoding="utf-8", errors="strict", check=False, env=cdp.git_env())
         if check and result.returncode != 0:

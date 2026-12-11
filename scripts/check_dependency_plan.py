@@ -289,8 +289,10 @@ def fully_accepted(decision: object, src=None) -> bool:
 
 
 def git_env() -> dict[str, str]:
-    """The environment for git: no inherited GIT_* variables (repository, object directory, alternates)."""
-    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | {"GIT_NO_REPLACE_OBJECTS": "1"}
+    """The environment for git: no inherited GIT_* variables (repository, object directory, alternates), no replace
+    objects and no grafts (an .git/info/grafts entry could make an unmerged commit look merged)."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | {"GIT_NO_REPLACE_OBJECTS": "1",
+                                                                                 "GIT_GRAFT_FILE": os.devnull}
 
 
 def git_is_merged(commit: str) -> bool:

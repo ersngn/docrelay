@@ -795,6 +795,16 @@ class HardeningTests(FixtureTest):
         w02 = fx.show("W02")
         self.assertEqual([], self.overridable(w02))
         self.assertIn({"class": "hold-ahead", "at": "T03", "overridable": False}, w02["plan"]["reasons"])
+        fx2 = self.fixture()  # an earlier amendment entry that is not Approved stops the queue there too
+        rows = fx2.rows("dependency_amendments.csv")
+        for r in rows:
+            if r["id"] == "D01-T04":
+                r["status"] = "Proposed"
+        fx2.write_rows("dependency_amendments.csv", rows)
+        self.assertNext(fx2.complete_until("W02"), "W02")
+        b01 = fx2.show("B01")
+        self.assertEqual([], self.overridable(b01))
+        self.assertIn({"class": "hold-ahead", "at": "D01-T04", "overridable": False}, b01["plan"]["reasons"])
 
     def test_H11_independent_gates_add_no_gate_ahead(self):
         fx = self.fixture()
@@ -928,6 +938,19 @@ class SnapshotTests(unittest.TestCase):
         finally:
             del os.environ["GIT_DIR"]
         repo.git("replace", "-d", head)
+        # A graft that makes an unmerged commit an ancestor of the default branch is ignored.
+        fx.edit_json("amendment_progress.json", lambda d: d["completed"]["ENT-00"].__setitem__("mergedCommit", unmerged))
+        repo.git("checkout", "-q", "work")
+        cited = repo.commit("ENT-00 record cites the unmerged commit")
+        parent = repo.git("rev-parse", f"{cited}^").stdout.strip()
+        grafts = Path(repo.root) / repo.git("rev-parse", "--git-dir").stdout.strip() / "info" / "grafts"
+        grafts.parent.mkdir(exist_ok=True)
+        grafts.write_text(f"{cited} {parent} {unmerged}\n", encoding="utf-8")
+        repo.set_main(cited)
+        with self.assertRaisesRegex(ValueError, "ENT-00 needs a mergedCommit reachable"):
+            bl.cmd_next(repo.source())
+        grafts.unlink()
+        repo.set_main(head)
         repo.git("symbolic-ref", "refs/remotes/origin/main", "refs/heads/feature")
         with self.assertRaisesRegex(ep.SourceError, "symbolic reference"):
             repo.source()

@@ -753,7 +753,8 @@ workflows. No completion record is added for this work package.
    could fake an approval). This tightens the validator; T-27 proves identical output on the pre-change data, and every
    current gate decision (ADR-015) passes.
 8. **Default ref by full name** `refs/remotes/origin/main` (review fix: a local branch or tag `origin/main` shadowed it).
-   A symbolic ref is refused; git runs with `--no-replace-objects` and without inherited `GIT_*` variables.
+   A symbolic ref is refused; git runs with `--no-replace-objects`, without grafts and without inherited `GIT_*`
+   variables.
    `DEFAULT_BRANCH_REF` accepts only `refs/remotes/...` names without `@{`, is refused unless `BACKLOG_SELECTOR_TEST=1`,
    and is labelled `override-ref`. The validate path's merge check uses the full name too.
 9. **`GATE-OD6` approval needs the exact acceptance line** in ADR-019 (second review round: a conditional ADR-019 such
@@ -803,8 +804,9 @@ had an open prerequisite.
 
 ### 18.4 Negative controls
 
-57 single-mutation controls (each applied to a clean tree, the selection and validator suites run, then reverted):
-**57 killed**, each by its intended test. (In the final run NC-R34, an any-line `is_accepted`, first survived: the new
+59 single-mutation controls (each applied to a clean tree, the selection and validator suites run, then reverted):
+**59 killed**, each by its intended test (NC-R58 grafts honoured and NC-R59 an unauthorized entry ahead ignored were
+added after the security re-check). (In the final run NC-R34, an any-line `is_accepted`, first survived: the new
 strict `GATE-OD6` rule also rejected the spoof. A direct `is_accepted` assertion was added to H08, and NC-R34 was re-run
 and killed.) They cover the resolver (edges, scope check, merged-commit check), the
 source (working-tree reads, missing-ref fallback, ancestry against a moved ref, path normalization, symlinks,
@@ -823,9 +825,9 @@ case now asserts its specific working-tree effect.
 |---|---|---|---|
 | `code-reviewer` (commit `85df76e`) | 0 | 5 | M-1 acceptance read any Status line → §18.2-3/7; M-2 decision not pinned → §18.2-4; M-3 `show` overridable while stopped → §18.2-1; M-4 OD-6/G06 bypassable through plan data → §18.2-5; M-5 T-05 vacuous for `stories.csv` → every case now proves it is effective, plus per-file leak controls. Minors fixed: pending actions behind a deferral, directory evidence, UTF-8 decoding, malformed shapes exit 2, release fields, T-01 and T-27 made independent, missing evidence (this section), nits |
 | `security-reviewer` (commit `85df76e`) | 0 | 2 | M-1 = code M-3; M-2 = code M-1 (+ allowlist). Minors fixed: Mi-1 = code M-4; Mi-2 = code M-2; Mi-3 ref shadowing → §18.2-8; Mi-4 symlinks → `FileSource` and `GitRefSource` refuse them; Mi-5 precedence → §18.2-6; Mi-6 conventions labelled (`EXECUTION_PLAN.md`, ADR-018, workflow §9); Mi-7 work packages never carry plan-entry scope (implement-task); Mi-8 asserts → `ValueError`; Mi-9 this section. HIGH confirmed |
-
 | `code-reviewer` focused confirmation (`7d7b955`) | 0 | 0 | All earlier findings resolved (m-1 recorded as deviation 6). Minors fixed: `GATE-OD6` strict acceptance (deviation 9), full ref in the validate path, T-05 effects asserted per case plus blocker evidence, test that independent gates add no `gate-ahead` (H11); nits fixed (`at` never null, `@{` refused, unhashable values rejected, shallow-clone note) |
 | `security-reviewer` focused confirmation (`7d7b955`) | 0 | 1 | N-1 `show D01` overridable despite its own blocker → deviation 11 (H09, H10). Minors fixed: N-2 conditional ADR-019 → deviation 9 (H12); N-3 hidden Status → deviation 10 (H12); N-4 symbolic refs, replace objects, `GIT_*`, override flag, skills check `source.commit` → deviation 8 (T-05d); N-5 G06 last → deviation 12 (H13); workflow §9 wording (overridability reported, acting is convention); approval field formats. HIGH confirmed |
+| `security-reviewer` re-check (`9fff5f3`) | 0 | 0 | N-1..N-5 and §9 resolved. NEW-1 (latent) an unauthorized amendment entry ahead did not block an order override → now a `hold-ahead` reason (H10). NEW-2 a local `.git/info/grafts` made an unmerged `mergedCommit` count as merged (reproduced) → git runs with `GIT_GRAFT_FILE` set to the null device (T-05d). NEW-3 this table's layout |
 
 Not changed (recorded): main CI does not run `next` (an activation outage is visible only to the selection workflow);
 blocker evidence may live outside `docs/evidence` (the approved plan cites `docs/billing/PAY-01.md`); a qualifier in a

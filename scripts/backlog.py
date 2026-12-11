@@ -198,7 +198,8 @@ def reasons_for(id, plan, state, result, deferred):
                 continue
             held = entry in blockers and not blockers[entry]['independentProgress'] and not ep._blocker_released(blockers[entry], state, state.src)
             stopped = entry in state.progress['blocked'] and not plan.get('progressBlocked', {}).get('independentProgress', False)
-            if held or stopped:
+            unauthorized = entry in items and items[entry]['status'] != ep.SELECTABLE_STATUS
+            if held or stopped or unauthorized:
                 reasons.append({'class': 'hold-ahead', 'at': entry, 'overridable': False})
         reached = when_reached(id, plan, state, state.src)
         if reached is not None:
