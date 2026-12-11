@@ -103,16 +103,39 @@ public sealed class ProbeObservations
         }
     }
 
-    private WeakReference? _validatorOutcome;
+    private List<WeakReference>? _validatorOutcome;
     private bool? _validatorOutcomeAliveAtHandler;
 
-    /// <summary>TM-81R: the validator's outcome, held weakly (identity only).</summary>
-    public void ValidatorOutcome(object outcome) => _validatorOutcome = new WeakReference(outcome);
+    /// <summary>
+    /// TM-81R: the validator's outcome AND its payload (the Fields backing array and each validated field), held weakly
+    /// (identity only). A validator that keeps only the payload is caught too (Stage A confirmation m-10).
+    /// </summary>
+    public void ValidatorOutcome(RequirementFieldListOutcome outcome)
+    {
+        ArgumentNullException.ThrowIfNull(outcome);
+        var references = new List<WeakReference> { new(outcome) };
+        if (System.Runtime.InteropServices.ImmutableCollectionsMarshal.AsArray(outcome.Fields) is { } array)
+        {
+            references.Add(new WeakReference(array));
+            references.AddRange(array.Select(static f => new WeakReference(f)));
+        }
 
-    /// <summary>TM-81R: at the handler's checkpoint, after a full blocking collection, is the validator's outcome still reachable?</summary>
+        lock (_gate)
+        {
+            _validatorOutcome = references;
+        }
+    }
+
+    /// <summary>TM-81R: at the handler's checkpoint, after a full blocking collection, is any of them still reachable?</summary>
     public void CheckValidatorOutcomeAtHandler()
     {
-        if (_validatorOutcome is null)
+        List<WeakReference>? references;
+        lock (_gate)
+        {
+            references = _validatorOutcome;
+        }
+
+        if (references is null)
         {
             return;
         }
@@ -120,18 +143,35 @@ public sealed class ProbeObservations
         GC.Collect(2, GCCollectionMode.Forced, blocking: true);
         GC.WaitForPendingFinalizers();
         GC.Collect(2, GCCollectionMode.Forced, blocking: true);
-        _validatorOutcomeAliveAtHandler = _validatorOutcome.IsAlive;
+        var alive = references.Any(static r => r.IsAlive);
+        lock (_gate)
+        {
+            _validatorOutcomeAliveAtHandler = alive;
+        }
     }
 
-    public bool? ValidatorOutcomeAliveAtHandler => _validatorOutcomeAliveAtHandler;
+    public bool? ValidatorOutcomeAliveAtHandler
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _validatorOutcomeAliveAtHandler;
+            }
+        }
+    }
 
     /// <summary>Retention checks run only when a test enables them (a full GC per request).</summary>
     public bool CheckRetention { get; set; }
 
     public void Clear()
     {
-        _validatorOutcome = null;
-        _validatorOutcomeAliveAtHandler = null;
+        lock (_gate)
+        {
+            _validatorOutcome = null;
+            _validatorOutcomeAliveAtHandler = null;
+        }
+
         lock (_gate)
         {
             _seen.Clear();
