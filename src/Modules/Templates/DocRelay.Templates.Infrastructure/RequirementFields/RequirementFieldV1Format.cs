@@ -10,7 +10,8 @@ namespace DocRelay.Templates.Infrastructure.RequirementFields;
 /// The frozen version 1 readers (T01 design §9; ADR-020 Consequences). Own constants (the version 1 shape and bounds as
 /// published in openapi.yaml on 2026-12-11) and own number, date and string decoding. They call nothing in
 /// DocRelay.Templates.Domain (TM-77) and apply no write-only rule (C-1 envelope, NFC, controls, uniqueness), so a later
-/// write-rule change never faults stored data. Constants are duplicated on purpose, never referenced.
+/// write-rule change never faults stored data. Storage safety is not a write rule: NUL and unpaired surrogates in any
+/// stored text member fault the read as <c>Malformed</c>. Constants are duplicated on purpose, never referenced.
 /// Stored data is never repaired; a fault carries no content. JSON reader exceptions become <c>Malformed</c>.
 /// </summary>
 internal static class RequirementFieldV1Format
@@ -116,8 +117,8 @@ internal static class RequirementFieldV1Format
             return Faulted(StoredConfigFault.Malformed);
         }
 
-        return Field(key.GetString()!, label.GetString()!, help.ValueKind == JsonValueKind.String ? help.GetString() : null,
-            isRequired.GetBoolean(), (int)posValue, type.GetString()!, configVersion, config.GetRawText());
+        return Field(Decode(key), Decode(label), help.ValueKind == JsonValueKind.String ? Decode(help) : null,
+            isRequired.GetBoolean(), (int)posValue, Decode(type), configVersion, config.GetRawText());
     }
 
     private static StoredRequirementFieldOutcome Field(string fieldKey, string label, string? helpText, bool isRequired, int position, string typeWireValue, int configVersion, string configJson)
@@ -472,8 +473,18 @@ internal static class RequirementFieldV1Format
         return key.All(static c => c is >= 'a' and <= 'z' or >= '0' and <= '9' or '_');
     }
 
+    /// <summary>
+    /// Every stored text member passes here. NUL and unpaired UTF-16 surrogates are storage-incompatible (ADR-020, never
+    /// subject to fallback) and fault the read as <c>Malformed</c>; no other character rule is applied (historical
+    /// version 1 data with controls, NFD text or duplicates stays readable).
+    /// </summary>
     private static bool Length(string text, int min, int max)
     {
+        if (!StorageSafe(text))
+        {
+            return false;
+        }
+
         var count = 0;
         foreach (var _ in text.EnumerateRunes())
         {
@@ -481,6 +492,46 @@ internal static class RequirementFieldV1Format
         }
 
         return count >= min && count <= max;
+    }
+
+    /// <summary>
+    /// Decodes a list-element string; an escaped unpaired surrogate becomes a lone surrogate that
+    /// <see cref="StorageSafe"/> rejects at its precedence step, so NUL and surrogates fault in the same §6 order.
+    /// </summary>
+    private static string Decode(JsonElement element)
+    {
+        try
+        {
+            return element.GetString()!;
+        }
+        catch (InvalidOperationException)
+        {
+            return "\uD800";
+        }
+    }
+
+    private static bool StorageSafe(string text)
+    {
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (c == '\0' || char.IsLowSurrogate(c))
+            {
+                return false;
+            }
+
+            if (char.IsHighSurrogate(c))
+            {
+                if (i + 1 >= text.Length || !char.IsLowSurrogate(text[i + 1]))
+                {
+                    return false;
+                }
+
+                i++;
+            }
+        }
+
+        return true;
     }
 
     private static StoredRequirementFieldOutcome Faulted(StoredConfigFault fault) => new(fault, null, null);
