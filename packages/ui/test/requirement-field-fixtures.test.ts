@@ -34,6 +34,9 @@ for (const fixture of file.fixtures.filter((f) => f.surfaces.includes("ui"))) {
     const result = toFieldInputList(fixture.fields!.map((field) => fromFieldInput(field)), fixture.fields!.map((field) => field.position));
     if (fixture.expect.outcome === "valid") {
       assert.deepEqual(result.ok ? result.value : result.errors, fixture.expect.canonical);
+      // Canonical member order (T01 design section 8): the contract's property order, at every level.
+      const order = (v: unknown): unknown => (Array.isArray(v) ? v.map(order) : v && typeof v === "object" ? Object.entries(v).map(([k, x]) => [k, order(x)]) : null);
+      if (result.ok) assert.deepEqual(order(result.value), order(fixture.expect.canonical));
       for (const c of fixture.expect.canonical) assert.equal(JSON.stringify(JSON.parse(JSON.stringify(c))), JSON.stringify(c));
       return;
     }
