@@ -221,6 +221,10 @@ internal static class Measure
 
         stages["RequirementFieldRules.CheckText (all text members)"] = Allocated(() => { foreach (var (m, t) in texts) { _ = RequirementFieldRules.CheckText(m, t, out _); } });
         stages["  of which TrimW"] = Allocated(() => { foreach (var (m, t) in texts) { if (m is TextMember.Label or TextMember.OptionLabel or TextMember.HelpText) { _ = RequirementFieldRules.TrimW(t); } } });
+        stages["PROTOTYPE O-1: allocation-free TrimW"] = Allocated(() => { foreach (var (m, t) in texts) { if (m is TextMember.Label or TextMember.OptionLabel or TextMember.HelpText) { _ = Prototype.TrimW(t); } } });
+        stages["PROTOTYPE O-2: loop-based AllW + control scan"] = Allocated(() => { foreach (var (m, t) in texts) { _ = Prototype.AllW(t); _ = Prototype.HasControl(t); } });
+        var disagreements = texts.Count(t => !string.Equals(Prototype.TrimW(t.Item2), RequirementFieldRules.TrimW(t.Item2), StringComparison.Ordinal));
+        stages["PROTOTYPE TrimW disagreements with production (count)"] = disagreements;
         stages["  of which NFC Normalize"] = Allocated(() => { foreach (var (m, t) in texts) { if (m is TextMember.Label or TextMember.OptionLabel or TextMember.HelpText) { _ = t.Normalize(System.Text.NormalizationForm.FormC); } } });
 
         var outcome = Codec.ParseList(fields, "fields", 10);
