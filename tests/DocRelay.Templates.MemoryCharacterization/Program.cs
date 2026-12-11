@@ -22,6 +22,13 @@ switch (mode)
     case "surrogate":
         Console.WriteLine(JsonSerializer.Serialize(Measure.Surrogate()));
         break;
+    case "samples":
+        // TM-81 acceptance and calibration (T01-T03 §8.15/§8.16 m-6): no event listener; every warmed sample printed.
+        Console.WriteLine(JsonSerializer.Serialize(Measure.Samples(args[1], int.Parse(args[2]), int.Parse(args[3]), int.Parse(args[4]), args.Length > 5 ? int.Parse(args[5]) : 10)));
+        break;
+    case "calibrate":
+        Calibrate(args[1]);
+        break;
     case "attribution":
         Console.WriteLine(JsonSerializer.Serialize(Measure.Attribution(args[1])));
         break;
@@ -31,6 +38,31 @@ switch (mode)
     default:
         Orchestrate(args.Length > 1 ? args[1] : "measurements.jsonl");
         break;
+}
+
+/// <summary>TM-81 calibration: 3 fresh processes x 10 warmed iterations per asserted workload and call count.</summary>
+static void Calibrate(string output)
+{
+    var self = Environment.ProcessPath!;
+    using var file = new StreamWriter(output);
+    foreach (var (workload, cap) in Measure.AssertedWorkloads)
+    {
+        foreach (var calls in new[] { 1, 2, 3 })
+        {
+            for (var process = 0; process < 3; process++)
+            {
+                var start = new ProcessStartInfo(self) { RedirectStandardOutput = true, UseShellExecute = false };
+                foreach (var a in new[] { "samples", workload, calls.ToString(), "10", "10", cap.ToString() })
+                {
+                    start.ArgumentList.Add(a);
+                }
+
+                using var child = Process.Start(start)!;
+                file.WriteLine(child.StandardOutput.ReadToEnd().Trim());
+                child.WaitForExit();
+            }
+        }
+    }
 }
 
 static void Orchestrate(string output)
@@ -120,6 +152,52 @@ internal static class Measure
     };
 
     private static string ThisAssembly() => typeof(RequirementFieldCodec).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "";
+
+    /// <summary>The TM-81 asserted workloads and their caps (T01-T03 §8.15).</summary>
+    public static readonly (string Workload, int Cap)[] AssertedWorkloads =
+    [
+        ("ascii-compact", 10), ("fourbyte-compact", 10), ("bmp-escaped", 10), ("edge-w", 10), ("near-budget-padded", 10),
+        ("late-problems-100-fields", 100), ("normal-5-fields", 10),
+    ];
+
+    /// <summary>
+    /// Listener-free samples: after `warmup` calls, `iterations` samples, each the total allocation of `calls` consecutive
+    /// ParseList calls on this thread (the probe's lifetimes: earlier outcomes dropped, the last kept until the next sample).
+    /// </summary>
+    public static object Samples(string workload, int calls, int warmup, int iterations, int maxProblems)
+    {
+        var body = Workloads.Build(workload);
+        var fields = Workloads.FieldsOf(body);
+        for (var i = 0; i < warmup; i++)
+        {
+            _ = Codec.ParseList(fields, "fields", maxProblems);
+        }
+
+        var samples = new long[iterations];
+        RequirementFieldListOutcome? kept = null;
+        for (var it = 0; it < iterations; it++)
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var call = 0; call < calls; call++)
+            {
+                var outcome = Codec.ParseList(fields, "fields", maxProblems);
+                if (call == calls - 1)
+                {
+                    kept = outcome;
+                }
+            }
+
+            samples[it] = GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+
+        GC.KeepAlive(kept);
+        return new
+        {
+            kind = "samples", workload, calls, maxProblems, warmup, iterations, httpBodyBytes = body.Length, codecInputBytes = fields.Length,
+            runtime = RuntimeInformation.FrameworkDescription, arch = RuntimeInformation.ProcessArchitecture.ToString(), os = RuntimeInformation.OSDescription,
+            tieredCompilation = System.Environment.GetEnvironmentVariable("DOTNET_TieredCompilation") ?? "default", samples,
+        };
+    }
 
     /// <summary>One workload, a sequence of `calls` ParseList calls per iteration with the probe's lifetimes.</summary>
     public static object Single(string workload, int calls, int maxProblems = 10)
