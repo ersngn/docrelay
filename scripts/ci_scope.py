@@ -46,6 +46,8 @@ RULES: list[tuple[tuple[str, ...], frozenset[str], str]] = [
     (("docs/api/error_catalog.json",), frozenset({BACKEND}), "error catalog: backend problem catalog and resource tests"),
     (("docs/architecture/storage-remote-validation-matrix.md",), frozenset({BACKEND}), "read by the D01 storage harness tests"),
     (("docs/development/RAW_SQL_INVENTORY.md",), frozenset({BACKEND}), "read by the raw-SQL architecture test"),
+    (("docs/api/API_Specification.md",), frozenset({BACKEND}),
+     "read by the entitlement-dimension drift test (ENT-00 ARCH-E4: gated operations must equal EntitlementDimension)"),
     (("docs/design/tokens.json", "docs/design/tokens.css", "docs/design/tailwind.css"), frozenset({FRONTEND}),
      "canonical design tokens: design-tokens drift test"),
     # --- Shared Node toolchain: the frontend, and the backend browser tests (pinned Playwright via pnpm).
