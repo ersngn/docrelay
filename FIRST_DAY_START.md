@@ -88,7 +88,7 @@ After F01 is merged, start a **new cloud/CLI session from updated main**, and se
 ## 6. Operational daily loop
 
 1. Pull latest `main`; verify tests and clean working tree.
-2. Select one eligible story with `python3 scripts/backlog.py next`, unless working the independent `MKT-01` lane.
+2. `git fetch origin main`, then take the next item of the approved execution plan with `python3 scripts/backlog.py next` (it stops on `CHECKPOINT`/`BLOCKED`), unless working the independent `MKT-01` lane.
 3. Give Claude one task, require a small plan, evidence, tested code, a feature branch and a draft PR.
 4. Review the PR, executed checks and screenshots. Approve or request fixes.
 5. Merge yourself, then start the next task.

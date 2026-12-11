@@ -14,7 +14,7 @@ Bu paket **çalışan uygulama değildir**. Mevcut v0.3 analiz/backlog/kodlama t
 ## İlk gün sıra
 
 1. Özel GitHub `docrelay` repository oluştur, bu ZIP'in **içeriğini** repository köküne aç (`.claude` dahil).
-2. `python3 scripts/backlog.py validate` ve `python3 scripts/backlog.py next` çalıştır. Beklenen ilk iş: **F01**.
+2. `python3 scripts/backlog.py validate` ve `python3 scripts/backlog.py next` çalıştır. Seçim onaylı yürütme planını izler (`docs/backlog/EXECUTION_PLAN.md`).
 3. `python3 scripts/check_commercial_readiness.py status` çalıştır. Beklenen: leads **0/2**, live **0/13**; ödeme hâlâ kapalı.
 4. `python3 -m unittest discover -s scripts/tests -p 'test_*.py'` çalıştır. Bu yalnızca checklist/konfigürasyon testidir, ödeme entegrasyonu E2E testi değildir.
 5. `FIRST_DAY_START.md` ve `INSTALL_CLAUDE_TOOLS.md` yönergeleriyle Claude Code ve GitHub bağlantılarını kur.
