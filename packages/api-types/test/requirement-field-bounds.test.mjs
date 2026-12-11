@@ -3,12 +3,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { extractRequirementFieldBounds, OPENAPI_PATH, BOUNDS_PATH } from "../scripts/requirement-field-bounds.mjs";
-
-const committed = JSON.parse(readFileSync(BOUNDS_PATH, "utf8"));
+import { extractRequirementFieldBounds, renderRequirementFieldBounds, OPENAPI_PATH, BOUNDS_PATH } from "../scripts/requirement-field-bounds.mjs";
+import { REQUIREMENT_FIELD_BOUNDS as committed } from "../src/requirement-field-bounds.ts";
 
 test("the committed bounds equal a fresh extraction from openapi.yaml (no drift)", () => {
-  assert.deepEqual(committed, extractRequirementFieldBounds(readFileSync(OPENAPI_PATH, "utf8")));
+  const fresh = extractRequirementFieldBounds(readFileSync(OPENAPI_PATH, "utf8"));
+  assert.deepEqual(committed, fresh);
+  assert.equal(readFileSync(BOUNDS_PATH, "utf8"), renderRequirementFieldBounds(fresh));
 });
 
 test("the bounds carry the contract values the UI rules rely on", () => {

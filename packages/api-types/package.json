@@ -8,7 +8,7 @@
     ".": {
       "types": "./src/schema.d.ts"
     },
-    "./requirement-field-bounds": "./src/requirement-field-bounds.json"
+    "./requirement-field-bounds": "./src/requirement-field-bounds.ts"
   },
   "scripts": {
     "generate": "openapi-typescript ../../docs/api/openapi.yaml --output src/schema.d.ts",

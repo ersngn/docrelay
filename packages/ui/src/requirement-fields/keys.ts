@@ -1,4 +1,4 @@
-import bounds from "@docrelay/api-types/requirement-field-bounds" with { type: "json" };
+import { REQUIREMENT_FIELD_BOUNDS as bounds } from "@docrelay/api-types/requirement-field-bounds";
 
 /*
  * Generated stable identifiers (T01 design §10.3): fieldKey and option values are derived once from the label when the

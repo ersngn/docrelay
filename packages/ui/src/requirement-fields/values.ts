@@ -1,4 +1,4 @@
-import bounds from "@docrelay/api-types/requirement-field-bounds" with { type: "json" };
+import { REQUIREMENT_FIELD_BOUNDS as bounds } from "@docrelay/api-types/requirement-field-bounds";
 
 import { trimW, type FieldErrorCode } from "./text.ts";
 

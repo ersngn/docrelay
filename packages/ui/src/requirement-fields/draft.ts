@@ -1,5 +1,5 @@
 import type { components } from "@docrelay/api-types";
-import bounds from "@docrelay/api-types/requirement-field-bounds" with { type: "json" };
+import { REQUIREMENT_FIELD_BOUNDS as bounds } from "@docrelay/api-types/requirement-field-bounds";
 
 import { generateFieldKey, generateOptionValue } from "./keys.ts";
 import { checkText, type FieldErrorCode, type TextMember } from "./text.ts";

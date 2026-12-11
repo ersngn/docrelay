@@ -43,6 +43,8 @@ export const INVENTORY = {
   "./page-header": "src/components/shell/PageHeader.tsx",
   "./recipient-shell": "src/components/shell/RecipientShell.tsx",
   "./ops-shell": "src/components/shell/OpsShell.tsx",
+  // T01-T02 shared requirement-field editor (T01 design D-10); the BUS-12 builder (T02) and K01 compose it.
+  "./field-config-editor": "src/components/forms/FieldConfigEditor.tsx",
 };
 
 for (const [subpath, file] of Object.entries(INVENTORY)) {
@@ -59,8 +61,12 @@ test("the typed status dictionary is exported", () => {
   assert.equal(pkg.exports["./status"], "./src/status/statuses.ts");
 });
 
+test("the requirement-field model is exported for consumers of the editor", () => {
+  assert.equal(pkg.exports["./requirement-field-draft"], "./src/requirement-fields/draft.ts");
+});
+
 test("interactive components are client components and static ones are not", () => {
-  const client = ["actions/Button", "actions/IconButton", "forms/Select", "forms/Checkbox", "forms/RadioGroup", "forms/Switch", "navigation/Tabs", "overlays/Dialog", "overlays/Drawer", "feedback/Toast"];
+  const client = ["forms/FieldConfigEditor", "actions/Button", "actions/IconButton", "forms/Select", "forms/Checkbox", "forms/RadioGroup", "forms/Switch", "navigation/Tabs", "overlays/Dialog", "overlays/Drawer", "feedback/Toast"];
   for (const name of client) {
     const text = readFileSync(join(root, `src/components/${name}.tsx`), "utf8");
     assert.match(text, /^"use client";/, `${name} starts with "use client"`);

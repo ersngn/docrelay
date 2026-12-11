@@ -1,4 +1,4 @@
-import bounds from "@docrelay/api-types/requirement-field-bounds" with { type: "json" };
+import { REQUIREMENT_FIELD_BOUNDS as bounds } from "@docrelay/api-types/requirement-field-bounds";
 
 /*
  * The UI copy of the ADR-020 text policy (C-4, C-6, C-7; MA-1 option A). The server (T01 RequirementFieldCodec) is
