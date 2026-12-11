@@ -69,6 +69,7 @@ test("TM-12, TM-80: NUL and unpaired surrogates", () => {
   assert.deepEqual(checkText("label", "a" + HIGH), { ok: false, code: "INVALID_FORMAT" });
   assert.deepEqual(checkText("helpText", LOW + "x"), { ok: false, code: "INVALID_FORMAT" });
   assert.deepEqual(checkText("optionValue", HIGH), { ok: false, code: "INVALID_FORMAT" });
+  assert.deepEqual(checkText("label", "a\u0000" + HIGH), { ok: false, code: "INVALID_FORMAT" }); // the server decodes before the NUL check
 });
 
 test("TM-13: labels and help text NFC; option values and keys unchanged", () => {
@@ -90,4 +91,15 @@ test("TM-88, TM-06: fieldKey full-string pattern and limits", () => {
   assert.deepEqual(checkText("fieldKey", r(81, "a")), { ok: false, code: "TOO_LONG" });
   assert.deepEqual(checkText("optionValue", r(81, "v")), { ok: false, code: "TOO_LONG" });
   assert.deepEqual(checkText("helpText", r(2001, "a")), { ok: false, code: "TOO_LONG" });
+});
+
+test("TM-48 (UI half): a Unicode corpus the server accepts is never rejected by the UI", () => {
+  const corpus = [
+    "\u0627\u0644\u0639\u0631\u0628\u064a\u0629", "\u05e2\u05d1\u05e8\u05d9\u05ea", "\u4e2d\u6587\u6587\u672c", "\u0928\u092e\u0938\u094d\u0924\u0947",
+    "\u0e20\u0e32\u0e29\u0e32\u0e44\u0e17\u0e22", "\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67", "\ud83c\uddf9\ud83c\uddf7", "a\u200db", "\u202eabc\u202c",
+    "\u0130stanbul \u015ei\u015fli", "e\u0301\u0301", "\ufeff", "\u200b", "\u00a0x\u00a0", "\u{1d400}\u{1d401}", "\u{20000}",
+  ];
+  for (const text of corpus) {
+    for (const member of ["label", "optionLabel", "helpText"] as const) assert.equal(checkText(member, text).ok, true, `${member} ${JSON.stringify(text)}`);
+  }
 });

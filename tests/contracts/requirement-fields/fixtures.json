@@ -1473,6 +1473,49 @@
    }
   },
   {
+   "id": "helptext-whitespace-only",
+   "category": "N",
+   "clarification": "C-6",
+   "surfaces": [
+    "server",
+    "ui",
+    "ajv"
+   ],
+   "fields": [
+    {
+     "fieldKey": "field_0",
+     "label": "Label",
+     "helpText": " \u3000 ",
+     "isRequired": true,
+     "position": 0,
+     "type": "short_text",
+     "config": {
+      "schemaVersion": 1,
+      "minLength": 0,
+      "maxLength": 200
+     }
+    }
+   ],
+   "expect": {
+    "outcome": "valid",
+    "canonical": [
+     {
+      "fieldKey": "field_0",
+      "label": "Label",
+      "helpText": "",
+      "isRequired": true,
+      "position": 0,
+      "type": "short_text",
+      "config": {
+       "schemaVersion": 1,
+       "minLength": 0,
+       "maxLength": 200
+      }
+     }
+    ]
+   }
+  },
+  {
    "id": "helptext-control",
    "category": "N",
    "clarification": "C-6",

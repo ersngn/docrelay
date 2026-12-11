@@ -2,15 +2,15 @@
 
 import { REQUIREMENT_FIELD_BOUNDS as bounds } from "@docrelay/api-types/requirement-field-bounds";
 import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { cn } from "../../lib/cn";
 import {
-  addOption, changeType, moveOption, removeOption, setField, setOptionLabel, toFieldInput, toggleMime,
+  addOption, changeType, dateInputValue, moveOption, removeOption, setField, setOptionLabel, toFieldInput, toggleMime,
   type ConfigDraft, type FieldDraft, type RequirementType,
 } from "../../requirement-fields/draft";
 import { codePoints, type FieldErrorCode } from "../../requirement-fields/text";
-import { ALLOWED_MIME, mimeToExtensions } from "../../requirement-fields/values";
+import { ALLOWED_MIME, megabytesFromBytes, mimeToExtensions } from "../../requirement-fields/values";
 import { Button } from "../actions/Button";
 import { IconButton } from "../actions/IconButton";
 import { InlineError } from "../feedback/InlineError";
@@ -52,10 +52,18 @@ export function FieldConfigEditor({ value, onChange, messages: t, showValidation
   const problems = new Map<string, FieldErrorCode>();
   if (local && !local.ok) for (const p of local.errors) if (!problems.has(p.path)) problems.set(p.path, p.code);
   for (const p of serverErrors) problems.set(p.path, p.code);
-  const error = (path: string) => {
-    const code = problems.get(path);
-    return code ? t.errors[code] : undefined;
+  const message = (code: FieldErrorCode) => t.errors[code] ?? t.errors.INVALID;
+  /** The message for the first problem whose path matches one of `paths`. */
+  const error = (...paths: (string | RegExp)[]) => {
+    for (const [path, code] of problems) {
+      if (paths.some((p) => (typeof p === "string" ? p === path : p.test(path)))) return message(code);
+    }
+    return undefined;
   };
+  // Problems whose path has no control for this type (for example position) are listed, never silently dropped.
+  const handled = handledPaths(value.config);
+  const otherProblems = [...problems].filter(([path]) => !handled.some((p) => p.test(path))).map(([, code]) => message(code));
+  const uid = useId();
 
   const [focus, setFocus] = useState<Focus>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -81,12 +89,7 @@ export function FieldConfigEditor({ value, onChange, messages: t, showValidation
         onChange={(e) => onChange(setField(value, { label: e.target.value }))}
         {...text}
       />
-      <div className="flex flex-col gap-1">
-        <span className="type-label text-dr-text">{t.fieldKey}</span>
-        <bdi data-testid="field-key" className="type-body font-mono text-dr-text [overflow-wrap:anywhere]">{value.fieldKey}</bdi>
-        <span className="type-caption text-dr-muted">{t.fieldKeyHint}</span>
-        {error("fieldKey") && <InlineError>{error("fieldKey")}</InlineError>}
-      </div>
+      <FieldKey uid={uid} fieldKey={value.fieldKey} t={t} problem={error("fieldKey")} />
       <Select
         label={t.type}
         value={value.type}
@@ -109,17 +112,68 @@ export function FieldConfigEditor({ value, onChange, messages: t, showValidation
         disabled={locked}
         onCheckedChange={(checked) => onChange(setField(value, { isRequired: checked === true }))}
       />
-      <TypeSettings value={value} config={c} onChange={onChange} t={t} error={error} locked={locked} readOnly={readOnly} disabled={disabled} setFocus={setFocus} />
+      <TypeSettings uid={uid} value={value} config={c} onChange={onChange} t={t} error={error} locked={locked} readOnly={readOnly} disabled={disabled} setFocus={setFocus} />
+      <OtherProblems problems={otherProblems} />
     </div>
   );
 }
 
+/** The problem paths the editor shows next to a control for this configuration. */
+function handledPaths(c: ConfigDraft): RegExp[] {
+  const base = [/^(fieldKey|label|helpText)$/];
+  switch (c.type) {
+    case "file":
+      return [...base, /^config\.(maxFiles|maxBytes|allowedMime)$/, /^config\.allowedMime\[\d+\]$/];
+    case "short_text":
+    case "long_text":
+      return [...base, /^config\.(minLength|maxLength)$/];
+    case "number":
+      return [...base, /^config\.(min|max|scale)$/];
+    case "date":
+      return [...base, /^config\.(min|max)$/];
+    case "single_choice":
+      return [...base, /^config\.options$/, ...c.options.map((_, i) => new RegExp(`^config\\.options\\[${i}\\]\\.(label|value)$`))];
+    default: {
+      const exhaustive: never = c;
+      throw new Error(`Unknown config ${String(exhaustive)}`);
+    }
+  }
+}
+
+function FieldKey({ uid, fieldKey, t, problem }: { uid: string; fieldKey: string; t: FieldConfigEditorMessages; problem: string | undefined }) {
+  const label = `${uid}-key-label`;
+  const errorId = `${uid}-key-error`;
+  return (
+    <div role="group" aria-labelledby={label} aria-describedby={problem ? errorId : undefined} className="flex flex-col gap-1">
+      <span id={label} className="type-label text-dr-text">{t.fieldKey}</span>
+      <bdi data-testid="field-key" className="type-body font-mono text-dr-text [overflow-wrap:anywhere]">{fieldKey}</bdi>
+      <span className="type-caption text-dr-muted">{t.fieldKeyHint}</span>
+      {problem && <InlineError id={errorId}>{problem}</InlineError>}
+    </div>
+  );
+}
+
+/** Problems whose path has no control here (for example position or the field itself): never silently dropped. */
+function OtherProblems({ problems }: { problems: string[] }) {
+  if (problems.length === 0) return null;
+  return (
+    <ul data-testid="other-problems" className="flex flex-col gap-1">
+      {problems.map((text, i) => (
+        <li key={i}>
+          <InlineError>{text}</InlineError>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 interface TypeSettingsProps {
+  uid: string;
   value: FieldDraft;
   config: ConfigDraft;
   onChange: (next: FieldDraft) => void;
   t: FieldConfigEditorMessages;
-  error: (path: string) => string | undefined;
+  error: (...paths: (string | RegExp)[]) => string | undefined;
   locked: boolean;
   readOnly: boolean;
   disabled: boolean;
@@ -130,29 +184,32 @@ function Grid({ children }: { children: ReactNode }) {
   return <div className="grid gap-4 tablet:grid-cols-2">{children}</div>;
 }
 
-function TypeSettings({ value, config: c, onChange, t, error, locked, readOnly, disabled, setFocus }: TypeSettingsProps) {
+function TypeSettings({ uid, value, config: c, onChange, t, error, locked, readOnly, disabled, setFocus }: TypeSettingsProps) {
   const patch = (next: Partial<ConfigDraft>) => onChange({ ...value, config: { ...c, ...next } as ConfigDraft });
   const plain = { readOnly, disabled };
 
   switch (c.type) {
-    case "file":
+    case "file": {
+      const mimeError = error("config.allowedMime", /^config\.allowedMime\[\d+\]$/);
+      const mimeErrorId = `${uid}-mime-error`;
       return (
         <>
-          <fieldset className="flex min-w-0 flex-col gap-2" aria-describedby={error("config.allowedMime") ? "allowed-formats-error" : undefined}>
+          <fieldset className="flex min-w-0 flex-col gap-2" aria-describedby={mimeError ? mimeErrorId : undefined}>
             <legend className="type-label text-dr-text">{t.allowedFormats}</legend>
             <div className="flex flex-wrap gap-4">
               {ALLOWED_MIME.map((mime) => (
                 <Checkbox key={mime} label={mimeToExtensions([mime])[0]} checked={c.allowedMime.includes(mime)} disabled={locked} onCheckedChange={() => onChange(toggleMime(value, mime))} />
               ))}
             </div>
-            {error("config.allowedMime") && <InlineError id="allowed-formats-error">{error("config.allowedMime")}</InlineError>}
+            {mimeError && <InlineError id={mimeErrorId}>{mimeError}</InlineError>}
           </fieldset>
           <Grid>
             <TextField label={t.maxFiles} inputMode="numeric" value={c.maxFiles} error={error("config.maxFiles")} onChange={(e) => patch({ maxFiles: e.target.value })} {...plain} />
-            <TextField label={t.maxSize} inputMode="decimal" value={c.maxMegabytes} hint={t.maxSizeHint} error={error("config.maxBytes")} onChange={(e) => patch({ maxMegabytes: e.target.value })} {...plain} />
+            <TextField label={t.maxSize} inputMode="decimal" value={c.maxMegabytes} hint={t.maxSizeHint(megabytesFromBytes(bounds.config.file.maxBytes.maximum))} error={error("config.maxBytes")} onChange={(e) => patch({ maxMegabytes: e.target.value })} {...plain} />
           </Grid>
         </>
       );
+    }
     case "short_text":
     case "long_text":
       return (
@@ -164,8 +221,8 @@ function TypeSettings({ value, config: c, onChange, t, error, locked, readOnly, 
     case "number":
       return (
         <Grid>
-          <TextField label={t.min} inputMode="decimal" value={c.min} hint={t.numberHint} error={error("config.min")} onChange={(e) => patch({ min: e.target.value })} {...plain} />
-          <TextField label={t.max} inputMode="decimal" value={c.max} hint={t.numberHint} error={error("config.max")} onChange={(e) => patch({ max: e.target.value })} {...plain} />
+          <TextField label={t.min} inputMode="text" value={c.min} hint={t.numberHint} error={error("config.min")} onChange={(e) => patch({ min: e.target.value })} {...plain} />
+          <TextField label={t.max} inputMode="text" value={c.max} hint={t.numberHint} error={error("config.max")} onChange={(e) => patch({ max: e.target.value })} {...plain} />
           <Select
             label={t.scale}
             value={c.scale}
@@ -179,12 +236,12 @@ function TypeSettings({ value, config: c, onChange, t, error, locked, readOnly, 
     case "date":
       return (
         <Grid>
-          <TextField label={t.minDate} type="date" value={c.min} error={error("config.min")} onChange={(e) => patch({ min: e.target.value })} {...plain} />
-          <TextField label={t.maxDate} type="date" value={c.max} error={error("config.max")} onChange={(e) => patch({ max: e.target.value })} {...plain} />
+          <TextField label={t.minDate} type="date" value={c.min} error={error("config.min")} onChange={(e) => patch({ min: dateInputValue(e.target) })} {...plain} />
+          <TextField label={t.maxDate} type="date" value={c.max} error={error("config.max")} onChange={(e) => patch({ max: dateInputValue(e.target) })} {...plain} />
         </Grid>
       );
     case "single_choice":
-      return <Options value={value} options={c.options} onChange={onChange} t={t} error={error} locked={locked} readOnly={readOnly} disabled={disabled} setFocus={setFocus} />;
+      return <Options uid={uid} value={value} options={c.options} onChange={onChange} t={t} error={error} locked={locked} readOnly={readOnly} disabled={disabled} setFocus={setFocus} />;
     default: {
       const exhaustive: never = c;
       throw new Error(`Unknown config ${String(exhaustive)}`);
@@ -192,31 +249,39 @@ function TypeSettings({ value, config: c, onChange, t, error, locked, readOnly, 
   }
 }
 
-function Options({ value, options, onChange, t, error, locked, readOnly, disabled, setFocus }: Omit<TypeSettingsProps, "config"> & { options: { value: string; label: string }[] }) {
+function Options({ uid, value, options, onChange, t, error, locked, readOnly, disabled, setFocus }: Omit<TypeSettingsProps, "config"> & { options: { value: string; label: string }[] }) {
   const last = options.length - 1;
+  // The option value has no control of its own; its problem is announced on the option's label input.
+  const optionError = (i: number) => {
+    const labelError = error(`config.options[${i}].label`);
+    const valueError = error(`config.options[${i}].value`);
+    return labelError ?? (valueError ? `${t.optionValue}: ${valueError}` : undefined);
+  };
+  const listError = error("config.options");
+  const listErrorId = `${uid}-options-error`;
   return (
-    <fieldset className="flex min-w-0 flex-col gap-3">
+    <fieldset className="flex min-w-0 flex-col gap-3" aria-describedby={listError ? listErrorId : undefined}>
       <legend className="type-label text-dr-text">{t.options}</legend>
-      {error("config.options") && <InlineError>{error("config.options")}</InlineError>}
+      {listError && <InlineError id={listErrorId}>{listError}</InlineError>}
       <ol className="flex flex-col gap-3">
         {options.map((option, i) => (
           <li key={`${option.value}-${i}`} className="flex flex-col gap-2 rounded-dr-md border border-dr-border p-3">
-            <div className="flex items-end gap-2">
+            <div className="flex flex-col gap-2 tablet:flex-row tablet:items-end">
               <TextField
                 className="min-w-0 flex-1"
                 label={t.optionLabel(i + 1)}
                 dir="auto"
                 value={option.label}
                 data-focus={`label-${i}`}
-                error={error(`config.options[${i}].label`)}
+                error={optionError(i)}
                 onChange={(e) => onChange(setOptionLabel(value, i, e.target.value))}
                 readOnly={readOnly}
                 disabled={disabled}
               />
               {!locked && (
-                <div className="flex gap-1 pb-0.5">
-                  <IconButton label={t.moveUp(i + 1)} icon={<ArrowUp />} data-focus={`moveUp-${i}`} disabled={i === 0} onClick={() => { onChange(moveOption(value, i, -1)); setFocus({ kind: "moveUp", index: i - 1 }); }} />
-                  <IconButton label={t.moveDown(i + 1)} icon={<ArrowDown />} data-focus={`moveDown-${i}`} disabled={i === last} onClick={() => { onChange(moveOption(value, i, 1)); setFocus({ kind: "moveDown", index: i + 1 }); }} />
+                <div className="flex gap-1 tablet:pb-0.5">
+                  <IconButton label={t.moveUp(i + 1)} icon={<ArrowUp />} data-focus={`moveUp-${i}`} disabled={i === 0} onClick={() => { onChange(moveOption(value, i, -1)); setFocus({ kind: i - 1 === 0 ? "moveDown" : "moveUp", index: i - 1 }); }} />
+                  <IconButton label={t.moveDown(i + 1)} icon={<ArrowDown />} data-focus={`moveDown-${i}`} disabled={i === last} onClick={() => { onChange(moveOption(value, i, 1)); setFocus({ kind: i + 1 === last ? "moveUp" : "moveDown", index: i + 1 }); }} />
                   <IconButton
                     label={t.removeOption(i + 1)}
                     icon={<Trash2 />}
@@ -231,7 +296,6 @@ function Options({ value, options, onChange, t, error, locked, readOnly, disable
             <p className="type-caption text-dr-muted">
               {t.optionValue}: <bdi data-testid={`option-value-${i}`} className="font-mono">{option.value}</bdi>
             </p>
-            {error(`config.options[${i}].value`) && <InlineError>{error(`config.options[${i}].value`)}</InlineError>}
           </li>
         ))}
       </ol>

@@ -89,3 +89,14 @@ test("MIME types are shown and chosen as extensions", () => {
   assert.deepEqual(extensionsToMime(["PNG", "PDF"]), ["image/png", "application/pdf"]);
   assert.deepEqual(mimeToExtensions(["application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "text/csv"]), ["DOCX", "XLSX", "CSV"]);
 });
+
+test("very long typed numbers are rejected in linear time (no quadratic regex)", () => {
+  const huge = "0." + "0".repeat(200_000) + "1";
+  const started = performance.now();
+  for (const parse of [() => parseDecimalInput(huge), () => bytesFromMegabytes(huge), () => parseIntegerInput("1".repeat(200_000), 0, 10)]) {
+    const r = parse();
+    assert.equal(r.ok, false);
+  }
+  assert.ok(performance.now() - started < 200, "linear-time rejection");
+  assert.deepEqual(parseDecimalInput("1" + "0".repeat(14)), { ok: true, canonical: "100000000000000" });
+});

@@ -4,9 +4,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { parseDecimalInput } from "../src/requirement-fields/values.ts";
 import {
   addOption, changeType, createFieldDraft, fromFieldInput, moveOption, removeOption, setField, setOptionLabel,
-  toFieldInput, toFieldInputList, toggleMime, type FieldDraft, type FieldInput,
+  dateInputValue, INVALID_DATE_INPUT, toFieldInput, toFieldInputList, toggleMime, type FieldDraft, type FieldInput,
 } from "../src/requirement-fields/draft.ts";
 
 const TYPES = ["file", "short_text", "long_text", "number", "date", "single_choice"] as const;
@@ -91,7 +92,7 @@ test("relation problems appear only when no value problem exists (C-5 stage orde
   assert.deepEqual(toFieldInput(choice, 0), { ok: false, errors: [{ path: "config.options[1].label", code: "INVALID", class: 422 }] });
 });
 
-test("canonical output: help text normalized or omitted, numbers canonical, MB to bytes, MIME order preserved", () => {
+test("canonical output: help text normalized (whitespace-only kept as \"\"), numbers canonical, MB to bytes, MIME order preserved", () => {
   let draft = createFieldDraft("number", "  Tutar\u3000", [], 1);
   draft = setField(draft, { helpText: "a\r\nb" });
   draft = { ...draft, config: { type: "number", min: "-0", max: "1,50", scale: "2" } };
@@ -106,7 +107,7 @@ test("canonical output: help text normalized or omitted, numbers canonical, MB t
   file = { ...file, config: { type: "file", maxFiles: "2", maxMegabytes: "0,5", allowedMime: ["image/png", "application/pdf"] } };
   const fileResult = toFieldInput(file, 0);
   assert.deepEqual(fileResult.ok && fileResult.value, {
-    fieldKey: "belge", label: "Belge", isRequired: true, position: 0, type: "file",
+    fieldKey: "belge", label: "Belge", helpText: "", isRequired: true, position: 0, type: "file",
     config: { schemaVersion: 1, maxFiles: 2, maxBytes: 500000, allowedMime: ["image/png", "application/pdf"] },
   });
 });
@@ -146,4 +147,52 @@ test("a field list applies the C-5 stage order across fields, positions by index
   if (!capped.ok) assert.deepEqual([capped.errors.length, capped.truncated, capped.errors[9]!.path], [10, true, "fields[9].label"]);
   const ok = toFieldInputList([createFieldDraft("date", "X", [], 1), createFieldDraft("date", "Y", [], 2)]);
   assert.deepEqual(ok.ok && ok.value.map((f) => f.position), [0, 1]);
+});
+
+test("truncation follows the server: collection stops at a field boundary once 10 problems exist", () => {
+  const bad = (n: number) => createFieldDraft("date", "", [], n);
+  const good = (n: number) => createFieldDraft("date", "X", [], n);
+  const exactlyTenThenMore = [...Array.from({ length: 10 }, (_, i) => bad(i + 1)), good(11), good(12)];
+  const r1 = toFieldInputList(exactlyTenThenMore);
+  assert.equal(r1.ok, false);
+  if (!r1.ok) assert.deepEqual([r1.errors.length, r1.truncated], [10, true]);
+  const r2 = toFieldInputList(Array.from({ length: 10 }, (_, i) => bad(i + 1)));
+  if (!r2.ok) assert.deepEqual([r2.errors.length, r2.truncated], [10, false]);
+});
+
+test("TM-21 (UI half): every typed envelope decimal is emitted as a number whose JSON text is the canonical decimal", () => {
+  let seed = 7;
+  const next = () => (seed = (seed * 1103515245 + 12345) % 2147483648);
+  for (let i = 0; i < 2000; i++) {
+    const fractionDigits = next() % 7;
+    const integerDigits = 1 + (next() % (15 - fractionDigits));
+    const digits = Array.from({ length: integerDigits + fractionDigits }, () => String(next() % 10)).join("");
+    const typed = (next() % 2 ? "-" : "") + digits.slice(0, integerDigits) + (fractionDigits ? "," + digits.slice(integerDigits) : "");
+    const canonical = parseDecimalInput(typed);
+    assert.equal(canonical.ok, true, typed);
+    if (!canonical.ok) continue;
+    const draft = { ...createFieldDraft("number", "N", [], 1), config: { type: "number" as const, min: typed, max: "", scale: String(fractionDigits) } };
+    const result = toFieldInput(draft, 0);
+    assert.equal(result.ok, true, typed);
+    if (result.ok) assert.equal(JSON.stringify((result.value.config as { min?: number }).min ?? 0), canonical.canonical, typed);
+  }
+});
+
+test("whitespace-only help text is sent as the empty string, as the server stores it", () => {
+  const draft = setField(createFieldDraft("date", "D", [], 1), { helpText: " \u3000 " });
+  const result = toFieldInput(draft, 0);
+  assert.equal(result.ok && result.value.helpText, "");
+});
+
+test("more than 100 fields is OUT_OF_RANGE at fields, as the codec reports it", () => {
+  const many = Array.from({ length: 101 }, (_, i) => createFieldDraft("date", "X", [], i + 1));
+  assert.deepEqual(toFieldInputList(many, many.map((_, i) => i % 100)), { ok: false, status: 400, truncated: false, errors: [{ path: "fields", code: "OUT_OF_RANGE", class: 400 }] });
+});
+
+test("a native date input with unparsable (bad) input is reported, never dropped", () => {
+  assert.equal(dateInputValue({ value: "", validity: { badInput: true } }), INVALID_DATE_INPUT);
+  assert.equal(dateInputValue({ value: "", validity: { badInput: false } }), "");
+  assert.equal(dateInputValue({ value: "2026-01-31", validity: { badInput: false } }), "2026-01-31");
+  const draft = { ...createFieldDraft("date", "D", [], 1), config: { type: "date" as const, min: INVALID_DATE_INPUT, max: "" } };
+  assert.deepEqual(toFieldInput(draft, 0), { ok: false, errors: [{ path: "config.min", code: "INVALID_FORMAT", class: 400 }] });
 });

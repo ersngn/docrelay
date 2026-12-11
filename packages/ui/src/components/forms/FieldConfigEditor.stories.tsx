@@ -184,3 +184,61 @@ export const EnglishCopy: Story = {
     await expect(canvas.getByRole("textbox", { name: FIELD_CONFIG_EDITOR_MESSAGES.en.maxSize })).toHaveValue("25");
   },
 };
+
+export const FocusSurvivesMovesToTheEnds: Story = {
+  tags: ["no-visual"],
+  render: (args) => <Controlled initial={addOption(sample("single_choice", "Se\u00e7im"), "\u00dc\u00e7")} messages={args.messages} />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const t = FIELD_CONFIG_EDITOR_MESSAGES.tr;
+    canvas.getByRole("button", { name: t.moveUp(2) }).focus();
+    await userEvent.keyboard("{Enter}");
+    await expect(canvas.getByRole("textbox", { name: t.optionLabel(1) })).toHaveValue("Limited");
+    await expect(canvas.getByRole("button", { name: t.moveDown(1) })).toHaveFocus();
+    canvas.getByRole("button", { name: t.moveDown(2) }).focus();
+    await userEvent.keyboard("{Enter}");
+    await expect(canvas.getByRole("textbox", { name: t.optionLabel(3) })).toHaveValue("Anonim");
+    await expect(canvas.getByRole("button", { name: t.moveUp(3) })).toHaveFocus();
+  },
+};
+
+export const ServerProblemsAreNeverHidden: Story = {
+  tags: ["no-visual"],
+  render: (args) => (
+    <Controlled
+      initial={sample("file", "Belge")}
+      messages={args.messages}
+      serverErrors={[{ path: "config.allowedMime[0]", code: "INVALID" }, { path: "position", code: "OUT_OF_RANGE" }, { path: "fieldKey", code: "INVALID" }]}
+    />
+  ),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const t = FIELD_CONFIG_EDITOR_MESSAGES.tr;
+    await expect(canvas.getByRole("group", { name: t.allowedFormats })).toHaveAccessibleDescription(expect.stringContaining(t.errors.INVALID));
+    await expect(canvas.getByRole("group", { name: t.fieldKey })).toHaveAccessibleDescription(expect.stringContaining(t.errors.INVALID));
+    await expect(canvas.getByTestId("other-problems")).toHaveTextContent(t.errors.OUT_OF_RANGE);
+  },
+};
+
+export const ErrorsAreAssociatedAndIdsUnique: Story = {
+  tags: ["no-visual"],
+  render: (args) => (
+    <div className="grid gap-6">
+      <Controlled initial={{ ...sample("file", "A"), config: { type: "file", maxFiles: "1", maxMegabytes: "1", allowedMime: [] } }} messages={args.messages} showValidation />
+      <Controlled initial={{ ...sample("file", "B"), config: { type: "file", maxFiles: "1", maxMegabytes: "1", allowedMime: [] } }} messages={args.messages} showValidation />
+      <Controlled initial={{ ...sample("single_choice", "C"), config: { type: "single_choice", options: [{ value: " x", label: "X" }] } }} messages={args.messages} showValidation />
+      <Controlled initial={{ ...sample("single_choice", "D"), config: { type: "single_choice", options: [] } }} messages={args.messages} showValidation />
+    </div>
+  ),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const t = FIELD_CONFIG_EDITOR_MESSAGES.tr;
+    const groups = canvas.getAllByRole("group", { name: t.allowedFormats });
+    for (const group of groups) await expect(group).toHaveAccessibleDescription(expect.stringContaining(t.errors.OUT_OF_RANGE));
+    const ids = [...canvasElement.querySelectorAll("[id]")].map((e) => e.id);
+    await expect(new Set(ids).size).toBe(ids.length);
+    await expect(canvas.getByRole("textbox", { name: t.optionLabel(1) })).toHaveAccessibleDescription(expect.stringContaining(t.errors.INVALID_FORMAT));
+    const optionGroups = canvas.getAllByRole("group", { name: t.options });
+    await expect(optionGroups[optionGroups.length - 1]).toHaveAccessibleDescription(expect.stringContaining(t.errors.OUT_OF_RANGE));
+  },
+};

@@ -63,9 +63,9 @@ export function isFieldKey(text: string): boolean {
 /** ADR-020 C-6 steps 2–5 for one received string; the first failure, or the canonical text. */
 export function checkText(member: TextMember, received: string): TextResult {
   const { min, max } = LIMITS[member];
-  // Step 2: NUL (INVALID for every member) and unpaired surrogates.
-  if (received.includes("\u0000")) return { ok: false, code: "INVALID" };
+  // Steps 1–2: an unpaired surrogate fails decoding on the server (INVALID_FORMAT) before the NUL check (INVALID).
   if (hasUnpairedSurrogate(received)) return { ok: false, code: "INVALID_FORMAT" };
+  if (received.includes("\u0000")) return { ok: false, code: "INVALID" };
   // Step 3: received length.
   const receivedLength = codePoints(received);
   if (receivedLength === 0 && min >= 1) return { ok: false, code: "REQUIRED" };

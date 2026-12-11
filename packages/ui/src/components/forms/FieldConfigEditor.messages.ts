@@ -15,7 +15,7 @@ export interface FieldConfigEditorMessages {
   allowedFormats: string;
   maxFiles: string;
   maxSize: string;
-  maxSizeHint: string;
+  maxSizeHint: (maxMegabytes: string) => string;
   minLength: string;
   maxLength: string;
   min: string;
@@ -49,7 +49,7 @@ export const FIELD_CONFIG_EDITOR_MESSAGES: Record<"tr" | "en", FieldConfigEditor
     allowedFormats: "İzin verilen biçimler",
     maxFiles: "En fazla dosya sayısı",
     maxSize: "En büyük dosya boyutu (MB)",
-    maxSizeHint: "1 MB = 1.000.000 bayt; en fazla 25 MB.",
+    maxSizeHint: (max) => `1 MB = 1.000.000 bayt; en fazla ${max} MB.`,
     minLength: "En az karakter",
     maxLength: "En fazla karakter",
     min: "En küçük değer",
@@ -88,7 +88,7 @@ export const FIELD_CONFIG_EDITOR_MESSAGES: Record<"tr" | "en", FieldConfigEditor
     allowedFormats: "Allowed formats",
     maxFiles: "Maximum number of files",
     maxSize: "Maximum file size (MB)",
-    maxSizeHint: "1 MB = 1,000,000 bytes; at most 25 MB.",
+    maxSizeHint: (max) => `1 MB = 1,000,000 bytes; at most ${max} MB.`,
     minLength: "Minimum characters",
     maxLength: "Maximum characters",
     min: "Minimum value",

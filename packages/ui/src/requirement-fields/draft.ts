@@ -2,7 +2,7 @@ import type { components } from "@docrelay/api-types";
 import { REQUIREMENT_FIELD_BOUNDS as bounds } from "@docrelay/api-types/requirement-field-bounds";
 
 import { generateFieldKey, generateOptionValue } from "./keys.ts";
-import { checkText, type FieldErrorCode, type TextMember } from "./text.ts";
+import { checkText, trimW, type FieldErrorCode, type TextMember } from "./text.ts";
 import {
   ALLOWED_MIME, bytesFromMegabytes, checkBounds, checkDate, firstDuplicate, megabytesFromBytes, parseDecimalInput,
   parseIntegerInput,
@@ -33,6 +33,16 @@ export interface FieldDraft {
   helpText: string;
   isRequired: boolean;
   config: ConfigDraft;
+}
+
+/**
+ * A native <input type="date"> reports "" both when empty and when the typed date is incomplete or invalid
+ * (validity.badInput). The editor stores this marker for the latter so the bound is reported, never silently dropped.
+ */
+export const INVALID_DATE_INPUT = "invalid-date";
+
+export function dateInputValue(input: { value: string; validity: { badInput: boolean } }): string {
+  return input.validity.badInput ? INVALID_DATE_INPUT : input.value;
 }
 
 export interface FieldProblem { path: string; code: FieldErrorCode; class: 400 | 422 }
@@ -171,7 +181,7 @@ export function toFieldInput(draft: FieldDraft, position: number): FieldInputRes
     }
     case "number": {
       const bound = (path: string, value: string) => {
-        if (value.trim() === "") return undefined;
+        if (trimW(value) === "") return undefined;
         const r = parseDecimalInput(value);
         if (!r.ok) errors.push({ path, code: r.code, class: 400 });
         return r.ok ? r.canonical : null;
@@ -223,7 +233,7 @@ export function toFieldInput(draft: FieldDraft, position: number): FieldInputRes
   if (errors.length > 0) return { ok: false, errors };
   if (relations.length > 0) return { ok: false, errors: relations };
   const value = {
-    fieldKey: fieldKey!, label: label!, ...(helpText ? { helpText } : {}), isRequired: draft.isRequired, position, type: draft.type, config,
+    fieldKey: fieldKey!, label: label!, ...(draft.helpText !== "" ? { helpText } : {}), isRequired: draft.isRequired, position, type: draft.type, config,
   } as FieldInput;
   return { ok: true, value };
 }
@@ -240,10 +250,17 @@ export type FieldListResult =
  * rules owned by consumers (unique fieldKey, contiguous positions; O-T02-2) are not applied here.
  */
 export function toFieldInputList(drafts: readonly FieldDraft[], positions?: readonly number[]): FieldListResult {
+  if (drafts.length > bounds.fieldsMaxItems) return { ok: false, status: 400, truncated: false, errors: [{ path: "fields", code: "OUT_OF_RANGE", class: 400 }] };
   const results = drafts.map((d, i) => toFieldInput(d, positions?.[i] ?? i));
-  const problems = results.flatMap((r, i) => (r.ok ? [] : r.errors.map((e) => ({ ...e, path: `fields[${i}].${e.path}` }))));
-  if (problems.length === 0) return { ok: true, value: results.map((r) => (r as { ok: true; value: FieldInput }).value) };
-  const status = problems.some((p) => p.class === 400) ? 400 : 422;
-  const listed = problems.filter((p) => p.class === status);
-  return { ok: false, status, truncated: listed.length > MAX_LISTED_PROBLEMS, errors: listed.slice(0, MAX_LISTED_PROBLEMS) };
+  if (results.every((r) => r.ok)) return { ok: true, value: results.map((r) => (r as { ok: true; value: FieldInput }).value) };
+  // As the server codec: the 400 stage over the whole list first, the 422 stage only without any 400 problem; within a
+  // stage whole fields are collected and collection stops at a field boundary once 10 problems exist.
+  const status = results.some((r) => !r.ok && r.errors.some((e) => e.class === 400)) ? 400 : 422;
+  const listed: FieldProblem[] = [];
+  let next = 0;
+  for (; next < results.length && listed.length < MAX_LISTED_PROBLEMS; next++) {
+    const r = results[next]!;
+    if (!r.ok && r.errors[0]!.class === status) listed.push(...r.errors.map((e) => ({ ...e, path: `fields[${next}].${e.path}` })));
+  }
+  return { ok: false, status, truncated: next < results.length || listed.length > MAX_LISTED_PROBLEMS, errors: listed.slice(0, MAX_LISTED_PROBLEMS) };
 }

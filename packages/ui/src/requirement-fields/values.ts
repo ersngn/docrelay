@@ -14,12 +14,29 @@ const MAX_ENVELOPE_DIGITS = 15;
 
 interface Decimal { negative: boolean; integer: string; fraction: string }
 
+/** Longer typed numbers are never valid (15 significant digits); rejecting them first keeps parsing linear. */
+const MAX_TYPED_NUMBER_LENGTH = 64;
+
+const stripLeadingZeros = (digits: string) => {
+  let i = 0;
+  while (i < digits.length - 1 && digits[i] === "0") i++;
+  return digits.slice(i);
+};
+
+const stripTrailingZeros = (digits: string) => {
+  let end = digits.length;
+  while (end > 0 && digits[end - 1] === "0") end--;
+  return digits.slice(0, end);
+};
+
 /** A plain typed decimal: optional "-", ASCII digits, at most one "." or "," separator with digits on both sides. */
 function readDecimal(typed: string): Decimal | null {
-  const m = /^(-?)([0-9]+)(?:[.,]([0-9]+))?$/.exec(trimW(typed));
+  const text = trimW(typed);
+  if (text.length > MAX_TYPED_NUMBER_LENGTH) return null;
+  const m = /^(-?)([0-9]+)(?:[.,]([0-9]+))?$/.exec(text);
   if (!m) return null;
-  const integer = m[2]!.replace(/^0+(?=.)/, "").replace(/^0+$/, "0");
-  const fraction = (m[3] ?? "").replace(/0+$/, "");
+  const integer = stripLeadingZeros(m[2]!);
+  const fraction = stripTrailingZeros(m[3] ?? "");
   const zero = integer === "0" && fraction === "";
   return { negative: m[1] === "-" && !zero, integer, fraction };
 }
@@ -67,6 +84,7 @@ export function checkBounds({ min, max, scale }: { min?: string; max?: string; s
 export function parseIntegerInput(typed: string, min: number, max: number): ValueResult<{ value: number }> {
   const text = trimW(typed);
   if (text === "") return { ok: false, code: "REQUIRED" };
+  if (text.length > MAX_TYPED_NUMBER_LENGTH && /^-?[0-9]+$/.test(text)) return { ok: false, code: "OUT_OF_RANGE" };
   const d = readDecimal(text);
   if (!d) return { ok: false, code: "INVALID" };
   if (d.fraction !== "") return { ok: false, code: "INVALID" };
