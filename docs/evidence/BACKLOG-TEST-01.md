@@ -47,9 +47,13 @@ fixture assumptions only; no selector defect is hidden.
   On today's data the fixtures are therefore unchanged.
 - `Fixture` gains an optional `source` root (default `ROOT`), used only by test I2.
 - The full-clone requirement is unchanged: `BASELINE` was already read from git history (T-01, T-27).
-- **Still live in fixtures:** the plan, stories, amendments, decisions and evidence. Changing those is a governance
-  change that already requires revisiting these tests; for example, the exact approved-order test fails on any plan
-  change.
+- **Still live in fixtures:** the plan (including any plan `blockers`), stories, amendments, decisions and evidence.
+  - Gate approvals cannot leak through them. A gate counts only with its record in the pinned
+    `amendment_progress.json` (or `ownerApprovedGates`), and `approve_od6()` writes ADR-019 itself.
+  - A later change to those inputs is a governance change: a plan revision, a blocker, an amendment row, or a decision
+    status such as ADR-019's. Such a change can still alter scenario fixtures and requires revisiting these tests. For
+    example, the exact approved-order test fails on any plan change.
+  - Pinning them as well would exceed the minimal correction; that is recorded here, not done.
 
 **Tests that keep reading the real records (`ROOT`), unchanged:**
 - T-01 parity, T-03b, OV05, OV15, `the_repository_candidate_validates`;
@@ -94,7 +98,7 @@ assertion.
 |---|---|---|
 | `FixtureIsolationTests.test_I1_the_pinned_records_are_the_baseline_records` | provenance | `BASELINE` resolves to the full SHA above; the baseline records are exactly those listed in §3; a fixture's records equal them byte for byte |
 | `FixtureIsolationTests.test_I2_live_completions_and_approvals_never_reach_a_scenario_fixture` | A | a live source with a T01 completion, a GATE-OD6 approval and a blocker; non-vacuity: that source selects T02. A fixture built from it has none of them and selects T01 |
-| `BaselineAncestryTests.test_B8_completed_T01_and_T02_select_T03` | B, C | synthetic merged T01, then T02, completions in a temporary repository select T02, then T03, from the default-branch commit |
+| `BaselineAncestryTests.test_B8_completed_T01_and_T02_select_T03` | B, C, E | synthetic merged T01, then T02, completions in a temporary repository select T02, then T03, from the default-branch commit. A T02 record citing an unmerged commit fails closed first, so T03 is never selected on it |
 
 **States already covered by existing tests, now isolated from live progress:**
 - **A:** T08/OV18, B4.
@@ -104,7 +108,21 @@ assertion.
 - **E**, unreachable, malformed or missing `mergedCommit`: B2, B3, B6, plus the legacy exceptions in B4.
 - **F**, dependencies, checkpoints, non-bypassable gates and G06: T09–T19, H01–H13, A1–A6, C1.
 
+`test_B5_the_repository_records_verify` also runs `next` on the **real** records and plan with real ancestry. It asserts
+only that a valid result is produced (fail-closed errors would raise), so it holds whatever has been completed.
+
 No test was deleted, skipped or marked expected-to-fail, and no assertion was removed or loosened.
+
+**Review (code-reviewer):** no Blocker or Major.
+- **Fixed:**
+  - Minor-1: docstrings;
+  - Minor-2: the live inputs documented above;
+  - Minor-3: the unmerged T02 case in B8;
+  - Minor-4: real-records `next` in B5;
+  - Minor-5: a T29 comment, with the identifier kept.
+- **Kept:**
+  - Nit-1: the short `BASELINE` is existing code, and I1 fails closed if it ever becomes ambiguous;
+  - Nit-2: `baseline_bytes` is separate so that the records are copied byte for byte.
 
 ## 6. Verification
 

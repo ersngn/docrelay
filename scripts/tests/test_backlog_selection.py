@@ -1,7 +1,7 @@
 """BACKLOG-REPLAN-01: execution plan, shared resolver and deterministic selector (docs/evidence/BACKLOG-REPLAN-01.md §11).
 
 Fixtures are copies of the repository's real records (backlog, API Specification, decisions, evidence) in a temporary
-directory, edited per test. Default-branch behaviour is tested against temporary git repositories. Test names carry the
+directory, edited per test; their two progress records come from the design baseline (BACKLOG-TEST-01). Default-branch behaviour is tested against temporary git repositories. Test names carry the
 design ids (T-01..T-33, T-17b, T-19b) and the owner's verification items (OV-1..OV-18).
 """
 import copy
@@ -69,7 +69,8 @@ def old_validator(root):
 # ---------------------------------------------------------------------------------------------------------------------
 
 class Fixture:
-    """A copy of today's records. `accept_plan()` makes ADR-018 Accepted (the post-activation state)."""
+    """A copy of today's records, except the two progress records, which are the design baseline's (BACKLOG-TEST-01).
+    `accept_plan()` makes ADR-018 Accepted (the post-activation state)."""
 
     def __init__(self, root: Path, source: Path = ROOT):
         self.root = root
@@ -216,7 +217,8 @@ class GitRepo:
 
 
 def make_repo(test, accept=True):
-    """Today's records committed as origin/main; amendment merged commits point at the repository's first commit."""
+    """The fixture records (baseline progress, today's other inputs) committed as origin/main; completion merged commits
+    point at the repository's first commit."""
     root = Path(tempfile.mkdtemp(prefix="replan-git-"))
     test.addCleanup(shutil.rmtree, root, ignore_errors=True)
     fx = Fixture(root)
@@ -508,6 +510,7 @@ class SelectionTests(FixtureTest):
         self.assertNext(fx.next(), "B01")
 
     def test_T29_the_current_snapshot_reaches_the_OD6_checkpoint_after_M1(self):
+        # "Current" is the snapshot at plan activation: the fixture's progress records are the baseline's (BACKLOG-TEST-01).
         fx = self.fixture()
         self.assertNext(fx.next(), "T01")
         result = fx.complete_until("B01", approve=False)
@@ -1025,7 +1028,15 @@ class BaselineAncestryTests(unittest.TestCase):
         repo.set_main(repo.commit("T01 completion record"))
         result = bl.cmd_next(repo.source())
         self.assertEqual(("NEXT", "T02"), (result["status"], result["id"]))
+        repo.git("checkout", "-q", "-b", "feature")
+        unmerged = repo.commit("an unmerged T02 implementation")
+        repo.git("checkout", "-q", "work")
         fx.complete("T02")
+        fx.edit_json("progress.json", lambda d: d["completed"]["T02"].__setitem__("mergedCommit", unmerged))
+        repo.set_main(repo.commit("T02 claims an unmerged commit"))
+        with self.assertRaisesRegex(ValueError, "progress.json T02 mergedCommit is not a commit reachable"):
+            bl.cmd_next(repo.source())  # fails closed: never T03 on an unmerged claim
+        fx.edit_json("progress.json", lambda d: d["completed"]["T02"].__setitem__("mergedCommit", fx.merge_commit))
         repo.set_main(repo.commit("T02 completion record"))
         result = bl.cmd_next(repo.source())
         self.assertEqual(("NEXT", "T03"), (result["status"], result["id"]))
@@ -1055,6 +1066,8 @@ class BaselineAncestryTests(unittest.TestCase):
                                                           capture_output=True).returncode == 0
         state = cdp.resolve_state(cdp.FileSource(ROOT), ancestor_of_head)
         self.assertFalse([e for e in state.errors if "progress.json" in e], state.errors)
+        # BACKLOG-TEST-01: selection on the real records and plan works too, whatever has been completed since activation.
+        self.assertIn(bl.cmd_next(cdp.FileSource(ROOT), ancestor_of_head)["status"], ("NEXT", "CHECKPOINT", "BLOCKED", "COMPLETE"))
 
     def test_B6_malformed_merge_commits_fail_closed(self):
         fx, repo, _ = make_repo(self)
