@@ -79,6 +79,9 @@ public sealed class RequirementFieldArchitectureTests
             Assert.DoesNotContain(method.GetParameters(), p => values.Any(v => v.IsAssignableFrom(p.ParameterType)));
         }
 
+        var constantGetters = new List<string>();
+        var generatedAccessors = 0;
+
         // No static members other than compiler-generated ones; methods only accessors, ToString/PrintMembers and
         // record plumbing. Callees of hand-written members are limited to BCL string building and the record's own members.
         foreach (var type in types)
@@ -97,7 +100,72 @@ public sealed class RequirementFieldArchitectureTests
                         $"{type.Name}.ToString calls {callee.DeclaringType.FullName}.{callee.Name}"));
                 }
             }
+
+            // Property accessors and other special-name members (T01 acceptance closeout, TM-57): only compiler-generated
+            // ones (auto-properties, record plumbing) and constant getters (the permitted `Type` getters) are allowed; a
+            // hand-written getter or setter with any other body is logic in Contracts.
+            foreach (var accessor in type.GetMethods(Everything).Where(static m => m.IsSpecialName && !m.IsAbstract))
+            {
+                if (accessor.IsDefined(typeof(CompilerGeneratedAttribute)))
+                {
+                    generatedAccessors++;
+                    continue;
+                }
+
+                Assert.True(
+                    accessor.Name.StartsWith("get_", StringComparison.Ordinal) && IsConstantBody(accessor),
+                    $"{type.Name}.{accessor.Name} is logic in Contracts (only auto-properties and constant getters are allowed)");
+                constantGetters.Add($"{type.Name}.{accessor.Name}");
+            }
         }
+
+        // Non-vacuous: the six configs' constant `Type` getters take the constant path, and accessors are really inspected.
+        Assert.Equal(6, constantGetters.Count(static g => g.EndsWith(".get_Type", StringComparison.Ordinal)));
+        Assert.True(generatedAccessors > 20, $"{generatedAccessors} compiler-generated accessors inspected");
+    }
+
+    /// <summary>
+    /// True when the IL only loads one constant and returns it (Release: <c>ldc; ret</c>; Debug adds
+    /// <c>stloc.0; br.s; ldloc.0</c> and <c>nop</c>s). No call, field access or branch on data is possible in that shape.
+    /// </summary>
+    internal static bool IsConstantBody(MethodBase method)
+    {
+        var il = method.GetMethodBody()?.GetILAsByteArray();
+        if (il is null)
+        {
+            return false;
+        }
+
+        var ops = new List<byte>();
+        for (var i = 0; i < il.Length;)
+        {
+            var op = il[i++];
+            switch (op)
+            {
+                case 0x00: // nop
+                    continue;
+                case >= 0x14 and <= 0x1E: // ldnull, ldc.i4.m1 … ldc.i4.8
+                case 0x0A or 0x06 or 0x2A: // stloc.0, ldloc.0, ret
+                    break;
+                case 0x1F or 0x2B: // ldc.i4.s, br.s (1-byte operand)
+                    i += 1;
+                    break;
+                case 0x20 or 0x22 or 0x72: // ldc.i4, ldc.r4, ldstr (4-byte operand)
+                    i += 4;
+                    break;
+                case 0x21 or 0x23: // ldc.i8, ldc.r8 (8-byte operand)
+                    i += 8;
+                    break;
+                default:
+                    return false;
+            }
+
+            ops.Add(op);
+        }
+
+        static bool IsConstant(byte op) => op is (>= 0x14 and <= 0x1E) or 0x1F or 0x20 or 0x21 or 0x22 or 0x23 or 0x72;
+        return (ops.Count == 2 && IsConstant(ops[0]) && ops[1] == 0x2A)
+            || (ops.Count == 5 && IsConstant(ops[0]) && ops[1] == 0x0A && ops[2] == 0x2B && ops[3] == 0x06 && ops[4] == 0x2A);
     }
 
     [Fact] // TM-56 (strengthened: T01-T03 architect reviews MAJOR-5, M-1 and the Stage A confirmation m-1, m-2, m-3, Nit-1)
