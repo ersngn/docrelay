@@ -9,7 +9,7 @@ using DocRelay.Templates.Domain.RequirementFields;
 using DocRelay.Templates.Infrastructure.RequirementFields;
 using DocRelay.Templates.MemoryCharacterization;
 
-// Modes: all | single <workload> <calls> | attribution <workload> | concurrency <workload> <permits>
+// Modes: all | single <workload> <calls> | attribution <workload> | concurrency <workload> <permits> | trajectory (see Trajectory.cs)
 var mode = args.Length > 0 ? args[0] : "all";
 switch (mode)
 {
@@ -34,6 +34,10 @@ switch (mode)
         break;
     case "concurrency":
         Console.WriteLine(JsonSerializer.Serialize(Measure.Concurrency(args[1], int.Parse(args[2]))));
+        break;
+    case "trajectory":
+        // T01-T03 §8.19 (owner decision 3): trajectory <workload> <permits> <calls> <bursts> <requestsPerBurst> <gapMs> <cooldownMs> <sampleMs> <loadLimitMs>
+        Console.WriteLine(JsonSerializer.Serialize(Trajectory.Run(args[1], int.Parse(args[2]), int.Parse(args[3]), int.Parse(args[4]), int.Parse(args[5]), int.Parse(args[6]), int.Parse(args[7]), int.Parse(args[8]), int.Parse(args[9]))));
         break;
     default:
         Orchestrate(args.Length > 1 ? args[1] : "measurements.jsonl");
