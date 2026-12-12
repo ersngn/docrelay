@@ -1,5 +1,5 @@
 // FROZEN REFERENCE COPY (T01-T03, architect review MAJOR-2) of RequirementFieldRules.cs at main 9e4f85c, used only by the differential
-// tests DT-1/DT-2. Mechanical edits only (listed in docs/evidence/T01-T03.md §8.11): namespace, type names, the test-local
+// tests DT-1/DT-2. Mechanical edits only (listed in the T01-T03 evidence, §8.11): namespace, type names, the test-local
 // outcome type, the removed port interface and stored-reader delegations. Retirement: deleted at T01 completion unless the
 // owner decides otherwise (§8.11).
 using System.Globalization;

@@ -4,7 +4,7 @@ using System.Text.Json;
 namespace DocRelay.IntegrationTests.Templates;
 
 /// <summary>
-/// T01-T03, TM-81 (ADR-020 C-9 memory), owner-approved protocol of docs/evidence/T01-T03.md §8.15 with the §8.16
+/// T01-T03, TM-81 (ADR-020 C-9 memory), owner-approved protocol of the T01-T03 evidence §8.15 with the §8.16
 /// completions. Each (workload, call count) runs in a FRESH child process of the characterization harness (the same
 /// measurement code as calibration, no event listener, 10 warm-up calls, then 10 samples). Each sample is the
 /// thread-allocated bytes of `calls` consecutive synchronous ParseList calls. EVERY sample is asserted against a fixed,
@@ -17,7 +17,7 @@ public sealed class RequirementFieldMemoryTests
 {
     /// <summary>
     /// PROVISIONAL bounds (§8.16 m-9): calibrated locally on .NET 10.0.15 Arm64 macOS at 0749dfe
-    /// (docs/evidence/T01-T03/tm81-calibration-0749dfe.jsonl: 3 processes x 10 samples per row). Bound = ceil(maximum
+    /// (T01-T03 evidence data file tm81-calibration-0749dfe.jsonl: 3 processes x 10 samples per row). Bound = ceil(maximum
     /// sample x 1.04); margin 4% = max(largest spread 0.052%, tier floor 3.8%) rounded up to a whole percent (cap 15%).
     /// Confirmed on the candidate 4f5abf3 (tm81-calibration-4f5abf3.jsonl; `src/` identical to 0749dfe): every one of its 630
     /// samples is within these bounds (largest maximum difference +31 491 B, 0.04%; largest spread 0.065%), so the
