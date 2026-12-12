@@ -85,6 +85,12 @@
   - a valid `X-CSRF-Token`, checked by ASP.NET Core antiforgery (shared framework, no package), with cookie
     `__Host-dr-csrf` (Secure, HttpOnly, SameSite=Strict, Path=/).
 
+    *Clarification (SEC-CSRF-01, owner decision OD-SEC-4, 2026-12-12):* the token is read from the
+    `X-CSRF-Token` header only. Form-body token transport is not supported: antiforgery form-body token
+    extraction is disabled (`SuppressReadingTokenFromFormBody = true`, enforced at startup), so the antiforgery
+    token check never reads or parses a request body. This clarifies the existing requirement; no other decision
+    changes.
+
   Webhook endpoints opt out explicitly with `DisableCsrf()`, and must verify the provider signature instead.
   The token-issuing endpoints (`/auth/csrf`, `/recipient/csrf`, `/platform/csrf`) belong to I02/A02/ADM-04.
 - **JSON:** camelCase, snake_case enums, unknown members rejected (`UnmappedMemberHandling.Disallow`).

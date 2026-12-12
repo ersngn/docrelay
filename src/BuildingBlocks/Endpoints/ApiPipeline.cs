@@ -6,6 +6,7 @@ using DocRelay.BuildingBlocks.Endpoints.Modules;
 using DocRelay.BuildingBlocks.Endpoints.Pagination;
 using DocRelay.BuildingBlocks.Endpoints.Problems;
 using DocRelay.BuildingBlocks.Endpoints.Security;
+using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using System.Net;
@@ -16,6 +17,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 
 namespace DocRelay.BuildingBlocks.Endpoints;
 
@@ -59,6 +61,10 @@ public static class ApiPipeline
         services.AddAntiforgery(static options =>
         {
             options.HeaderName = CsrfOptions.HeaderName;
+            // Form-body token extraction is intentionally disabled (SEC-CSRF-01): the supported contract requires the
+            // X-CSRF-Token header, and without the header a form request must not have its body read or parsed before the
+            // 403. The framework requires a field name, so this one stays; it is never read.
+            options.SuppressReadingTokenFromFormBody = true;
             options.FormFieldName = "__dr_csrf";
             options.Cookie.Name = CsrfOptions.CookieName;
             options.Cookie.HttpOnly = true;
@@ -67,6 +73,9 @@ public static class ApiPipeline
             options.Cookie.Path = "/";
             options.SuppressXFrameOptionsHeader = false;
         });
+        // The host refuses to start if the effective options re-enable form-body token reading (SEC-CSRF-01, A1v).
+        services.AddOptions<AntiforgeryOptions>().ValidateOnStart();
+        services.AddSingleton<IValidateOptions<AntiforgeryOptions>, AntiforgeryHeaderOnlyOptionsValidator>();
 
         // The persistent API key ring (session cookie, antiforgery, cursors) and session-bound antiforgery (I02, A8.5).
         services.AddDocRelayApiDataProtection(configuration);
