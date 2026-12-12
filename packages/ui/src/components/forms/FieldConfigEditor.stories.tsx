@@ -61,7 +61,7 @@ export const Matrix: Story = {
   },
 };
 
-export const AllSixTypes: Story = {
+const allSixTypes: Story = {
   tags: ["no-visual"],
   render: (_args, { globals }) => <Controlled initial={sample("short_text", "Ad")} messages={messagesFor(globals)} />,
   play: async ({ canvasElement, globals }) => {
@@ -79,7 +79,7 @@ export const AllSixTypes: Story = {
   },
 };
 
-export const StableKeysOnLabelEdit: Story = {
+const stableKeysOnLabelEdit: Story = {
   tags: ["no-visual"],
   render: (_args, { globals }) => <Controlled initial={sample("single_choice", "\u015eirket t\u00fcr\u00fc")} messages={messagesFor(globals)} />,
   play: async ({ canvasElement, globals }) => {
@@ -97,7 +97,7 @@ export const StableKeysOnLabelEdit: Story = {
   },
 };
 
-export const OptionKeyboardEditing: Story = {
+const optionKeyboardEditing: Story = {
   tags: ["no-visual"],
   render: (_args, { globals }) => <Controlled initial={sample("single_choice", "Se\u00e7im")} messages={messagesFor(globals)} />,
   play: async ({ canvasElement, globals }) => {
@@ -125,7 +125,7 @@ export const OptionKeyboardEditing: Story = {
   },
 };
 
-export const ValidationAssociation: Story = {
+const validationAssociation: Story = {
   tags: ["no-visual"],
   render: (_args, { globals }) => (
     <Controlled
@@ -146,7 +146,7 @@ export const ValidationAssociation: Story = {
   },
 };
 
-export const CodePointCounter: Story = {
+const codePointCounter: Story = {
   tags: ["no-visual"],
   render: (_args, { globals }) => <Controlled initial={{ ...sample("date", "x"), label: "\ud83d\ude00".repeat(160) }} messages={messagesFor(globals)} showValidation />,
   play: async ({ canvasElement, globals }) => {
@@ -158,7 +158,7 @@ export const CodePointCounter: Story = {
   },
 };
 
-export const ReadOnlyAndDisabled: Story = {
+const readOnlyAndDisabled: Story = {
   tags: ["no-visual"],
   render: (_args, { globals }) => (
     <div className="grid gap-6">
@@ -190,7 +190,7 @@ export const EnglishCopy: Story = {
   },
 };
 
-export const FocusSurvivesMovesToTheEnds: Story = {
+const focusSurvivesMovesToTheEnds: Story = {
   tags: ["no-visual"],
   render: (_args, { globals }) => <Controlled initial={addOption(sample("single_choice", "Se\u00e7im"), "\u00dc\u00e7")} messages={messagesFor(globals)} />,
   play: async ({ canvasElement, globals }) => {
@@ -207,7 +207,7 @@ export const FocusSurvivesMovesToTheEnds: Story = {
   },
 };
 
-export const ServerProblemsAreNeverHidden: Story = {
+const serverProblemsAreNeverHidden: Story = {
   tags: ["no-visual"],
   render: (_args, { globals }) => (
     <Controlled
@@ -225,7 +225,7 @@ export const ServerProblemsAreNeverHidden: Story = {
   },
 };
 
-export const ErrorsAreAssociatedAndIdsUnique: Story = {
+const errorsAreAssociatedAndIdsUnique: Story = {
   tags: ["no-visual"],
   render: (_args, { globals }) => (
     <div className="grid gap-6">
@@ -248,7 +248,7 @@ export const ErrorsAreAssociatedAndIdsUnique: Story = {
   },
 };
 
-export const MultipleProblemsStayVisible: Story = {
+const multipleProblemsStayVisible: Story = {
   tags: ["no-visual"],
   render: (_args, { globals }) => (
     <div className="grid gap-6">
@@ -289,7 +289,7 @@ function DateBoundsHarness({ messages }: { messages: FieldConfigEditorProps["mes
   );
 }
 
-export const DateBoundsSubmitted: Story = {
+const dateBoundsSubmitted: Story = {
   tags: ["no-visual"],
   render: (_args, { globals }) => <DateBoundsHarness messages={messagesFor(globals)} />,
   play: async ({ canvasElement }) => {
@@ -298,38 +298,57 @@ export const DateBoundsSubmitted: Story = {
 };
 
 /*
- * T01 acceptance closeout, TM-35: every field-editor story also runs in English, so axe (a11y.test "error") checks
- * both locales, not only EnglishCopy. The variants reuse each story's render and play unchanged with the EN locale
- * global, which also sets <html lang="en"> (preview decorator). They are interaction/accessibility stories and carry
+ * T01 acceptance closeout, TM-35: every field-editor story runs pinned in Turkish (its original export) and in English
+ * (the `…En` export), so axe (a11y.test "error") checks both locales, not only EnglishCopy. Both reuse the story's
+ * render and play unchanged with the locale global, which also sets <html lang> (preview decorator); Matrix keeps no
+ * globals (the visual runner sets its locale) and is pinned by MatrixTr and MatrixEn. They are interaction/accessibility stories and carry
  * the existing `no-visual` tag, written literally on each export because Storybook indexes tags statically; the visual
  * matrix already renders Matrix in both locales from its own locale axis.
  */
-function english(story: Story): Story {
+/** Pins a story to one locale and checks, before the story's own play, that the page really is in that locale. */
+function inLocale(story: Story, locale: "tr" | "en"): Story {
   return {
     ...story,
-    globals: { ...story.globals, locale: "en" },
+    globals: { ...story.globals, locale },
     play: async (context) => {
-      // Non-vacuous: the page really is English (lang and the editor's own heading) before the story's checks run.
-      const { en, tr } = FIELD_CONFIG_EDITOR_MESSAGES;
-      await expect(en.title).not.toBe(tr.title);
-      await expect(document.documentElement.lang).toBe("en");
-      await expect(within(context.canvasElement).getAllByText(en.title).length).toBeGreaterThan(0);
-      await expect(within(context.canvasElement).queryAllByText(tr.title)).toHaveLength(0);
+      // Non-vacuous: <html lang> and the editor's own heading are in the pinned locale, the other locale's heading absent.
+      const other = locale === "tr" ? "en" : "tr";
+      const own = FIELD_CONFIG_EDITOR_MESSAGES[locale].title;
+      const foreign = FIELD_CONFIG_EDITOR_MESSAGES[other].title;
+      await expect(own).not.toBe(foreign);
+      await expect(document.documentElement.lang).toBe(locale);
+      await expect(within(context.canvasElement).getAllByText(own).length).toBeGreaterThan(0);
+      await expect(within(context.canvasElement).queryAllByText(foreign)).toHaveLength(0);
       await story.play?.(context);
     },
   };
 }
 
+const turkish = (story: Story): Story => inLocale(story, "tr");
+const english = (story: Story): Story => inLocale(story, "en");
+
+export const MatrixTr: Story = { ...turkish(Matrix), tags: ["no-visual"] };
 export const MatrixEn: Story = { ...english(Matrix), tags: ["no-visual"] };
-export const AllSixTypesEn: Story = { ...english(AllSixTypes), tags: ["no-visual"] };
-export const StableKeysOnLabelEditEn: Story = { ...english(StableKeysOnLabelEdit), tags: ["no-visual"] };
-export const OptionKeyboardEditingEn: Story = { ...english(OptionKeyboardEditing), tags: ["no-visual"] };
-export const ValidationAssociationEn: Story = { ...english(ValidationAssociation), tags: ["no-visual"] };
-export const CodePointCounterEn: Story = { ...english(CodePointCounter), tags: ["no-visual"] };
-export const ReadOnlyAndDisabledEn: Story = { ...english(ReadOnlyAndDisabled), tags: ["no-visual"] };
-export const FocusSurvivesMovesToTheEndsEn: Story = { ...english(FocusSurvivesMovesToTheEnds), tags: ["no-visual"] };
-export const ServerProblemsAreNeverHiddenEn: Story = { ...english(ServerProblemsAreNeverHidden), tags: ["no-visual"] };
-export const ErrorsAreAssociatedAndIdsUniqueEn: Story = { ...english(ErrorsAreAssociatedAndIdsUnique), tags: ["no-visual"] };
-export const MultipleProblemsStayVisibleEn: Story = { ...english(MultipleProblemsStayVisible), tags: ["no-visual"] };
-export const DateBoundsSubmittedEn: Story = { ...english(DateBoundsSubmitted), tags: ["no-visual"] };
+export const AllSixTypes: Story = { ...turkish(allSixTypes), tags: ["no-visual"] };
+export const AllSixTypesEn: Story = { ...english(allSixTypes), tags: ["no-visual"] };
+export const StableKeysOnLabelEdit: Story = { ...turkish(stableKeysOnLabelEdit), tags: ["no-visual"] };
+export const StableKeysOnLabelEditEn: Story = { ...english(stableKeysOnLabelEdit), tags: ["no-visual"] };
+export const OptionKeyboardEditing: Story = { ...turkish(optionKeyboardEditing), tags: ["no-visual"] };
+export const OptionKeyboardEditingEn: Story = { ...english(optionKeyboardEditing), tags: ["no-visual"] };
+export const ValidationAssociation: Story = { ...turkish(validationAssociation), tags: ["no-visual"] };
+export const ValidationAssociationEn: Story = { ...english(validationAssociation), tags: ["no-visual"] };
+export const CodePointCounter: Story = { ...turkish(codePointCounter), tags: ["no-visual"] };
+export const CodePointCounterEn: Story = { ...english(codePointCounter), tags: ["no-visual"] };
+export const ReadOnlyAndDisabled: Story = { ...turkish(readOnlyAndDisabled), tags: ["no-visual"] };
+export const ReadOnlyAndDisabledEn: Story = { ...english(readOnlyAndDisabled), tags: ["no-visual"] };
+export const FocusSurvivesMovesToTheEnds: Story = { ...turkish(focusSurvivesMovesToTheEnds), tags: ["no-visual"] };
+export const FocusSurvivesMovesToTheEndsEn: Story = { ...english(focusSurvivesMovesToTheEnds), tags: ["no-visual"] };
+export const ServerProblemsAreNeverHidden: Story = { ...turkish(serverProblemsAreNeverHidden), tags: ["no-visual"] };
+export const ServerProblemsAreNeverHiddenEn: Story = { ...english(serverProblemsAreNeverHidden), tags: ["no-visual"] };
+export const ErrorsAreAssociatedAndIdsUnique: Story = { ...turkish(errorsAreAssociatedAndIdsUnique), tags: ["no-visual"] };
+export const ErrorsAreAssociatedAndIdsUniqueEn: Story = { ...english(errorsAreAssociatedAndIdsUnique), tags: ["no-visual"] };
+export const MultipleProblemsStayVisible: Story = { ...turkish(multipleProblemsStayVisible), tags: ["no-visual"] };
+export const MultipleProblemsStayVisibleEn: Story = { ...english(multipleProblemsStayVisible), tags: ["no-visual"] };
+export const DateBoundsSubmitted: Story = { ...turkish(dateBoundsSubmitted), tags: ["no-visual"] };
+export const DateBoundsSubmittedEn: Story = { ...english(dateBoundsSubmitted), tags: ["no-visual"] };
 
