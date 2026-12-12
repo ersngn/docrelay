@@ -22,7 +22,7 @@ namespace DocRelay.IntegrationTests.Api.Csrf;
 /// </summary>
 public sealed class FormBodyCsrfKestrelTests : IAsyncLifetime
 {
-    private WebApplication _app = null!;
+    private WebApplication? _app;
     private string _keys = "";
     private Uri _base = null!;
 
@@ -49,23 +49,34 @@ public sealed class FormBodyCsrfKestrelTests : IAsyncLifetime
         _app = ApiHost.Build(builder, ApiModuleCatalog.Endpoints);
         await _app.StartAsync(Ct);
         AssertConfiguration(_app.Services);
-        _base = new Uri(_app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single());
+        var addresses = _app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()
+                        ?? throw new InvalidOperationException("Kestrel exposes no server addresses.");
+        _base = new Uri(addresses.Addresses.Single());
     }
+
+    private WebApplication App => _app ?? throw new InvalidOperationException("The host did not start.");
 
     public async ValueTask DisposeAsync()
     {
-        await _app.StopAsync();
-        await _app.DisposeAsync();
-        Directory.Delete(_keys, recursive: true);
+        if (_app is not null) // null when InitializeAsync failed before Build; its own exception is the one to report
+        {
+            await _app.StopAsync();
+            await _app.DisposeAsync();
+        }
+
+        if (Directory.Exists(_keys))
+        {
+            Directory.Delete(_keys, recursive: true);
+        }
     }
 
     /// <summary>Six values of about 4 MiB (each under the form value limit), about 25 MB in all.</summary>
-    private static CountingBody Large(bool chunked = false, int values = 6, long? declared = null) =>
+    private static CountingBody Large(bool chunked = false, int values = 6) =>
         new("application/x-www-form-urlencoded",
         [
             ([.. Encoding.ASCII.GetBytes("k="), .. Enumerable.Repeat((byte)'v', 4_190_000), (byte)'&'], values),
             (Encoding.ASCII.GetBytes("end=1"), 1),
-        ], chunked, declared);
+        ], chunked);
 
     public static TheoryData<string> Cases() => ["25 MB with Content-Length", "25 MB chunked", "40 MB declared length"];
 
@@ -106,7 +117,7 @@ public sealed class FormBodyCsrfKestrelTests : IAsyncLifetime
         }
 
         var elapsed = clock.Elapsed;
-        var server = await _app.Services.GetRequiredService<FormReadRecorder>().WaitAsync(id);
+        var server = await App.Services.GetRequiredService<FormReadRecorder>().WaitAsync(id);
         var consumed = await body.ConsumedAsync();
         var allocatedDelta = GC.GetTotalAllocatedBytes(precise: true) - allocated;
         var line = $"SEC-CSRF-01 K1 {(FormBodyCsrfControl.Current ?? "default")} {name}: server {server.Status}, client {(int)status} {transportError}, " +

@@ -23,7 +23,9 @@ namespace DocRelay.IntegrationTests.Api.Csrf;
 /// <summary>
 /// SEC-CSRF-01 test kit (design §13). Oracles: a byte-counting request body (bytes the server accepted from the client) and
 /// an outermost startup filter that records, at the end of each request, whether the request's form was read
-/// (<c>IFormFeature.Form</c> non-null). All bodies are synthetic.
+/// (<c>IFormFeature.Form</c> non-null), the status the server answered and the endpoint that handled it. A form read that
+/// <em>throws</em> never sets <c>Form</c>; such a read is visible as the 500 it produced (T6), and for large bodies also
+/// through the byte count. All bodies are synthetic.
 /// </summary>
 internal static class FormBodyCsrfKit
 {
@@ -82,7 +84,7 @@ internal static class FormBodyCsrfKit
     /// <summary>Removes exactly the A1v validator registration (control hosts and the T15 startup tests only).</summary>
     public static void RemoveValidator(IServiceCollection services)
     {
-        var type = typeof(ApiPipeline).Assembly.GetType(ValidatorTypeName, throwOnError: true)!;
+        var type = typeof(ApiPipeline).Assembly.GetType(ValidatorTypeName, throwOnError: true)!; // throwOnError: never null
         var registrations = services
             .Where(d => d.ServiceType == typeof(IValidateOptions<AntiforgeryOptions>) && d.ImplementationType == type)
             .ToList();
@@ -104,18 +106,13 @@ internal static class FormBodyCsrfKit
     /// </summary>
     public static IReadOnlyList<Target> UnsafeProductionTargets(IServiceProvider services)
     {
-        var modules = ApiModuleCatalog.Endpoints.Select(static m => m.Name).ToHashSet(StringComparer.Ordinal);
         var targets = new List<Target>();
-        foreach (var endpoint in services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>())
+        foreach (var endpoint in ProductionEndpoints(services.GetRequiredService<EndpointDataSource>().Endpoints).OfType<RouteEndpoint>())
         {
-            var tags = endpoint.Metadata.GetOrderedMetadata<ITagsMetadata>().SelectMany(static t => t.Tags).ToList();
-            if (!tags.Any(modules.Contains))
-            {
-                continue;
-            }
-
-            var methods = endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods
-                ?? [HttpMethods.Post, HttpMethods.Put, HttpMethods.Patch, HttpMethods.Delete];
+            // An endpoint without method metadata, or with an empty method list, accepts every method.
+            var methods = endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods is { Count: > 0 } declared
+                ? declared
+                : [HttpMethods.Post, HttpMethods.Put, HttpMethods.Patch, HttpMethods.Delete];
             foreach (var method in methods.Where(static m => !HttpMethods.IsGet(m) && !HttpMethods.IsHead(m) && !HttpMethods.IsOptions(m) && !HttpMethods.IsTrace(m)))
             {
                 targets.Add(new Target(method, Fill(endpoint.RoutePattern), endpoint.DisplayName ?? endpoint.RoutePattern.RawText ?? "?"));
@@ -124,6 +121,24 @@ internal static class FormBodyCsrfKit
 
         return targets;
     }
+
+    /// <summary>
+    /// The production endpoints among <paramref name="endpoints"/>: those of a production module (by the module tag
+    /// <see cref="ApiPipeline.MapDocRelayApi"/> adds) and those mapped by the host outside any module (no tag at all, e.g.
+    /// <c>/health/live</c>). The test host's probe modules carry their own tags and are therefore never selected.
+    /// </summary>
+    public static IEnumerable<Endpoint> ProductionEndpoints(IEnumerable<Endpoint> endpoints)
+    {
+        var modules = ApiModuleCatalog.Endpoints.Select(static m => m.Name).ToHashSet(StringComparer.Ordinal);
+        return endpoints.Where(e =>
+        {
+            var tags = e.Metadata.GetOrderedMetadata<ITagsMetadata>().SelectMany(static t => t.Tags).ToList();
+            return tags.Count == 0 || tags.Any(modules.Contains);
+        });
+    }
+
+    /// <summary>Owner-reviewed list of production endpoints mapped outside any module (host level). Changes need review.</summary>
+    public static readonly IReadOnlySet<string> HostLevelEndpoints = new HashSet<string>(StringComparer.Ordinal) { "/health/live" };
 
     /// <summary>The route values of a pattern; only <c>guid</c>-constrained parameters are known (anything else fails).</summary>
     public static string Fill(RoutePattern pattern)
@@ -167,7 +182,8 @@ internal static class FormBodyCsrfKit
         request.Headers.Add(TestApiHost.PeerAddressHeader, NextPeer());
         using var response = await client.SendAsync(request, Ct);
         response.EnsureSuccessStatusCode();
-        var token = (await response.Content.ReadFromJsonAsync<JsonElement>(Ct)).GetProperty("token").GetString()!;
+        var token = (await response.Content.ReadFromJsonAsync<JsonElement>(Ct)).GetProperty("token").GetString()
+                    ?? throw new InvalidOperationException("The CSRF bootstrap returned no token.");
         var cookie = response.Headers.GetValues("Set-Cookie").Single(c => c.StartsWith(CsrfOptions.CookieName + "=", StringComparison.Ordinal));
         return (cookie.Split(';')[0][(CsrfOptions.CookieName.Length + 1)..], token);
     }
@@ -199,7 +215,7 @@ internal static class FormBodyCsrfKit
         public IReadOnlyDictionary<string, string> Headers { get; init; } = new Dictionary<string, string>();
     }
 
-    public sealed record Outcome(HttpStatusCode Status, string? Code, string? Title, string? ContentLanguage, bool FormRead, string Body);
+    public sealed record Outcome(HttpStatusCode Status, string? Code, string? Title, string? ContentLanguage, bool FormRead, string Body, string? Endpoint);
 
     public static async Task<Outcome> SendAsync(TestApiHost host, Probe probe)
     {
@@ -243,7 +259,7 @@ internal static class FormBodyCsrfKit
 
         using var response = await client.SendAsync(request, Ct);
         var body = await response.Content.ReadAsStringAsync(Ct);
-        var formRead = (await host.Services.GetRequiredService<FormReadRecorder>().WaitAsync(id)).FormRead;
+        var server = await host.Services.GetRequiredService<FormReadRecorder>().WaitAsync(id);
         string? code = null, title = null;
         if (response.Content.Headers.ContentType?.MediaType == "application/problem+json")
         {
@@ -252,7 +268,7 @@ internal static class FormBodyCsrfKit
             title = problem.RootElement.TryGetProperty("title", out var t) ? t.GetString() : null;
         }
 
-        return new Outcome(response.StatusCode, code, title, response.Content.Headers.ContentLanguage.SingleOrDefault(), formRead, body);
+        return new Outcome(response.StatusCode, code, title, response.Content.Headers.ContentLanguage.SingleOrDefault(), server.FormRead, body, server.Endpoint);
     }
 
     /// <summary>
@@ -298,7 +314,9 @@ internal static class FormBodyCsrfControl
             case "accept-tokens":
                 var original = services.Single(static d => d.ServiceType == typeof(IAntiforgery));
                 services.Remove(original);
-                services.AddSingleton<IAntiforgery>(sp => new AcceptingAntiforgery((IAntiforgery)ActivatorUtilities.CreateInstance(sp, original.ImplementationType!)));
+                var implementation = original.ImplementationType
+                    ?? throw new InvalidOperationException("IAntiforgery is expected to be registered by type (AddAntiforgery).");
+                services.AddSingleton<IAntiforgery>(sp => new AcceptingAntiforgery((IAntiforgery)ActivatorUtilities.CreateInstance(sp, implementation)));
                 return;
             default:
                 throw new InvalidOperationException($"Unknown {Variable} value '{Current}'.");
@@ -320,7 +338,7 @@ internal static class FormBodyCsrfControl
 }
 
 /// <summary>What the server did with a probed request: whether its form was read, and the status it answered.</summary>
-internal readonly record struct ServerSide(bool FormRead, int Status);
+internal readonly record struct ServerSide(bool FormRead, int Status, string? Endpoint);
 
 /// <summary>Records <see cref="ServerSide"/> for each probed request when the request has finished.</summary>
 internal sealed class FormReadRecorder
@@ -351,7 +369,8 @@ internal sealed class FormReadStartupFilter(FormReadRecorder recorder) : IStartu
             {
                 if (id.Length > 0)
                 {
-                    recorder.Record(id, new ServerSide(context.Features.Get<IFormFeature>()?.Form is not null, context.Response.StatusCode));
+                    recorder.Record(id, new ServerSide(context.Features.Get<IFormFeature>()?.Form is not null, context.Response.StatusCode,
+                        context.GetEndpoint()?.DisplayName));
                 }
             }
         });

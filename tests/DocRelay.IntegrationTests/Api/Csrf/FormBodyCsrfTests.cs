@@ -87,10 +87,17 @@ public sealed class FormBodyCsrfTests : IAsyncLifetime
                      "POST /api/v1/auth/session", "DELETE /api/v1/auth/session", "POST /api/v1/workspaces",
                      "POST /api/v1/workspaces/{id}/contacts", "PATCH /api/v1/workspaces/{id}/contacts/{id}",
                      "POST /api/v1/workspaces/{id}/contacts/{id}/archive", "POST /api/v1/workspaces/{id}/contacts/{id}/restore",
+                     "POST /health/live", "DELETE /health/live",
                  })
         {
             Assert.Contains(expected, templates);
         }
+
+        // Endpoints mapped outside any module are production endpoints too; they must match the owner-reviewed list.
+        var hostLevel = ProductionEndpoints(_host.Services.GetRequiredService<EndpointDataSource>().Endpoints)
+            .Where(static e => !e.Metadata.GetOrderedMetadata<ITagsMetadata>().SelectMany(static t => t.Tags).Any())
+            .OfType<RouteEndpoint>().Select(static e => "/" + e.RoutePattern.RawText?.TrimStart('/')).ToHashSet();
+        Assert.Equal(HostLevelEndpoints.Order(), hostLevel.Order());
 
         // Probe modules mapped by the test host are never selected (positive selection by production module tag).
         Assert.DoesNotContain(targets, static t => t.Path.Contains("/probe", StringComparison.OrdinalIgnoreCase));
@@ -110,18 +117,25 @@ public sealed class FormBodyCsrfTests : IAsyncLifetime
         Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
     }
 
-    // ---------- T4: unsafe methods on mapped paths that do not accept them (framework 405 endpoints) ----------
+    // ---------- T4: unsafe methods on paths mapped for other methods (framework 405 endpoints), and /health/live ----------
 
+    /// <summary>
+    /// <c>POST /auth/csrf</c> and <c>PUT /workspaces</c> are routed to the framework 405 endpoint. <c>/health/live</c> is
+    /// mapped for every method (<c>MapHealthChecks</c>), so an unsafe method reaches the health endpoint itself; either way
+    /// the endpoint is not CSRF-exempt and the check runs first.
+    /// </summary>
     [Theory]
-    [InlineData("POST", "/api/v1/auth/csrf")]
-    [InlineData("PUT", "/api/v1/workspaces")]
-    [InlineData("POST", "/health/live")]
-    public async Task T4_405_routes_reject_without_reading(string method, string path)
+    [InlineData("POST", "/api/v1/auth/csrf", "405")]
+    [InlineData("PUT", "/api/v1/workspaces", "405")]
+    [InlineData("POST", "/health/live", "health")]
+    public async Task T4_unmapped_methods_and_the_health_endpoint_reject_without_reading(string method, string path, string kind)
     {
         foreach (var body in new[] { CountingBody.UrlEncoded(), CountingBody.MultipartFile(), CountingBody.UrlEncoded(chunked: true) })
         {
             var outcome = await SendAsync(_host, new Probe { Method = method, Path = path, Content = body });
             await AssertRejectedUnreadAsync(outcome, body, $"{method} {path}");
+            Assert.NotNull(outcome.Endpoint);
+            Assert.Equal(kind == "405", outcome.Endpoint.Contains("405", StringComparison.Ordinal));
         }
     }
 
@@ -250,7 +264,7 @@ public sealed class FormBodyCsrfTests : IAsyncLifetime
     {
         var data = new TheoryData<string, bool>();
         foreach (var shape in new[] { "two header tokens", "two cookies, no header", "two cookies, forged header", "empty header", "non-base64url header",
-                     "header near the size limit", "cookie token in the header and the reverse" })
+                     "16 KiB header token", "cookie token in the header", "request token in the cookie" })
         {
             data.Add(shape, true);
             data.Add(shape, false);
@@ -272,8 +286,9 @@ public sealed class FormBodyCsrfTests : IAsyncLifetime
             "two cookies, forged header" => ([cookie2, cookie], ["forged-token"]),
             "empty header" => ([cookie], [""]),
             "non-base64url header" => ([cookie], ["!!not*base64url??"]),
-            "header near the size limit" => ([cookie], [new string('A', 16 * 1024)]),
-            "cookie token in the header and the reverse" => ([token], [cookie]),
+            "16 KiB header token" => ([cookie], [new string('A', 16 * 1024)]), // TestServer has no header limit; K1 runs on Kestrel
+            "cookie token in the header" => ([cookie], [cookie]),
+            "request token in the cookie" => ([token], [token]),
             _ => throw new ArgumentOutOfRangeException(nameof(shape)),
         };
         var body = withForm ? CountingBody.UrlEncoded() : CountingBody.Json();
@@ -323,36 +338,40 @@ public sealed class FormBodyCsrfTests : IAsyncLifetime
     {
         var canary = "seccsrf01canary" + Guid.NewGuid().ToString("N");
         var (cookie, token) = await AnonymousTokensAsync(_host);
-        var bodies = new List<string>();
+        var outcomes = new List<Outcome>();
         foreach (var target in UnsafeProductionTargets(_host.Services))
         {
-            bodies.Add((await SendAsync(_host, new Probe { Method = target.Method, Path = target.Path, Content = CountingBody.UrlEncoded(canary: canary) })).Body);
+            outcomes.Add(await SendAsync(_host, new Probe { Method = target.Method, Path = target.Path, Content = CountingBody.UrlEncoded(canary: canary) }));
         }
 
         foreach (var shape in MalformedShapes)
         {
-            bodies.Add((await SendAsync(_host, new Probe { Method = "POST", Path = Register, Content = MalformedBody(shape), Cookies = [cookie] })).Body);
+            outcomes.Add(await SendAsync(_host, new Probe { Method = "POST", Path = Register, Content = MalformedBody(shape), Cookies = [cookie] }));
         }
 
         var t7 = new StringContent($"__dr_csrf={Uri.EscapeDataString(token)}&canary={canary}", Encoding.ASCII, "application/x-www-form-urlencoded");
-        bodies.Add((await SendAsync(_host, new Probe { Method = "POST", Path = Register, Content = t7, Cookies = [cookie] })).Body);
+        outcomes.Add(await SendAsync(_host, new Probe { Method = "POST", Path = Register, Content = t7, Cookies = [cookie] }));
+
+        // Every request really reached the CSRF rejection (not a 429 or 404 short cut), so the scan below covers it.
+        Assert.All(outcomes, static o => Assert.Equal((HttpStatusCode.Forbidden, "CSRF_INVALID"), (o.Status, o.Code)));
+        var bodies = outcomes.Select(static o => o.Body).ToList();
 
         // The capture really ran at Trace over the framework categories, so an absence proves something.
         Assert.Contains(_logs.Events, static e => e.Level == LogLevel.Trace || e.Level == LogLevel.Debug);
         Assert.Contains(_logs.Events, static e => e.Category.StartsWith("Microsoft.AspNetCore.", StringComparison.Ordinal));
-        var secrets = new[] { canary, token, cookie };
-        Assert.Empty(Leaks(_logs, bodies, secrets));
+        var secrets = new Dictionary<string, string> { ["body canary"] = canary, ["token"] = token, ["cookie"] = cookie };
+        Assert.Empty(Leaks(_logs, bodies, secrets)); // reports labels only, never the values
 
         // Positive control: a log statement that echoes the canary is detected by the same scan.
         using var control = new EventCapture();
         control.CreateLogger("control").LogWarning("echo {Value}", canary);
-        Assert.NotEmpty(Leaks(control, [], secrets));
+        Assert.Equal(["body canary"], Leaks(control, [], secrets));
     }
 
-    private static List<string> Leaks(EventCapture logs, IEnumerable<string> bodies, IEnumerable<string> secrets)
+    private static List<string> Leaks(EventCapture logs, IEnumerable<string> bodies, IReadOnlyDictionary<string, string> secrets)
     {
         var texts = logs.Events.Select(static e => $"{e.Category} {e.Message} {e.Exception} {string.Join(' ', e.Fields.Values)}").Concat(bodies).ToList();
-        return [.. secrets.Where(s => texts.Any(t => t.Contains(s, StringComparison.Ordinal)))];
+        return [.. secrets.Where(s => texts.Any(t => t.Contains(s.Value, StringComparison.Ordinal))).Select(static s => s.Key)];
     }
 
     // ---------- T14: localized problem details ----------
@@ -418,14 +437,44 @@ public sealed class FormBodyCsrfTests : IAsyncLifetime
     }
 
     [Fact]
-    public void T15_the_production_composition_registers_the_validator_exactly_once_with_validate_on_start()
+    public void T15_the_production_composition_registers_the_validator_exactly_once()
+    {
+        var builder = ProductionBuilder();
+        var type = typeof(BuildingBlocks.Endpoints.ApiPipeline).Assembly.GetType(ValidatorTypeName, throwOnError: true)!; // throwOnError: never null
+        Assert.Single(builder.Services, d => d.ServiceType == typeof(IValidateOptions<AntiforgeryOptions>) && d.ImplementationType == type);
+    }
+
+    /// <summary>
+    /// The A1v mechanism itself: <c>ValidateOnStart</c> registers the antiforgery options with the host's startup validator,
+    /// which rejects a late override before any pipeline is built (refusal does not depend on the antiforgery services
+    /// being constructed). The shipped composition passes the same validator.
+    /// </summary>
+    [Fact]
+    public async Task T15d_the_startup_validator_rejects_the_effective_fallback_before_the_pipeline_is_built()
+    {
+        var shipped = ProductionBuilder();
+        await using (var app = shipped.Build())
+        {
+            app.Services.GetRequiredService<IStartupValidator>().Validate();
+        }
+
+        var overridden = ProductionBuilder();
+        overridden.Services.PostConfigure<AntiforgeryOptions>(static o => o.SuppressReadingTokenFromFormBody = false);
+        await using (var app = overridden.Build())
+        {
+            var failure = Assert.Throws<OptionsValidationException>(() => app.Services.GetRequiredService<IStartupValidator>().Validate());
+            Assert.Equal(typeof(AntiforgeryOptions), failure.OptionsType);
+            Assert.Contains(nameof(AntiforgeryOptions.SuppressReadingTokenFromFormBody), failure.Message, StringComparison.Ordinal);
+        }
+    }
+
+    private static WebApplicationBuilder ProductionBuilder()
     {
         var builder = WebApplication.CreateBuilder();
         builder.Configuration["ConnectionStrings:" + BuildingBlocks.Infrastructure.Persistence.PersistenceServiceCollectionExtensions.RuntimeConnectionStringName] =
             "Host=127.0.0.1;Port=1;Database=unreachable;Username=docrelay_app;Timeout=1";
         ApiHost.ConfigureServices(builder);
-        var type = typeof(BuildingBlocks.Endpoints.ApiPipeline).Assembly.GetType(ValidatorTypeName, throwOnError: true)!;
-        Assert.Single(builder.Services, d => d.ServiceType == typeof(IValidateOptions<AntiforgeryOptions>) && d.ImplementationType == type);
+        return builder;
     }
 
     private static Dictionary<string, string?> KeySettings(string keys) => new()
@@ -497,20 +546,17 @@ public sealed class FormBodyCsrfTests : IAsyncLifetime
     [Fact]
     public void T16_no_production_endpoint_binds_forms_or_is_csrf_exempt()
     {
-        var modules = ApiModuleCatalog.Endpoints.Select(static m => m.Name).ToHashSet(StringComparer.Ordinal);
-        var production = _host.Services.GetRequiredService<EndpointDataSource>().Endpoints
-            .Where(e => e.Metadata.GetOrderedMetadata<ITagsMetadata>().SelectMany(static t => t.Tags).Any(modules.Contains))
-            .ToList();
-        Assert.True(production.Count >= 13, $"only {production.Count} production endpoints scanned");
+        var production = ProductionEndpoints(_host.Services.GetRequiredService<EndpointDataSource>().Endpoints).ToList();
+        Assert.True(production.Count >= 14, $"only {production.Count} production endpoints scanned");
         Assert.Empty(FormBindingViolations(production));
     }
 
     [Fact]
-    public void T16_control_test_only_form_binding_endpoints_are_each_detected()
+    public async Task T16_control_test_only_form_binding_endpoints_are_each_detected()
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.Services.AddAntiforgery();
-        var app = builder.Build();
+        await using var app = builder.Build();
         app.MapPost("/file", static (IFormFile file) => file.Length).WithDisplayName("file");
         app.MapPost("/collection", static (IFormCollection form) => form.Count).WithDisplayName("collection");
         app.MapPost("/from-form", static ([FromForm] string value) => value).WithDisplayName("from-form");
@@ -519,10 +565,14 @@ public sealed class FormBodyCsrfTests : IAsyncLifetime
         app.MapPost("/from-form-disabled", static ([FromForm] string value) => value).DisableAntiforgery().WithDisplayName("from-form-disabled");
         app.MapPost("/webhook", static () => Results.NoContent()).DisableCsrf().WithDisplayName("webhook");
         app.MapPost("/json", static (JsonProbeBody body) => body.Name).WithDisplayName("json");
-        var endpoints = ((IEndpointRouteBuilder)app).DataSources.SelectMany(static d => d.Endpoints).ToList();
+        app.MapPost("/module-file", static (IFormFile file) => file.Length).WithTags("Contacts").WithDisplayName("module-file");
+        app.MapPost("/probe-file", static (IFormFile file) => file.Length).WithTags("Probe").WithDisplayName("probe-file");
+        // The same production selection as T1 and the production scan: host-level (untagged) and module-tagged endpoints.
+        var endpoints = ProductionEndpoints(((IEndpointRouteBuilder)app).DataSources.SelectMany(static d => d.Endpoints)).ToList();
+        Assert.DoesNotContain(endpoints, static e => e.DisplayName == "probe-file");
 
         var violations = FormBindingViolations(endpoints);
-        foreach (var name in new[] { "file", "collection", "from-form", "file-disabled", "collection-disabled", "from-form-disabled", "webhook" })
+        foreach (var name in new[] { "file", "collection", "from-form", "file-disabled", "collection-disabled", "from-form-disabled", "webhook", "module-file" })
         {
             Assert.Contains(violations, v => v.StartsWith(name + ":", StringComparison.Ordinal));
         }

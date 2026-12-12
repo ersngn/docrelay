@@ -41,11 +41,13 @@ public sealed class FormBodyCsrfSessionTests(PostgresFixture fixture) : IAsyncLi
         var owner = _kit.Owner.Browser;
         Assert.NotNull(owner.SessionCookie);
         var (contact, etag) = await _kit.ContactAsync();
-        var targets = new (string Method, string Path)[]
-        {
-            ("POST", Contacts), ("PATCH", $"{Contacts}/{contact:D}"), ("POST", $"{Contacts}/{contact:D}/archive"), ("POST", "/api/v1/workspaces"),
-            ("DELETE", "/api/v1/auth/session"),
-        };
+        // Every enumerated unsafe production endpoint (acceptance criterion 1, session-only), plus the owner's real workspace
+        // and contact, so the routes that do exist for this session are covered too.
+        var targets = UnsafeProductionTargets(_kit.Host.Services).Select(static t => (t.Method, t.Path))
+            .Concat([("POST", Contacts), ("PATCH", $"{Contacts}/{contact:D}"), ("POST", $"{Contacts}/{contact:D}/archive"),
+                ("POST", $"{Contacts}/{contact:D}/restore")])
+            .ToList();
+        Assert.True(targets.Count >= 14, $"only {targets.Count} session targets");
         foreach (var (method, path) in targets)
         {
             foreach (var body in new[] { CountingBody.UrlEncoded(), CountingBody.MultipartFile(), CountingBody.UrlEncoded(chunked: true) })

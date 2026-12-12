@@ -119,7 +119,23 @@ internal sealed class TestApiHost : IAsyncDisposable
 
         var app = ApiHost.Build(builder, [.. ApiModuleCatalog.Endpoints, new PipelineProbeEndpoints(), new Billing.EntitlementProbeEndpoints(),
             new DocRelay.Tests.RequirementConsumer.Endpoints.RequirementFieldsProbeEndpoints()]);
-        await app.StartAsync();
+        try
+        {
+            await app.StartAsync();
+        }
+        catch
+        {
+            // A host that refuses to start (for example an options validation failure) is still disposed, and its owned key
+            // directory deleted, before the failure is reported.
+            await app.DisposeAsync();
+            if (ownedKeyDirectory is not null && Directory.Exists(ownedKeyDirectory))
+            {
+                Directory.Delete(ownedKeyDirectory, recursive: true);
+            }
+
+            throw;
+        }
+
         return new TestApiHost(app, ownedKeyDirectory);
     }
 

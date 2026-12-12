@@ -448,7 +448,7 @@ oracle waits (bounded, no sleeps) for the sender to finish.
 | Run | Result |
 |---|---|
 | Unchanged production code (test-first) | 68 tests at that point: 32 failed, all for the intended reasons — the form read on every enumerated route, 405 route, multipart and chunked shape, the session browser (T5), T6b and the no-header T10b form variants; **500** for all five T6 shapes; the form-field token accepted (T7: 415 anonymous, 400 session); the startup invariant absent (T15); K1: forms read on Kestrel (25 MB, both transfer modes) |
-| A1 + A1v | all pass (after the T9 split below: 71 tests) |
+| A1 + A1v | all pass: 71 tests after the T9 split below; **74** after the review fixes (§20.5) |
 
 **K1 on real Kestrel (A1 + A1v):** 25 MB with `Content-Length`: server 403, client 403, form not read, 153 ms; 25 MB
 chunked: 403, not read, 59 ms; 40 MB declared (above Kestrel's 30 MB `MaxRequestBodySize`): server 403, not read, 38 ms;
@@ -471,12 +471,60 @@ form asserts the actual 415, unread. Without a token, CSRF still answers 403 fir
 
 | Control | How | Result |
 |---|---|---|
-| **Fallback restored (principal)** | `DOCRELAY_SEC_CSRF_01_CONTROL=fallback`: exactly-one A1v removal + `PostConfigure(false)`; each host asserts the resolved `IOptions<AntiforgeryOptions>` value is `false` | 26 failures: T1–T3 (6), T4 (3), T5, T6 (5 × 500), T6b, T7 ×2 (415, 400), T9a0, T10b no-header form variants (2), T14 ×2, K1 ×3 (forms read; 40 MB → server 500); the oracle reported 70 form reads; the control-applied assertion never failed |
-| Every token accepted | `DOCRELAY_SEC_CSRF_01_CONTROL=accept-tokens` (`IsRequestValidAsync` → true) | 42 failures incl. T10, all T10b, T17, T1–T7; T11 still passes (Origin/HTTPS run first) |
+| **Fallback restored (principal)** | `DOCRELAY_SEC_CSRF_01_CONTROL=fallback`: exactly-one A1v removal + `PostConfigure(false)`; each host asserts the resolved `IOptions<AntiforgeryOptions>` value is `false` | final tests: **28 of 74 fail**, every form-read test among them; first run (68 tests): 26 failures: T1–T3 (6), T4 (3), T5, T6 (5 × 500), T6b, T7 ×2 (415, 400), T9a0, T10b no-header form variants (2), T14 ×2, K1 ×3 (forms read; 40 MB → server 500); the oracle reported 70 form reads; the control-applied assertion never failed |
+| Every token accepted | `DOCRELAY_SEC_CSRF_01_CONTROL=accept-tokens` (`IsRequestValidAsync` → true) | final tests: 48 of 74 fail; first run: 42 failures incl. T10, all T10b, T17, T1–T7; T11 still passes (Origin/HTTPS run first) |
 | `Origin`/HTTPS checks removed | temporary edit of `ApiSecurity.cs` | all 12 T11 cases fail (415; plain HTTP → **500** from the framework SSL check, which the HTTPS check normally pre-empts) |
 | Authorization before CSRF | temporary swap in `ApiPipeline.cs` | T1–T3 and T6 fail (401 before 403); T9a0 JSON and no-body-metadata variants fail (added after the first swap run showed that the form variant alone is routed to the 415 endpoint) |
 | TR resource removed | temporary removal of `CSRF_INVALID` from `ProblemMessages.tr.resx` | T14 TR fails (English title) |
 | A1 assignment removed | temporary edit of `ApiPipeline.cs` | every host refuses to start (`OptionsValidationException` from A1v) — T15 (c) control and proof that A1v guards A1 |
 | A1v removed (permanent) | T15 control test | the same late `PostConfigure(false)` host starts |
+| `ValidateOnStart()` removed (reviewer R2) | temporary edit of `ApiPipeline.cs` | before the review fix T15a/b still passed (the pipeline build validates anyway: fail-closed, but the named mechanism was untested); after it, **T15d fails** |
 | T13 scan (permanent) | a log statement echoing the canary | detected |
 | T16 scan (permanent) | test-only `IFormFile`, `IFormCollection`, `[FromForm]` endpoints, each also with `.DisableAntiforgery()`, and a `DisableCsrf()` endpoint | each detected; a JSON endpoint is not |
+
+### 20.5 Independent reviews (Opus, read-only, on `74a3591`)
+
+**Code review: changes requested, Minor only (no Blocker, no Major). Security review: no Blocker, no Major.** All findings
+were resolved in the follow-up commit (or are recorded for the owner); the reviewers' reproduction requests were run.
+
+| Finding | Disposition |
+|---|---|
+| CR-m1 T9 (a) deviates from the approved matrix (415, not 401) | reasoning confirmed by the reviewer (no hidden regression; order still proven by T9a JSON and T9a0 JSON / no-body variants, which fail under the swap control). **Owner acknowledgment requested: OD-SEC-7 (§20.6)** |
+| CR-m2 / SR-m2 `ValidateOnStart` not proven; test name overclaimed | R2 reproduced (T15a/b green without it). Added **T15d**: the host's `IStartupValidator` rejects a late `PostConfigure(false)` before any pipeline is built and accepts the shipped composition; it fails when `ValidateOnStart()` is removed. Test renamed |
+| CR-m3 host lifetime on failure paths | `TestApiHost.StartAsync` disposes the app and its owned key directory when start fails, then rethrows; T16 control app `await using`; K1 `DisposeAsync` null-guarded |
+| CR-m4 empty method metadata enumerated as nothing | an empty `HttpMethods` list now counts as every unsafe method |
+| CR-m5 session-only coverage narrower than criterion 1 | T5 iterates every enumerated unsafe production endpoint (plus the owner's real contact routes, incl. restore) |
+| SR-m1 endpoints outside modules invisible to T1/T16 | one shared production selection (module-tagged **or** untagged host-level endpoints; probe modules carry their own tags); T1 asserts the host-level set equals the owner-reviewed list `{ /health/live }`; T16 scans the same set; its control adds a module-tagged and an untagged `IFormFile` endpoint (detected) and a probe-tagged one (excluded) |
+| Nit: oracle wording | the kit states that a throwing read never sets `Form` and is visible as its 500 (T6) or the byte count |
+| Nit: T13 statuses not asserted; values printed on failure | every T13 request asserts 403 `CSRF_INVALID`; the scan reports labels only |
+| Nit: T10b shapes | swapped tokens split into two cases; "near the limit" renamed "16 KiB header token" (TestServer has no header limit) |
+| Nit / R3: `/health/live` is not a 405 route | correct: `MapHealthChecks` maps every method, so unsafe methods reach the health endpoint itself (still CSRF-checked). T4 now asserts the endpoint kind (405 endpoint for the two others, the health endpoint for `/health/live`). §3 and §13 T4 call it a 405 route; this record supersedes that label |
+| Nit: ADR wording | "the antiforgery token check never reads or parses a request body" (framework form binding stays excluded by T16) |
+| Nit: dead parameter, null-forgiving | removed; `!` replaced by explicit exceptions or justified (`throwOnError`) |
+| Nit: K1 10 s bound | kept (generous; observed 31–153 ms) |
+| R1 scope | `git diff --name-status 9893b1a..74a3591`: the 8 expected files; `src`: `ApiPipeline.cs` (+9) and the validator only; no `catch`, `LoggerMessage`, body limit, `DisableCsrf` or package change; design §1–§19 unchanged since `0b1dcb6` (no removed lines) |
+| R4 untagged endpoints | addressed by SR-m1's control |
+
+### 20.6 Residuals and owner items (not changed by this package)
+
+| Id | Item |
+|---|---|
+| **OD-SEC-7** (acknowledgment requested) | T9 (a) as implemented: an anonymous caller with a valid token sending a body media type the endpoint does not accept gets **415 before 401** (routing selects the framework 415 endpoint, which has no authorization). Pre-existing, identical with the fallback control, not an authorization bypass or data oracle (security review). Design §7 "Precedence" and §13 T9 (a) read "401"; this record supersedes them for unaccepted media types |
+| OD-SEC-6 → SEC-BOOTSTRAP-01 | public bootstrap writes still bind JSON (host default ≈ 30 MB) before their shared quota; RR-7 (20 MB → 500) remains an observation without a root cause |
+| Transport | network reception, Kestrel draining (25 MB drained after the 403) and connection occupancy are not prevented; K1 covers HTTP/1.1 on loopback only (no HTTP/2/3, no real proxy) |
+| T02 SR-m2 | only #1, #2, #7 for routes that require authentication; admission, fairness, bounded reading and resource lifetime stay open; a future multipart endpoint must read only after CSRF and authorization with its own bounded reader (convention + T16) |
+| Key-ring truthfulness | a replica without a usable key answers 403 `CSRF_INVALID` to writes (T17), not 503; pre-existing; a possible separate owner item (answer 503 when the key ring is not ready) |
+| 405/415 framework endpoints | carry no rate-limit metadata, so such requests skip per-endpoint limits (cheap now: 403/415 without a read); an anonymous token holder can tell 415 from 401 per route. Pre-existing observations |
+| Conventions | no code mutates `AntiforgeryOptions` after start or replaces `IOptions`/`IOptionsFactory`/`IAntiforgery`; no pre-CSRF body reader (review + T1–T4) |
+
+### 20.7 Verification
+
+- `dotnet build DocRelay.slnx -c Release`: 0 warnings, 0 errors.
+- Full backend suite (`dotnet test --solution DocRelay.slnx -c Release --no-build --filter-not-trait "Category=RemoteAws"`)
+  on `74a3591`'s code: 3 226 tests, 3 210 passed, 5 skipped (opt-in characterizations and N/A contract rows), **11 failed:
+  all `DocRelay.Spikes.StorageScanner.BrowserCorsTests`, "Playwright is not installed"** in this local worktree (CI's
+  backend job installs it); no other failure. The SEC-CSRF-01 namespace after the review fixes: 74/74.
+- Repository checks: hygiene, script unit tests, `backlog.py validate`, `check_dependency_plan.py`,
+  `generate_problem_resources.py --check`, `openapi_exception_controls.py`: all pass.
+- CI classification (`ci_scope.py`): **backend** only (documentation paths need no scope).
+- Not run locally: portal unit/E2E suites (frontend not affected and not selected by the classifier).
