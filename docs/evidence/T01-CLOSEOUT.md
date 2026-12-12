@@ -138,8 +138,8 @@ the source was restored byte-for-byte and `git status -- src` was clean. All **1
 
 | Control | Result |
 |---|---|
-| an option "move down" icon button with an empty accessible name (component) | axe `button-name` fails 13: 6 TR stories, their 6 EN variants and `Matrix`/`MatrixTr`/`MatrixEn` (no play functions, so axe is what failed) |
-| the `maxFiles` input without a label (component) | axe `label` fails 12: 5 TR stories, their 5 EN variants, `EnglishCopy` and the three Matrix stories |
+| an option "move down" icon button with an empty accessible name (component) | axe `button-name` fails 13: 5 TR interaction stories, their 5 EN variants and `Matrix`/`MatrixTr`/`MatrixEn` (no play functions, so axe is what failed) |
+| the `maxFiles` input without a label (component) | axe `label` fails 12: 4 TR interaction stories, their 4 EN variants, `EnglishCopy` and the three Matrix stories |
 | default locale flipped to `en` (`preview.tsx`) | all 26 still pass: the pinned TR stories stay Turkish (final review m-3) |
 | default flipped to `en` **and** the TR pin removed | exactly the 12 pinned TR exports fail on the locale guard, so the guard is not vacuous |
 
@@ -179,9 +179,14 @@ original test** and the strengthened one; the source was restored and `git statu
 An instance constant getter does not compile: analyzer CA1822 is an error in this repository. That is why the
 constant-getter control is static.
 
-**Residual limit (recorded).** A non-accessor method that both carries a hand-applied `[CompilerGenerated]` attribute
-and has a record-plumbing name is still trusted by attribute. Closing that would need IL comparison with the compiler's
-synthesized bodies, which is beyond this package's scope.
+**Residual limit (recorded).** The `[CompilerGenerated]` attribute is still trusted in two places:
+- on any non-accessor method, whatever its name;
+- on the three record-plumbing special-name members (`get_EqualityContract`, `op_Equality`, `op_Inequality`).
+
+A deliberately hand-written member carrying a hand-applied attribute would therefore pass, for example an
+`EqualityContract` override. Closing this would need IL comparison with the compiler's synthesized bodies, which is
+beyond this package's scope. Accessors outside those three names are not trusted by attribute: they must have
+auto-property IL.
 
 ## 6. Final verification (local, macOS Arm64, .NET SDK 10.0.405 / runtime 10.0.16; rerun after the review fixes)
 
@@ -233,7 +238,13 @@ synthesized bodies, which is beyond this package's scope.
 - **Confirmed unchanged:** no production, API, permission, RLS, dependency, workflow or baseline change; no weakened
   security check; SR-m1/SR-m2 and the memory limitations preserved.
 
-A focused confirmation of these dispositions was obtained before the PR.
+**Focused confirmation at `d20b5d7`.**
+- **Code reviewer:** M-1, m-1, m-2, m-3 and n-1 to n-4 confirmed; it agrees with keeping n-5 and n-6.
+- **Security reviewer:** Nit-1 and Nit-2 confirmed, the scope confirmed unchanged and nothing weakened.
+- **Documentation nits it raised**, all fixed in the following commit:
+  - the TM-35 per-story control breakdown in §4;
+  - the residual-limit wording in §5 and in the TM-57 matrix row;
+  - this paragraph's own timing.
 
 ## 8. Preserved, unchanged
 
