@@ -6,7 +6,7 @@
 - **Authorization:** investigation confirmation and **design only**. No production code, permanent test, permission,
   CI, dependency or gate change before the owner's separate design approval.
 - **Branch / base:** `task/SEC-CSRF-01-form-body-csrf` from `main` `9893b1a695da1d512ec685dd16d146d217ffe500`.
-- **Status:** design **revision 1**, for the architect review and the owner design approval.
+- **Status:** design **revision 2** (architect round 1 applied, §18), for the owner design approval.
 
 ## 1. Preflight (2026-12-12)
 
@@ -21,235 +21,282 @@
 
 ## 2. Scope and non-goals
 
-**In scope:** confirmation of the OD-T02-18 finding against the production pipeline; root cause; affected endpoint
-categories; the smallest supported remediation; the error-contract and behaviour matrix; security invariants; a
-test-first matrix with negative controls.
+**In scope:** confirmation against the production pipeline; root cause; affected endpoint categories; the smallest
+supported remediation; the error-contract and behaviour matrix; invariants; the programming contract; a test-first
+matrix with negative controls.
 
 **Non-goals:** implementation; any change to the header-token contract, HTTPS or `Origin` enforcement, cookies,
-sessions, authorization, rate limits, the middleware order, or public bootstrap access; new dependencies or
-infrastructure; T02 work.
+sessions, authorization, rate limits, the middleware order or public bootstrap access; new dependencies or
+infrastructure; the public-bootstrap JSON body size (§13, a separate item); T02 work.
 
-## 3. The existing pipeline (sources read)
+## 3. The existing pipeline
 
 | Element | Fact | Source |
 |---|---|---|
-| Accepted contract | every unsafe method on every endpoint needs HTTPS, an exact allowed `Origin` and "a valid `X-CSRF-Token`, checked by ASP.NET Core antiforgery … with cookie `__Host-dr-csrf`"; webhooks opt out with `DisableCsrf()` and verify a provider signature | ADR-014 :81–:88; API §2 :14 ("require `X-CSRF-Token` plus strict Origin check for every browser mutation (also sign-in, token exchange and OTP)"); API-04 :77 (missing/bad CSRF → 403) |
+| Accepted contract | every unsafe method needs HTTPS, an exact allowed `Origin` and "a valid `X-CSRF-Token`, checked by ASP.NET Core antiforgery … with cookie `__Host-dr-csrf`"; webhooks opt out with `DisableCsrf()` and verify a provider signature | ADR-014 :81–:88; API §2 :14; API-04 :77 |
+| Contract per operation | `openapi.yaml` declares `X-CSRF-Token` on **106 of 108** unsafe operations (including the multipart `uploadContactCsv`); the two without it are `receiveEmailWebhook` and `receiveBillingWebhook` | `openapi.yaml` |
 | Accepted order | rate limiter → authentication → CSRF → authorization → endpoints | ADR-014 :61; `ApiPipeline.cs:144–147` |
-| Antiforgery configuration | `HeaderName = X-CSRF-Token`, **`FormFieldName = "__dr_csrf"`**, cookie `__Host-dr-csrf` (HttpOnly, Secure, SameSite=Strict, Path=/); `SuppressReadingTokenFromFormBody` not set (framework default `false`) | `ApiPipeline.cs:59–69` |
-| Session binding | antiforgery tokens carry the session id as additional data | `ApiDataProtection.cs:111–132`; ADR-015 A8.5 |
-| Middleware | `CsrfProtectionMiddleware`: skips safe methods and `DisableCsrf` endpoints; otherwise requires HTTPS, an allowed `Origin`, then `IAntiforgery.IsRequestValidAsync`; failure → 403 `CSRF_INVALID` | `ApiSecurity.cs:103–141` |
-| Token bootstrap | `GET /api/v1/auth/csrf` (public) issues the pre-auth token; recipient and platform bootstrap routes are specified but not implemented | `IdentityEndpoints.cs:94`; API :111–:116, §2 :14 |
-| Exception mapping | only `BadHttpRequestException` is mapped to its status; any other exception → 500 `INTERNAL_ERROR` | `ApiPipeline.cs:115–122` |
-| `DisableCsrf` users | none | repository search |
-| Request-body ownership | endpoints own their body reads (typed JSON binding or the module's reader); nothing in `src` calls `ReadFormAsync` or binds forms; only the antiforgery token store reads forms | repository search |
+| Antiforgery configuration | `HeaderName = X-CSRF-Token`, `FormFieldName = "__dr_csrf"`, cookie `__Host-dr-csrf` (HttpOnly, Secure, SameSite=Strict, Path=/); `SuppressReadingTokenFromFormBody` not set (framework default `false`) | `ApiPipeline.cs:59–69` |
+| Session binding | tokens carry the session id as additional data | `ApiDataProtection.cs:111–132`; ADR-015 A8.5 |
+| Middleware | `CsrfProtectionMiddleware`: skips safe methods and `DisableCsrf` endpoints; for every other request **with a matched endpoint** requires HTTPS, an allowed `Origin`, then `IAntiforgery.IsRequestValidAsync` (`ApiSecurity.cs:120`); failure → 403 `CSRF_INVALID`. An unmatched path has no endpoint and is not checked | `ApiSecurity.cs:103–141` |
+| Token bootstrap | `GET /api/v1/auth/csrf` (public, 30/min per replica) issues an anonymous-bound token | `IdentityEndpoints.cs:94`; ADR-015 :783 |
+| Exception mapping | only `BadHttpRequestException` is mapped to its status; any other exception → 500 | `ApiPipeline.cs:115–122` |
+| Problem writing | `ApiProblem` does not log; the only CSRF-related logs are the framework's antiforgery events | `ApiProblem.cs` |
+| Pre-endpoint body readers | none in `src` (no `ReadFormAsync`, `EnableBuffering`, request logging or decompression); only the framework antiforgery token store | repository search; architect round 1 |
+| Framework antiforgery middleware | the app registers `IAntiforgery` and never calls `UseAntiforgery`, so `WebApplication` inserts the framework middleware ahead of the app's routing, where it sees no endpoint and does nothing today | RR-3 (§4) |
 
-**Mapped unsafe production routes (the affected surface today):**
+**Affected surface today (every route the CSRF middleware checks):**
 
 | Category | Routes | Authentication |
 |---|---|---|
-| Public bootstrap | `POST /auth/register`, `POST /auth/email/verify`, `POST /auth/email/resend`, `POST /auth/session` (sign-in) | `AllowAnonymous` (CSRF still required) |
-| Authenticated business writes | `DELETE /auth/session` (sign-out), `POST /workspaces`, `POST /workspaces/{w}/contacts`, `PATCH …/contacts/{c}`, `POST …/contacts/{c}/archive`, `POST …/contacts/{c}/restore` | business session |
-| Recipient writes | none implemented (A01–A03 later); would share the middleware and options | – |
-| Ops writes | none implemented; would share the middleware and options | – |
-| Safe methods | every GET/HEAD/OPTIONS/TRACE; no CSRF check, no body read by it | – |
-| Webhooks | none (`DisableCsrf` unused) | – |
+| Public bootstrap writes | `POST /auth/register`, `POST /auth/email/verify`, `POST /auth/email/resend`, `POST /auth/session` | `AllowAnonymous` (CSRF still required) |
+| Authenticated business writes | `DELETE /auth/session`, `POST /workspaces`, `POST /workspaces/{w}/contacts`, `PATCH …/contacts/{c}`, `POST …/contacts/{c}/archive`, `POST …/contacts/{c}/restore` | business session |
+| **Unsafe method on a mapped path that does not accept it** | e.g. `POST /auth/csrf`, `PUT /workspaces`, `POST /health/live`: routed to the framework's 405 endpoint, which has no `CsrfExemptMetadata`, so the CSRF check (and today's form read) runs | – |
+| Recipient writes, Ops writes | none implemented; they would use the same middleware and options | – |
+| Safe methods | no CSRF check | – |
+| Webhooks | none implemented (`DisableCsrf` unused) | – |
 
 ## 4. Confirmation (isolated local tests; bounded; synthetic)
 
-**Environment:** `TestApiHost` (TestServer) built with `ApiHost.Build` and the real `ApiModuleCatalog.Endpoints`, i.e.
-the production middleware and the production `/auth`, Workspaces and Contacts routes; anonymous and test-session
-clients; bodies streamed through a byte-counting `HttpContent`. "Bytes consumed" are bytes accepted by the server's
-request pipe; **49 152** is the pipe buffer when the server reads nothing. Temporary test classes were used and
-deleted; nothing was committed. Two modes: **baseline** (unchanged) and **prototype** (test-host-only
-`AntiforgeryOptions.SuppressReadingTokenFromFormBody = true`; production code unchanged).
-
-**OD-T02-18 evidence (preserved, probe route `POST /api/v1/probe/workspaces/{w}/items`):** anonymous form 1 000 × 4 KiB
-pairs → all 4 100 000 B read, 403; 7 × 4 000 000 B pairs → all 28 000 028 B read, 403; one 8 MiB value → ≈ 4.24 MB
-read, **500**; JSON 8 MiB, form without `Origin`, form over HTTP → nothing read, 403 (T02 design §19).
-
-**SEC-CSRF-01 results (production routes):**
+**Environment:** `TestApiHost` (TestServer) built with `ApiHost.Build` and the real `ApiModuleCatalog.Endpoints`
+(production middleware and the production `/auth`, Workspaces and Contacts routes); bodies through a byte-counting
+`HttpContent`. "Bytes consumed" are bytes accepted by the TestServer request pipe; **49 152** is that pipe's buffer when
+the application reads nothing (a TestServer property, not production transport behaviour). Two modes: **baseline**
+(unchanged) and **prototype** (test-host-only `SuppressReadingTokenFromFormBody = true`). Temporary test classes were
+used and deleted; nothing was committed; production code unchanged.
 
 | Case | Baseline | Prototype |
 |---|---|---|
-| anonymous form 4.1 MB → `POST /workspaces/{w}/contacts` | 403 `CSRF_INVALID`, **4 100 000 B read** | 403, 49 152 (not read) |
-| anonymous form → `POST /auth/session` (sign-in) | 403, **all read** | 403, not read |
-| anonymous form → `POST /auth/register` | 403, **all read** | 403, not read |
-| anonymous form → `POST /auth/email/verify` | 403, **all read** | 403, not read |
-| anonymous form → `DELETE /auth/session` (sign-out) | 403, **all read** | 403, not read |
-| anonymous form → `POST /workspaces` | 403, **all read** | 403, not read |
-| anonymous form, one 8 MiB value → contacts | **500 `INTERNAL_ERROR`**, ≈ 4.23 MB read | **403 `CSRF_INVALID`**, not read |
-| anonymous JSON 8 MiB → contacts | 403, not read | 403, not read |
-| anonymous form, no `Origin` | 403, not read | 403, not read |
-| anonymous form over HTTP | 403, not read | 403, not read |
-| session + valid header token, form body → contacts | passes CSRF → endpoint 400 `VALIDATION_FAILED` | same |
-| session + valid header token, JSON → contacts | passes CSRF → endpoint 400 `VALIDATION_FAILED` (synthetic invalid body) | same |
-| session + **form-field token only** (no header) → contacts | **passes CSRF** → endpoint 400 | **403 `CSRF_INVALID`** |
-| session + invalid header token, 4.1 MB form | 403, not read | 403, not read |
+| anonymous urlencoded 4.1 MB → contacts, sign-in, register, verify, sign-out (`DELETE`), workspaces | 403 `CSRF_INVALID`; **whole body read** on every route | 403; not read |
+| anonymous **multipart, one 4 MiB file part** → contacts, register | 403; **whole body read** | 403; not read |
+| anonymous urlencoded → `POST /auth/csrf`, `POST /health/live` (405 routes) | 403; **whole body read** | 403; not read |
+| anonymous urlencoded, one 8 MiB value | **500 `INTERNAL_ERROR`** (≈ 4.2 MB read) | 403; not read |
+| anonymous urlencoded, 1 100 small pairs (`ValueCountLimit` 1 024) | **500** | 403 |
+| anonymous multipart **without boundary** | **500** | 403 |
+| anonymous JSON 8 MiB; form without `Origin`; form over HTTP | 403; not read | 403; not read |
+| session + valid header, form or JSON → contacts | passes CSRF → endpoint 400 | same |
+| session + **form-field token only** | **passes CSRF** → endpoint 400 | **403** |
+| session + invalid header + 4.1 MB form | 403; not read | same |
+| **RR-7:** anonymous client with a valid anonymous token, 20 MB JSON → `POST /auth/register` | whole body read (endpoint JSON binding), then 500 in this host (cause not established; the host has no identity database) | not affected by this package |
+| **RR-3:** minimal host, `AddAntiforgery` without `UseAntiforgery`, an endpoint with an `IFormFile` parameter | `InvalidOperationException: … contains anti-forgery metadata, but a middleware was not found that supports anti-forgery` (a 500 in a real host) | – |
 
-**Root cause (confirmed).** The middleware calls `IAntiforgery.IsRequestValidAsync` for every unsafe request with HTTPS
-and an allowed `Origin`. The framework's token store looks for the request token in the configured header and,
-**when the header is absent and the request has a form content type**, reads and parses the whole form body
-(`HttpRequest.ReadFormAsync`) to look for the form field, unless `SuppressReadingTokenFromFormBody` is set. DocRelay
-never set it, so any client (anonymous included) can make the API buffer and parse up to the host default
-(30 000 000 B) of form data before the 403. A form key or value above the framework's limits (2 048 / 4 194 304)
-throws `AntiforgeryValidationException("Unable to read the antiforgery request token from the posted form")` wrapping
-`InvalidDataException`, raised inside `CsrfProtectionMiddleware.InvokeAsync` (`ApiSecurity.cs:117`); the global
-handler maps it to 500. The order (CSRF before authorization) is accepted and is not the defect; the form fallback is
-an unintended framework default that the accepted contract never included.
+**Not completed at design stage:** chunked (no `Content-Length`) variants (the attempt failed in the test harness itself
+with `ObjectDisposedException`, so no result is claimed); RR-4 (non-generating replica without a usable key) and RR-5
+(real Kestrel). All three move to the implementation tests (T3, T17, K1 in §12).
+
+**Root cause (confirmed).** For a request without a header token and with a form content type (`HasFormContentType`:
+`application/x-www-form-urlencoded` or `multipart/form-data`), the framework's antiforgery token store reads and parses
+the whole form (`ReadFormAsync`) to look for the form field, unless `SuppressReadingTokenFromFormBody` is set. Both
+`IsRequestValidAsync` and `ValidateRequestAsync` use that store, and `IsRequestValidAsync` reads the tokens before it
+checks for the cookie, so anonymous requests without a cookie trigger the read. Multipart file parts above the memory
+threshold are buffered to temporary files. Form-limit violations (value > 4 194 304, key > 2 048, > 1 024 values,
+missing or long boundary, multipart header limits, and on Kestrel a declared length above `MaxRequestBodySize`) throw
+`AntiforgeryValidationException` wrapping `InvalidDataException`/`IOException` from `ApiSecurity.cs:120`, which the
+global handler maps to 500. The accepted order is not the defect; the form fallback is an unintended framework default
+outside the accepted contract.
 
 ## 5. Alternatives
 
-| Option | Description | Assessment |
-|---|---|---|
-| **A1. `SuppressReadingTokenFromFormBody = true` (recommended)** | the supported framework switch (documented in the 10.0.16 reference assembly); the token store reads only the header | smallest change (one option); matches the accepted contract exactly; no ordering, status or bootstrap change for header clients |
-| A2. defense in depth: catch `AntiforgeryValidationException` in the middleware → 403 `CSRF_INVALID` | maps any remaining antiforgery read failure to the contract's 403 instead of 500 | complementary; with A1 the form path no longer throws, so it guards future framework or configuration drift; small code (OD-SEC-1) |
-| A3. reject form content types in the middleware before antiforgery | a content-type gate | changes observable behaviour beyond CSRF (a status for unsupported media types before CSRF); duplicates endpoint responsibilities; rejected |
-| A4. authenticate before CSRF | reorder the pipeline | contradicts ADR-014 :61 and breaks public bootstrap (sign-in, register need CSRF without a session); rejected |
-| A5. custom `IAntiforgeryTokenStore` | own header-only store | more code for the same effect as A1; rejected |
-| A6. lower form limits | smaller `FormOptions` | still parses before authorization; leaves the 500 path; rejected |
+| Option | Assessment |
+|---|---|
+| **A1. `SuppressReadingTokenFromFormBody = true` (recommended)** | supported option (present in the 10.0.16 reference assembly); the store reads only the header; covers both form types, both validation APIs, any length or chunking; one line |
+| **A1v. startup options validation (recommended)** | an `IValidateOptions<AntiforgeryOptions>` with `ValidateOnStart` that fails startup if the option is `false` (standards §12); enforces the configuration at runtime start |
+| A2. catch `AntiforgeryValidationException` around `IsRequestValidAsync` only → 403, with one stable `LoggerMessage` event carrying only the exception type | unreachable with A1 (`DefaultAntiforgery` already turns deserialization and cryptographic failures into `false`; only the form read throws); defense in depth against drift; optional (OD-SEC-1) |
+| A3. content-type gate before antiforgery | changes observable behaviour beyond CSRF; rejected |
+| A4. authenticate before CSRF | contradicts ADR-014 :61 and public bootstrap; rejected |
+| A5. custom token store | more code for A1's effect; rejected |
+| A6. lower form limits | still parses; keeps 500 paths; rejected |
 
 ## 6. Proposed remediation (design; not implemented)
 
-1. In `AddDocRelayApi` (`ApiPipeline.cs`), set `options.SuppressReadingTokenFromFormBody = true` in the existing
-   `AddAntiforgery` configuration. Nothing else in the configuration changes.
-2. (OD-SEC-1, recommended) In `CsrfProtectionMiddleware`, treat an `AntiforgeryValidationException` from
-   `IsRequestValidAsync` as an invalid token: 403 `CSRF_INVALID`, nothing logged beyond the existing problem logging (no
-   token, no body).
-3. `FormFieldName = "__dr_csrf"` becomes inert. Keep it (smallest diff) or remove it to avoid implying support
-   (OD-SEC-2; recommendation: remove, with a comment that only the header is supported).
-4. No change to `CsrfOptions`, the cookie, the session binding, `Origin`/HTTPS checks, the order, bootstrap endpoints,
-   problem codes or localization. No new dependency.
-
-**Compatibility (§9) shows no legitimate client sends the form-field token.**
+1. `ApiPipeline.cs` `AddAntiforgery`: `options.SuppressReadingTokenFromFormBody = true`.
+2. Startup validation (A1v): fail fast when the option is `false`.
+3. (OD-SEC-1) A2, scoped to the `IsRequestValidAsync` call only (never `next`), 403 `CSRF_INVALID` (truthful: the
+   store reads the form only when the header token is absent, so the request carried no valid header token), and one
+   `LoggerMessage` warning with the exception type name only, so drift is visible rather than silent. 403 rather than
+   the 400 suggested in T02 §19, for that reason.
+4. `FormFieldName`: keep with a comment ("inert: the header is the only supported transport"); it cannot be unset, and
+   removing the line only restores the framework default name (OD-SEC-2).
+5. Nothing else changes (cookie, session binding, `Origin`/HTTPS, order, bootstrap, codes, localization); no new
+   dependency.
 
 ## 7. Error-contract and behaviour matrix (before → after)
 
-| Category / situation | Accepted behaviour (contract) | Observed (baseline) | Proposed | Body bytes read by the CSRF check | Contract change |
+| Category / situation | Accepted (contract) | Observed (baseline) | Proposed | Application body read by CSRF | Contract change |
 |---|---|---|---|---|---|
-| Public bootstrap write, valid header token, JSON | passes CSRF → endpoint | as accepted | unchanged | 0 | no |
-| Public bootstrap write, no header, form body | 403 `CSRF_INVALID` | 403 after reading the whole form | 403, nothing read | **0** (was all) | no |
-| Authenticated business write, valid header, JSON | passes → authorization → endpoint | as accepted | unchanged | 0 | no |
-| Authenticated business write, no header, form body (anonymous or session) | 403 | 403 after reading the form | 403, nothing read | **0** | no |
-| Form key/value above framework limits, no header | 403 | **500 `INTERNAL_ERROR`** | 403 `CSRF_INVALID` | **0** | no (corrects an unintended 500) |
-| Form-field token only (cookie, no header) | not a supported transport (header required) | **accepted** (passes CSRF) | 403 `CSRF_INVALID` | 0 | no (aligns with the contract; owner acknowledgement, OD-SEC-3) |
-| Invalid or malformed header token | 403 | 403, nothing read | unchanged | 0 | no |
-| Missing header, JSON | 403 | 403, nothing read | unchanged | 0 | no |
-| Missing or foreign `Origin` | 403 | 403, nothing read | unchanged | 0 | no |
-| Plain HTTP | 403 | 403, nothing read | unchanged | 0 | no |
-| Missing or expired session on an authenticated write | CSRF first (403 if the token is not valid for the current principal), then 401 | as accepted | unchanged | 0 | no |
-| Unsupported content type with a valid header | endpoint behaviour (typed JSON binding → 415 by the framework; Contacts' reader → 400) | as accepted | unchanged | the endpoint's own read | no |
-| Safe methods | no CSRF check | as accepted | unchanged | 0 | no |
-| Recipient / Ops writes | same contract | not implemented | inherit the fix | 0 | no |
-| Webhooks (`DisableCsrf`) | signature instead | none exist | unchanged | – | no |
+| Bootstrap write, valid header, JSON | passes CSRF → endpoint | as accepted | unchanged | none (the endpoint reads its JSON, §13) | no |
+| Bootstrap write, no header, form (urlencoded or multipart) | 403 | 403 after reading the form | 403 | **none** (was all) | no |
+| Authenticated write, valid header, JSON | passes → authorization → endpoint | as accepted | unchanged | none | no |
+| Authenticated write, no header, form (anonymous or session) | 403 | 403 after reading the form | 403 | **none** | no |
+| 405 route (unsafe method on a mapped path), form | 403 (CSRF runs first) | 403 after reading the form | 403 | **none** | no |
+| Form exceeding framework limits or malformed multipart, no header | 403 | **500** | 403 | **none** | no (corrects unintended 500s) |
+| Form-field token only (cookie, no header) | header required | **accepted** | 403 | none | no (aligns with the contract; OD-SEC-3) |
+| Invalid / malformed header token | 403 | 403, not read | unchanged | none | no |
+| Missing header, JSON | 403 | 403, not read | unchanged | none | no |
+| Missing, foreign or list `Origin`; plain HTTP | 403 | 403, not read | unchanged | none | no |
+| Anonymous with a valid anonymous token on an authenticated route | CSRF passes, then 401 | as accepted | unchanged | none | no |
+| Expired session | the token was bound to the old session → 403 before 401 | as accepted | unchanged | none | no |
+| Unsupported content type with a valid header | endpoint behaviour (typed JSON binding → 415; Contacts' reader → 400) | as accepted | unchanged | the endpoint's own read | no |
+| Key ring cannot unprotect the token on a write (non-generating replica) | – | 403 `CSRF_INVALID` before any 503 (`DefaultAntiforgery` swallows the failure); sign-in's 503 comes from inside the endpoint, after CSRF | unchanged (pre-existing; characterization T17) | none | no |
+| Safe methods; unmatched paths | no CSRF check | as accepted | unchanged | none | no |
+| Recipient / Ops writes | same contract | not implemented | inherit the fix (enforced by T1's enumeration) | none | no |
 
-**Precedence:** 429 → 403 `CSRF_INVALID` → 401 → endpoint (415/400/…) is unchanged; the only status changes are the
-two rows marked in bold in the "Observed" column (500 → 403; form-field token accepted → 403).
+**Precedence:** 429 → 403 `CSRF_INVALID` → 401 → endpoint (415/400/…) is unchanged. The only status changes are 500 →
+403 for oversized or malformed forms, and accepted → 403 for the unsupported form-field token transport.
 
 ## 8. Security invariants
 
-| # | Invariant | Mechanism | Test |
+| # | Invariant | Mechanism | Tests |
 |---|---|---|---|
-| 1 | CSRF validation never parses form bodies | A1 | SEC-1, SEC-2 |
-| 2 | an anonymous protected write cannot trigger body parsing before rejection | A1 (CSRF rejects before any read); JSON already unread | SEC-1..3 |
-| 3 | public bootstrap keeps CSRF protection | unchanged middleware; header still required | SEC-4, SEC-5 |
-| 4 | valid authenticated requests keep working | header path unchanged | SEC-6, existing suites |
-| 5 | invalid tokens stay rejected | unchanged | SEC-7 |
-| 6 | `Origin` and HTTPS enforcement intact | unchanged, checked before antiforgery | SEC-8, SEC-9 |
-| 7 | tenant and recipient authorization unchanged | no change after CSRF | existing authorization suites |
-| 8 | malformed or oversized form data cannot cause an antiforgery 500 | A1 (no read) + A2 (exception → 403) | SEC-10, SEC-11 |
-| 9 | no token, body or PII in errors or logs | unchanged problem writer; A2 logs nothing new | SEC-12 (log scan) |
-| 10 | compatible with T02 SR-m2 | removes the only pre-authentication body read for unsafe routes | SEC-1..3 on every mapped unsafe route |
+| 1 | CSRF validation never parses form bodies | A1, A1v | T1–T4 |
+| 2 | an anonymous request to a route that requires authentication cannot trigger application body reads or parses before 401/403 | A1 (CSRF rejects before any read; JSON was never read) | T1–T5, T9a |
+| 3 | public bootstrap keeps CSRF protection | unchanged | T7, T8 |
+| 4 | valid authenticated requests keep working | header path unchanged | T8, REG |
+| 5 | invalid tokens stay rejected | unchanged | T7, T10 |
+| 6 | `Origin` and HTTPS intact | unchanged, before antiforgery | T11 |
+| 7 | tenant and recipient authorization unchanged | no change after CSRF | T12 |
+| 8 | no antiforgery-related 500 from form data | A1 (no read), A1v, A2 | T6 |
+| 9 | no token, body or PII in errors or logs | unchanged problem writer; A2 logs the exception type only | T13 |
+| 10 | compatible with T02 SR-m2 **for routes that require authentication** | removes the CSRF form read before authentication on those routes | T1–T5 |
+
+**Residual (not changed here):** public bootstrap writes bind JSON with no application-level size bound (only the host
+default of about 30 MB applies) before their shared quota; anyone can obtain an anonymous token. See §13 and OD-SEC-6.
 
 ## 9. Compatibility
 
-| Client | Token transport | Evidence |
+| Client | Transport | Evidence |
 |---|---|---|
-| Portal browser code (identity, contacts, workspaces) | `X-CSRF-Token` header from `GET /auth/csrf`, kept in memory | `identityApi.ts`, `contactApi.ts`, `workspaceApi.ts` |
-| Portal server gateway | forwards only `x-csrf-token` and the two API cookies; **refuses non-JSON bodies with 415 before calling the API** | `identityGateway.ts:39`, `:147`; `identityGateway.test.ts` ("a body that is not JSON … is refused before the API is called") |
-| Portal forms | `<form method="post" onSubmit=…>` without an API `action`; submitted by script through the clients above | `SignInForm.tsx:106`, `SignupForm.tsx:117`, `AccountCompletionForm.tsx`, `ContactFormDrawer.tsx:334`, `OnboardingForm.tsx:177` |
-| Portal E2E (`e2e`, `e2e-identity`) | header through the portal | `signin.spec.ts`, `identity.spec.ts`, `contacts-support.ts`, … |
-| .NET integration tests | header (`CsrfOptions.HeaderName`) via `CreateBrowserClientAsync`; no test uses `__dr_csrf` | `TestApiHost.cs:126–160`; repository search |
-| Marketing site | no API mutation (founding forms are mocks) | `docs/marketing`, CLAUDE.md |
+| Contract | `X-CSRF-Token` declared on 106 of 108 unsafe operations; never a form field | `openapi.yaml` |
+| Portal browser code | header from `GET /auth/csrf`, kept in memory | `identityApi.ts:10, :88, :98`; `contactApi.ts:76–97, :141–156`; `workspaceApi.ts:32–52` |
+| Portal gateways | forward only `x-csrf-token` and the API cookies; refuse non-JSON bodies with 415 before calling the API | `identityGateway.ts:39, :147` (+ test "a body that is not JSON … is refused before the API is called"); `workspacesGateway.ts:173–176` (Contacts and Workspaces; archive and restore send no body) |
+| Portal forms | `<form method="post" onSubmit=…>` without an API `action`; submitted by script | `SignInForm.tsx:106`, `SignupForm.tsx:117`, `AccountCompletionForm.tsx:191, :308`, `ContactFormDrawer.tsx:334`, `OnboardingForm.tsx:177` |
+| E2E and .NET tests | header (`CreateBrowserClientAsync`); no `__dr_csrf`, `FormUrlEncodedContent` or `FormData` client use | repository search; architect round 1 |
+| Marketing | no API calls | repository search |
 | Recipient, Ops, third parties | none exist | – |
 
-The repository search is supported by runtime evidence: the gateway test proves form bodies never reach the API, and
-the prototype run proves header clients behave identically. **No legitimate client depends on the form field**, so no
-compatibility decision is needed. Residual: a client outside the repository (none is known for the MVP API) would now
-get 403 (OD-SEC-3 acknowledges this).
+**Threat model:** the API may be reachable directly, not only through the portal, so the gateways are not a mitigation
+for invariant 2; the fix is in the API. **No legitimate client depends on the form field**; a client outside the
+repository (none is known) would now get 403 (OD-SEC-3).
 
-## 10. Failure modes
+## 10. Programming contract
+
+| Rule | Enforced by |
+|---|---|
+| The token store never reads forms | A1 + A1v (startup fails otherwise) + T1–T4 |
+| Every unsafe production endpoint is covered | T1 enumerates unsafe endpoints from the production `EndpointDataSource` (`ApiModuleCatalog.Endpoints`, synthetic route values), so new recipient and Ops routes are covered automatically |
+| No production endpoint uses framework form binding (`IFormFile`, `[FromForm]`), which would require `UseAntiforgery` and today fails with a 500 (RR-3) | T16: endpoint-metadata scan — no `IAntiforgeryMetadata { RequiresValidation: true }`, no unreviewed `CsrfExemptMetadata` |
+| No pre-CSRF body reader is added | **convention** (code review); T1's oracle detects a read in tests |
+| A future multipart endpoint (e.g. `uploadContactCsv`) reads its body only after CSRF and authorization, with its own bounded reader | **convention**, recorded as an obligation for the story that adds it |
+
+## 11. Failure modes
 
 | Situation | After the remediation |
 |---|---|
-| Anonymous form body of any size, no header | 403 before any read; Kestrel discards the unread body under its normal limits |
-| Client aborts mid-body | the request ends; nothing was read by the CSRF check; no resource held |
+| Anonymous form body of any size or shape, no header | 403 before any application read; no temporary files; the transport discards or drains the unread body under its own limits (verified on Kestrel, K1) |
+| Client aborts mid-body | the request ends; nothing was read by CSRF |
 | Header present but invalid | 403; body not read (as today) |
-| Framework or configuration drift re-enables form reading | SEC-1/SEC-2 fail (body read observed); A2 still maps an exception to 403 |
-| Antiforgery key ring unavailable | unchanged behaviour (ADR-015 A8.5: 503 on `/auth/csrf` and sign-in) |
+| Configuration drift re-enables form reading | startup fails (A1v); if the framework changes behaviour, A2 maps the exception to 403 and logs a warning; T1 fails in CI |
+| Key ring cannot unprotect tokens on a non-generating replica | unchanged: 403 `CSRF_INVALID` on writes (pre-existing, characterized by T17; any truthfulness change is a separate owner item) |
 
-## 11. Acceptance criteria
+## 12. Acceptance criteria
 
-1. Every mapped unsafe route rejects an anonymous form-encoded request without a header token with 403 `CSRF_INVALID`
-   after reading no body bytes beyond the transport buffer.
-2. No antiforgery-related 500 for oversized or malformed form data.
-3. Header-token requests (bootstrap and authenticated) behave exactly as before; all existing CSRF, identity,
-   contacts, workspaces and portal suites pass unchanged.
+1. On every unsafe production endpoint, an anonymous (and a session-only) request with a form body (urlencoded or
+   multipart, with or without `Content-Length`) and no header token gets 403 `CSRF_INVALID`, and the application does
+   not read or parse the body (`IFormFeature.Form` stays null; bytes consumed stay below a fixed ceiling).
+2. No antiforgery-related 500 for any form shape or size.
+3. Header-token requests behave exactly as before; all existing suites pass unchanged.
 4. A form-field-only token is rejected with 403.
 5. `Origin`, HTTPS, invalid-token and order behaviour unchanged.
 6. TR/EN problem responses unchanged.
-7. No token, body or PII in logs or problem bodies.
+7. No token, cookie, body content or PII in logs or problem bodies.
+8. The host refuses to start with the form fallback enabled (A1v).
 
-## 12. Test-first matrix (permanent tests to be written only after design approval)
+## 13. Test-first matrix (permanent tests only after design approval)
 
-Bounded, deterministic; integration tests on `TestApiHost` with the production pipeline and a byte-counting request
-body; no volume testing.
+Integration tests on `TestApiHost` with the production pipeline; oracles: a byte-counting request body (assert ≤ a fixed
+256 KiB ceiling against bodies of at least 4 MiB; wait for the sender to finish through a `TaskCompletionSource` with a
+bounded timeout, no sleeps) and an outermost test `IStartupFilter` that records `IFormFeature.Form is null` at the end
+of the request. Session cases use `realAuthentication: true`. **Principal negative control:** the test host restores
+the fallback (`SuppressReadingTokenFromFormBody = false`, A1v disabled in that host); the control bodies stay under the
+framework form limits so the control reads the whole body (rather than throwing), and T1–T5 must then fail.
 
-| Id | Scenario | Expected | Negative control |
-|---|---|---|---|
-| SEC-1 | anonymous form (4 MiB, many pairs) to **every** mapped unsafe route, allowed `Origin`, HTTPS | 403 `CSRF_INVALID`; bytes read ≤ transport buffer | **principal control: restore the form-body fallback (`SuppressReadingTokenFromFormBody = false`) → the full body is read and the test fails** |
-| SEC-2 | session cookie, no header, form body | 403; body not read | same principal control |
-| SEC-3 | anonymous JSON (8 MiB) | 403; not read | – (unchanged path; guards against a future content-type-specific read) |
-| SEC-4 | public sign-in and registration with a valid header token (JSON) | unchanged success/validation outcomes (existing identity tests) | the header check removed → existing CSRF tests fail |
-| SEC-5 | email verification and resend with a valid header (JSON); password reset when it exists (not implemented today) | unchanged | – |
-| SEC-6 | authenticated business writes (contacts, workspaces, sign-out) with a valid header | unchanged | – |
-| SEC-7 | invalid, malformed, missing header token (JSON and form) | 403; not read | token validation bypassed → accepted |
-| SEC-8 | missing, foreign, list-valued `Origin` | 403; not read | `Origin` check removed |
-| SEC-9 | plain HTTP | 403; not read | HTTPS check removed |
-| SEC-10 | form key/value beyond the framework limits, no header | 403, never 500 | fallback restored (→ 500); A2 removed with the fallback restored (→ 500) |
-| SEC-11 | form-field-only token (cookie + `__dr_csrf` body field, no header) | 403 | fallback restored → accepted |
-| SEC-12 | log capture for SEC-1, SEC-10, SEC-11 | no token, body content or form values in logs | a log statement that echoes the token |
-| SEC-13 | client aborts during an anonymous form upload | request ends; no exception logged as 500; no resource left (no reservation exists in this pipeline) | – |
-| SEC-14 | TR and EN `Accept-Language` on SEC-1 and SEC-11 | localized `CSRF_INVALID` titles | – |
-| SEC-15 | recipient session writes and Ops routes | not applicable today (no routes); the same tests are an obligation of A01–A03 and the Ops stories | – |
-| REG | existing suites: `ApiPipelineTests` CSRF cases, `IdentityHttpTests`, `BusinessSessionTests`, `ContactApiTests`, `ContactHardeningTests`, workspace tests, portal gateway and E2E | all pass unchanged | – |
+| # | Invariant | Setup | Expected | Negative control (must fail) |
+|---|---|---|---|---|
+| T1 | 1, 2 | every unsafe production endpoint enumerated from `EndpointDataSource`; anonymous, HTTPS, allowed `Origin`, no cookie or header; urlencoded 1 000 × 4 KiB | 403; `Form` null; bytes ≤ ceiling | fallback restored: body read, `Form` non-null |
+| T2 | 1, 2 | as T1 with multipart: (a) one 4 MiB file part, (b) many small fields | same | same |
+| T3 | 1, 2 | T1/T2 chunked (no `Content-Length`) | same | same |
+| T4 | 1, 2 | 405 routes (`POST /auth/csrf`, `PUT /workspaces`, `POST /health/live`) with a form body | 403; not read | same |
+| T5 | 2 | real session cookie, no header, 4 MiB urlencoded and multipart → contacts and workspaces | 403; not read | same |
+| T6 | 8 | no header: value > 4 MiB, key > 2 048, > 1 024 pairs, multipart without boundary, boundary > 128, malformed encoding | 403, never 500; no Error-level log | fallback restored and A2 absent → 500; with A2 → 403 (only if A2 approved) |
+| T7 | 5, contract | cookie + valid token in `__dr_csrf`, no header: anonymous → `/auth/register`; session → contacts | 403 | fallback restored → passes CSRF (endpoint 415/400) |
+| T8 | 3, 4 | header-token JSON: register, verify, resend, sign-in; workspace create; contacts create, update, archive, restore; sign-out | existing outcomes and codes unchanged | header removed → 403 |
+| T9 | precedence | (a) anonymous with a valid anonymous token + form → authenticated route; (b) valid header + form → register; (c) valid header + form → contacts | (a) 401, not read; (b) 415; (c) 400 | CSRF and authorization swapped, or a forced form read → statuses or bytes differ |
+| T10 | 5 | forged, other-session or pre-sign-in token + 4 MiB form | 403; not read | `IsRequestValidAsync` stubbed true → accepted |
+| T11 | 6 | no, foreign, list, duplicate or `null` `Origin`; plain HTTP; with form and with JSON | 403; not read | `Origin` or HTTPS check removed → passes |
+| T12 | 7 | existing tenant and authorization suites (API-02, API-03) | unchanged | existing |
+| T13 | 9 | Trace-level log capture (including `Microsoft.AspNetCore.*`) over T1, T6, T7 with a unique body canary and the issued token and cookie values | none of them in logs or problem bodies | a test log statement that echoes the canary |
+| T14 | i18n | TR and EN on T1 and T7 | localized title; `Content-Language` set | resource removed |
+| T15 | config | host started with the fallback enabled | startup fails (A1v) | validator removed → host starts |
+| T16 | contract | endpoint metadata scan | no `IAntiforgeryMetadata { RequiresValidation: true }`; no unreviewed `CsrfExemptMetadata` | a test-only `IFormFile` endpoint is detected |
+| T17 | characterization | non-generating replica without a usable key; `POST /auth/session` | records the actual status (expected 403) | – |
+| K1 | transport | real Kestrel on loopback, prototype configuration: anonymous 25 MB urlencoded with and without `Content-Length`; a declared 40 MB length | 403 quickly, no parse; connection drained or closed within Kestrel's limits; memory delta recorded | baseline: the 40 MB case gives 500 |
+| REG | – | `ApiPipelineTests` CSRF cases, `IdentityHttpTests`, `BusinessSessionTests`, `ContactApiTests`, `ContactHardeningTests`, workspace tests, portal gateway tests and E2E | pass unchanged | – |
 
-## 13. Relationship to T02 (SR-m2)
+## 14. Relationship to T02 (SR-m2) and the public-bootstrap residual
 
-The fix removes the only pre-authentication body read on unsafe routes. After it is merged and verified, T02-T01 can
-claim SR-m2 #1, #2 and #7 for its unsafe routes (T02 design §19 condition). T02 remains suspended until this package
-is implemented, reviewed, merged and verified (owner instruction).
+- After merge and verification, T02-T01 can claim SR-m2 #1, #2 and #7 for its routes, which all require
+  authentication (T02 design §19 condition). T02 stays suspended until then.
+- **Not claimed:** public bootstrap writes still read their JSON body (up to the host default) before the shared quota,
+  and RR-7 showed a 20 MB JSON body to `/auth/register` being read fully and ending in a 500 in the test host (cause not
+  established). A body bound on the four bootstrap routes (and the cause of that 500) is a separate follow-up item
+  (OD-SEC-6); this package does not widen to it.
 
-## 14. ADR and contract
+## 15. ADR and contract
 
-No ADR or API contract amendment is required: ADR-014 and API §2 already specify the header as the token transport.
-Optional clarification (OD-SEC-4): add one sentence to ADR-014's CSRF section, "the token is read from the header only;
-form-body token transport is not supported", recorded with the implementation.
+No ADR or API contract amendment is required: ADR-014, API §2 and `openapi.yaml` already specify the header. Optional
+clarification (OD-SEC-4): one sentence in ADR-014's CSRF section, "the token is read from the header only; form-body
+token transport is not supported", recorded with the implementation.
 
-## 15. Implementation plan (after approval) and effort
+## 16. Implementation plan (after approval) and effort
 
-One PR on this branch: the option (and A2 if approved), the SEC-1..SEC-14 tests written first (failing on the current
-code where the invariant is new), negative controls on fresh builds, full backend and portal verification, independent
-code and security reviews, automatic CI. Estimate: 6–10 h.
+One PR on this branch: A1, A1v (and A2 if approved), the §13 tests written first (T1–T7 failing on the current code),
+negative controls on fresh builds, K1 on real Kestrel, T17, full backend and portal verification, independent code and
+security reviews, automatic CI. Estimate: 10–16 h.
 
-## 16. Open owner decisions
+## 17. Open owner decisions
 
 | Id | Decision | Recommendation |
 |---|---|---|
-| OD-SEC-1 | include A2 (antiforgery exception → 403) as defense in depth | approve |
-| OD-SEC-2 | remove the inert `FormFieldName` setting | approve (remove) |
-| OD-SEC-3 | acknowledge the two behaviour changes (oversized form 500 → 403; form-field-only token → 403) as contract-conforming | acknowledge |
-| OD-SEC-4 | add the one-sentence clarification to ADR-014 with the implementation | approve |
+| OD-SEC-1 | include A2 (scoped catch → 403 with a type-only warning) in addition to A1 and A1v | optional; approve as low-cost defense in depth |
+| OD-SEC-2 | `FormFieldName`: keep with a comment (it cannot be unset) | keep |
+| OD-SEC-3 | acknowledge the behaviour changes (form-limit and malformed-multipart 500 → 403; form-field-only token → 403) as contract-conforming | acknowledge |
+| OD-SEC-4 | one-sentence clarification in ADR-014 with the implementation | approve |
+| OD-SEC-5 | A1v startup validation | approve |
+| OD-SEC-6 | public-bootstrap JSON body bound (and the RR-7 500) as a separate follow-up work package | authorize separately; not part of SEC-CSRF-01 |
 
-## 17. Architect review
+## 18. Architect review
 
-Pending (`architect-reviewer`, Opus).
+### Round 1: revision 1 (`d3b3446`), 2026-12-12 (`architect-reviewer`, Opus)
+
+**Verdict: revise.** No Blocker; A1 confirmed as the right and smallest fix. 2 Major, 7 Minor, 5 Nit; all applied:
+
+| Finding | Disposition |
+|---|---|
+| M1 multipart, chunked and other 500 triggers untested | multipart and the other triggers reproduced (§4: RR-1, RR-6, no-boundary); chunked moved to T3 (the design-stage attempt failed in the harness, no result claimed); T2, T3, T6 |
+| M2 "only pre-authentication read" overclaimed | invariant 10 and §14 re-scoped to routes that require authentication; public-bootstrap JSON read named as a residual; RR-7 run (full read, 500); OD-SEC-6 |
+| m1 405 routes; enumeration | §3 row; RR-2 reproduced; T1 enumerates endpoints; T4 |
+| m2 A2 under-specified | scoped to `IsRequestValidAsync`, unreachable with A1, warning event, 403 justified; A1v added (OD-SEC-5) |
+| m3 key-ring row inaccurate | corrected (§7, §11); T17 |
+| m4 TestServer-specific transport claims | criterion phrased as no application read or parse; `IFormFeature` oracle; K1 on Kestrel |
+| m5 oracle robustness | ceiling, completion wait, control bodies under limits, real authentication, Trace capture (§13) |
+| m6 compatibility citations; threat model | `workspacesGateway.ts`, the OpenAPI requirement, threat model (§9) |
+| m7 programming contract; framework form-binding hazard | §10; RR-3 reproduced; T16 |
+| n1 `FormFieldName` cannot be unset | keep with a comment (OD-SEC-2) |
+| n2 "existing problem logging" | corrected (§3) |
+| n3 framework guarantee is implementation behaviour | tests are the guarantee (§13) |
+| n4 line number | `ApiSecurity.cs:120` |
+| n5 SEC-13 | dropped (cancellation covered by §11) |
+
+### Round 2
+
+Pending (focused confirmation of revision 2).
