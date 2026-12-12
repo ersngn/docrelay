@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs-vite";
 import { useState } from "react";
 import { expect, userEvent, within } from "storybook/test";
 
-import { addOption, createFieldDraft, type FieldDraft, type RequirementType } from "../../requirement-fields/draft";
+import { addOption, createFieldDraft, toFieldInput, type FieldDraft, type RequirementType } from "../../requirement-fields/draft";
 import { MatrixPage, MatrixSection, storyLocale } from "../../stories/support";
 import { FIELD_CONFIG_EDITOR_MESSAGES, FieldConfigEditor, type FieldConfigEditorProps } from "./FieldConfigEditor";
 
@@ -269,5 +269,25 @@ export const MultipleProblemsStayVisible: Story = {
     await expect(formats).toHaveAccessibleDescription(expect.stringContaining(`PDF: ${t.errors.INVALID}`));
     await expect(formats).toHaveAccessibleDescription(expect.stringContaining(`CSV: ${t.errors.INVALID}`));
     await expect(canvas.queryByTestId("other-problems")).toBeNull();
+  },
+};
+
+/** TM-23 (visual/date-bounds.spec.ts): the submitted config of a date field, shown next to the editor. */
+function DateBoundsHarness({ messages }: { messages: FieldConfigEditorProps["messages"] }) {
+  const [value, setValue] = useState<FieldDraft>({ ...sample("date", "Ge\u00e7erlilik"), config: { type: "date", min: "2025-06-15", max: "" } });
+  const result = toFieldInput(value, 0);
+  return (
+    <div className="grid gap-4">
+      <FieldConfigEditor value={value} onChange={setValue} messages={messages} showValidation />
+      <pre data-testid="submitted" className="type-caption">{result.ok ? JSON.stringify(result.value.config) : JSON.stringify(result.errors)}</pre>
+    </div>
+  );
+}
+
+export const DateBoundsSubmitted: Story = {
+  tags: ["no-visual"],
+  render: (args) => <DateBoundsHarness messages={args.messages} />,
+  play: async ({ canvasElement }) => {
+    await expect(within(canvasElement).getByTestId("submitted")).toHaveTextContent('{"schemaVersion":1,"min":"2025-06-15"}');
   },
 };

@@ -1,0 +1,198 @@
+===== control-unmutated / RequirementFieldMemoryTests (linux/arm64 native container, aspnet:10.0.16-noble@sha256:7eb1cfe8…; binaries built at the worktree HEAD with only this mutation; src restored byte-exactly afterwards)
+xUnit.net v3 In-Process Runner v4.0.3+384aa7f0b4 (64-bit .NET 10.0.16)
+    [DocRelay.IntegrationTests] ascii-compact x1 on .NET 10.0.16 Arm64: samples [36926608, 36926608, 36926608, 36918456, 36909080, 36905656, 36913808, 36913808, 36913808, 36905656], bound 38395195 (ratio 13.342 per codec input byte)
+    [DocRelay.IntegrationTests] ascii-compact x2 on .NET 10.0.16 Arm64: samples [73840336, 73827536, 73822888, 73811312, 73827616, 73811312, 73818160, 73811312, 73818160, 73811312], bound 76790389 (ratio 26.685 per codec input byte)
+    [DocRelay.IntegrationTests] ascii-compact x3 on .NET 10.0.16 Arm64: samples [110772824, 110733192, 110733272, 110725120, 110720392, 110733272, 110728544, 110733272, 110725120, 110728544], bound 115158968 (ratio 40.018 per codec input byte)
+    [DocRelay.IntegrationTests] fourbyte-compact x1 on .NET 10.0.16 Arm64: samples [61857304, 61858608, 61850456, 61850456, 61858560, 61850456, 61850456, 61858608, 61850456, 61851608], bound 64332953 (ratio 6.083 per codec input byte)
+    [DocRelay.IntegrationTests] fourbyte-compact x2 on .NET 10.0.16 Arm64: samples [123712488, 123700912, 123700912, 123715488, 123700912, 123710456, 123700912, 123709064, 123701216, 123701392], bound 128665905 (ratio 12.166 per codec input byte)
+    [DocRelay.IntegrationTests] fourbyte-compact x3 on .NET 10.0.16 Arm64: samples [185554888, 185560736, 185559472, 185559520, 185561128, 185562584, 185551368, 185563152, 185554792, 185559520], bound 192990379 (ratio 18.248 per codec input byte)
+    [DocRelay.IntegrationTests] bmp-escaped x1 on .NET 10.0.16 Arm64: samples [36926608, 36926608, 36926608, 36918456, 36926608, 36918456, 36918456, 36926608, 36926608, 36918456], bound 38390361 (ratio 2.444 per codec input byte)
+    [DocRelay.IntegrationTests] bmp-escaped x2 on .NET 10.0.16 Arm64: samples [73819464, 73819464, 73819464, 73819464, 73811312, 73814736, 73819464, 73811312, 73827616, 73819464], bound 76775854 (ratio 4.888 per codec input byte)
+    [DocRelay.IntegrationTests] bmp-escaped x3 on .NET 10.0.16 Arm64: samples [110728544, 110725120, 110728544, 110725120, 110733272, 110733272, 110720392, 110733272, 110725120, 110723816], bound 115202539 (ratio 7.334 per codec input byte)
+    [DocRelay.IntegrationTests] edge-w x1 on .NET 10.0.16 Arm64: samples [32417808, 32409656, 32409656, 32409696, 32417808, 32396856, 32396856, 32396856, 32396856, 32400328], bound 33709654 (ratio 15.676 per codec input byte)
+    [DocRelay.IntegrationTests] edge-w x2 on .NET 10.0.16 Arm64: samples [64826008, 64807264, 64793712, 64794864, 64795984, 64793712, 64794864, 64793712, 64794864, 64794864], bound 67420563 (ratio 31.353 per codec input byte)
+    [DocRelay.IntegrationTests] edge-w x3 on .NET 10.0.16 Arm64: samples [97240592, 97244936, 97198720, 97198720, 97198720, 97198720, 97191720, 97190568, 97199864, 97191576], bound 101126605 (ratio 47.027 per codec input byte)
+    [DocRelay.IntegrationTests] near-budget-padded x1 on .NET 10.0.16 Arm64: samples [36913808, 36905656, 36913808, 36905656, 36909080, 36905656, 36909080, 36913808, 36913808, 36905656], bound 38390361 (ratio 2.288 per codec input byte)
+    [DocRelay.IntegrationTests] near-budget-padded x2 on .NET 10.0.16 Arm64: samples [73819464, 73819464, 73814736, 73816000, 73819464, 73811312, 73822888, 73811312, 73818160, 73811312], bound 76772243 (ratio 4.576 per codec input byte)
+    [DocRelay.IntegrationTests] near-budget-padded x3 on .NET 10.0.16 Arm64: samples [110733272, 110720392, 110723816, 110725120, 110728544, 110723816, 110725120, 110733272, 110716968, 110723816], bound 115154416 (ratio 6.864 per codec input byte)
+    [DocRelay.IntegrationTests] late-problems-100-fields x1 on .NET 10.0.16 Arm64: samples [9820512, 9820512, 9820512, 9820512, 9820512, 9820512, 9820512, 9820512, 9820512, 9820512], bound 10217967 (ratio 3.551 per codec input byte)
+    [DocRelay.IntegrationTests] late-problems-100-fields x2 on .NET 10.0.16 Arm64: samples [19641024, 19641024, 19641024, 19641024, 19641024, 19641024, 19641024, 19641024, 19641024, 19641024], bound 20428696 (ratio 7.100 per codec input byte)
+    [DocRelay.IntegrationTests] late-problems-100-fields x3 on .NET 10.0.16 Arm64: samples [29461536, 29461536, 29461536, 29461536, 29461536, 29461536, 29461536, 29461536, 29461536, 29461536], bound 30640114 (ratio 10.649 per codec input byte)
+    [DocRelay.IntegrationTests] normal-5-fields x1 on .NET 10.0.16 Arm64: samples [26600, 26600, 26600, 26600, 26600, 26600, 26600, 26600, 26600, 26600], bound 27664 (ratio 30.467 per codec input byte)
+    [DocRelay.IntegrationTests] normal-5-fields x2 on .NET 10.0.16 Arm64: samples [53200, 53200, 53200, 53200, 53200, 53200, 53200, 53200, 53200, 53200], bound 55328 (ratio 60.934 per codec input byte)
+    [DocRelay.IntegrationTests] normal-5-fields x3 on .NET 10.0.16 Arm64: samples [79800, 79800, 79800, 79800, 79800, 79800, 79800, 79800, 79800, 79800], bound 82992 (ratio 91.401 per codec input byte)
+   DocRelay.IntegrationTests  Total: 21, Errors: 0, Failed: 0, Skipped: 0, Not Run: 0, Time: 40.405s
+===== control-unmutated / RequirementFieldRetentionTests (linux/arm64 native container, aspnet:10.0.16-noble@sha256:7eb1cfe8…; binaries built at the worktree HEAD with only this mutation; src restored byte-exactly afterwards)
+xUnit.net v3 In-Process Runner v4.0.3+384aa7f0b4 (64-bit .NET 10.0.16)
+   DocRelay.IntegrationTests  Total: 1, Errors: 0, Failed: 0, Skipped: 0, Not Run: 0, Time: 5.748s
+===== nc-m1-allocating-trimw / RequirementFieldMemoryTests (linux/arm64 native container, aspnet:10.0.16-noble@sha256:7eb1cfe8…; binaries built at the worktree HEAD with only this mutation; src restored byte-exactly afterwards)
+xUnit.net v3 In-Process Runner v4.0.3+384aa7f0b4 (64-bit .NET 10.0.16)
+    [DocRelay.IntegrationTests] ascii-compact x1 on .NET 10.0.16 Arm64: samples [112943480, 112940064, 112940056, 112940248, 112948704, 112940056, 112940056, 112948704, 112940056, 112940056], bound 38395195 (ratio 13.342 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "ascii-compact", calls: 1, maxProblems: 10, codecInputBytes: 2877691, bound: 38395195) [FAIL]
+      sample 112943480 exceeds the fixed bound. ascii-compact x1 on .NET 10.0.16 Arm64: samples [112943480, 112940064, 112940056, 112940248, 112948704, 112940056, 112940056, 112948704, 112940056, 112940056], bound 38395195 (ratio 13.342 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] ascii-compact x2 on .NET 10.0.16 Arm64: samples [225880128, 225888264, 225880112, 225880184, 225880128, 225880112, 225880112, 225881328, 225886904, 225880184], bound 76790389 (ratio 26.685 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "ascii-compact", calls: 2, maxProblems: 10, codecInputBytes: 2877691, bound: 76790389) [FAIL]
+      sample 225880128 exceeds the fixed bound. ascii-compact x2 on .NET 10.0.16 Arm64: samples [225880128, 225888264, 225880112, 225880184, 225880128, 225880112, 225880112, 225881328, 225886904, 225880184], bound 76790389 (ratio 26.685 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] ascii-compact x3 on .NET 10.0.16 Arm64: samples [338828384, 338820536, 338820552, 338820184, 338820704, 338820656, 338820656, 338820656, 338820656, 338820656], bound 115158968 (ratio 40.018 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "ascii-compact", calls: 3, maxProblems: 10, codecInputBytes: 2877691, bound: 115158968) [FAIL]
+      sample 338828384 exceeds the fixed bound. ascii-compact x3 on .NET 10.0.16 Arm64: samples [338828384, 338820536, 338820552, 338820184, 338820704, 338820656, 338820656, 338820656, 338820656, 338820656], bound 115158968 (ratio 40.018 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] fourbyte-compact x1 on .NET 10.0.16 Arm64: samples [159359176, 159356856, 159356856, 159356856, 159356928, 159356856, 159356856, 159356880, 159358008, 159356856], bound 64332953 (ratio 6.083 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "fourbyte-compact", calls: 1, maxProblems: 10, codecInputBytes: 10575691, bound: 64332953) [FAIL]
+      sample 159359176 exceeds the fixed bound. fourbyte-compact x1 on .NET 10.0.16 Arm64: samples [159359176, 159356856, 159356856, 159356856, 159356928, 159356856, 159356856, 159356880, 159358008, 159356856], bound 64332953 (ratio 6.083 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] fourbyte-compact x2 on .NET 10.0.16 Arm64: samples [318715336, 318714864, 318713712, 318713728, 318713744, 318713712, 318713752, 318713808, 318714392, 318713712], bound 128665905 (ratio 12.166 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "fourbyte-compact", calls: 2, maxProblems: 10, codecInputBytes: 10575691, bound: 128665905) [FAIL]
+      sample 318715336 exceeds the fixed bound. fourbyte-compact x2 on .NET 10.0.16 Arm64: samples [318715336, 318714864, 318713712, 318713728, 318713744, 318713712, 318713752, 318713808, 318714392, 318713712], bound 128665905 (ratio 12.166 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] fourbyte-compact x3 on .NET 10.0.16 Arm64: samples [478070672, 478072128, 478070608, 478071216, 478070920, 478071440, 478070600, 478071216, 478078672, 478071464], bound 192990379 (ratio 18.248 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "fourbyte-compact", calls: 3, maxProblems: 10, codecInputBytes: 10575691, bound: 192990379) [FAIL]
+      sample 478070672 exceeds the fixed bound. fourbyte-compact x3 on .NET 10.0.16 Arm64: samples [478070672, 478072128, 478070608, 478071216, 478070920, 478071440, 478070600, 478071216, 478078672, 478071464], bound 192990379 (ratio 18.248 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] bmp-escaped x1 on .NET 10.0.16 Arm64: samples [112952976, 112952864, 112953112, 112952864, 112961016, 112952856, 112952856, 112956456, 112952856, 112952856], bound 38390361 (ratio 2.444 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "bmp-escaped", calls: 1, maxProblems: 10, codecInputBytes: 15707691, bound: 38390361) [FAIL]
+      sample 112952976 exceeds the fixed bound. bmp-escaped x1 on .NET 10.0.16 Arm64: samples [112952976, 112952864, 112953112, 112952864, 112961016, 112952856, 112952856, 112956456, 112952856, 112952856], bound 38390361 (ratio 2.444 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] bmp-escaped x2 on .NET 10.0.16 Arm64: samples [225905816, 225905880, 225905728, 225906032, 225905712, 225909232, 225914080, 225905712, 225905792, 225905776], bound 76775854 (ratio 4.888 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "bmp-escaped", calls: 2, maxProblems: 10, codecInputBytes: 15707691, bound: 76775854) [FAIL]
+      sample 225905816 exceeds the fixed bound. bmp-escaped x2 on .NET 10.0.16 Arm64: samples [225905816, 225905880, 225905728, 225906032, 225905712, 225909232, 225914080, 225905712, 225905792, 225905776], bound 76775854 (ratio 4.888 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] bmp-escaped x3 on .NET 10.0.16 Arm64: samples [338824656, 338828768, 338821104, 338820168, 338820904, 338820184, 338820184, 338820184, 338820184, 338820808], bound 115202539 (ratio 7.334 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "bmp-escaped", calls: 3, maxProblems: 10, codecInputBytes: 15707691, bound: 115202539) [FAIL]
+      sample 338824656 exceeds the fixed bound. bmp-escaped x3 on .NET 10.0.16 Arm64: samples [338824656, 338828768, 338821104, 338820168, 338820904, 338820184, 338820184, 338820184, 338820184, 338820808], bound 115202539 (ratio 7.334 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] edge-w x1 on .NET 10.0.16 Arm64: samples [102837656, 102837672, 102824856, 102825144, 102824872, 102824856, 102833008, 102824856, 102824856, 102824880], bound 33709654 (ratio 15.676 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "edge-w", calls: 1, maxProblems: 10, codecInputBytes: 2150391, bound: 33709654) [FAIL]
+      sample 102837656 exceeds the fixed bound. edge-w x1 on .NET 10.0.16 Arm64: samples [102837656, 102837672, 102824856, 102825144, 102824872, 102824856, 102833008, 102824856, 102824856, 102824880], bound 33709654 (ratio 15.676 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] edge-w x2 on .NET 10.0.16 Arm64: samples [205683464, 205655656, 205649752, 205649712, 205649720, 205649712, 205650864, 205649712, 205651128, 205657864], bound 67420563 (ratio 31.353 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "edge-w", calls: 2, maxProblems: 10, codecInputBytes: 2150391, bound: 67420563) [FAIL]
+      sample 205683464 exceeds the fixed bound. edge-w x2 on .NET 10.0.16 Arm64: samples [205683464, 205655656, 205649752, 205649712, 205649720, 205649712, 205650864, 205649712, 205651128, 205657864], bound 67420563 (ratio 31.353 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] edge-w x3 on .NET 10.0.16 Arm64: samples [308512968, 308474648, 308482736, 308474576, 308475064, 308474680, 308475720, 308474568, 308475016, 308474872], bound 101126605 (ratio 47.027 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "edge-w", calls: 3, maxProblems: 10, codecInputBytes: 2150391, bound: 101126605) [FAIL]
+      sample 308512968 exceeds the fixed bound. edge-w x3 on .NET 10.0.16 Arm64: samples [308512968, 308474648, 308482736, 308474576, 308475064, 308474680, 308475720, 308474568, 308475016, 308474872], bound 101126605 (ratio 47.027 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] near-budget-padded x1 on .NET 10.0.16 Arm64: samples [112940064, 112940056, 112940056, 112940056, 112943480, 112940056, 112940056, 112948704, 112940056, 112940056], bound 38390361 (ratio 2.288 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "near-budget-padded", calls: 1, maxProblems: 10, codecInputBytes: 16777141, bound: 38390361) [FAIL]
+      sample 112940064 exceeds the fixed bound. near-budget-padded x1 on .NET 10.0.16 Arm64: samples [112940064, 112940056, 112940056, 112940056, 112943480, 112940056, 112940056, 112948704, 112940056, 112940056], bound 38390361 (ratio 2.288 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] near-budget-padded x2 on .NET 10.0.16 Arm64: samples [225880120, 225880136, 225880120, 225883568, 225880112, 225880248, 225880112, 225896416, 225880112, 225880120], bound 76772243 (ratio 4.576 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "near-budget-padded", calls: 2, maxProblems: 10, codecInputBytes: 16777141, bound: 76772243) [FAIL]
+      sample 225880120 exceeds the fixed bound. near-budget-padded x2 on .NET 10.0.16 Arm64: samples [225880120, 225880136, 225880120, 225883568, 225880112, 225880248, 225880112, 225896416, 225880112, 225880120], bound 76772243 (ratio 4.576 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] near-budget-padded x3 on .NET 10.0.16 Arm64: samples [338820176, 338820168, 338820248, 338820184, 338820504, 338820176, 338820192, 338820176, 338820200, 338820304], bound 115154416 (ratio 6.864 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "near-budget-padded", calls: 3, maxProblems: 10, codecInputBytes: 16777141, bound: 115154416) [FAIL]
+      sample 338820176 exceeds the fixed bound. near-budget-padded x3 on .NET 10.0.16 Arm64: samples [338820176, 338820168, 338820248, 338820184, 338820504, 338820176, 338820192, 338820176, 338820200, 338820304], bound 115154416 (ratio 6.864 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] late-problems-100-fields x1 on .NET 10.0.16 Arm64: samples [85854912, 85855376, 85854912, 85855032, 85854912, 85855056, 85854912, 85855056, 85854912, 85854928], bound 10217967 (ratio 3.551 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "late-problems-100-fields", calls: 1, maxProblems: 100, codecInputBytes: 2877391, bound: 10217967) [FAIL]
+      sample 85854912 exceeds the fixed bound. late-problems-100-fields x1 on .NET 10.0.16 Arm64: samples [85854912, 85855376, 85854912, 85855032, 85854912, 85855056, 85854912, 85855056, 85854912, 85854928], bound 10217967 (ratio 3.551 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] late-problems-100-fields x2 on .NET 10.0.16 Arm64: samples [171709840, 171709832, 171709840, 171709824, 171709824, 171709824, 171709856, 171709840, 171710048, 171709824], bound 20428696 (ratio 7.100 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "late-problems-100-fields", calls: 2, maxProblems: 100, codecInputBytes: 2877391, bound: 20428696) [FAIL]
+      sample 171709840 exceeds the fixed bound. late-problems-100-fields x2 on .NET 10.0.16 Arm64: samples [171709840, 171709832, 171709840, 171709824, 171709824, 171709824, 171709856, 171709840, 171710048, 171709824], bound 20428696 (ratio 7.100 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] late-problems-100-fields x3 on .NET 10.0.16 Arm64: samples [257564744, 257565064, 257564752, 257564752, 257564952, 257564744, 257564744, 257564832, 257564752, 257564760], bound 30640114 (ratio 10.649 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "late-problems-100-fields", calls: 3, maxProblems: 100, codecInputBytes: 2877391, bound: 30640114) [FAIL]
+      sample 257564744 exceeds the fixed bound. late-problems-100-fields x3 on .NET 10.0.16 Arm64: samples [257564744, 257565064, 257564752, 257564752, 257564952, 257564744, 257564744, 257564832, 257564752, 257564760], bound 30640114 (ratio 10.649 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] normal-5-fields x1 on .NET 10.0.16 Arm64: samples [31856, 31856, 31856, 31856, 31856, 31856, 31856, 31856, 31856, 31856], bound 27664 (ratio 30.467 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "normal-5-fields", calls: 1, maxProblems: 10, codecInputBytes: 908, bound: 27664) [FAIL]
+      sample 31856 exceeds the fixed bound. normal-5-fields x1 on .NET 10.0.16 Arm64: samples [31856, 31856, 31856, 31856, 31856, 31856, 31856, 31856, 31856, 31856], bound 27664 (ratio 30.467 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] normal-5-fields x2 on .NET 10.0.16 Arm64: samples [63712, 63712, 63712, 63712, 63712, 63712, 63712, 63712, 63712, 63712], bound 55328 (ratio 60.934 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "normal-5-fields", calls: 2, maxProblems: 10, codecInputBytes: 908, bound: 55328) [FAIL]
+      sample 63712 exceeds the fixed bound. normal-5-fields x2 on .NET 10.0.16 Arm64: samples [63712, 63712, 63712, 63712, 63712, 63712, 63712, 63712, 63712, 63712], bound 55328 (ratio 60.934 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] normal-5-fields x3 on .NET 10.0.16 Arm64: samples [95568, 95568, 95568, 95568, 95568, 95568, 95568, 95568, 95568, 95568], bound 82992 (ratio 91.401 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "normal-5-fields", calls: 3, maxProblems: 10, codecInputBytes: 908, bound: 82992) [FAIL]
+      sample 95568 exceeds the fixed bound. normal-5-fields x3 on .NET 10.0.16 Arm64: samples [95568, 95568, 95568, 95568, 95568, 95568, 95568, 95568, 95568, 95568], bound 82992 (ratio 91.401 per codec input byte)
+      Stack Trace:
+   DocRelay.IntegrationTests  Total: 21, Errors: 0, Failed: 21, Skipped: 0, Not Run: 0, Time: 50.878s
+===== nc-b-extra-copy / RequirementFieldMemoryTests (linux/arm64 native container, aspnet:10.0.16-noble@sha256:7eb1cfe8…; binaries built at the worktree HEAD with only this mutation; src restored byte-exactly afterwards)
+xUnit.net v3 In-Process Runner v4.0.3+384aa7f0b4 (64-bit .NET 10.0.16)
+    [DocRelay.IntegrationTests] ascii-compact x1 on .NET 10.0.16 Arm64: samples [42644280, 42640888, 42649008, 42640856, 42647984, 42641104, 42641080, 42649160, 42640856, 42640856], bound 38395195 (ratio 13.342 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "ascii-compact", calls: 1, maxProblems: 10, codecInputBytes: 2877691, bound: 38395195) [FAIL]
+      sample 42644280 exceeds the fixed bound. ascii-compact x1 on .NET 10.0.16 Arm64: samples [42644280, 42640888, 42649008, 42640856, 42647984, 42641104, 42641080, 42649160, 42640856, 42640856], bound 38395195 (ratio 13.342 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] ascii-compact x2 on .NET 10.0.16 Arm64: samples [85291848, 85289864, 85281712, 85287416, 85284968, 85282864, 85281712, 85290072, 85281952, 85298016], bound 76790389 (ratio 26.685 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "ascii-compact", calls: 2, maxProblems: 10, codecInputBytes: 2877691, bound: 76790389) [FAIL]
+      sample 85291848 exceeds the fixed bound. ascii-compact x2 on .NET 10.0.16 Arm64: samples [85291848, 85289864, 85281712, 85287416, 85284968, 85282864, 85281712, 85290072, 85281952, 85298016], bound 76790389 (ratio 26.685 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] ascii-compact x3 on .NET 10.0.16 Arm64: samples [127943648, 127924616, 127922568, 127928032, 127922576, 127922616, 127930728, 127922752, 127922784, 127922720], bound 115158968 (ratio 40.018 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "ascii-compact", calls: 3, maxProblems: 10, codecInputBytes: 2877691, bound: 115158968) [FAIL]
+      sample 127943648 exceeds the fixed bound. ascii-compact x3 on .NET 10.0.16 Arm64: samples [127943648, 127924616, 127922568, 127928032, 127922576, 127922616, 127930728, 127922752, 127922784, 127922720], bound 115158968 (ratio 40.018 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] fourbyte-compact x1 on .NET 10.0.16 Arm64: samples [72745808, 72745808, 72737656, 72737656, 72739320, 72741920, 72737656, 72744496, 72745808, 72737656], bound 64332953 (ratio 6.083 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "fourbyte-compact", calls: 1, maxProblems: 10, codecInputBytes: 10575691, bound: 64332953) [FAIL]
+      sample 72745808 exceeds the fixed bound. fourbyte-compact x1 on .NET 10.0.16 Arm64: samples [72745808, 72745808, 72737656, 72737656, 72739320, 72741920, 72737656, 72744496, 72745808, 72737656], bound 64332953 (ratio 6.083 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] fourbyte-compact x2 on .NET 10.0.16 Arm64: samples [145477200, 145476464, 145483864, 145475312, 145475600, 145489208, 145475312, 145475448, 145489360, 145475312], bound 128665905 (ratio 12.166 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "fourbyte-compact", calls: 2, maxProblems: 10, codecInputBytes: 10575691, bound: 128665905) [FAIL]
+      sample 145477200 exceeds the fixed bound. fourbyte-compact x2 on .NET 10.0.16 Arm64: samples [145477200, 145476464, 145483864, 145475312, 145475600, 145489208, 145475312, 145475448, 145489360, 145475312], bound 128665905 (ratio 12.166 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] fourbyte-compact x3 on .NET 10.0.16 Arm64: samples [218213760, 218224264, 218214848, 218221584, 218217664, 218225160, 218215392, 218223424, 218219832, 218221120], bound 192990379 (ratio 18.248 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "fourbyte-compact", calls: 3, maxProblems: 10, codecInputBytes: 10575691, bound: 192990379) [FAIL]
+      sample 218213760 exceeds the fixed bound. fourbyte-compact x3 on .NET 10.0.16 Arm64: samples [218213760, 218224264, 218214848, 218221584, 218217664, 218225160, 218215392, 218223424, 218219832, 218221120], bound 192990379 (ratio 18.248 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] bmp-escaped x1 on .NET 10.0.16 Arm64: samples [42644320, 42649008, 42640880, 42647904, 42650152, 42640856, 42640856, 42647360, 42654968, 42640856], bound 38390361 (ratio 2.444 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "bmp-escaped", calls: 1, maxProblems: 10, codecInputBytes: 15707691, bound: 38390361) [FAIL]
+      sample 42644320 exceeds the fixed bound. bmp-escaped x1 on .NET 10.0.16 Arm64: samples [42644320, 42649008, 42640880, 42647904, 42650152, 42640856, 42640856, 42647360, 42654968, 42640856], bound 38390361 (ratio 2.444 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] bmp-escaped x2 on .NET 10.0.16 Arm64: samples [85291816, 85289648, 85281712, 85286616, 85283760, 85281712, 85293288, 85281712, 85284120, 85289864], bound 76775854 (ratio 4.888 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "bmp-escaped", calls: 2, maxProblems: 10, codecInputBytes: 15707691, bound: 76775854) [FAIL]
+      sample 85291816 exceeds the fixed bound. bmp-escaped x2 on .NET 10.0.16 Arm64: samples [85291816, 85289648, 85281712, 85286616, 85283760, 85281712, 85293288, 85281712, 85284120, 85289864], bound 76775854 (ratio 4.888 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] bmp-escaped x3 on .NET 10.0.16 Arm64: samples [127967880, 127968672, 127970312, 127969728, 127970552, 127969120, 127974920, 127968112, 127969120, 127973560], bound 115202539 (ratio 7.334 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "bmp-escaped", calls: 3, maxProblems: 10, codecInputBytes: 15707691, bound: 115202539) [FAIL]
+      sample 127967880 exceeds the fixed bound. bmp-escaped x3 on .NET 10.0.16 Arm64: samples [127967880, 127968672, 127970312, 127969728, 127970552, 127969120, 127974920, 127968112, 127969120, 127973560], bound 115202539 (ratio 7.334 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] edge-w x1 on .NET 10.0.16 Arm64: samples [36447608, 36446456, 36446456, 36446456, 36448944, 36434808, 36433656, 36433656, 36441808, 36433656], bound 33709654 (ratio 15.676 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "edge-w", calls: 1, maxProblems: 10, codecInputBytes: 2150391, bound: 33709654) [FAIL]
+      sample 36447608 exceeds the fixed bound. edge-w x1 on .NET 10.0.16 Arm64: samples [36447608, 36446456, 36446456, 36446456, 36448944, 36434808, 36433656, 36433656, 36441808, 36433656], bound 33709654 (ratio 15.676 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] edge-w x2 on .NET 10.0.16 Arm64: samples [72875464, 72867536, 72867312, 72883616, 72868464, 72875464, 72875464, 72875464, 72875464, 72867312], bound 67420563 (ratio 31.353 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "edge-w", calls: 2, maxProblems: 10, codecInputBytes: 2150391, bound: 67420563) [FAIL]
+      sample 72875464 exceeds the fixed bound. edge-w x2 on .NET 10.0.16 Arm64: samples [72875464, 72867536, 72867312, 72883616, 72868464, 72875464, 72875464, 72875464, 72875464, 72867312], bound 67420563 (ratio 31.353 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] edge-w x3 on .NET 10.0.16 Arm64: samples [109345144, 109310072, 109300968, 109301184, 109300968, 109317272, 109305480, 109301080, 109300968, 109315400], bound 101126605 (ratio 47.027 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "edge-w", calls: 3, maxProblems: 10, codecInputBytes: 2150391, bound: 101126605) [FAIL]
+      sample 109345144 exceeds the fixed bound. edge-w x3 on .NET 10.0.16 Arm64: samples [109345144, 109310072, 109300968, 109301184, 109300968, 109317272, 109305480, 109301080, 109300968, 109315400], bound 101126605 (ratio 47.027 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] near-budget-padded x1 on .NET 10.0.16 Arm64: samples [42649008, 42640952, 42649008, 42640856, 42642368, 42640944, 42641096, 42646016, 42640856, 42640856], bound 38390361 (ratio 2.288 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "near-budget-padded", calls: 1, maxProblems: 10, codecInputBytes: 16777141, bound: 38390361) [FAIL]
+      sample 42649008 exceeds the fixed bound. near-budget-padded x1 on .NET 10.0.16 Arm64: samples [42649008, 42640952, 42649008, 42640856, 42642368, 42640944, 42641096, 42646016, 42640856, 42640856], bound 38390361 (ratio 2.288 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] near-budget-padded x2 on .NET 10.0.16 Arm64: samples [85290104, 85298016, 85281712, 85283368, 85281880, 85290104, 85282792, 85289984, 85281808, 85281712], bound 76772243 (ratio 4.576 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "near-budget-padded", calls: 2, maxProblems: 10, codecInputBytes: 16777141, bound: 76772243) [FAIL]
+      sample 85290104 exceeds the fixed bound. near-budget-padded x2 on .NET 10.0.16 Arm64: samples [85290104, 85298016, 85281712, 85283368, 85281880, 85290104, 85282792, 85289984, 85281808, 85281712], bound 76772243 (ratio 4.576 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] near-budget-padded x3 on .NET 10.0.16 Arm64: samples [127939112, 127925728, 127930720, 127930984, 127922736, 127938872, 127940024, 127922760, 127922832, 127922968], bound 115154416 (ratio 6.864 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "near-budget-padded", calls: 3, maxProblems: 10, codecInputBytes: 16777141, bound: 115154416) [FAIL]
+      sample 127939112 exceeds the fixed bound. near-budget-padded x3 on .NET 10.0.16 Arm64: samples [127939112, 127925728, 127930720, 127930984, 127922736, 127938872, 127940024, 127922760, 127922832, 127922968], bound 115154416 (ratio 6.864 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] late-problems-100-fields x1 on .NET 10.0.16 Arm64: samples [15555760, 15555712, 15555712, 15555712, 15555712, 15555712, 15556000, 15555712, 15555712, 15555712], bound 10217967 (ratio 3.551 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "late-problems-100-fields", calls: 1, maxProblems: 100, codecInputBytes: 2877391, bound: 10217967) [FAIL]
+      sample 15555760 exceeds the fixed bound. late-problems-100-fields x1 on .NET 10.0.16 Arm64: samples [15555760, 15555712, 15555712, 15555712, 15555712, 15555712, 15556000, 15555712, 15555712, 15555712], bound 10217967 (ratio 3.551 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] late-problems-100-fields x2 on .NET 10.0.16 Arm64: samples [31113304, 31111424, 31111424, 31111472, 31111424, 31111600, 31111424, 31116296, 31111424, 31111440], bound 20428696 (ratio 7.100 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "late-problems-100-fields", calls: 2, maxProblems: 100, codecInputBytes: 2877391, bound: 20428696) [FAIL]
+      sample 31113304 exceeds the fixed bound. late-problems-100-fields x2 on .NET 10.0.16 Arm64: samples [31113304, 31111424, 31111424, 31111472, 31111424, 31111600, 31111424, 31116296, 31111424, 31111440], bound 20428696 (ratio 7.100 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] late-problems-100-fields x3 on .NET 10.0.16 Arm64: samples [46668120, 46667136, 46667288, 46667184, 46667448, 46667136, 46667432, 46667136, 46667248, 46667168], bound 30640114 (ratio 10.649 per codec input byte)
+    DocRelay.IntegrationTests.Templates.RequirementFieldMemoryTests.TM_81_every_warmed_sample_stays_within_the_fixed_bound(workload: "late-problems-100-fields", calls: 3, maxProblems: 100, codecInputBytes: 2877391, bound: 30640114) [FAIL]
+      sample 46668120 exceeds the fixed bound. late-problems-100-fields x3 on .NET 10.0.16 Arm64: samples [46668120, 46667136, 46667288, 46667184, 46667448, 46667136, 46667432, 46667136, 46667248, 46667168], bound 30640114 (ratio 10.649 per codec input byte)
+      Stack Trace:
+    [DocRelay.IntegrationTests] normal-5-fields x1 on .NET 10.0.16 Arm64: samples [27208, 27208, 27208, 27208, 27208, 27208, 27208, 27208, 27208, 27208], bound 27664 (ratio 30.467 per codec input byte)
+    [DocRelay.IntegrationTests] normal-5-fields x2 on .NET 10.0.16 Arm64: samples [54416, 54416, 54416, 54416, 54416, 54416, 54416, 54416, 54416, 54416], bound 55328 (ratio 60.934 per codec input byte)
+    [DocRelay.IntegrationTests] normal-5-fields x3 on .NET 10.0.16 Arm64: samples [81624, 81624, 81624, 81624, 81624, 81624, 81624, 81624, 81624, 81624], bound 82992 (ratio 91.401 per codec input byte)
+   DocRelay.IntegrationTests  Total: 21, Errors: 0, Failed: 18, Skipped: 0, Not Run: 0, Time: 39.953s
+===== tm81r-validator-keeps-outcome / RequirementFieldRetentionTests (linux/arm64 native container, aspnet:10.0.16-noble@sha256:7eb1cfe8…; binaries built at the worktree HEAD with only this mutation; src restored byte-exactly afterwards)
+xUnit.net v3 In-Process Runner v4.0.3+384aa7f0b4 (64-bit .NET 10.0.16)
+    DocRelay.IntegrationTests.Templates.RequirementFieldRetentionTests.TM_81R_the_validator_outcome_is_collectable_before_the_handler_parses [FAIL]
+      the validator's outcome is still reachable at the handler
+      Stack Trace:
+   DocRelay.IntegrationTests  Total: 1, Errors: 0, Failed: 1, Skipped: 0, Not Run: 0, Time: 5.332s

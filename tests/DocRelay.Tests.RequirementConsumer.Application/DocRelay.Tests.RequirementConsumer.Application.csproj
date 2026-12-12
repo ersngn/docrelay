@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    T01-T03 representative consumer (T01 design §5.4, D-13), Application layer. TEST-ONLY: composed only by the
+    integration-test host; never referenced by src/. Evaluated as DocRelay.Collections.Application by the production
+    DependencyRules (TM-65): it may reference Templates.Contracts (another module's Contracts) and BuildingBlocks.
+  -->
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <IsTestProject>false</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Remove="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Modules/Templates/DocRelay.Templates.Contracts/DocRelay.Templates.Contracts.csproj" />
+    <ProjectReference Include="../../src/Modules/Workspaces/DocRelay.Workspaces.Contracts/DocRelay.Workspaces.Contracts.csproj" />
+    <ProjectReference Include="../../src/BuildingBlocks/Application/DocRelay.BuildingBlocks.Application.csproj" />
+  </ItemGroup>
+
+</Project>

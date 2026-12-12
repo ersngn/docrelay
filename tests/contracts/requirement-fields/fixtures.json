@@ -849,7 +849,7 @@
   },
   {
    "id": "position-400-before-422",
-   "category": "N",
+   "category": "S",
    "clarification": "C-5",
    "surfaces": [
     "server",
@@ -878,7 +878,8 @@
       "code": "OUT_OF_RANGE"
      }
     ]
-   }
+   },
+   "note": "Schema-invalid (ajv rejects); kept for the C-5 stage precedence: the 400 problem hides the 422 relation."
   },
   {
    "id": "helptext-explicit-empty",
@@ -2289,9 +2290,9 @@
       "type": "number",
       "config": {
        "schemaVersion": 1,
-       "scale": 6,
        "min": 1e-06,
-       "max": 999999999.999999
+       "max": 999999999.999999,
+       "scale": 6
       }
      }
     ]
@@ -2503,7 +2504,7 @@
   },
   {
    "id": "stage-400-before-422",
-   "category": "N",
+   "category": "S",
    "clarification": "C-5",
    "surfaces": [
     "server",
@@ -2542,7 +2543,8 @@
       "code": "REQUIRED"
      }
     ]
-   }
+   },
+   "note": "Schema-invalid (ajv rejects); kept for the C-5 stage precedence: the 400 problem hides the 422 relation."
   },
   {
    "id": "number-bound-31-digits-lexeme",

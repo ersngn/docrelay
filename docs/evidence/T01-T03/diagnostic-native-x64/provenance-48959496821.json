@@ -1,0 +1,19 @@
+{
+  "kind": "t0103-native-calibration-provenance",
+  "runtime": ".NET 10.0.16",
+  "os": "Ubuntu 24.04.5 LTS",
+  "arch": "X64",
+  "cpu": "Intel(R) Xeon(R) 6975P-C",
+  "processors": 4,
+  "serverGc": false,
+  "latencyMode": "Interactive",
+  "runnerOs": "Linux",
+  "runnerArch": "X64",
+  "imageOs": "ubuntu24",
+  "imageVersion": "20261129.29.1",
+  "sha": "3a915ee577ce77dd6af8f4fecda0b525321882cf",
+  "runId": "48959496821",
+  "calibrationSeconds": 131.9,
+  "lines": 63,
+  "sha256OfLines": "3f676cdfe07263d0da0cc9d49bfed6e4d843a5395b8d411359fe93517217a1fb"
+}

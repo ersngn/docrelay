@@ -11725,6 +11725,19 @@ paths:
                       - IDEMPOTENCY_CONFLICT
                       - OPERATION_IN_PROGRESS
                       - STATE_CONFLICT
+        '413':
+          description: PAYLOAD_TOO_LARGE
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/Problem'
+                - properties:
+                    status:
+                      const: 413
+                    code:
+                      enum:
+                      - PAYLOAD_TOO_LARGE
         '422':
           description: DOMAIN_VALIDATION_FAILED
           content:
@@ -12975,6 +12988,19 @@ paths:
                     code:
                       enum:
                       - VERSION_MISMATCH
+        '413':
+          description: PAYLOAD_TOO_LARGE
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/Problem'
+                - properties:
+                    status:
+                      const: 413
+                    code:
+                      enum:
+                      - PAYLOAD_TOO_LARGE
         '422':
           description: DOMAIN_VALIDATION_FAILED
           content:
@@ -14634,6 +14660,19 @@ paths:
                     code:
                       enum:
                       - VERSION_MISMATCH
+        '413':
+          description: PAYLOAD_TOO_LARGE
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/Problem'
+                - properties:
+                    status:
+                      const: 413
+                    code:
+                      enum:
+                      - PAYLOAD_TOO_LARGE
         '422':
           description: DOMAIN_VALIDATION_FAILED
           content:

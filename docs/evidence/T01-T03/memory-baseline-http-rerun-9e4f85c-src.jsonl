@@ -1,0 +1,12 @@
+{"kind":"http","workload":"http ascii-compact","wireBytes":2877702,"iteration":1,"processAllocatedBytes":282177768,"gcPauseMs":26.867,"wallMs":788.758,"gcCommittedBytes":142049280}
+{"kind":"http","workload":"http ascii-compact","wireBytes":2877702,"iteration":2,"processAllocatedBytes":283209192,"gcPauseMs":26.62,"wallMs":825.2,"gcCommittedBytes":164773888}
+{"kind":"http","workload":"http ascii-compact","wireBytes":2877702,"iteration":3,"processAllocatedBytes":260043560,"gcPauseMs":34.723,"wallMs":581.9414,"gcCommittedBytes":194396160}
+{"kind":"http","workload":"http fourbyte-compact","wireBytes":10575702,"iteration":1,"processAllocatedBytes":425310896,"gcPauseMs":33.974,"wallMs":434.2902,"gcCommittedBytes":300777472}
+{"kind":"http","workload":"http fourbyte-compact","wireBytes":10575702,"iteration":2,"processAllocatedBytes":424237496,"gcPauseMs":29.33,"wallMs":393.7941,"gcCommittedBytes":374898688}
+{"kind":"http","workload":"http fourbyte-compact","wireBytes":10575702,"iteration":3,"processAllocatedBytes":390683352,"gcPauseMs":27.039,"wallMs":333.6548,"gcCommittedBytes":385449984}
+{"kind":"http","workload":"http bmp-escaped","wireBytes":15707702,"iteration":1,"processAllocatedBytes":287587152,"gcPauseMs":28.075,"wallMs":321.9502,"gcCommittedBytes":359694336}
+{"kind":"http","workload":"http bmp-escaped","wireBytes":15707702,"iteration":2,"processAllocatedBytes":287599600,"gcPauseMs":32.863,"wallMs":329.7288,"gcCommittedBytes":375406592}
+{"kind":"http","workload":"http bmp-escaped","wireBytes":15707702,"iteration":3,"processAllocatedBytes":287583528,"gcPauseMs":30.315,"wallMs":323.005,"gcCommittedBytes":391135232}
+{"kind":"http","workload":"http normal","wireBytes":115,"iteration":1,"processAllocatedBytes":272728,"gcPauseMs":0,"wallMs":6.5066,"gcCommittedBytes":376274944}
+{"kind":"http","workload":"http normal","wireBytes":115,"iteration":2,"processAllocatedBytes":272568,"gcPauseMs":0,"wallMs":6.3226,"gcCommittedBytes":372850688}
+{"kind":"http","workload":"http normal","wireBytes":115,"iteration":3,"processAllocatedBytes":272568,"gcPauseMs":0,"wallMs":6.5369,"gcCommittedBytes":369426432}

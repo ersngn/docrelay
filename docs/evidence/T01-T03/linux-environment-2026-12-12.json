@@ -1,0 +1,42 @@
+{
+  "recorded": "2026-12-12",
+  "host": {
+    "os": "macOS 26.3.0",
+    "arch": "Arm64 (Apple silicon)",
+    "docker": "Docker Desktop 29.3.1, linux/arm64 VM, kernel 6.12.76-linuxkit",
+    "vmCpus": 6,
+    "vmMemoryMiB": 12288
+  },
+  "image": {
+    "reference": "mcr.microsoft.com/dotnet/aspnet:10.0.16-noble",
+    "manifestList": "sha256:e4f02c02f087efd118ac2d279306df7ef2c686945dd9e42e53a5666564830cd7",
+    "linux/amd64": "sha256:f0dc895284a838b8b097657afb60a5daa7432b988f9e9aa173d01b4a672e18b5",
+    "linux/arm64": "sha256:7eb1cfe865919827a68cfa0bfbf5308bc512370010b056637e6de2a94ee69785",
+    "os": "Ubuntu 24.04.5 LTS",
+    "runtimes": [
+      "Microsoft.NETCore.App 10.0.16",
+      "Microsoft.AspNetCore.App 10.0.16"
+    ],
+    "sdkInImage": "none (runtime image; binaries built on the host)"
+  },
+  "build": {
+    "sdk": "10.0.405 (global.json; user-local SDK install)",
+    "configuration": "Release",
+    "framework": "net10.0 (portable IL, framework-dependent)"
+  },
+  "executions": {
+    "linux/amd64": "EMULATED: Rosetta 2 inside Docker Desktop (/proc/cpuinfo model name 'VirtualApple @ 2.50GHz'; exposes sse4_2 avx avx2 bmi2); .NET reports X64. Compatibility evidence only, never native CI or production-performance evidence.",
+    "linux/arm64": "NATIVE Linux on the Docker Desktop VM (aarch64); .NET reports Arm64. Not x64.",
+    "macos": "NATIVE macOS Arm64, runtime 10.0.16 from the user-local SDK 10.0.405 install (the earlier provisional calibration ran on the machine-wide 10.0.15)"
+  },
+  "containerLimits": "none unless stated (cgroup memory.max 'max', cpu.max 'max 100000'); constrained runs use --memory=<limit> --memory-swap=<limit>",
+  "gc": "harness default: workstation, concurrent (ServerGarbageCollection=false, ConcurrentGarbageCollection=true); diagnostic server-GC runs set DOTNET_gcServer=1 (no other knob); TieredCompilation default",
+  "containers": "throwaway, unique names, --rm; TM-81 acceptance runs mounted the Docker socket so the test assembly's Testcontainers PostgreSQL fixture could start (removed after the run)",
+  "constrainedRuns": {
+    "limits": "--memory=<limit> --memory-swap=<limit> (no swap); cgroup v2 memory.max read inside the container",
+    "gcHeapHardLimit": "default .NET container behaviour: 75% of memory.max; measured GCMemoryInfo.TotalAvailableMemoryBytes = 402653184 (384 MiB) at 512m; 576 MiB expected at 768m (not read: those runs failed before reporting)",
+    "failureMode": "observed: 'Out of memory.' on stderr with memory.events oom=0 and oom_kill=0; the process then stayed alive at ~100% CPU until the driver killed its own container after 300 s (600 s in attempt 1); cause of the hang not established. After review the harness exits with code 70 on a worker exception: a candidate confirmation run at 512m/8 permits exited after 2 s reporting a caught OutOfMemoryException"
+  },
+  "trajectoryDriver": "sequential, one process at a time; nothing else measured concurrently; raw files outside git, digests in raw-evidence-SHA256SUMS.txt (T01-T03 evidence §8.19.9)",
+  "httpCharacterization": "native macOS Arm64 10.0.16, in-process TestServer with the PostgreSQL Testcontainers fixture (postgres:17.8-alpine) on Docker Desktop; candidate = this worktree, baseline = a worktree at 2c66600 with src from 9e4f85c; both ran the test file committed in 0fa6a42 (the first, retention-affected run used it without the Clear() calls, uncommitted)"
+}

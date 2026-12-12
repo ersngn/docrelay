@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "dependencies": {
+    "net10.0": {
+      "docrelay.buildingblocks.application": {
+        "type": "Project",
+        "dependencies": {
+          "DocRelay.SharedKernel": "[1.0.0, )"
+        }
+      },
+      "docrelay.sharedkernel": {
+        "type": "Project"
+      },
+      "docrelay.templates.contracts": {
+        "type": "Project"
+      },
+      "docrelay.workspaces.contracts": {
+        "type": "Project"
+      }
+    }
+  }
+}

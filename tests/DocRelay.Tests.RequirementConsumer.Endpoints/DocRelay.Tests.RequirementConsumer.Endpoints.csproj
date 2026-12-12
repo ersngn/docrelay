@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    T01-T03 representative consumer, Endpoints layer (TEST-ONLY; evaluated as DocRelay.Collections.Endpoints). It must
+    not reference any DocRelay.Templates.* assembly (TM-54, TM-65): it passes raw bytes and never inspects field content.
+  -->
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <IsTestProject>false</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Remove="Xunit" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../DocRelay.Tests.RequirementConsumer.Application/DocRelay.Tests.RequirementConsumer.Application.csproj" />
+    <ProjectReference Include="../../src/BuildingBlocks/Endpoints/DocRelay.BuildingBlocks.Endpoints.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
@@ -99,26 +100,133 @@ public sealed class RequirementFieldArchitectureTests
         }
     }
 
-    [Fact] // TM-56
+    [Fact] // TM-56 (strengthened: T01-T03 architect reviews MAJOR-5, M-1 and the Stage A confirmation m-1, m-2, m-3, Nit-1)
     public void Codec_and_helpers_are_stateless_and_call_no_io_clock_logger_or_pool()
     {
-        var codecTypes = Infrastructure.GetTypes().Where(static t => t.Namespace == typeof(RequirementFieldCodec).Namespace).ToList();
-        // Compiler-generated lambda caches (<>c.<>9__N) are lazily initialized delegates, not state.
-        static bool UserState(FieldInfo f) => f.IsStatic && !f.IsInitOnly && !f.IsLiteral && !f.DeclaringType!.IsDefined(typeof(CompilerGeneratedAttribute));
+        var infraNs = typeof(RequirementFieldCodec).Namespace!;
+        var domainNs = typeof(RequirementFieldRules).Namespace!;
+        static bool In(Type t, string ns) => t.Namespace == ns || t.Namespace?.StartsWith(ns + ".", StringComparison.Ordinal) == true;
+
+        // Roots: every type of the codec and Domain rules namespaces (and sub-namespaces), then the transitive closure of the
+        // DocRelay types their code reaches (a helper moved to another namespace or assembly is scanned too). The Contracts
+        // records are covered by TM-57/TM-61.
+        var roots = Infrastructure.GetTypes().Where(t => In(t, infraNs)).Concat(Domain.GetTypes().Where(t => In(t, domainNs))).ToList();
+        var scanned = new HashSet<Type>(roots);
+        var queue = new Queue<Type>();
+        foreach (var type in roots)
+        {
+            foreach (var method in type.GetMethods(Everything).Cast<MethodBase>().Concat(type.GetConstructors(Everything)))
+            {
+                foreach (var operand in Operands(method))
+                {
+                    var target = operand as Type ?? operand.DeclaringType;
+                    while (target is { IsGenericType: true, IsGenericTypeDefinition: false })
+                    {
+                        target = target.GetGenericTypeDefinition();
+                    }
+
+                    if (target is not null && target.Assembly.GetName().Name!.StartsWith("DocRelay.", StringComparison.Ordinal)
+                        && target.Assembly != Contracts && scanned.Add(target))
+                    {
+                        queue.Enqueue(target);
+                    }
+                }
+            }
+        }
+
+        while (queue.Count > 0)
+        {
+            var type = queue.Dequeue();
+            foreach (var method in type.GetMethods(Everything).Cast<MethodBase>().Concat(type.GetConstructors(Everything)))
+            {
+                foreach (var operand in Operands(method))
+                {
+                    var target = operand as Type ?? operand.DeclaringType;
+                    while (target is { IsGenericType: true, IsGenericTypeDefinition: false })
+                    {
+                        target = target.GetGenericTypeDefinition();
+                    }
+
+                    if (target is not null && target.Assembly.GetName().Name!.StartsWith("DocRelay.", StringComparison.Ordinal)
+                        && target.Assembly != Contracts && !target.IsGenericParameter && scanned.Add(target))
+                    {
+                        queue.Enqueue(target);
+                    }
+                }
+            }
+        }
+
+        Assert.Contains(typeof(RequirementFieldCodec), scanned);
         Assert.NotNull(typeof(RequirementFieldCodec).GetConstructor(Type.EmptyTypes));
-        foreach (var type in codecTypes.Append(typeof(RequirementFieldRules)))
+        // The codec is a DI singleton shared by every request and tenant: no instance state at all (primary-constructor captures
+        // and auto-property backing fields count as fields).
+        Assert.Empty(typeof(RequirementFieldCodec).GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic));
+
+        // Only real compiler output is exempt: the attribute AND an unspeakable name (a hand-attributed user type is scanned).
+        static bool CompilerOutput(Type t) => t.IsDefined(typeof(CompilerGeneratedAttribute)) && t.Name.StartsWith('<');
+        // Lambda caches (<>c.<>9__N) are lazily initialized delegates of non-capturing lambdas, not state.
+        static bool UserState(FieldInfo f) => f.IsStatic && !f.IsInitOnly && !f.IsLiteral && !CompilerOutput(f.DeclaringType!);
+
+        // Deep immutability: an exact allow-list of immutable collection definitions with immutable element types (their
+        // Builder types are nested and rejected), strings, primitives other than native-sized integers, enums and decimal.
+        Type[] immutableDefinitions =
+        [
+            typeof(ImmutableArray<>), typeof(ImmutableList<>), typeof(ImmutableHashSet<>), typeof(ImmutableDictionary<,>),
+            typeof(System.Collections.Frozen.FrozenSet<>), typeof(System.Collections.Frozen.FrozenDictionary<,>),
+        ];
+        bool Immutable(Type t) => t == typeof(string) || t.IsEnum || t == typeof(decimal) || (t.IsPrimitive && t != typeof(IntPtr) && t != typeof(UIntPtr))
+            || (t.IsGenericType && !t.IsNested && immutableDefinitions.Contains(t.GetGenericTypeDefinition()) && t.GetGenericArguments().All(Immutable));
+
+        // The existing constant name tables, pinned by name AND declared type.
+        (string Name, Type Type)[] constantTables =
+        [
+            ("RequirementFieldCodec.FieldMembers", typeof(string[])), ("RequirementFieldV1Format.V1Types", typeof(string[])),
+            ("RequirementFieldV1Format.V1Mime", typeof(string[])), ("RequirementFieldRules.AllowedMimeValues", typeof(IReadOnlyList<string>)),
+        ];
+        foreach (var type in scanned)
         {
             Assert.DoesNotContain(type.GetFields(Everything), UserState);
+            if (CompilerOutput(type))
+            {
+                continue;
+            }
+
+            foreach (var field in type.GetFields(Everything).Where(static f => f.IsStatic && !f.IsLiteral))
+            {
+                Assert.False(field.IsDefined(typeof(ThreadStaticAttribute)), $"{type.Name}.{field.Name} is [ThreadStatic]");
+                Assert.True(Immutable(field.FieldType) || constantTables.Contains(($"{type.Name}.{field.Name}", field.FieldType)),
+                    $"{type.FullName}.{field.Name} is a static field of mutable type {field.FieldType}");
+            }
         }
 
         string[] forbidden =
         [
-            "Microsoft.EntityFrameworkCore", "Npgsql", "System.Net", "System.IO.File", "System.IO.Stream", "System.Buffers.ArrayPool",
+            "Microsoft.EntityFrameworkCore", "Npgsql", "System.Net", "System.IO.File", "System.IO.Stream", "System.Buffers.ArrayPool", "System.Buffers.MemoryPool",
             "Microsoft.Extensions.Logging", "System.TimeProvider", "System.DateTime.get_Now", "System.DateTime.get_UtcNow", "System.DateTime.get_Today",
             "System.DateTimeOffset.get_", "System.Diagnostics.Stopwatch", "System.Random",
+            // Single-threaded codec (TM-81 measures per thread), no I/O or PII sinks, no clock, no unsafe or unmanaged mutation.
+            "System.Threading.", "System.Console", "System.Diagnostics.Debug", "System.Diagnostics.Trace", "System.Diagnostics.Activity",
+            "System.Diagnostics.Tracing", "System.Environment", "System.Runtime.CompilerServices.Unsafe", "System.Runtime.InteropServices.Marshal",
+            "System.Runtime.InteropServices.MemoryMarshal", "System.Runtime.InteropServices.NativeMemory",
+            // Stage A reviews: no uninitialized memory (another request's freed data), no process-lifetime intern pool, no
+            // escape hatch into the backing array of an immutable (possibly static) collection, no reflection (security m-2;
+            // code review nit). CollectionsMarshal is allowed: the compiler emits SetCount/AsSpan for collection expressions,
+            // and it reaches only List/Dictionary instances, which can never be static state here (mutable static types fail
+            // above). ImmutableCollectionsMarshal.AsImmutableArray (compiler-emitted, wraps a fresh array) is allowed.
+            "System.GC.AllocateUninitializedArray", "System.String.Intern", "System.Runtime.InteropServices.ImmutableCollectionsMarshal.AsArray",
+            "System.Reflection.", "System.Type.GetField", "System.Type.GetProperty", "System.Type.GetMethod", "System.Type.GetMember",
+            "System.Type.GetConstructor", "System.Type.InvokeMember", "System.Activator",
         ];
-        foreach (var method in codecTypes.Append(typeof(RequirementFieldRules)).SelectMany(static t => t.GetMethods(Everything).Cast<MethodBase>().Concat(t.GetConstructors(Everything))))
+        static bool SkipsLocalsInit(MemberInfo m) => m.IsDefined(typeof(SkipLocalsInitAttribute), inherit: false);
+        foreach (var type in scanned)
         {
+            Assert.False(type.Module.IsDefined(typeof(SkipLocalsInitAttribute)), $"{type.Module.Name} skips locals initialization");
+            Assert.False(SkipsLocalsInit(type), $"{type.FullName} skips locals initialization");
+        }
+
+        foreach (var method in scanned.SelectMany(static t => t.GetMethods(Everything).Cast<MethodBase>().Concat(t.GetConstructors(Everything))))
+        {
+            Assert.False(SkipsLocalsInit(method), $"{method.DeclaringType!.Name}.{method.Name} skips locals initialization");
             foreach (var operand in Operands(method))
             {
                 var name = operand is Type t ? t.FullName : $"{operand.DeclaringType?.FullName}.{operand.Name}";
