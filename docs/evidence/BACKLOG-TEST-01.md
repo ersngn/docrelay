@@ -124,6 +124,13 @@ No test was deleted, skipped or marked expected-to-fail, and no assertion was re
   - Nit-1: the short `BASELINE` is existing code, and I1 fails closed if it ever becomes ambiguous;
   - Nit-2: `baseline_bytes` is separate so that the records are copied byte for byte.
 
+**Focused confirmation at `2faa9a5`:**
+- Minor-1 to Minor-5 and both Nit dispositions are confirmed.
+- No new Blocker or Major was found.
+- Its two cosmetic nits are fixed in the following commit:
+  - the line length in the module docstring;
+  - this record of the confirmation.
+
 ## 6. Verification
 
 | Run | Result |

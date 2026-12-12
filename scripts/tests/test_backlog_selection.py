@@ -1,8 +1,9 @@
 """BACKLOG-REPLAN-01: execution plan, shared resolver and deterministic selector (docs/evidence/BACKLOG-REPLAN-01.md §11).
 
 Fixtures are copies of the repository's real records (backlog, API Specification, decisions, evidence) in a temporary
-directory, edited per test; their two progress records come from the design baseline (BACKLOG-TEST-01). Default-branch behaviour is tested against temporary git repositories. Test names carry the
-design ids (T-01..T-33, T-17b, T-19b) and the owner's verification items (OV-1..OV-18).
+directory, edited per test; their two progress records come from the design baseline (BACKLOG-TEST-01).
+Default-branch behaviour is tested against temporary git repositories. Test names carry the design ids (T-01..T-33,
+T-17b, T-19b) and the owner's verification items (OV-1..OV-18).
 """
 import copy
 import csv
