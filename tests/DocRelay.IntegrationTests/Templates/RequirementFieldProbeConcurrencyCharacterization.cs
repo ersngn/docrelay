@@ -11,6 +11,12 @@ using static DocRelay.IntegrationTests.Templates.RequirementProbeKit;
 
 namespace DocRelay.IntegrationTests.Templates;
 
+[CollectionDefinition(Name, DisableParallelization = true)]
+public sealed class ProbeConcurrencyCharacterizationCollection
+{
+    public const string Name = "Probe concurrency characterization (serial: process-wide memory figures, forced GCs)";
+}
+
 /// <summary>
 /// T01-T03 §8.19 opt-in characterization (owner decision 3, 2026-12-12; runs only when T01_TRAJECTORY_PATH is set; never
 /// a CI assertion): process-wide memory trajectory of concurrent probe requests through the real pipeline (TestServer,
@@ -23,7 +29,10 @@ namespace DocRelay.IntegrationTests.Templates;
 /// The probe's test-only <see cref="ProbeObservations"/> singleton keeps a strong reference to every request's body
 /// array (TM-69 buffer-identity evidence), which would otherwise accumulate for the life of the host; it is cleared after
 /// every request and before each snapshot, so at most the in-flight requests' entries are held (T01-T03 §8.19).
+/// It runs serially (no other class shares the process-wide figures). All clients share the owner's session browser;
+/// that is safe only because the probe POST never sets a cookie (the session cookie is written at sign-in only).
 /// </summary>
+[Collection(ProbeConcurrencyCharacterizationCollection.Name)]
 public sealed class RequirementFieldProbeConcurrencyCharacterization(PostgresFixture fixture) : IAsyncLifetime
 {
     private const int Bursts = 3, RequestsPerBurst = 6, GapMs = 2000, CooldownMs = 10000, SampleMs = 50, LoadLimitMs = 120000;

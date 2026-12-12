@@ -34,6 +34,23 @@ internal static class Trajectory
 
     public static object Run(string workload, int permits, int calls, int bursts, int requestsPerBurst, int gapMs, int cooldownMs, int sampleMs, int loadLimitMs)
     {
+        // Self-bounded without an external driver (T01-T03 §8.19 review m-7): fixed caps on every dimension.
+        ArgumentOutOfRangeException.ThrowIfLessThan(permits, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(permits, 64);
+        ArgumentOutOfRangeException.ThrowIfLessThan(calls, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(calls, 3);
+        ArgumentOutOfRangeException.ThrowIfLessThan(bursts, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(bursts, 100);
+        ArgumentOutOfRangeException.ThrowIfLessThan(requestsPerBurst, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(requestsPerBurst, 100);
+        ArgumentOutOfRangeException.ThrowIfNegative(gapMs);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(gapMs, 60_000);
+        ArgumentOutOfRangeException.ThrowIfNegative(cooldownMs);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(cooldownMs, 300_000);
+        ArgumentOutOfRangeException.ThrowIfLessThan(sampleMs, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(sampleMs, 10_000);
+        ArgumentOutOfRangeException.ThrowIfLessThan(loadLimitMs, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(loadLimitMs, 600_000);
         var body = Workloads.Build(workload);
         var fields = Workloads.FieldsOf(body);
         for (var i = 0; i < 10; i++)
@@ -46,6 +63,7 @@ internal static class Trajectory
         var startGcIndex = GC.GetGCMemoryInfo(GCKind.Any).Index;
         var weak = new WeakReference?[bursts * permits * requestsPerBurst * calls];
         var latencies = new double[bursts * permits * requestsPerBurst];
+        Array.Fill(latencies, double.NaN); // unfilled slots (a truncated run) are excluded, not counted as 0 ms
         var samples = new List<object>();
         var gcPoints = new SortedDictionary<long, object>();
         var phase = "load";
@@ -118,6 +136,21 @@ internal static class Trajectory
             Volatile.Write(ref phase, "load");
             var workers = Enumerable.Range(0, permits).Select(w => new Thread(() =>
             {
+                try
+                {
+                    Work(w);
+                }
+                catch (Exception e)
+                {
+                    // Fail fast with a non-zero exit (for example OutOfMemoryException under a container limit) instead
+                    // of leaving a process behind; the run then reports no result (review m-7).
+                    Console.Error.WriteLine($"trajectory worker failed: {e.GetType().Name}");
+                    System.Environment.Exit(70);
+                }
+            })).ToList();
+
+            void Work(int w)
+            {
                 for (var r = 0; r < requestsPerBurst; r++)
                 {
                     if (loadWatch.ElapsedMilliseconds > loadLimitMs)
@@ -139,7 +172,8 @@ internal static class Trajectory
                     GC.KeepAlive(kept);
                     Interlocked.Increment(ref completed);
                 }
-            })).ToList();
+            }
+
             workers.ForEach(static t => t.Start());
             workers.ForEach(static t => t.Join());
             if (b < bursts - 1 && gapMs > 0)
@@ -163,7 +197,7 @@ internal static class Trajectory
         Collect();
         var aliveAfterForcedGc = weak.Count(static w => w is { IsAlive: true });
         var post = Snapshot();
-        var done = latencies.Take(completed).Order().ToArray();
+        var done = latencies.Where(static l => !double.IsNaN(l)).Order().ToArray();
         return new
         {
             kind = "trajectory", workload, permits, calls, bursts, requestsPerBurst, gapMs, cooldownMs, sampleMs, loadLimitMs,
