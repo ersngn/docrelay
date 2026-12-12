@@ -6,8 +6,8 @@
 - **Authorization:** investigation confirmation and design (2026-12-12); then the owner's "SEC-CSRF-01 — Owner Decisions
   and Scoped Implementation Authorization" (2026-12-12, §19) approved implementation of **A1 + A1v only**, test-first.
 - **Branch / base:** `task/SEC-CSRF-01-form-body-csrf` from `main` `9893b1a695da1d512ec685dd16d146d217ffe500`.
-- **Status:** design **revision 4**: revision 3 (`28f1d38`, architect rounds 1–2 applied, §18) plus the owner decisions
-  (§19). §19 records the approved scope and supersedes earlier text where they differ.
+- **Status:** design **revision 5**, the **approved-scope design**: revision 3 (`28f1d38`, architect rounds 1–2 applied, §18),
+  the owner decisions (§19, revision 4 `074952e`) and the focused architect confirmation (§18, applied in revision 5). §19 records the approved scope and supersedes earlier text where they differ.
 
 ## 1. Preflight (2026-12-12)
 
@@ -28,7 +28,7 @@ matrix with negative controls.
 
 **Non-goals:** implementation; any change to the header-token contract, HTTPS or `Origin` enforcement, cookies,
 sessions, authorization, rate limits, the middleware order or public bootstrap access; new dependencies or
-infrastructure; the public-bootstrap JSON body size (§13, a separate item); T02 work.
+infrastructure; the public-bootstrap JSON body size (§14, a separate item); T02 work.
 
 ## 3. The existing pipeline
 
@@ -113,14 +113,10 @@ outside the accepted contract.
 
 1. `ApiPipeline.cs` `AddAntiforgery`: `options.SuppressReadingTokenFromFormBody = true`.
 2. Startup validation (A1v): fail fast when the option is `false` (exact scope in §19).
-3. **Excluded by the owner (OD-SEC-1); kept here only as the reviewed alternative.** A2, scoped to the `IsRequestValidAsync` call only (never `next`), 403 `CSRF_INVALID` (truthful: the
-   store reads the form only when the header token is absent, so the request carried no valid header token), and one
-   `LoggerMessage` warning with the **inner** exception type name only (`InvalidDataException`, `IOException`,
-   `BadHttpRequestException`; the outer type is always `AntiforgeryValidationException`), so drift is visible rather than
-   silent. 403 rather than
-   the 400 suggested in T02 §19, for that reason.
-4. `FormFieldName`: keep with a comment ("inert: the header is the only supported transport"); it cannot be unset, and
-   removing the line only restores the framework default name (OD-SEC-2).
+3. **Excluded by the owner (OD-SEC-1, §19); not implemented.** The reviewed alternative A2 is described in §5.
+4. `FormFieldName`: keep with the OD-SEC-2 comment (§19: form-body token extraction is intentionally disabled; the
+   supported contract requires `X-CSRF-Token`); it cannot be unset, and removing the line only restores the framework
+   default name.
 5. Nothing else changes (cookie, session binding, `Origin`/HTTPS, order, bootstrap, codes, localization); no new
    dependency.
 
@@ -128,7 +124,7 @@ outside the accepted contract.
 
 | Category / situation | Accepted (contract) | Observed (baseline) | Proposed | Application body read by CSRF | Contract change |
 |---|---|---|---|---|---|
-| Bootstrap write, valid header, JSON | passes CSRF → endpoint | as accepted | unchanged | none (the endpoint reads its JSON, §13) | no |
+| Bootstrap write, valid header, JSON | passes CSRF → endpoint | as accepted | unchanged | none (the endpoint reads its JSON, §14) | no |
 | Bootstrap write, no header, form (urlencoded or multipart) | 403 | 403 after reading the form | 403 | **none** (was all) | no |
 | Authenticated write, valid header, JSON | passes → authorization → endpoint | as accepted | unchanged | none | no |
 | Authenticated write, no header, form (anonymous or session) | 403 | 403 after reading the form | 403 | **none** | no |
@@ -164,7 +160,7 @@ outside the accepted contract.
 | 10 | compatible with T02 SR-m2 **for routes that require authentication** | removes the CSRF form read before authentication on those routes | T1–T5 |
 
 **Residual (not changed here):** public bootstrap writes bind JSON with no application-level size bound (only the host
-default of about 30 MB applies) before their shared quota; anyone can obtain an anonymous token. See §13 and OD-SEC-6.
+default of about 30 MB applies) before their shared quota; anyone can obtain an anonymous token. See §14 and OD-SEC-6.
 
 ## 9. Compatibility
 
@@ -191,6 +187,7 @@ repository (none is known) would now get 403 (OD-SEC-3).
 | No production endpoint uses framework form binding (`IFormFile`, `IFormCollection`, `[FromForm]`), which would require `UseAntiforgery` (today a 500, RR-3) or `.DisableAntiforgery()`, and would parse forms with the framework reader | T16: no `IAntiforgeryMetadata` of any value, no form media type in `IAcceptsMetadata`, no unreviewed `CsrfExemptMetadata`, against an owner-reviewed empty allow-list |
 | No pre-CSRF body reader is added | **convention** (code review); T1's oracle detects a read in tests |
 | A future multipart endpoint (e.g. `uploadContactCsv`) reads its body only after CSRF and authorization, with its own bounded reader | **convention**, recorded as an obligation for the story that adds it |
+| No code mutates the cached `AntiforgeryOptions` instance after startup or replaces its options services (`IOptions<AntiforgeryOptions>`, `IOptionsFactory<AntiforgeryOptions>`), which would bypass A1v's creation-time check | **convention** (code review); T1–T4 on the shared production composition detect it |
 
 ## 11. Failure modes
 
@@ -228,7 +225,11 @@ control reads the whole body (rather than throwing), and T1–T5 must then fail.
 registration** through the `afterComposition` seam (`TestApiHost.cs:94`), never every
 `IValidateOptions<AntiforgeryOptions>`; the control configuration is test-only and unreachable from `src`; each control
 run asserts that the resolved `AntiforgeryOptions.SuppressReadingTokenFromFormBody` is really `false`, so a control that
-failed to apply cannot pass.
+failed to apply cannot pass. The validator is `internal` in `DocRelay.BuildingBlocks.Endpoints` (no `InternalsVisibleTo`): the
+control host finds it with `typeof(ApiPipeline).Assembly.GetType(<full name>, throwOnError: true)`, removes descriptors with
+`ServiceType == typeof(IValidateOptions<AntiforgeryOptions>)` and that `ImplementationType`, and asserts **exactly one** was
+removed (a rename throws; a zero match fails). The "really false" check resolves `IOptions<AntiforgeryOptions>`, the instance
+`DefaultAntiforgeryTokenStore` uses.
 
 **Enumeration rules for T1 (N3, fail closed):** production endpoints are selected **positively** (the modules of
 `ApiModuleCatalog.Endpoints`, by module tag), never by excluding the probe modules the test host also maps; a route
@@ -258,9 +259,10 @@ a test error.
 | T12 | 7 | existing tenant and authorization suites (API-02, API-03) | unchanged | existing |
 | T13 | 9 | Trace-level log capture (including `Microsoft.AspNetCore.*`) over T1, T6, T7 with a unique body canary and the issued token and cookie values | none of them in logs or problem bodies | a test log statement that echoes the canary |
 | T14 | i18n | TR and EN on T1 and T7 | localized title; `Content-Language` set | resource removed |
-| T15 | config | host started with the fallback enabled | startup fails (A1v) | validator removed → host starts |
+| T15 | config, effective value | (a) `PostConfigure(SuppressReadingTokenFromFormBody = false)` through `afterComposition`, after `ApiHost.ConfigureServices`; (b) the same as a late `Configure`; (c) `Configure(false)` registered **before** composition | (a), (b): `StartAsync` throws `OptionsValidationException` naming the option, before any request; (c): host starts and the resolved `IOptions<AntiforgeryOptions>` value is `true` | validator removed (exactly one descriptor) → (a) starts; production assignment removed → (c) fails to start |
 | T16 | contract | endpoint metadata scan over production endpoints | no `IAntiforgeryMetadata` of any value; no form media type (`application/x-www-form-urlencoded`, `multipart/form-data`) in any `IAcceptsMetadata`; no unreviewed `CsrfExemptMetadata`; each against an explicit, currently empty allow-list whose change needs owner review | test-only `IFormFile`, `IFormCollection`, `[FromForm]` endpoints, and the same with `.DisableAntiforgery()`, are each detected |
-| T17 | characterization | non-generating replica without a usable key; `POST /auth/session` | records the actual status (expected 403) | – |
+| T10b | 8, no-throw (architect D4) | two `X-CSRF-Token` headers; two `__Host-dr-csrf` cookies; empty header; non-base64url header; a header token near the header limit; cookie token in the header slot and the reverse; each with and without a 4 MiB form | 403, never 500; `Form` null; bytes ≤ ceiling | fallback restored → the variants without a usable header token read the form |
+| T17 | characterization; **stop trigger** | non-generating replica without a usable key; `POST /auth/session` with a valid-looking token | records the actual status (expected 403, pre-existing); any 500 or unhandled exception stops implementation (OD-SEC-1) | – |
 | K1 | transport | real Kestrel on loopback, prototype configuration: anonymous 25 MB urlencoded with and without `Content-Length`; a declared 40 MB length | 403 quickly, no parse; connection drained or closed within Kestrel's limits; memory delta recorded | baseline: the 40 MB case gives 500 |
 | REG | – | `ApiPipelineTests` CSRF cases, `IdentityHttpTests`, `BusinessSessionTests`, `ContactApiTests`, `ContactHardeningTests`, workspace tests, portal gateway tests and E2E | pass unchanged | – |
 
@@ -283,7 +285,7 @@ token transport is not supported", recorded with the implementation.
 
 ## 16. Implementation plan (after approval) and effort
 
-One PR on this branch: A1, A1v (and A2 if approved), the §13 tests written first (T1–T7 failing on the current code),
+One PR on this branch: A1 and A1v only (A2 excluded, OD-SEC-1, §19), the §13 tests written first (T1–T7 failing on the current code),
 negative controls on fresh builds, K1 on real Kestrel, T17, full backend and portal verification, independent code and
 security reviews, automatic CI. Estimate: 10–16 h.
 
@@ -291,7 +293,7 @@ security reviews, automatic CI. Estimate: 10–16 h.
 
 | Id | Decision | Recommendation (outcome in §19) |
 |---|---|---|
-| OD-SEC-1 | include A2 (scoped catch → 403 with a type-only warning) in addition to A1 and A1v | optional; approve as low-cost defense in depth |
+| OD-SEC-1 | include A2 (scoped catch → 403 with a type-only warning) in addition to A1 and A1v | optional; approve as low-cost defense in depth. **Outcome: not approved (§19)** |
 | OD-SEC-2 | `FormFieldName`: keep with a comment (it cannot be unset) | keep |
 | OD-SEC-3 | acknowledge the behaviour changes (form-limit and malformed-multipart 500 → 403; form-field-only token → 403) as contract-conforming | acknowledge |
 | OD-SEC-4 | one-sentence clarification in ADR-014 with the implementation | approve |
@@ -332,7 +334,7 @@ Minors and two Nits, all applied in revision 3:
 | N2 T16 narrower than its rule | any `IAntiforgeryMetadata`, form media types in `IAcceptsMetadata`, owner-reviewed empty allow-list, `.DisableAntiforgery()` control (§10, §13) |
 | N3 T1 enumeration must fail closed | positive selection, unfillable parameters fail, method-less endpoints unsafe, minimum count 10 (§13) |
 | N4 determinism | distinct peer addresses or raised limits; real-PostgreSQL harness for T8; sender-completion handling; T6 malformed-encoding row split into T6b with a "body read" control (§13) |
-| N5 RR-7 500 likely the host | checked: a small body on the same host gives 400, so the 500 is size-related; kept as an open item under OD-SEC-6 (§4, §14) |
+| N5 RR-7 500 likely the host | checked: a small body on the same host gives 400, so the 500 is size-related; kept as an open item under OD-SEC-6 (§4, §14). **Superseded by §19 OD-SEC-6:** an observation, not a proven root cause |
 | N6 chunking stated as settled | reworded: expected, verified by T3 (§5) |
 | N7 A2 should log the inner type | inner exception type only (§6) |
 
@@ -373,13 +375,18 @@ option (no generic policy framework).
 **Why excluding A2 leaves no unmitigated failure in scope.** With A1 the token store reads only the cookie collection and
 the `X-CSRF-Token` header. The remaining `IsRequestValidAsync` steps do not throw on request data: token
 deserialization and cryptographic or key-ring failures return `false` (403), and the session-bound additional-data check
-is an ordinal comparison. The framework's SSL check (it throws when the cookie requires HTTPS on a plain-HTTP request) is
+is an ordinal comparison; the claim UID is computed from the server-authenticated principal, not request data. The
+framework's automatically inserted antiforgery middleware sits in the outer pipeline before the app's routing, sees no
+endpoint (RR-3) and would use the same suppressed store anyway. The framework's SSL check (it throws when the cookie requires HTTPS on a plain-HTTP request) is
 unreachable because the middleware rejects plain HTTP first (`ApiSecurity.cs:117`). No body read means no client-abort
-`IOException` from CSRF. T3, T6, T6b and K1 verify this empirically; if any of them shows an antiforgery-related
-exception, implementation stops (OD-SEC-1).
+`IOException` from CSRF. T3, T6, T6b, T10b, T17 and K1 verify this empirically; if any of them shows an
+antiforgery-related exception or a 500, implementation stops (OD-SEC-1). The key-ring-unavailable → 403 outcome is
+pre-existing framework behaviour (no exception is caught by this package), recorded by T17; its truthfulness is a separate
+owner item, and SEC-CSRF-01 neither introduces nor fixes it.
 
 **Test-matrix adjustment for the A2 exclusion.** T6's control is "fallback restored → 500" only; no A2 case and no A2 log
-event exist. All other §13 rows are unchanged.
+event exist. The focused confirmation added T10b, the T15 variants (a)–(c), T17 as a stop trigger, and the control-host
+lookup rules (§13). A review check confirms the diff adds no catch around `IsRequestValidAsync` and no `LoggerMessage`.
 
 **Design-stage cases not executed (completed in the implementation):** the chunked (no `Content-Length`) variants (T3;
 the design-stage harness failed with `ObjectDisposedException`); RR-4, the non-generating replica without a usable key
@@ -389,3 +396,19 @@ the design-stage harness failed with `ObjectDisposedException`); RR-4, the non-g
 not prevent network reception or transport buffering of request bytes, does not bound bodies that authorized endpoints
 parse after the security checks, does not close OD-SEC-6, and does not establish all T02 SR-m2 invariants (T02's
 admission, fairness, bounded-reading and resource-lifetime obligations stay open).
+
+### Focused confirmation of revision 4 (`074952e`), 2026-12-12 (`architect-reviewer`, Opus)
+
+**Verdict: confirmed.** No Blocker, no Major; excluding A2 leaves no unmitigated failure in the approved scope (each
+`IsRequestValidAsync` step checked; the only infrastructure-to-403 path is the pre-existing key-ring outcome, T17). No
+material design change, new mechanism or renewed approval is required. Applied in revision 5:
+
+| Item | Disposition |
+|---|---|
+| M1 §16 still planned A2 | "A1 and A1v only" |
+| M2 §18 N5 asserted the size-only conclusion | marked superseded by §19 OD-SEC-6 |
+| M3 stop rule omitted T17; key-ring 403 not tied to OD-SEC-1 | T17 is a stop trigger; the pre-existing key-ring outcome stated (§19) |
+| M4 header and cookie shapes untested | T10b added (§13) |
+| M5 T15 did not prove the effective value | T15 variants (a)–(c) with controls |
+| M6 control-host lookup not specified | full-name lookup, exactly-one removal, `IOptions<>` check (§13 N1) |
+| N-a – N-f | §13 → §14 references; `FormFieldName` comment aligned; A2 item reduced to a pointer; §17 outcome; §19 mentions the framework middleware and claim UID; §10 convention row |
