@@ -520,10 +520,11 @@ were resolved in the follow-up commit (or are recorded for the owner); the revie
 ### 20.7 Verification
 
 - `dotnet build DocRelay.slnx -c Release`: 0 warnings, 0 errors.
-- Full backend suite (`dotnet test --solution DocRelay.slnx -c Release --no-build --filter-not-trait "Category=RemoteAws"`)
-  on `74a3591`'s code: 3 226 tests, 3 210 passed, 5 skipped (opt-in characterizations and N/A contract rows), **11 failed:
-  all `DocRelay.Spikes.StorageScanner.BrowserCorsTests`, "Playwright is not installed"** in this local worktree (CI's
-  backend job installs it); no other failure. The SEC-CSRF-01 namespace after the review fixes: 74/74.
+- Full backend suite (`dotnet test --solution DocRelay.slnx -c Release --no-build --filter-not-trait "Category=RemoteAws"`),
+  run on `74a3591` and again on the review-fix code `a2166a7` (which changes the shared `TestApiHost`): final run 3 229
+  tests, 3 213 passed, 5 skipped (opt-in characterizations and N/A contract rows), **11 failed: all
+  `DocRelay.Spikes.StorageScanner.BrowserCorsTests`, "Playwright is not installed"** in this local worktree (CI's backend
+  job installs it); no other failure (first run: 3 226 / 3 210 / 5 / the same 11). SEC-CSRF-01 namespace: 74/74.
 - Repository checks: hygiene, script unit tests, `backlog.py validate`, `check_dependency_plan.py`,
   `generate_problem_resources.py --check`, `openapi_exception_controls.py`: all pass.
 - CI classification (`ci_scope.py`): **backend** only (documentation paths need no scope).
