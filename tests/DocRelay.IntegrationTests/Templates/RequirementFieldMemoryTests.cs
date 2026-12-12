@@ -16,13 +16,15 @@ namespace DocRelay.IntegrationTests.Templates;
 public sealed class RequirementFieldMemoryTests
 {
     /// <summary>
-    /// PROVISIONAL bounds (§8.16 m-9): calibrated locally on .NET 10.0.15 Arm64 macOS at 0749dfe
+    /// FINAL bounds (owner decision D2, T01-T03 evidence §8.20), unchanged since 1331545: calibrated locally on .NET 10.0.15 Arm64 macOS at 0749dfe
     /// (T01-T03 evidence data file tm81-calibration-0749dfe.jsonl: 3 processes x 10 samples per row). Bound = ceil(maximum
     /// sample x 1.04); margin 4% = max(largest spread 0.052%, tier floor 3.8%) rounded up to a whole percent (cap 15%).
     /// Confirmed on the candidate 4f5abf3 (tm81-calibration-4f5abf3.jsonl; `src/` identical to 0749dfe): every one of its 630
     /// samples is within these bounds (largest maximum difference +31 491 B, 0.04%; largest spread 0.065%), so the
-    /// committed constants are kept and none is raised. They are replaced only through a reviewed commit after a Linux
-    /// x64 .NET 10.0.16 calibration.
+    /// committed constants are kept and none is raised. Confirmed unchanged by the native Linux x64 .NET 10.0.16
+    /// calibration on the CI runner (diagnostic run 48959496821: 630 samples, none above its bound, smallest headroom
+    /// 3.969%, largest spread 0.042%) and by Linux arm64, emulated Linux x64 and macOS 10.0.16 calibrations (§8.19). Any
+    /// future change needs a reviewed calibration commit; a failure is escalated, never absorbed by raising a bound.
     /// </summary>
     public static TheoryData<string, int, int, int, long> Bounds() => new()
     {
