@@ -412,3 +412,71 @@ material design change, new mechanism or renewed approval is required. Applied i
 | M5 T15 did not prove the effective value | T15 variants (a)–(c) with controls |
 | M6 control-host lookup not specified | full-name lookup, exactly-one removal, `IOptions<>` check (§13 N1) |
 | N-a – N-f | §13 → §14 references; `FormFieldName` comment aligned; A2 item reduced to a pointer; §17 outcome; §19 mentions the framework middleware and claim UID; §10 convention row |
+
+## 20. Implementation (2026-12-13)
+
+**Approved-scope design:** revision 5, `0b1dcb63adf1d61fa1cfac1b83215bc0205e840d` (recorded before any implementation
+code was written). Baseline `9893b1a`.
+
+### 20.1 Production change (A1 + A1v only; A2 not implemented)
+
+| File | Change |
+|---|---|
+| `src/BuildingBlocks/Endpoints/ApiPipeline.cs` | A1: `options.SuppressReadingTokenFromFormBody = true` with the OD-SEC-2 comment (`FormFieldName` kept, never read). A1v: `AddOptions<AntiforgeryOptions>().ValidateOnStart()` and one `IValidateOptions<AntiforgeryOptions>` registration |
+| `src/BuildingBlocks/Endpoints/Security/AntiforgeryHeaderOnlyOptionsValidator.cs` | new `internal sealed` validator: fails when the effective `SuppressReadingTokenFromFormBody` is `false` |
+| `docs/decisions/ADR-014-…md` | OD-SEC-4 clarification under the CSRF bullet (header only; no other change) |
+
+Nothing else in `src` changes: no catch around `IsRequestValidAsync`, no new log statement, no change to the middleware
+order, `Origin`/HTTPS checks, cookies, sessions, authorization, rate limits, public bootstrap access, endpoint body limits,
+error codes or resources; no dependency.
+
+### 20.2 Tests (`tests/DocRelay.IntegrationTests/Api/Csrf/`, written first)
+
+| File | Rows |
+|---|---|
+| `FormBodyCsrfKit.cs` | oracles (byte-counting body that stops measuring when the server stops consuming; outermost `IStartupFilter` recording `IFormFeature.Form` and the server status), production-endpoint enumeration (positive, fail-closed, `guid` values only), the test-only control switch `DOCRELAY_SEC_CSRF_01_CONTROL` (`fallback`, `accept-tokens`), the exactly-one validator removal |
+| `FormBodyCsrfTests.cs` (TestServer, production pipeline and routes) | T1 enumeration (≥ 10, the 10 known routes, no probe routes); T1–T3 every unsafe production endpoint × urlencoded, multipart file, multipart fields, and the three chunked; T4 405 routes; T6 (5 shapes); T6b; T7 anonymous; T9a0 (4 variants), T9a (JSON 401; form 415), T9b; T10 forged; T10b (7 shapes × form/JSON); T11 (6 shapes × form/JSON); T13; T14 TR/EN; T15a/b/c + validator-removal control + production registration; T16 + its detection control; a permanent oracle self-check |
+| `FormBodyCsrfSessionTests.cs` (real sessions, PostgreSQL) | T5 (5 routes × 3 bodies), T7 session, T8 (register, resend, verify, sign-in, workspace create, contact create/update/archive/restore, sign-out; each also without the header → 403), T9c, T10 other-session and pre-sign-in, T17 |
+| `FormBodyCsrfKestrelTests.cs` (real Kestrel, loopback) | K1: 25 MB with `Content-Length`, 25 MB chunked, 40 MB declared |
+
+The design-stage chunked harness defect is resolved: the counting body ends its measurement on
+`ObjectDisposedException`, `IOException`, cancellation or an HTTP send failure instead of failing the request, and the
+oracle waits (bounded, no sleeps) for the sender to finish.
+
+### 20.3 Before / after (same tests)
+
+| Run | Result |
+|---|---|
+| Unchanged production code (test-first) | 68 tests at that point: 32 failed, all for the intended reasons — the form read on every enumerated route, 405 route, multipart and chunked shape, the session browser (T5), T6b and the no-header T10b form variants; **500** for all five T6 shapes; the form-field token accepted (T7: 415 anonymous, 400 session); the startup invariant absent (T15); K1: forms read on Kestrel (25 MB, both transfer modes) |
+| A1 + A1v | all pass (after the T9 split below: 71 tests) |
+
+**K1 on real Kestrel (A1 + A1v):** 25 MB with `Content-Length`: server 403, client 403, form not read, 153 ms; 25 MB
+chunked: 403, not read, 59 ms; 40 MB declared (above Kestrel's 30 MB `MaxRequestBodySize`): server 403, not read, 38 ms;
+Kestrel then closes the connection, which the uploading client reports as a transport error after writing about 2.5 MB.
+For the 25 MB cases Kestrel drained the unread body after the response (the client wrote the whole body): transport
+behaviour, not an application read. Process allocations during each request about 5.5–6.5 MB (shipped) against 78–84 MB
+with the fallback control. The 40 MB case with the fallback control: **server 500** (the design's expectation).
+
+**T17:** a non-generating replica without a usable key answered 403 `CSRF_INVALID` to both the JSON sign-in and a form,
+never 500, form not read (pre-existing outcome; no stop trigger fired).
+
+**Precedence finding (pre-existing, recorded, not changed).** For a body media type an endpoint does not accept,
+routing's content-type policy selects the framework 415 endpoint, which carries no authorization requirement. So an
+anonymous caller **with a valid token** sending a form to `POST /workspaces` gets 415 before 401 (design §13 T9 (a)
+expected 401). A valid header never made the token store read the form, so this is identical with and without A1 (the
+fallback control gives the same 415); SEC-CSRF-01 does not change it. T9 was split: T9a with JSON asserts 401; T9a with a
+form asserts the actual 415, unread. Without a token, CSRF still answers 403 first on every route (T9a0, T1).
+
+### 20.4 Negative controls (fresh builds; every temporary mutation restored and verified)
+
+| Control | How | Result |
+|---|---|---|
+| **Fallback restored (principal)** | `DOCRELAY_SEC_CSRF_01_CONTROL=fallback`: exactly-one A1v removal + `PostConfigure(false)`; each host asserts the resolved `IOptions<AntiforgeryOptions>` value is `false` | 26 failures: T1–T3 (6), T4 (3), T5, T6 (5 × 500), T6b, T7 ×2 (415, 400), T9a0, T10b no-header form variants (2), T14 ×2, K1 ×3 (forms read; 40 MB → server 500); the oracle reported 70 form reads; the control-applied assertion never failed |
+| Every token accepted | `DOCRELAY_SEC_CSRF_01_CONTROL=accept-tokens` (`IsRequestValidAsync` → true) | 42 failures incl. T10, all T10b, T17, T1–T7; T11 still passes (Origin/HTTPS run first) |
+| `Origin`/HTTPS checks removed | temporary edit of `ApiSecurity.cs` | all 12 T11 cases fail (415; plain HTTP → **500** from the framework SSL check, which the HTTPS check normally pre-empts) |
+| Authorization before CSRF | temporary swap in `ApiPipeline.cs` | T1–T3 and T6 fail (401 before 403); T9a0 JSON and no-body-metadata variants fail (added after the first swap run showed that the form variant alone is routed to the 415 endpoint) |
+| TR resource removed | temporary removal of `CSRF_INVALID` from `ProblemMessages.tr.resx` | T14 TR fails (English title) |
+| A1 assignment removed | temporary edit of `ApiPipeline.cs` | every host refuses to start (`OptionsValidationException` from A1v) — T15 (c) control and proof that A1v guards A1 |
+| A1v removed (permanent) | T15 control test | the same late `PostConfigure(false)` host starts |
+| T13 scan (permanent) | a log statement echoing the canary | detected |
+| T16 scan (permanent) | test-only `IFormFile`, `IFormCollection`, `[FromForm]` endpoints, each also with `.DisableAntiforgery()`, and a `DisableCsrf()` endpoint | each detected; a JSON endpoint is not |
