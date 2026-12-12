@@ -2,7 +2,8 @@
 
 - **Kind:** owner-authorized HIGH-risk security work package (owner instruction "SEC-CSRF-01 Final Acceptance and
   SEC-BOOTSTRAP-01 Investigation", 2026-12-13). Not a canonical backlog story; no progress record.
-- **Status:** design **revision 1**, proposed. Stops at the owner design-approval gate. No production code is changed by
+- **Status:** design **revision 2** (revision 1 `7ae8f30` plus the architect review and its reproduction requests,
+  §16), proposed. Stops at the owner design-approval gate. No production code is changed by
   this document.
 - **Baseline:** `main` `92cfd4c516ef603bba30925cedcf62bcd55ed188` (the SEC-CSRF-01 merge).
 - **Branch / worktree:** `task/SEC-BOOTSTRAP-01-public-auth-resource-protection`, `/Users/eg/docrelay-sec-bootstrap-01`.
@@ -71,7 +72,8 @@ The SEC-CSRF-01 design-stage harness (session record, never committed) sent:
 The two requests differ in more than size. N5 carries two members that `RegisterRequest` does not have, so with
 `UnmappedMemberHandling.Disallow` it fails **binding**, before the shared quota filter. RR-7 binds. The default
 `TestApiHost` configures an unreachable runtime database (`Port=1`, "unreachable by design") and **no control-plane
-connection string**.
+connection string**. The host used for the A runs below is configuration-equivalent to the RR-7 host: SEC-CSRF-01
+changed `TestApiHost` only for its failure-path lifetime.
 
 ### 4.2 Controlled reproduction
 
@@ -91,7 +93,8 @@ capacity evidence), and database side effects (`identity.users` rows, summed `id
 | A5 20 MB `email` + `locale` | 20 000 039 | **500**, the same exception |
 | A3 N5 exact shape (unknown members) | 81 | 400 `VALIDATION_FAILED` (binding) |
 
-Exception (A6, synthetic small body): `InvalidOperationException: ConnectionStrings:DocRelayControl is not configured.`,
+Exception (A6, synthetic small body; message seen in the A6 run, type and top frame retained in R2, §16):
+`InvalidOperationException: ConnectionStrings:DocRelayControl is not configured.`,
 thrown by the control data-source factory in `ControlPlaneServiceCollectionExtensions.AddDocRelayControlPlane` while the
 shared quota filter resolves `RequestQuota` (→ `IControlPlaneTransaction` → `ControlPlaneDataSource`). The data source
 is resolved on first use by design ("hosts start without a database; use without configuration fails closed").
@@ -129,7 +132,7 @@ https`, `X-Forwarded-For`; server-side status recorded by an outermost middlewar
 | K7 31 MB declared (`Content-Length`) | **413** | transport error (Kestrel closes the connection) | ≈ 2.75 MB | 1.3 |
 | K8 31 MB chunked | **413** | 413 `PAYLOAD_TOO_LARGE` | all (≈ 30 MB read before the limit) | 31 |
 | K14 31 MB declared, 16 KB sent | 413 | transport error | 16 039 | 0.3 |
-| K9 / K15 10 bytes, then an 8 s / 20 s stall, then the rest | 400 (no timeout) | 400 | all | 0.1 / 0.4 |
+| K9 / K15 10 bytes, then an 8 s / 20 s stall, then the rest | 400 from **binding** (no user, no permit; see R1) | 400, after the client's own stall | all | 0.1 / 0.4 |
 | K10 client cancels after 10 bytes | 499 | cancelled | 10 | 0.2 |
 
 Side effects after the shipped Kestrel run: 7 users (the legitimate and whitespace-padded valid bodies), 12 permits.
@@ -145,9 +148,14 @@ Side effects after the shipped Kestrel run: 7 users (the legitimate and whitespa
   "a small request succeeds where a large one fails".
 - On a healthy host the same 20 MB request gets 400 `VALIDATION_FAILED`; the business handler is not reached; no user is
   created; one shared-quota permit is consumed.
-- **Uncertainty kept:** the slow-body stalls (8 s, 20 s at ≈ 1 B/s) were not timed out although the per-request
-  minimum data rate was 240 B/s with a 5 s grace period. The reason is not established by this evidence; no claim is
-  made about Kestrel's slow-body protection on these routes.
+- **Slow bodies are timed out (corrected in revision 2).** Revision 1 read K9/K15 as "no timeout". R1 (§16) shows the
+  opposite: after 10 bytes and a stall, the server answered after about 5.3 s, with Kestrel's bad-request event 27 and a
+  `BadHttpRequestException` in the binder; no user was created and no permit consumed. The 408 that Kestrel raises is
+  reported as **400 `VALIDATION_FAILED`**, because `ProblemCatalog.ForFrameworkStatus` maps every unlisted 4xx to 400
+  (O6). The client saw the 400 only after its own stall ended.
+- **Uncertainty kept:** the chunk-framing semantics of the limit are inferred from seven data points (§8.2), not from the
+  framework source; and whether an over-limit, early-malformed chunked body gets 413 or 400 depends on how much has
+  arrived (R5 gave 413; M3 in §16).
 
 **Secondary observation (not in scope):** the quota filter resolves `RequestQuota` before `RequestQuota` checks its
 readiness, so an unconfigured control-plane connection answers 500, not the 503 that a missing key gives. Production
@@ -159,8 +167,8 @@ configuration supplies the connection; recorded for the owner, not changed.
 
 **F1 — anonymous bootstrap bodies are read and materialized up to the host-wide 30 MB limit before validation, the shared
 quota and any field bound applies.** Any caller can obtain an anonymous CSRF token. For each of the four routes a single
-request with one oversized field is read completely and turned into a string, with about 3.9× the body size in
-process-wide allocation on Kestrel (112 MiB for a 29 MB body), although no legitimate body exceeds 5 199 bytes (§6). The
+request with one oversized field is read completely and turned into a string, with about 4× the body size in
+process-wide allocation on Kestrel (112.2 MiB for a 29 MB body, that is 27.7 MiB), although no legitimate body exceeds 5 199 bytes (§6). The
 only per-request bound is the 30 MB transport limit, shared with every route; the per-client limits (5–30 requests per
 window) do not bound concurrency across clients, and no admission control exists. Bodies that are valid JSON but
 padded (whitespace, a duplicate oversized member) are accepted with 200.
@@ -184,9 +192,12 @@ precedence, accepted as pre-existing). Any endpoint limit makes 413 a routine ou
 |---|---|
 | O1 | Duplicate JSON members are accepted, last wins (B8). .NET 10 can reject them (`AllowDuplicateProperties = false`), but that is an API-wide wire-contract change; out of scope |
 | O2 | A bound-but-invalid request consumes a shared-quota permit (B2, B3), by the accepted ADR-015 A6 order (quota before the use case). A body limit removes the oversized share of this; the order is unchanged |
-| O3 | Slow bodies were not timed out (§4.3 uncertainty). A body limit bounds the memory a slow client can hold to the limit, not the connection time |
+| O3 | Slow bodies are timed out by Kestrel's minimum data rate (240 B/s after 5 s; R1: server outcome after about 5.3 s). A body limit additionally bounds the memory a slow client can hold to the limit |
 | O4 | An unconfigured control-plane connection gives 500 rather than 503 (§4.3) |
-| O5 | The portal gateway already refuses bodies above 8 KiB with its own 413 for these operations (I01-T02, `identityGateway.ts` `MAX_BODY_BYTES`); the API, which can be reached directly (SEC-CSRF-01 threat model), has no such bound |
+| O5 | The portal gateway already refuses bodies above 8 KiB with its own 413 for these operations (I01-T02, `identityGateway.ts` `MAX_BODY_BYTES`); the API, which can be reached directly (SEC-CSRF-01 threat model), has no such bound. The alignment is a convention, not enforced across the two apps |
+| O6 | **Truthfulness gap (pre-existing):** a Kestrel 408 (body-read timeout), and any other framework 4xx that `ProblemCatalog.ForFrameworkStatus` does not list, is reported as 400 `VALIDATION_FAILED` (R1). Recorded only; not remediated here |
+| O7 | **Draining after 403/429 changes (side effect of the proposal):** routing sets the per-request limit before the rate limiter and CSRF run. Today Kestrel drains an unread body after a 403 and reuses the connection (R3 shipped, and SEC-CSRF-01 K1's 25 MB drain); with an 8 KiB limit it stops draining past the limit and closes the connection (R3 prototype: 403 still received, new connection for the next request). This touches the SEC-CSRF-01 transport residual (it reduces draining); the server-side status is unchanged, but a client still sending may see a transport error instead of the 403 or 429 |
+| O8 | **Two conventions for oversized JSON:** Contacts (authenticated) answers bodies above 16 KiB with 400 `body` `TOO_LONG` from its own bounded reader (`ContactsEndpoints.MaxBodyBytes`, C01); this proposal answers 413 `PAYLOAD_TOO_LARGE` from the transport. OD-B-6 |
 
 ### 5.4 Transport facts measured (relevant to the design)
 
@@ -194,11 +205,19 @@ precedence, accepted as pre-existing). Any endpoint limit makes 413 a routine ou
   (prototype below): the per-request value becomes the endpoint's limit.
 - **On a server without that feature (TestServer) the limit is not applied**; routing logs warning event 9 "A request
   body size limit could not be applied. This server does not support the IHttpMaxRequestBodySizeFeature." and the request
-  is processed unbounded (prototype B run: 20 MB still read, 400). The mechanism fails open on such servers.
+  is processed unbounded (prototype B run: 20 MB still read, 400; event 9 retained in the R2 log, §16). The mechanism
+  fails open on such servers.
+- **How the 413 is produced (R4):** with `RouteHandlerOptions.ThrowOnBadRequest = false` (`ApiPipeline.cs`), the minimal-API
+  binder catches Kestrel's `BadHttpRequestException(413)`, logs it at **Debug** (`RequestDelegateFactory` event 1), sets
+  413 and returns **before endpoint filters run**; the status-code pages middleware then writes the problem through
+  `ProblemCatalog.ForFrameworkStatus(413)`. The exception handler is **not** involved and no Warning or Error event is
+  written.
 - The value cannot be changed after the body has started to be read (`IsReadOnly`); CSRF no longer reads bodies
   (SEC-CSRF-01), and nothing before routing reads them.
 - For chunked requests Kestrel appears to count chunk framing toward the limit (§8.2), so the usable chunked payload is
   slightly below the configured value.
+- Kestrel also buffers up to `MaxRequestBufferSize` (1 MiB by default) per connection at the transport, independently
+  of the application; the bound in I1 is on what the application reads, not on transport buffering.
 
 ## 6. Limit derivation
 
@@ -225,6 +244,9 @@ unit) and escapes only control characters, quotes and backslashes.
   and the same transport and threat model. A per-route split (for example 2 KiB for Register and ResendVerification,
   4 KiB for SignIn, 8 KiB for VerifyEmail) adds four numbers to maintain for no material gain, because all values are
   four orders of magnitude below today's 30 MB. The owner may choose otherwise (OD-B-1).
+- **Formatting margin:** indented JSON, a UTF-8 byte-order mark and the whitespace that the validators trim around
+  `email` and `displayName` are legitimate but add bytes; they fit in the 2 993-byte margin for any realistic client,
+  and beyond it they get 413.
 - **Not a field validator:** the body limit is a transport resource bound. The semantic limits (254, 128, 512, …) stay
   in the validators, return 400 with field codes, and are unchanged. A body between 5 199 and 8 192 bytes is still
   validated normally.
@@ -238,16 +260,23 @@ unit) and escapes only control characters, quotes and backslashes.
 | Enforcement point | Kestrel, through the per-request feature set by routing; violated on the first read beyond the limit | application code before deserializing | Kestrel for every route | before binding; declared length only | – |
 | Body ownership | the framework's JSON binder, unchanged | the endpoint (replaces minimal-API binding for four routes) | framework | framework | – |
 | `Content-Length` / chunked | both (declared: 413 when reading starts; chunked: 413 at limit + 1) | both | both | declared only; chunked unbounded | – |
-| Binding interaction | none; an over-limit read surfaces as `BadHttpRequestException(413)` | binding rewritten by hand | none | none | – |
-| Status / code | 413 `PAYLOAD_TOO_LARGE` through the existing exception handler and `ProblemCatalog` | 413 by the endpoint | 413 | 413 | 400 above 5 KB, 413 above 30 MB |
+| Binding interaction | none; the binder catches the over-limit `BadHttpRequestException(413)` and returns before filters (R4) | binding rewritten by hand | none | none | – |
+| Status / code | 413 `PAYLOAD_TOO_LARGE` through status-code pages and `ProblemCatalog` (no exception handler, Debug log only) | 413 or 400 by the endpoint (Contacts uses 400 `body` `TOO_LONG`) | 413 | 413 | 400 above 5 KB, 413 above 30 MB |
 | TR/EN | existing `PAYLOAD_TOO_LARGE` resources | same | same | same | – |
 | Compatibility | portal unaffected (≤ 8 KiB); direct clients above 8 KiB get 413 | same | **breaks** C-9 (16 MiB) and future uploads | chunked bypass | – |
 | Security / resource | per-request memory bounded at the transport; fails **open** where the server lacks the feature (TestServer) | works on every server; more code to get right (the T01 probe needed several review rounds) | wrong scope | incomplete | F1 remains |
 | Testability | needs real Kestrel for enforcement; TestServer proves metadata only | TestServer and Kestrel | – | – | – |
 | New mechanism | no (framework metadata, one record type) | yes (a reader per route) | no | partial | no |
 
+**Precedent (B in practice):** Contacts reads its authenticated JSON bodies with its own bounded reader and answers
+400 `body` `TOO_LONG` above 16 KiB (C01). B for the bootstrap routes would match that convention but would replace the
+minimal-API binder on four anonymous routes and duplicate the reader. A is smaller and keeps the binder; the cost is a
+second convention (413 here, 400 there), recorded as O8 and OD-B-6.
+
 **Recommended: A**, with the fail-open property handled by enforcement tests rather than new runtime machinery (§9,
-OD-B-3): the production host is Kestrel, which supports the feature for HTTP/1.1, HTTP/2 and HTTP/3.
+OD-B-3). The production host is Kestrel. That Kestrel honours the per-request feature for HTTP/2 and HTTP/3 as it does
+for HTTP/1.1 comes from the framework documentation, **not from this evidence** (only HTTP/1.1 was exercised; HTTP/2 and
+HTTP/3 remain a SEC-CSRF-01 residual).
 
 ## 8. Proposed remediation (for owner approval; not implemented)
 
@@ -255,9 +284,14 @@ OD-B-3): the production host is Kestrel, which supports the feature for HTTP/1.1
    IRequestSizeLimitMetadata`) and one Identity constant `PublicBootstrapBodyLimit = 8_192`, applied with `.WithMetadata`
    to `POST /auth/register`, `/auth/email/verify`, `/auth/email/resend` and `/auth/session`. Nothing else in the pipeline
    changes: same middleware order, same binder, same validators, quota, handlers and error mapping.
-2. **Contract amendment (API Specification §10 and `openapi.yaml`):** add `413 PAYLOAD_TOO_LARGE` to the four
-   operations, with the rule "request bodies above 8 KiB are refused before they are parsed". Whether to document the
-   existing 415 at the same time is OD-B-2. The `PAYLOAD_TOO_LARGE` TR/EN texts already exist.
+2. **Contract amendment** in all three contract sources: API Specification §10 (the four operations' error lists and
+   rules), `openapi.yaml` (a 413 response on the four paths) and `docs/api/endpoint_catalog.csv` (the `errors` column of
+   rows 3, 5, 7 and 8, as C01 amended it). Rule text: "Request bodies larger than 8 192 bytes as received (for chunked
+   transfer, including chunk framing) are refused with 413 `PAYLOAD_TOO_LARGE`; a body that is malformed before the
+   limit is reached may get 400 `VALIDATION_FAILED` instead." Whether to document the existing 415 at the same time is
+   OD-B-2. The `PAYLOAD_TOO_LARGE` TR/EN texts already exist. **Governance (OD-B-7):** ADR-014 already maps framework 413
+   (§3, "Framework errors are mapped too"); the per-operation limit is new contract, recorded by the owner's decision in
+   this note plus a narrow ADR-014 clarification, as SEC-CSRF-01 did (OD-SEC-4).
 3. **Tests** from §12, including real-Kestrel enforcement tests and a coverage test.
 
 ### 8.1 Error contract and precedence (before → after)
@@ -265,16 +299,19 @@ OD-B-3): the production host is Kestrel, which supports the feature for HTTP/1.1
 | Request | Today | After |
 |---|---|---|
 | non-JSON media type | 415 (routing) | 415 (unchanged; no body read) |
-| per-replica limit exceeded | 429 | 429 (before any read) |
-| missing or invalid `X-CSRF-Token`, bad `Origin`, plain HTTP | 403 | 403 (before any read, any size) |
-| JSON ≤ 8 192 bytes | 200 / 204 / 400 / 401 / 429 / 503 as today | unchanged |
-| JSON 8 193 bytes – 30 MB, valid token | 400 or 200 after a full read; 1 permit | **413**, at most limit + 1 bytes read, no permit, no validation, no database use |
+| per-replica limit exceeded | 429 | 429 (before any read); the unread body is no longer drained past the limit (O7) |
+| missing or invalid `X-CSRF-Token`, bad `Origin`, plain HTTP | 403 | 403 (before any read, any size); draining as O7 |
+| JSON ≤ 8 192 bytes (`Content-Length`) | 200 / 204 / 400 / 401 / 429 / 503 as today | unchanged |
+| JSON with `Content-Length` > 8 192 (up to 30 MB) | 400 or 200 after a full read; 1 permit; or 429 / 503 / 500 from the shared quota | **413** before any byte is parsed; no permit, no validation, no database use |
+| chunked or under-declared JSON whose bytes received exceed 8 192 (framing included) | as above | **413**, or **400** when the JSON is already malformed in the bytes read before the limit (which one depends on how much has arrived: R5 gave 413); never a permit, never 500 |
 | JSON > 30 MB | 413 (host limit) | 413 (endpoint limit, earlier) |
-| a body larger than the limit still being uploaded | – | the server answers 413 and closes the connection; a client still sending may see a transport error instead of the 413 (outcome truthfulness: the server-side outcome is 413) |
+| a body larger than the limit still being uploaded | – | the server answers 413 and closes the connection; a client still sending may see a transport error instead of the 413 (the server-side outcome is 413) |
+| slow body (below 240 B/s after 5 s) | 400 (Kestrel 408 mapped to 400, O6) | unchanged |
 
-Precedence stays **415 → 429 (per replica) → 403 → 413 → 400 (binding) → 429/503 (shared quota) → 400 (validation) →
-handler**. 413 newly sits between CSRF and binding for sizes that were 400 or 200 before; nothing else moves.
-Enumeration safety is unchanged: the limit depends only on the byte count, never on an account.
+Precedence: **415 → 429 (per replica) → 403 → [413 | 400 binding] → 429/503/500 (shared quota) → 400 (validation) →
+handler**. What moves: oversized bodies that were 200, 400 (validation), or 429/503/500 from the shared quota become
+413; for chunked bodies the order between 413 and a binding 400 is decided by arrival. Nothing else moves. Enumeration
+safety is unchanged: the limit depends only on the byte count, never on an account or on whether one exists.
 
 ### 8.2 Prototype evidence (temporary edit, reverted; `git diff` empty afterwards)
 
@@ -290,6 +327,11 @@ only demonstrates the mechanism.
 | malformed 20 KB | 413 (before parsing) |
 | side effects | only the two legitimate registrations: 2 users, 2 permits |
 | TestServer with the same metadata | limit **not** applied; warning event 9; 20 MB read, 400 |
+
+**Reproduction requests R3–R5 (8 192 bytes on all four routes, revision 2):** 8 193 bytes with `Content-Length` →
+413 `PAYLOAD_TOO_LARGE`, no permit, no user; chunked 9 000 bytes → 413; chunked 20 KB with an invalid token at byte 10,
+and chunked 20 KB with an unknown first member → **413** (shipped code: 400 from binding, `JsonException`); no
+Warning or Error event in any case; after a 403 with a 1 MB body the connection is closed, not reused (§16).
 
 **Exact boundary (second prototype, 8 192 bytes on `register`, real Kestrel):**
 
@@ -312,71 +354,98 @@ was not run; T-B3 covers it.
 
 | # | Invariant | Mechanism | Tests |
 |---|---|---|---|
-| I1 | No anonymous bootstrap request causes the application to read or materialize more than the limit (+ one read buffer) of its body | A on each of the four routes | T-B3 – T-B8 (Kestrel) |
-| I2 | An over-limit request reaches no shared quota, validator, handler or database | 413 raised during binding, before the quota filter | T-B9 |
-| I3 | Legitimate requests up to the derived maximum (all-escaped worst case) keep working | limit ≥ 5 199 | T-B1, T-B2 |
-| I4 | CSRF, `Origin`, HTTPS, per-replica rate limits and their precedence over 413 are unchanged | no pipeline change | T-B10 – T-B12 |
-| I5 | 413 is a stable, localized problem response; no token, body or PII in it or in logs | existing exception handler and catalog | T-B13, T-B14 |
-| I6 | The limit applies only to the four routes; T01 probe C-9 and every other route keep their limits | per-endpoint metadata | T-B15 |
-| I7 | Every anonymous body-binding production endpoint carries a limit ≤ 8 192 | coverage test over production endpoint metadata | T-B16 |
-| I8 | No 500 for any size, shape or transfer mode on a configured host | – | T-B5 – T-B8 |
+| I1 | No anonymous bootstrap request causes the application to read or materialize more than the limit (+ one read buffer) of its body. Transport buffering below the application (Kestrel's per-connection `MaxRequestBufferSize`) is outside this bound | A on each of the four routes | T-B3 – T-B8, T-B24 (Kestrel) |
+| I2 | An over-limit request reaches no shared quota, validator, handler or database. **Dependency:** the quota filter skips only when the status is already 400 (`SharedClientQuota`); a 413 consumes no permit only because the binder returns before endpoint filters run (R4). Changing the filter's check to `>= 400` is optional (OD-B-8) | 413 set during binding, before filters | T-B9, T-B20, T-B21; NC1 |
+| I3 | Legitimate requests up to the derived maximum (all-escaped worst case) keep working, with `Content-Length` and chunked | limit ≥ 5 199 plus framing margin | T-B1, T-B2, T-B4 |
+| I4 | CSRF, `Origin`, HTTPS, per-replica rate limits and their precedence over 413 are unchanged (server-side status) | no pipeline change | T-B10 – T-B12, T-B23 |
+| I5 | 413 is a stable, localized problem response; no token, body or PII in it or in logs | status-code pages and `ProblemCatalog` | T-B13, T-B14 |
+| I6 | The limit applies only to the four routes; the T01 probe (C-9) and every other route keep their limits | per-endpoint metadata | T-B15 |
+| I7 | The anonymous production endpoints that accept a body are **exactly** the four routes, and each carries `IRequestSizeLimitMetadata` equal to the shared constant. Any **other** anonymous endpoint that accepts a body must carry some `IRequestSizeLimitMetadata` whose value its own design derives (no 8 KiB ceiling). "Anonymous" = `IAllowAnonymous` present or no `IAuthorizeData`; "accepts a body" = `IAcceptsMetadata`. Endpoints that read `Request.Body` by hand are covered by convention and review | exact allowlist, in the style of `ApiHostTests` | T-B16; NC3 |
+| I8 | No 500 for any size, shape or transfer mode on a configured host | – | T-B5 – T-B8, T-B21 |
+| I9 | A 413 writes no Warning or Error event at the shipped minimum levels (anonymous 413s cannot flood the error log) | binder handles it at Debug (R4) | T-B22 |
 
 ## 10. Failure-mode table
 
 | Situation | Who owns what | Outcome told to the caller |
 |---|---|---|
 | declared length > limit | Kestrel refuses on the first read; the binder never sees data | 413; connection may close while the client is still sending |
-| chunked body crosses the limit | Kestrel throws at limit + 1 during the binder's read; partial buffers are the binder's and are released with the request | 413 |
-| client sends less than declared, then stalls | Kestrel's timeouts (O3, uncertain); memory bounded by the limit | 400 or a connection timeout; never 500 |
-| client disconnects mid-body | request aborted (`RequestAborted`); no quota or handler | no response (server 499 in logs) |
-| server without `IHttpMaxRequestBodySizeFeature` | limit **not** applied (warning event 9) | as today (fail open) — production is Kestrel; OD-B-3 |
-| feature read-only (body already being read) | limit not applied | as today; nothing before routing reads the body (I7 + SEC-CSRF-01 T16) |
+| chunked body crosses the limit | Kestrel throws at the limit (framing included) during the binder's read; partial buffers are the binder's and are released with the request | 413, or 400 if the JSON was already malformed |
+| client sends less than declared, then stalls | Kestrel's minimum data rate times the read out (about 5 s, R1); memory bounded by the limit | 400 (a 408 reported as 400, O6); never 500 |
+| client disconnects mid-body | request aborted (`RequestAborted`); no quota or handler | no response (server 499) |
+| shared quota exhausted, unavailable or failing, with an oversized body | the quota is never consulted | 413 (was 429, 503 or 500) |
+| server without `IHttpMaxRequestBodySizeFeature` | limit **not** applied (warning event 9) | as today (fail open); OD-B-3 |
+| feature read-only (body already being read before routing) | limit not applied | as today; nothing reads the body before routing (T-B3 detects it: an early read makes the feature read-only and the limit inert; NC7) |
 | concurrent oversized requests | each bounded by the limit; no admission or fairness added (T02 scope) | 413 each |
 | a legitimate body at exactly the limit | accepted | normal outcome (T-B3) |
+| an unread body after 403 or 429 | Kestrel stops draining past the limit and closes the connection (O7) | server-side 403 or 429; a client still sending may see a transport error |
 
 ## 11. Programming contract
 
-- **Enforced by tests:** the four routes carry the metadata with the shared constant (T-B16); any new anonymous
-  body-binding endpoint without a limit fails T-B16; Kestrel enforcement (T-B3 – T-B9).
-- **Conventions:** nothing reads the request body before routing; the production host is Kestrel (not IIS out-of-process
-  or another server without the feature); a future public operation chooses its own derived limit in its own design.
+- **Enforced by tests:**
+  - the exact anonymous-body allowlist and the constant (T-B16);
+  - every other anonymous body endpoint carries some limit (T-B16);
+  - Kestrel enforcement (T-B3 – T-B9);
+  - no log flood (T-B22);
+  - the production composition's server is Kestrel (T-B25).
+- **Conventions:**
+  - nothing reads the request body before routing;
+  - an endpoint that reads `Request.Body` by hand bounds it itself (Contacts does);
+  - a future public operation derives its own limit in its own design;
+  - the API limit stays equal to the portal gateway's `MAX_BODY_BYTES` (O5);
+  - deployments run the API on Kestrel.
 
 ## 12. Acceptance and test matrix (proposed; nothing here has been run as an acceptance test)
+
+Server-side oracle for Kestrel cases: SEC-CSRF-01's byte-counting request body (`CountingBody`: bytes the server
+accepted) and an outermost recorder of the server status, as in SEC-CSRF-01 K1. Client-side statuses are recorded,
+not asserted, when the server closes the connection.
 
 | Id | Kind | Scenario | Expected |
 |---|---|---|---|
 | T-B1 | regression | each route, legitimate body, TestServer and Kestrel, `Content-Length` and chunked | as today (200/204/400/401) |
-| T-B2 | boundary | each route, a valid all-escaped worst-case body (§6), Kestrel | accepted (validated normally) |
+| T-B2 | boundary | each route, a valid all-escaped worst-case body (§6), Kestrel, `Content-Length` | accepted (validated normally) |
 | T-B3 | boundary | each route, body of exactly 8 192 and 8 193 bytes, `Content-Length` | 8 192 processed; 8 193 → 413 |
-| T-B4 | boundary | chunked: the worst-case legitimate VerifyEmail body in 1 and in 64 chunks; a chunked body whose payload alone exceeds the limit | worst case accepted; over-limit payload → 413 (the framing semantics of §8.2 asserted only through these cases) |
-| T-B5 | resource | 29 MB and 40 MB declared, all routes | server 413; ≤ limit + one buffer consumed by the application (server-side byte oracle); no 500 |
-| T-B6 | resource | 29 MB chunked | server 413 |
+| T-B4 | boundary | chunked: the worst-case VerifyEmail body in 1 and in 64 chunks; a chunked body whose payload alone exceeds the limit | worst case accepted; over-limit → 413 |
+| T-B5 | resource | 29 MB and 40 MB declared, all routes | server 413; application-consumed bytes ≤ limit + one buffer; no 500 |
+| T-B6 | resource | 29 MB chunked, all routes | server 413; the same byte bound |
 | T-B7 | resource | declared larger than sent | server 413 |
-| T-B8 | shape | malformed, unknown member, duplicate member, whitespace padding — each below and above the limit | below: today's outcome; above: 413 |
-| T-B9 | side effects | over-limit requests: `request_quotas`, `identity.users`, outbox, account quotas, audit/log events | unchanged; no handler or credential check reached |
-| T-B10 | precedence | over-limit body without a token, with a forged token, bad `Origin`, plain HTTP | 403, body not read |
+| T-B8 | shape | malformed, unknown member, duplicate member, whitespace padding, below and above the limit, both transfer modes | below: today's outcome; above with `Content-Length`: 413; above chunked: status in {413, 400}; always the byte bound, no permit, no 500 |
+| T-B9 | side effects | over-limit requests: `request_quotas`, `identity.users`, outbox, account quotas | unchanged; no handler or credential check reached |
+| T-B10 | precedence | over-limit body without a token, with a forged token, bad `Origin`, plain HTTP | server-side 403; body not read (byte oracle) |
 | T-B11 | precedence | over-limit body with a non-JSON media type | 415 |
-| T-B12 | precedence | over-limit body while rate limited (per replica) | 429 |
-| T-B13 | contract | 413 problem shape, TR and EN titles, `no-store` | stable code `PAYLOAD_TOO_LARGE`, localized |
-| T-B14 | leakage | sentinel values in the oversized body; capture all logs | no sentinel, token or address in logs or the response |
+| T-B12 | precedence | over-limit body while rate limited (per replica) | server-side 429 |
+| T-B13 | contract | 413 problem shape, TR and EN titles, `no-store`, `Content-Language` | stable code `PAYLOAD_TOO_LARGE`, localized |
+| T-B14 | leakage | sentinel values in the oversized body; capture all categories at Debug | no sentinel, token or address in any log or the response |
 | T-B15 | scope | the T01 probe (16 MiB budget) and an authenticated route accept bodies above 8 KiB as before | unchanged |
-| T-B16 | coverage | every production endpoint that is anonymous and binds a body carries `IRequestSizeLimitMetadata` ≤ 8 192 | passes; detects a missing limit |
-| T-B17 | client | slow body, cancellation and disconnect on Kestrel | no 500; memory bounded; timing outcome recorded, not asserted (O3) |
+| T-B16 | coverage | production endpoints: the anonymous body-accepting set equals the four routes, each with metadata equal to the constant; every other anonymous body-accepting endpoint carries some `IRequestSizeLimitMetadata` | passes |
+| T-B17 | client | cancellation and disconnect on Kestrel | no 500; no permit; byte bound |
 | T-B18 | compatibility | portal unit, portal E2E and identity E2E through the gateway | unchanged (CI frontend scope) |
+| T-B19 | characterization | slow body: 10 bytes, then a 20 s stall; control: the same body without a stall | stall: server outcome within about 5–7 s, 400, no permit, no user; control: 200, 1 user, 1 permit. Recorded; only "no 500, no permit" asserted (O6) |
+| T-B20 | precedence | client's shared quota exhausted; a 20 KB valid body with `Content-Length` | 413 (today 429) |
+| T-B21 | fault | quota store failing (as in the existing quota fault tests); oversized body | 413; no Error event (today 500) |
+| T-B22 | logging | 413 via `Content-Length` and via chunked at the shipped log levels | zero Warning or Error events |
+| T-B23 | transport | keep-alive client, 1 MB body without a token, then a second request | server-side 403 for the first; the connection is closed rather than drained (O7) |
+| T-B24 | concurrency | 8 clients released together after their headers and first write; then all bodies | 413 each; total application-consumed bytes ≤ 8 × (limit + one buffer) |
+| T-B25 | hosting | the production composition (`Program`/`ApiHost`) | the server is Kestrel |
+| T-B26 (optional) | transport | `Content-Length` 20 000 with `Expect: 100-continue` | 413 without body bytes read |
 
 **Negative controls (each must make the named tests fail):**
 
 | Control | Tests that must fail |
 |---|---|
-| **NC1 (principal):** the metadata removed from one route at a time (restores unbounded processing) | T-B3 – T-B9 for that route; T-B16 |
-| NC2: the constant raised to 30 000 000 | T-B3, T-B4, T-B5 |
-| NC3: a test-only anonymous JSON endpoint without a limit | T-B16 |
+| **NC1 (principal):** the metadata removed from one route at a time (restores unbounded processing) | T-B3 – T-B9, T-B20, T-B21, T-B24 for that route; T-B16 |
+| NC2: the constant raised to 30 000 000 | T-B3, T-B5 (the 29 MB cases), T-B8 |
+| NC-low: the constant lowered to 5 198 | T-B2, T-B4 |
+| NC3: a temporary anonymous JSON route without a limit added to `IdentityEndpoints` (production composition) | T-B16 |
 | NC4: 413 mapping removed from `ProblemCatalog.ForFrameworkStatus` | T-B13 |
 | NC5: `PAYLOAD_TOO_LARGE` TR resource removed | T-B13 (TR) |
 | NC6: the metadata applied to the T01 probe as well | T-B15 |
-| NC7: the CSRF middleware moved after an early body read (temporary) | T-B10 |
+| NC7: a temporary middleware before CSRF that buffers the body | T-B10 (byte oracle), T-B3 (the feature becomes read-only, the limit inert) |
+| NC8: the binder made to throw (`ThrowOnBadRequest = true`, temporary) so the 413 goes through the exception handler | T-B22 |
+| NC-TestServer: the Kestrel suite run on TestServer | T-B3 – T-B9 |
+| NC9: the production composition's server replaced (temporary) | T-B25 |
 
-Bounded workloads only (largest body 40 MB, a few requests per case); no stress test.
+Bounded workloads only (largest body 40 MB, at most 8 concurrent requests); no stress test.
 
 ## 13. Relationship to T02 and SEC-CSRF-01
 
@@ -392,12 +461,54 @@ Bounded workloads only (largest body 40 MB, a few requests per case); no stress 
 | Id | Decision | Recommendation |
 |---|---|---|
 | OD-B-1 | the limit: one shared 8 192-byte limit for the four routes (aligned with the portal gateway), a larger shared value such as 16 384 (more headroom for chunked direct clients, still 1 800× below today), or per-route values | shared 8 192 |
-| OD-B-2 | contract amendment: add 413 to the four operations; also document the pre-existing 415 there | add 413; document 415 too (it is already returned; documenting it changes no behaviour) |
-| OD-B-3 | fail-open on servers without the feature: accept (production is Kestrel; enforcement proven by Kestrel tests) or add a fallback bounded reader | accept, with Kestrel tests and the hosting convention |
-| OD-B-4 | slow-body timeout uncertainty (O3): characterize in the implementation tests only, or open a separate follow-up | characterize only; separate follow-up if the owner wants a timeout policy |
-| OD-B-5 | observations O1 (duplicate members), O4 (500 versus 503 when unconfigured): no change here | no change; separate items if wanted |
+| OD-B-2 | contract amendment: add 413 to the four operations in all three contract sources; also document the pre-existing 415 there | add 413; document 415 too (it is already returned; documenting it changes no behaviour) |
+| OD-B-3 | fail-open on servers without the feature: (i) accept, with the Kestrel enforcement tests and a test that the production server is Kestrel (T-B25); or (ii) a fail-closed post-routing guard that refuses when the metadata is present but the feature is missing, read-only or larger — then every TestServer test on these routes needs a shim that supplies the feature | (i) |
+| OD-B-4 | O6, the 408 → 400 truthfulness gap (pre-existing, affects every route): no change here, or a separate item | separate item if wanted; not in this package |
+| OD-B-5 | observations O1 (duplicate members) and O4 (500 versus 503 when unconfigured): no change here | no change; separate items if wanted |
+| OD-B-6 | the convention for oversized JSON: 413 `PAYLOAD_TOO_LARGE` from the transport for these anonymous routes, while Contacts keeps 400 `body` `TOO_LONG` (O8); or align one with the other in a separate item | 413 here (it is the framework's and the catalog's meaning of an oversized request); Contacts unchanged |
+| OD-B-7 | governance of the contract change: the owner's decision recorded here plus a narrow ADR-014 clarification, or a new ADR | decision here + ADR-014 clarification |
+| OD-B-8 | the shared quota filter's skip check: keep `== 400` (I2 then relies on the binder returning before filters, guarded by T-B9/T-B20/T-B21 and NC1) or change it to `>= 400` | keep; the tests guard the dependency |
+| OD-B-9 | O7, shorter draining after 403/429 on these routes (a side effect that reduces SEC-CSRF-01's transport residual): accept | accept |
 
 ## 15. Effort
 
 One PR: the record, the constant, four `.WithMetadata` calls, the contract amendment, the tests in §12 (Kestrel harness
 reused from SEC-CSRF-01 K1), negative controls, code and security reviews. Estimate 6–10 h.
+
+## 16. Architect review
+
+### Round 1: revision 1 (`7ae8f30`), 2026-12-13 (`architect-reviewer`, Opus, read-only)
+
+**Verdict: revise. No Blocker.** The reviewer confirmed:
+- the RR-7 root cause;
+- the inventory;
+- the arithmetic;
+- the scope;
+- that a 413 skips the quota, the validator and the handler.
+
+| Finding | Disposition (revision 2) |
+|---|---|
+| **M1** slow-body result misread ("no timeout") | reproduced (R1): the stalled body was timed out after about 5.3 s at binding (Kestrel event 27, binder `BadHttpRequestException`), reported as 400. §4.2, §4.3, O3, §10 and OD-B-4 corrected; new O6 (408 → 400 truthfulness, recorded only) |
+| **M2** I7/T-B16 would force 8 KiB on future anonymous routes; NC3 could not fail | I7 rewritten as an exact allowlist of the four routes plus "any other anonymous body endpoint carries its own derived limit"; manual readers by convention; NC3 adds a temporary route to the production module |
+| **M3** precedence and contract text wrong for chunked bodies; quota outcomes omitted | §8.1 split by transfer mode; 429/503/500 from the quota → 413 listed; contract rule text revised; T-B8 asserts {413, 400} for chunked; R5 run (gave 413) |
+| **M4** contract-amendment governance missing (`endpoint_catalog.csv`, ADR) | §8 item 2 names all three contract sources; OD-B-7 (decision here + ADR-014 clarification) |
+| m1 413 mechanism misdescribed | corrected from R4 (binder at Debug, status-code pages; no exception handler); new I9 and T-B22, NC8 |
+| m2 draining after 403/429 shortened | reproduced (R3); O7, §8.1, §10, T-B23, OD-B-9 |
+| m3 Contacts precedent omitted | §7 precedent paragraph, O8, OD-B-6 |
+| m4 OD-B-3 incomplete; HTTP/2/3 claim unsupported | OD-B-3 options (i)/(ii) with cost; T-B25 and NC9; the HTTP/2/3 statement labelled as framework documentation |
+| m5 claims not in retained logs | event 9 and the A6 exception type and top frame retained by R2 (§16 below); the K_boundary and framing harness copies are kept in the session scratch directory (`secboot-harness/`) |
+| m6 oracles and controls | T-B5 oracle defined (SEC-CSRF-01 byte-counting body and server recorder); I1 names transport buffering; NC-low, NC-TestServer and a concrete NC7 added; §10 cites T-B3 instead of I7 |
+| m7 I2 depends on the binder returning before filters | stated in I2; OD-B-8 |
+| Nits | 3.9× → about 4× (MiB/MiB); "≈ 1 B/s" removed; formatting margin (indentation, BOM, trimmed whitespace) in §6; A-host equivalence stated in §4.1; portal alignment recorded as a convention (O5) |
+
+**Reproduction requests run (temporary harness, reverted; real Kestrel unless stated; synthetic; sanitized):**
+
+| Request | Shipped code | Prototype (8 192 on the four routes) |
+|---|---|---|
+| R1 slow body (10 bytes, 20 s stall) vs control | stall: server 400 after 5 345 ms, Kestrel BadRequests event 27, binder `BadHttpRequestException`, no user, no permit; client 400 after 20 s. Control: 200, 1 user, 1 permit | the same (5 322 ms) |
+| R2 TestServer event 9 and A6 | A6: 500, `InvalidOperationException`, top frame `ControlPlaneServiceCollectionExtensions…AddDocRelayControlPlane…` | Warning event 9 `EndpointRoutingMiddleware` on every request; A6 unchanged |
+| R3 403 with 1 MB body, then a second request on a keep-alive client | 403; connection reused (1 connection) | 403; connection closed (Kestrel BadRequests event 17), second request on a new connection |
+| R4 8 193 bytes `Content-Length`; 9 000 chunked | 200 each (1 user, 1 permit each) | 413 `PAYLOAD_TOO_LARGE` each; binder event 1 (`BadHttpRequestException`) at Debug; no exception-handler event; no Warning+; no permit |
+| R5 chunked 20 KB, invalid token at byte 10; chunked 20 KB, unknown first member | 400 each, binder `JsonException`, no permit | **413** each, no permit |
+
+Raw logs: `secboot-repro-shipped.txt`, `secboot-repro-proto.txt` in the session scratch directory.
