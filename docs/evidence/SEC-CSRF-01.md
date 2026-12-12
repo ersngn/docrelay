@@ -3,10 +3,11 @@
 - **Kind:** owner-authorized HIGH-risk security work package (owner instruction "SEC-CSRF-01 — Pre-Authentication
   Form-Body Processing Remediation", 2026-12-12). Not a backlog story; it does not override the selector (`NEXT T02`).
   T02 is suspended while this package is active.
-- **Authorization:** investigation confirmation and **design only**. No production code, permanent test, permission,
-  CI, dependency or gate change before the owner's separate design approval.
+- **Authorization:** investigation confirmation and design (2026-12-12); then the owner's "SEC-CSRF-01 — Owner Decisions
+  and Scoped Implementation Authorization" (2026-12-12, §19) approved implementation of **A1 + A1v only**, test-first.
 - **Branch / base:** `task/SEC-CSRF-01-form-body-csrf` from `main` `9893b1a695da1d512ec685dd16d146d217ffe500`.
-- **Status:** design **revision 3** (architect rounds 1–2 applied, §18), for the owner design approval.
+- **Status:** design **revision 4**: revision 3 (`28f1d38`, architect rounds 1–2 applied, §18) plus the owner decisions
+  (§19). §19 records the approved scope and supersedes earlier text where they differ.
 
 ## 1. Preflight (2026-12-12)
 
@@ -102,17 +103,17 @@ outside the accepted contract.
 |---|---|
 | **A1. `SuppressReadingTokenFromFormBody = true` (recommended)** | supported option (present in the 10.0.16 reference assembly); the store reads only the header; covers both form types and both validation APIs; independence from length and chunking is expected and verified by T3; one line |
 | **A1v. startup options validation (recommended)** | an `IValidateOptions<AntiforgeryOptions>` with `ValidateOnStart` that fails startup if the option is `false` (standards §12); enforces the configuration at runtime start |
-| A2. catch `AntiforgeryValidationException` around `IsRequestValidAsync` only → 403, with one stable `LoggerMessage` event carrying only the exception type | unreachable with A1 (`DefaultAntiforgery` already turns deserialization and cryptographic failures into `false`; only the form read throws); defense in depth against drift; optional (OD-SEC-1) |
+| A2. catch `AntiforgeryValidationException` around `IsRequestValidAsync` only → 403, with one stable `LoggerMessage` event carrying only the exception type | unreachable with A1 (`DefaultAntiforgery` already turns deserialization and cryptographic failures into `false`; only the form read throws); defense in depth against drift. **Excluded by the owner (OD-SEC-1, §19); not implemented** |
 | A3. content-type gate before antiforgery | changes observable behaviour beyond CSRF; rejected |
 | A4. authenticate before CSRF | contradicts ADR-014 :61 and public bootstrap; rejected |
 | A5. custom token store | more code for A1's effect; rejected |
 | A6. lower form limits | still parses; keeps 500 paths; rejected |
 
-## 6. Proposed remediation (design; not implemented)
+## 6. Proposed remediation (approved scope: items 1, 2, 4 and 5; item 3 excluded, §19)
 
 1. `ApiPipeline.cs` `AddAntiforgery`: `options.SuppressReadingTokenFromFormBody = true`.
-2. Startup validation (A1v): fail fast when the option is `false`.
-3. (OD-SEC-1) A2, scoped to the `IsRequestValidAsync` call only (never `next`), 403 `CSRF_INVALID` (truthful: the
+2. Startup validation (A1v): fail fast when the option is `false` (exact scope in §19).
+3. **Excluded by the owner (OD-SEC-1); kept here only as the reviewed alternative.** A2, scoped to the `IsRequestValidAsync` call only (never `next`), 403 `CSRF_INVALID` (truthful: the
    store reads the form only when the header token is absent, so the request carried no valid header token), and one
    `LoggerMessage` warning with the **inner** exception type name only (`InvalidDataException`, `IOException`,
    `BadHttpRequestException`; the outer type is always `AntiforgeryValidationException`), so drift is visible rather than
@@ -158,8 +159,8 @@ outside the accepted contract.
 | 5 | invalid tokens stay rejected | unchanged | T7, T10 |
 | 6 | `Origin` and HTTPS intact | unchanged, before antiforgery | T11 |
 | 7 | tenant and recipient authorization unchanged | no change after CSRF | T12 |
-| 8 | no antiforgery-related 500 from form data | A1 (no read), A1v, A2 | T6 |
-| 9 | no token, body or PII in errors or logs | unchanged problem writer; A2 logs the exception type only | T13 |
+| 8 | no antiforgery-related 500 from form data | A1 (no read), A1v (A2 excluded, §19) | T6 |
+| 9 | no token, body or PII in errors or logs | unchanged problem writer; no new log statement | T13 |
 | 10 | compatible with T02 SR-m2 **for routes that require authentication** | removes the CSRF form read before authentication on those routes | T1–T5 |
 
 **Residual (not changed here):** public bootstrap writes bind JSON with no application-level size bound (only the host
@@ -198,7 +199,7 @@ repository (none is known) would now get 403 (OD-SEC-3).
 | Anonymous form body of any size or shape, no header | 403 before any application read; no temporary files; the transport discards or drains the unread body under its own limits (verified on Kestrel, K1) |
 | Client aborts mid-body | the request ends; nothing was read by CSRF |
 | Header present but invalid | 403; body not read (as today) |
-| Configuration drift re-enables form reading | startup fails (A1v); if the framework changes behaviour, A2 maps the exception to 403 and logs a warning; T1 fails in CI |
+| Configuration drift re-enables form reading | startup fails (A1v); if the framework itself changes behaviour, T1–T6 fail in CI (A2 is excluded, so no runtime catch exists; an exception would surface unchanged through the existing handler) |
 | Key ring cannot unprotect tokens on a non-generating replica | unchanged: 403 `CSRF_INVALID` on writes (pre-existing, characterized by T17; any truthfulness change is a separate owner item) |
 
 ## 12. Acceptance criteria
@@ -247,7 +248,7 @@ a test error.
 | T3 | 1, 2 | T1/T2 chunked (no `Content-Length`) | same | same |
 | T4 | 1, 2 | 405 routes (`POST /auth/csrf`, `PUT /workspaces`, `POST /health/live`) with a form body | 403; not read | same |
 | T5 | 2 | real session cookie, no header, 4 MiB urlencoded and multipart → contacts and workspaces | 403; not read | same |
-| T6 | 8 | no header: value > 4 MiB, key > 2 048, > 1 024 pairs, multipart without boundary, boundary > 128 | 403, never 500; no Error-level log | fallback restored and A2 absent → 500; with A2 → 403 (only if A2 approved) |
+| T6 | 8 | no header: value > 4 MiB, key > 2 048, > 1 024 pairs, multipart without boundary, boundary > 128 | 403, never 500; no Error-level log | fallback restored → 500 (A2 is not implemented) |
 | T6b | 1 | no header: malformed urlencoded encoding (decoded leniently by the framework) | 403; body not read | fallback restored → body read (a 500 is not expected here, so "body read" is the control) |
 | T7 | 5, contract | cookie + valid token in `__dr_csrf`, no header: anonymous → `/auth/register`; session → contacts | 403 | fallback restored → passes CSRF (endpoint 415/400) |
 | T8 | 3, 4 | header-token JSON: register, verify, resend, sign-in; workspace create; contacts create, update, archive, restore; sign-out | existing outcomes and codes unchanged | header removed → 403 |
@@ -268,10 +269,11 @@ a test error.
 - After merge and verification, T02-T01 can claim SR-m2 #1, #2 and #7 for its routes, which all require
   authentication (T02 design §19 condition). T02 stays suspended until then.
 - **Not claimed:** public bootstrap writes still read their JSON body (up to the host default) before the shared quota,
-  and RR-7 showed a 20 MB JSON body to `/auth/register` being read fully and ending in a 500. On the same host a small
-  body is answered with 400 `VALIDATION_FAILED`, so the 500 is **size-related, not the test host's database**; its exact
-  cause (binding or deserialization of an oversized value) is not established and stays an open item. A body bound on the four bootstrap routes (and the cause of that 500) is a separate follow-up item
-  (OD-SEC-6); this package does not widen to it.
+  and RR-7 observed a 20 MB JSON body to `/auth/register` being read fully and ending in a 500. On the same host a small
+  body was answered with 400 `VALIDATION_FAILED`. Per the owner (§19) these are **observations, not a proven root
+  cause**: the small 400 does not establish that the large request failed solely because of its size. The cause of that
+  500 and any body bound on the four bootstrap routes are the separate follow-up SEC-BOOTSTRAP-01 (OD-SEC-6); this
+  package does not widen to it.
 
 ## 15. ADR and contract
 
@@ -285,9 +287,9 @@ One PR on this branch: A1, A1v (and A2 if approved), the §13 tests written firs
 negative controls on fresh builds, K1 on real Kestrel, T17, full backend and portal verification, independent code and
 security reviews, automatic CI. Estimate: 10–16 h.
 
-## 17. Open owner decisions
+## 17. Owner decisions (decided 2026-12-12; outcomes in §19)
 
-| Id | Decision | Recommendation |
+| Id | Decision | Recommendation (outcome in §19) |
 |---|---|---|
 | OD-SEC-1 | include A2 (scoped catch → 403 with a type-only warning) in addition to A1 and A1v | optional; approve as low-cost defense in depth |
 | OD-SEC-2 | `FormFieldName`: keep with a comment (it cannot be unset) | keep |
@@ -335,3 +337,55 @@ Minors and two Nits, all applied in revision 3:
 | N7 A2 should log the inner type | inner exception type only (§6) |
 
 These edits were applied as the reviewer specified them; no third review round was run on them.
+
+## 19. Owner decisions and approved implementation scope (2026-12-12)
+
+- **Instruction:** "SEC-CSRF-01 — Owner Decisions and Scoped Implementation Authorization", **2026-12-12**.
+- **Reviewed design:** revision 3, `28f1d38d5344c6dce0bc29073140edd444c0205a`.
+- **Reviewed baseline:** `main` `9893b1a695da1d512ec685dd16d146d217ffe500` (automatic push run 49000368682, `CI gate`
+  success).
+- **Approved direction: A1 + A1v only.** T02 stays suspended; ADR-021 stays Proposed.
+
+| Id | Owner decision |
+|---|---|
+| OD-SEC-1 | **A2 is not implemented.** No new exception-catching mechanism to turn unexpected failures into 403. The root cause is addressed by A1. If A1 leaves a reproducible antiforgery-related failure, implementation stops and reports the exact failure, its exception classification and a proposed narrow correction. Cancellation, infrastructure failures and framework defects are not hidden behind a 403 |
+| OD-SEC-2 | **Accepted.** `FormFieldName` stays, with a concise English comment: form-body token extraction is intentionally disabled; the supported contract requires `X-CSRF-Token` |
+| OD-SEC-3 | **Accepted:** (1) missing-header form requests are rejected without antiforgery reading or parsing their bodies; (2) form-field-only tokens are no longer accepted. All other authentication, CSRF, `Origin`, HTTPS and authorization behaviour is preserved |
+| OD-SEC-4 | **Accepted** only as a narrow clarification in ADR-014 of the existing header-token requirement and of the suppressed form-body extraction; no change to idempotency, fingerprinting or any other decision |
+| OD-SEC-5 | **Accepted:** a minimal fail-closed startup invariant on the effective antiforgery configuration; no generic startup-policy framework |
+| OD-SEC-6 | **Accepted as a separate follow-up investigation**, suggested name **SEC-BOOTSTRAP-01 — Public Authentication Request Resource Protection**, only after SEC-CSRF-01 is merged and its automatic `main` CI passes, under its own narrowly scoped HIGH-risk authorization. Not implemented here: no endpoint body limits, no bootstrap contract change. The RR-7 20 MB read and its 500 are **observations, not a proven root cause**; the small-body 400 does not establish that the large request failed solely because of its size. The evidence and its uncertainty are preserved (§4, §14) |
+
+**Exact A1 scope.** One assignment in `AddDocRelayApi` (`ApiPipeline.cs`):
+`options.SuppressReadingTokenFromFormBody = true`, next to the existing `HeaderName`, with the OD-SEC-2 comment on
+`FormFieldName`. Nothing else in the antiforgery, cookie, `Origin`, HTTPS, order, rate-limit, authentication or
+authorization configuration changes; no endpoint body limit changes.
+
+**Exact A1v scope.** One named internal validator in `BuildingBlocks/Endpoints/Security`,
+`IValidateOptions<AntiforgeryOptions>`, failing when `SuppressReadingTokenFromFormBody` is `false`, registered in
+`AddDocRelayApi` with `AddOptions<AntiforgeryOptions>().ValidateOnStart()` and
+`AddSingleton<IValidateOptions<AntiforgeryOptions>, …>()`, the repository's existing pattern
+(`SessionOptionsValidator`, `IdentityModule.cs:95–96`). The options factory runs validators on the **effective** options,
+after every `Configure` and `PostConfigure` registered anywhere in composition (including the framework's own setup and
+any later override), and `ValidateOnStart` makes the host refuse to start. The production registration path has no
+parameter or seam to skip it; only the isolated control host removes that one registration (N1, §13). It checks only this
+option (no generic policy framework).
+
+**Why excluding A2 leaves no unmitigated failure in scope.** With A1 the token store reads only the cookie collection and
+the `X-CSRF-Token` header. The remaining `IsRequestValidAsync` steps do not throw on request data: token
+deserialization and cryptographic or key-ring failures return `false` (403), and the session-bound additional-data check
+is an ordinal comparison. The framework's SSL check (it throws when the cookie requires HTTPS on a plain-HTTP request) is
+unreachable because the middleware rejects plain HTTP first (`ApiSecurity.cs:117`). No body read means no client-abort
+`IOException` from CSRF. T3, T6, T6b and K1 verify this empirically; if any of them shows an antiforgery-related
+exception, implementation stops (OD-SEC-1).
+
+**Test-matrix adjustment for the A2 exclusion.** T6's control is "fallback restored → 500" only; no A2 case and no A2 log
+event exist. All other §13 rows are unchanged.
+
+**Design-stage cases not executed (completed in the implementation):** the chunked (no `Content-Length`) variants (T3;
+the design-stage harness failed with `ObjectDisposedException`); RR-4, the non-generating replica without a usable key
+(T17); RR-5, real Kestrel (K1).
+
+**Scope of the claim.** SEC-CSRF-01 removes the identified pre-admission antiforgery form-parsing defect only. It does
+not prevent network reception or transport buffering of request bytes, does not bound bodies that authorized endpoints
+parse after the security checks, does not close OD-SEC-6, and does not establish all T02 SR-m2 invariants (T02's
+admission, fairness, bounded-reading and resource-lifetime obligations stay open).
