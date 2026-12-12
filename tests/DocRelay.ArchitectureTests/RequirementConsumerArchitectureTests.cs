@@ -19,7 +19,8 @@ public sealed class RequirementConsumerArchitectureTests
     private static readonly Dictionary<string, string[]> Allowed = new(StringComparer.Ordinal)
     {
         // DocRelay.Workspaces.Contracts: IWorkspaceAccessQuery, which the §5.4 authorizer ("active membership of an active
-        // workspace, MayWrite") needs; §5.4's reference list omits it (T01-T03 evidence finding; allowed by the production rules).
+        // workspace, MayWrite") needs. Approved by the owner on 2026-12-12 (T01 design §5.4, T01-T03 evidence §8.22); the
+        // approval covers only this Application -> Contracts reference.
         ["Application"] = ["DocRelay.Templates.Contracts", "DocRelay.Workspaces.Contracts", "DocRelay.BuildingBlocks.Application", "DocRelay.SharedKernel"],
         ["Infrastructure"] = [Prefix + "Application", "DocRelay.BuildingBlocks.Infrastructure", "DocRelay.Templates.Contracts", "DocRelay.BuildingBlocks.Application", "DocRelay.SharedKernel"],
         ["Endpoints"] = [Prefix + "Application", "DocRelay.BuildingBlocks.Endpoints", "DocRelay.BuildingBlocks.Application", "DocRelay.SharedKernel"],
