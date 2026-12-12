@@ -42,7 +42,7 @@
     <PackageVersion Include="AWSSDK.SSO" Version="4.1.0.4" />
     <PackageVersion Include="AWSSDK.SSOOIDC" Version="4.1.0.4" />
     <PackageVersion Include="AWSSDK.KeyManagementService" Version="4.1.1.2" />
-    <PackageVersion Include="AWSSDK.IdentityManagement" Version="4.1.4" />
+    <PackageVersion Include="AWSSDK.IdentityManagement" Version="4.1.5.3" />
     <PackageVersion Include="AWSSDK.ResourceGroupsTaggingAPI" Version="4.1.0.3" />
     <PackageVersion Include="AWSSDK.AccessAnalyzer" Version="4.1.0.3" />
     <PackageVersion Include="AWSSDK.S3Control" Version="4.1.2.1" />
