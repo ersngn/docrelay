@@ -724,7 +724,7 @@ Routes relative to `/api/v1`. W = `/workspaces/{workspaceId}` is not used in thi
 - Filters: none; If-Match: no; Idempotency-Key: True; step-up: False; Location: /workspaces/{workspaceId}/templates/{templateId}.
 - Rule: Create metadata and first draft version; stable unique keys/order.
 - Tables (not direct CRUD contract): templates.templates, templates.template_versions, templates.template_fields.
-- Errors: VALIDATION_FAILED, AUTH_REQUIRED, CSRF_INVALID, FORBIDDEN, NOT_FOUND, IDEMPOTENCY_CONFLICT, OPERATION_IN_PROGRESS, STATE_CONFLICT, DOMAIN_VALIDATION_FAILED, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
+- Errors: VALIDATION_FAILED, AUTH_REQUIRED, CSRF_INVALID, FORBIDDEN, NOT_FOUND, IDEMPOTENCY_CONFLICT, OPERATION_IN_PROGRESS, STATE_CONFLICT, PAYLOAD_TOO_LARGE, DOMAIN_VALIDATION_FAILED, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
 
 #### GetTemplate — GET `/workspaces/{workspaceId}/templates/{templateId}`
 
@@ -787,7 +787,7 @@ Routes relative to `/api/v1`. W = `/workspaces/{workspaceId}` is not used in thi
 - Filters: none; If-Match: /workspaces/{workspaceId}/templates/{templateId}/draft; Idempotency-Key: False; step-up: False; Location: none.
 - Rule: Unique fieldKey/position; typed config validation.
 - Tables (not direct CRUD contract): templates.template_fields.
-- Errors: VALIDATION_FAILED, AUTH_REQUIRED, CSRF_INVALID, FORBIDDEN, NOT_FOUND, STATE_CONFLICT, VERSION_MISMATCH, DOMAIN_VALIDATION_FAILED, PRECONDITION_REQUIRED, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
+- Errors: VALIDATION_FAILED, AUTH_REQUIRED, CSRF_INVALID, FORBIDDEN, NOT_FOUND, STATE_CONFLICT, VERSION_MISMATCH, PAYLOAD_TOO_LARGE, DOMAIN_VALIDATION_FAILED, PRECONDITION_REQUIRED, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
 
 #### PublishTemplate — POST `/workspaces/{workspaceId}/templates/{templateId}/draft/publish`
 
@@ -861,7 +861,7 @@ Routes relative to `/api/v1`. W = `/workspaces/{workspaceId}` is not used in thi
 - Filters: none; If-Match: /workspaces/{workspaceId}/collections/{collectionId}; Idempotency-Key: False; step-up: False; Location: none.
 - Rule: Draft only; unique positions/keys; all-or-nothing replacement; increment aggregate version.
 - Tables (not direct CRUD contract): collections.requirements, collections.collections.
-- Errors: VALIDATION_FAILED, AUTH_REQUIRED, CSRF_INVALID, FORBIDDEN, NOT_FOUND, STATE_CONFLICT, VERSION_MISMATCH, DOMAIN_VALIDATION_FAILED, PRECONDITION_REQUIRED, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
+- Errors: VALIDATION_FAILED, AUTH_REQUIRED, CSRF_INVALID, FORBIDDEN, NOT_FOUND, STATE_CONFLICT, VERSION_MISMATCH, PAYLOAD_TOO_LARGE, DOMAIN_VALIDATION_FAILED, PRECONDITION_REQUIRED, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
 
 #### PreviewCollection — POST `/workspaces/{workspaceId}/collections/{collectionId}/preview`
 
