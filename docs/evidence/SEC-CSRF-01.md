@@ -157,7 +157,7 @@ outside the accepted contract.
 | 7 | tenant and recipient authorization unchanged | no change after CSRF | T12 |
 | 8 | no antiforgery-related 500 from form data | A1 (no read), A1v (A2 excluded, §19) | T6 |
 | 9 | no token, body or PII in errors or logs | unchanged problem writer; no new log statement | T13 |
-| 10 | compatible with T02 SR-m2 **for routes that require authentication** | removes the CSRF form read before authentication on those routes | T1–T5 |
+| 10 | contributes to T02 SR-m2 #1 and #2 **for routes that require authentication**; not compliance with either, and no other SR-m2 item (corrected 2026-12-13, §21.2) | removes the CSRF form read before authentication on those routes | T1–T5 |
 
 **Residual (not changed here):** public bootstrap writes bind JSON with no application-level size bound (only the host
 default of about 30 MB applies) before their shared quota; anyone can obtain an anonymous token. See §14 and OD-SEC-6.
@@ -268,8 +268,16 @@ a test error.
 
 ## 14. Relationship to T02 (SR-m2) and the public-bootstrap residual
 
-- After merge and verification, T02-T01 can claim SR-m2 #1, #2 and #7 for its routes, which all require
-  authentication (T02 design §19 condition). T02 stays suspended until then.
+- **Corrected 2026-12-13 (owner, §21.2).** An earlier revision of this item said that T02-T01 could claim SR-m2 #1, #2
+  and #7. That was wrong: #7 is "a process-wide resource envelope covering the combined relevant endpoints", which
+  SEC-CSRF-01 does not implement. The accurate disposition:
+  - SEC-CSRF-01 removes the identified antiforgery form-body parsing defect before endpoint authorization;
+  - it **contributes** to the future satisfaction of SR-m2 #1 and #2 for T02's routes, which all require authentication
+    (T02 design §19 condition), but does not by itself establish full compliance with either for those routes;
+  - SR-m2 #3 to #8 stay open, **#7 included**;
+  - T02 must implement and verify every applicable SR-m1, SR-m2 and D5 obligation itself, against its actual routes.
+
+  T02 stays suspended until its own authorization.
 - **Not claimed:** public bootstrap writes still read their JSON body (up to the host default) before the shared quota,
   and RR-7 observed a 20 MB JSON body to `/auth/register` being read fully and ending in a 500. On the same host a small
   body was answered with 400 `VALIDATION_FAILED`. Per the owner (§19) these are **observations, not a proven root
@@ -443,19 +451,39 @@ The design-stage chunked harness defect is resolved: the counting body ends its 
 `ObjectDisposedException`, `IOException`, cancellation or an HTTP send failure instead of failing the request, and the
 oracle waits (bounded, no sleeps) for the sender to finish.
 
-### 20.3 Before / after (same tests)
+### 20.3 Test history (corrected 2026-12-13, §21.3)
 
-| Run | Result |
-|---|---|
-| Unchanged production code (test-first) | 68 tests at that point: 32 failed, all for the intended reasons — the form read on every enumerated route, 405 route, multipart and chunked shape, the session browser (T5), T6b and the no-header T10b form variants; **500** for all five T6 shapes; the form-field token accepted (T7: 415 anonymous, 400 session); the startup invariant absent (T15); K1: forms read on Kestrel (25 MB, both transfer modes) |
-| A1 + A1v | all pass: 71 tests after the T9 split below; **74** after the review fixes (§20.5) |
+The suite grew between runs, so the runs below did not execute the same set of tests. In particular, **neither the
+71-test nor the final 74-test suite was executed against the unchanged baseline `9893b1a`**. The closest run of the final
+suite to the baseline is the fallback negative control (stage 5), which restores the form read by configuration on the
+shipped code; it is not identical to the original baseline. Source: the saved local run logs (console output,
+`--output Detailed`). The test source of stages 1 to 3 was not committed separately; it entered with the fix in
+`74a3591`.
 
-**K1 on real Kestrel (A1 + A1v):** 25 MB with `Content-Length`: server 403, client 403, form not read, 153 ms; 25 MB
-chunked: 403, not read, 59 ms; 40 MB declared (above Kestrel's 30 MB `MaxRequestBodySize`): server 403, not read, 38 ms;
-Kestrel then closes the connection, which the uploading client reports as a transport error after writing about 2.5 MB.
+| Stage | Production code | Tests | Result |
+|---|---|---|---|
+| 1. Test-first baseline | unchanged `9893b1a` | **65** | **32 failed**, 33 passed. **29** failures show the defect or the absent invariant: T1–T3 (6 shapes: form read), the three 405/health requests (form read), T5 (form read), T6 (5 shapes: **500**), T6b, the no-header T10b form variants (2), T7 (2: the form-field token accepted, so the request went on to 415 anonymous and 400 session), T14 (2: the form-field token accepted, 415 instead of 403), T9 (case (a0): form read), K1 25 MB with and without `Content-Length` (2: forms read on Kestrel), T15, T15a, T15b, T15c (startup invariant absent; the T15 registration test fails with `TypeLoadException`, because the missing validator type is the missing invariant). **3** failures are test artefacts: the oracle self-check and the T15 control remove the validator by type name, which does not exist before the fix (`TypeLoadException`); and K1 40 MB, whose first version asserted the client's status, which is a transport error (0) on every run because Kestrel closes the connection. In that case the form was not read; the assertion was moved to the server-side status before stage 2 |
+| 2. First run with A1 + A1v (the same 65 test names; K1 already asserts the server-side status) | A1 + A1v | 65 | 1 failed: T9 case (a) expected 401 and got 415 (the precedence finding below). T9 was then split into T9a0, T9a (JSON), T9a (form) and T9b |
+| 3. After the T9 split | A1 + A1v | 68 | 68 passed (namespace run). The first fallback and accept-tokens control runs used this suite (§20.4: 26 and 42 failures) |
+| 4. Intermediate corrected suite | A1 + A1v, the code committed as `74a3591` | 71 | T9a0 became four variants after the first order-swap control run (§20.4). These 71 tests ran **only inside the full backend suite** (§20.7: 3 226 tests, the only failures the 11 local Playwright cases), not as a separate namespace run. The count is derived from the suite totals (3 229 − 3 226 = 3, matching the T10b +2 and T15d +1 added by the review fixes; between `74a3591` and `a2166a7` only `Api/Csrf/*` and `Api/TestApiHost.cs` changed); that log has no per-test entries |
+| 5. Final reviewed suite | A1 + A1v; tests after the review fixes (`a2166a7`, unchanged at `b36dee4`) | 74 | **74 passed** (namespace run, and inside the full backend suite: 3 229 tests) |
+| 6. Final fallback negative control (§20.4) | `b36dee4` test code with `DOCRELAY_SEC_CSRF_01_CONTROL=fallback` (validator removed, `SuppressReadingTokenFromFormBody` set back to `false`, asserted applied) | 74 | **28 of 74 failed**, every form-read test among them |
+
+**K1 on real Kestrel (A1 + A1v; stages 2, 3 and 5, in that order):** 25 MB with `Content-Length`: server 403, client
+403, form not read, 153 / 150 / 147 ms; 25 MB chunked: 403, not read, 59 / 47 / 50 ms; 40 MB declared (above Kestrel's
+30 MB `MaxRequestBodySize`): server 403, not read, 38 / 30 / 31 ms. Kestrel then closes the connection, which the
+uploading client reports as a transport error after writing about 1.8–2.6 MB.
 For the 25 MB cases Kestrel drained the unread body after the response (the client wrote the whole body): transport
-behaviour, not an application read. Process allocations during each request about 5.5–6.5 MB (shipped) against 78–84 MB
-with the fallback control. The 40 MB case with the fallback control: **server 500** (the design's expectation).
+behaviour, not an application read. The 40 MB case with the fallback control: **server 500** (the design's expectation).
+
+**Allocation measurements (experimental).** K1 records `GC.GetTotalAllocatedBytes(precise: true)` before the send and
+again after the client upload and the server-side record have completed. The difference is the **process-wide cumulative
+managed allocation** in that window. It includes the client, the server, Kestrel's draining and any test activity
+running concurrently in the same test process, so it cannot be attributed to the request alone. For the 25 MB cases it was about 5.5–6.4 MB with A1 + A1v (stages 2, 3 and 5), against about 75–82 MB with the
+fallback control (both control runs) and 67.5 and 84.4 MB on the unchanged baseline (stage 1). These are experimental allocation measurements on a developer
+machine, consistent with the token check no longer buffering the form (which the form-read oracle establishes). They are
+**not** production
+peak-memory, working-set or capacity evidence, and no sizing conclusion is drawn from them.
 
 **T17:** a non-generating replica without a usable key answered 403 `CSRF_INVALID` to both the JSON sign-in and a form,
 never 500, form not read (pre-existing outcome; no stop trigger fired).
@@ -486,10 +514,12 @@ form asserts the actual 415, unread. Without a token, CSRF still answers 403 fir
 
 **Code review: changes requested, Minor only (no Blocker, no Major). Security review: no Blocker, no Major.** All findings
 were resolved in the follow-up commit (or are recorded for the owner); the reviewers' reproduction requests were run.
+In this table, CR-m*n* and SR-m*n* label the code and security reviewers' Minor findings; "SR-m1" and "SR-m2" here are
+**not** the T01 §12 consumer obligations of the same names.
 
 | Finding | Disposition |
 |---|---|
-| CR-m1 T9 (a) deviates from the approved matrix (415, not 401) | reasoning confirmed by the reviewer (no hidden regression; order still proven by T9a JSON and T9a0 JSON / no-body variants, which fail under the swap control). **Owner acknowledgment requested: OD-SEC-7 (§20.6)** |
+| CR-m1 T9 (a) deviates from the approved matrix (415, not 401) | reasoning confirmed by the reviewer (no hidden regression; order still proven by T9a JSON and T9a0 JSON / no-body variants, which fail under the swap control). **OD-SEC-7: accepted by the owner on 2026-12-13 (§21.1)** |
 | CR-m2 / SR-m2 `ValidateOnStart` not proven; test name overclaimed | R2 reproduced (T15a/b green without it). Added **T15d**: the host's `IStartupValidator` rejects a late `PostConfigure(false)` before any pipeline is built and accepts the shipped composition; it fails when `ValidateOnStart()` is removed. Test renamed |
 | CR-m3 host lifetime on failure paths | `TestApiHost.StartAsync` disposes the app and its owned key directory when start fails, then rethrows; T16 control app `await using`; K1 `DisposeAsync` null-guarded |
 | CR-m4 empty method metadata enumerated as nothing | an empty `HttpMethods` list now counts as every unsafe method |
@@ -501,7 +531,7 @@ were resolved in the follow-up commit (or are recorded for the owner); the revie
 | Nit / R3: `/health/live` is not a 405 route | correct: `MapHealthChecks` maps every method, so unsafe methods reach the health endpoint itself (still CSRF-checked). T4 now asserts the endpoint kind (405 endpoint for the two others, the health endpoint for `/health/live`). §3 and §13 T4 call it a 405 route; this record supersedes that label |
 | Nit: ADR wording | "the antiforgery token check never reads or parses a request body" (framework form binding stays excluded by T16) |
 | Nit: dead parameter, null-forgiving | removed; `!` replaced by explicit exceptions or justified (`throwOnError`) |
-| Nit: K1 10 s bound | kept (generous; observed 31–153 ms) |
+| Nit: K1 10 s bound | kept (generous; observed 30–153 ms) |
 | R1 scope | `git diff --name-status 9893b1a..74a3591`: the 8 expected files; `src`: `ApiPipeline.cs` (+9) and the validator only; no `catch`, `LoggerMessage`, body limit, `DisableCsrf` or package change; design §1–§19 unchanged since `0b1dcb6` (no removed lines) |
 | R4 untagged endpoints | addressed by SR-m1's control |
 
@@ -509,13 +539,13 @@ were resolved in the follow-up commit (or are recorded for the owner); the revie
 
 | Id | Item |
 |---|---|
-| **OD-SEC-7** (acknowledgment requested) | T9 (a) as implemented: an anonymous caller with a valid token sending a body media type the endpoint does not accept gets **415 before 401** (routing selects the framework 415 endpoint, which has no authorization). Pre-existing, identical with the fallback control, not an authorization bypass or data oracle (security review). Design §7 "Precedence" and §13 T9 (a) read "401"; this record supersedes them for unaccepted media types |
+| **OD-SEC-7** (**accepted** by the owner, 2026-12-13, as pre-existing framework behaviour; §21.1) | T9 (a) as implemented: an anonymous caller with a valid token sending a body media type the endpoint does not accept gets **415 before 401** (routing selects the framework 415 endpoint, which has no authorization). Pre-existing, identical with the fallback control, not an authorization bypass or data oracle (security review). Design §7 "Precedence" and §13 T9 (a) read "401"; this record supersedes them for unaccepted media types |
 | OD-SEC-6 → SEC-BOOTSTRAP-01 | public bootstrap writes still bind JSON (host default ≈ 30 MB) before their shared quota; RR-7 (20 MB → 500) remains an observation without a root cause |
 | Transport | network reception, Kestrel draining (25 MB drained after the 403) and connection occupancy are not prevented; K1 covers HTTP/1.1 on loopback only (no HTTP/2/3, no real proxy) |
-| T02 SR-m2 | only #1, #2, #7 for routes that require authentication; admission, fairness, bounded reading and resource lifetime stay open; a future multipart endpoint must read only after CSRF and authorization with its own bounded reader (convention + T16) |
+| T02 SR-m1, SR-m2 and D5 (corrected 2026-12-13, §21.2) | SEC-CSRF-01 removes the antiforgery form-body parsing defect before endpoint authorization and **contributes** to SR-m2 #1 and #2 for routes that require authentication; it establishes full compliance with neither. SR-m2 #3 to #8 stay open, **#7 (process-wide resource envelope) included**, as do SR-m1 (permit lifetime) and D5 (request-level memory budget). T02 must implement and verify every applicable obligation itself against its actual routes. A future multipart endpoint must read only after CSRF and authorization, with its own bounded reader (convention + T16) |
 | Key-ring truthfulness | a replica without a usable key answers 403 `CSRF_INVALID` to writes (T17), not 503; pre-existing; a possible separate owner item (answer 503 when the key ring is not ready) |
-| 405/415 framework endpoints | carry no rate-limit metadata, so such requests skip per-endpoint limits (cheap now: 403/415 without a read); an anonymous token holder can tell 415 from 401 per route. Pre-existing observations |
-| Conventions | no code mutates `AntiforgeryOptions` after start or replaces `IOptions`/`IOptionsFactory`/`IAntiforgery`; no pre-CSRF body reader (review + T1–T4) |
+| 405/415 framework endpoints (residual observations, **not remediated**) | (a) missing rate-limit metadata: these endpoints carry none, so such requests skip per-endpoint limits (cheap now: 403/415 without a read); (b) route-shape observability: an anonymous holder of a valid token can tell 415 or 405 from 401 per route, and so learn which media types and methods a route accepts. Both pre-existing; OD-SEC-7 accepts the precedence, not these observations as fixed |
+| Conventions | no code mutates `AntiforgeryOptions` after start or replaces `IOptions`/`IOptionsFactory`/`IAntiforgery`; no pre-CSRF body reader (review + T1–T4). Post-start mutation and service replacement are not guarded by code |
 
 ### 20.7 Verification
 
@@ -528,4 +558,139 @@ were resolved in the follow-up commit (or are recorded for the owner); the revie
 - Repository checks: hygiene, script unit tests, `backlog.py validate`, `check_dependency_plan.py`,
   `generate_problem_resources.py --check`, `openapi_exception_controls.py`: all pass.
 - CI classification (`ci_scope.py`): **backend** only (documentation paths need no scope).
-- Not run locally: portal unit/E2E suites (frontend not affected and not selected by the classifier).
+- Not run locally: portal unit/E2E suites (frontend not affected and not selected by the classifier). The design (§16)
+  lists portal verification, so it is run as supplementary CI with `scope=frontend` on the final PR revision (§21.4).
+
+## 21. OD-SEC-7 acceptance and evidence correction (owner, 2026-12-13)
+
+**Reviewed revision.** PR #68 at `b36dee4162c1ed627690378b94bf14a4761dd967`; approved-scope design `0b1dcb6`; baseline
+`9893b1a`. Automatic CI passed on that revision in run 49027814379 (`pull_request`, draft) and run 49028470909
+(`pull_request`, ready for review). The owner accepted the A1 + A1v production implementation in principle and did not
+authorize the merge. Only the documentation and evidence corrections below were authorized. Production code, test source,
+dependencies, authorization behaviour and CI are unchanged.
+
+### 21.1 OD-SEC-7: accepted
+
+Accepted as **pre-existing framework behaviour**. An anonymous caller presenting a valid CSRF token and an unsupported
+media type may receive 415 before 401, because routing selects the framework rejection endpoint.
+
+Preserved, unchanged by this package:
+
+- 403 for missing or invalid CSRF tokens;
+- 401 for otherwise valid anonymous requests to protected JSON endpoints;
+- 415 for unsupported media types where the existing framework routing behaviour applies;
+- the existing authentication and authorization enforcement.
+
+Routing, middleware order and authorization are **not** redesigned to force a uniform 401. Two residual observations stay
+open and are not claimed as remediated (§20.6):
+
+- the route-shape observability (415 or 405 versus 401 per route);
+- the missing rate-limit metadata on the framework 405/415 endpoints.
+
+### 21.2 SR-m2 disposition corrected
+
+The canonical requirement is `docs/evidence/T01.md` §12, which is not modified. Earlier text in §14 and §20.6, and the PR
+description, claimed SR-m2 #1, #2 and #7. The claim on #7 was wrong: #7 is "a process-wide resource envelope covering the
+combined relevant endpoints", and SEC-CSRF-01 does not implement one. The accurate disposition:
+
+- SEC-CSRF-01 removes the identified antiforgery form-body parsing defect before endpoint authorization.
+- It **contributes** to the future satisfaction of SR-m2 #1 and #2. It does not by itself establish full compliance with
+  either requirement for the future T02 routes:
+  - **#1:** T02's own admission and buffering order are not implemented yet.
+  - **#2:** only the CSRF check is addressed. The rate-limit ordering for T02's routes is T02's to verify, and the
+    framework 405/415 endpoints carry no rate-limit metadata.
+- SR-m2 #3 to #8 stay open, **#7 included**.
+- T02 must implement and verify every applicable SR-m1, SR-m2 and D5 obligation itself, against its actual routes.
+
+Corrected in place: §8 row 10, §14, §20.6. The suspended T02 design is not changed by this PR.
+
+**Precedence over §19 and §20.5.** §19 "Scope of the claim" says the package "does not establish all T02 SR-m2
+invariants". This section governs that sentence: SEC-CSRF-01 establishes **no** SR-m2 item, and contributes only to #1
+and #2. §1 to §19 now differ from `0b1dcb6` only in §8 row 10 and §14. Both are owner-authorized evidence corrections, not
+design changes, and the approved-scope design remains `0b1dcb6`. The §20.5 R1 statement ("design §1–§19 unchanged since
+`0b1dcb6`") was true at `74a3591` and is superseded by this paragraph.
+
+### 21.3 Test history clarified
+
+§20.3 now separates the runs. While it was being corrected, the saved run logs showed that the earlier record was itself
+inaccurate. **The test-first baseline ran 65 tests, not 68**; 68 was the size of the suite after the T9 split, which
+first ran with the fix in place. The verified history:
+
+- **Test-first baseline:** 65 tests on the unchanged `9893b1a`; 32 failed. 29 show the defect or the absent invariant.
+  3 are test artefacts: two tests remove a validator type that did not exist yet, and the first K1 40 MB version
+  asserted the client's transport-error status (the form was not read).
+- **First run with the fix:** the same 65 test names (K1 already asserting the server-side status); 1 failed (T9 (a):
+  415, not 401). This led to the T9 split and OD-SEC-7.
+- **After the T9 split:** 68 tests passing. The first control runs used this suite.
+- **Intermediate corrected suite:** 71 tests passing, executed only inside the full backend suite (count derived from
+  the suite totals).
+- **Final reviewed suite:** 74 tests passing.
+- **Final fallback negative control:** 28 of 74 failing.
+
+Neither the 71-test nor the 74-test suite was executed against the unchanged baseline. The K1 allocation values are recorded as process-wide,
+experimental allocation measurements, not production peak-memory or capacity evidence. The K1 timings and allocation
+figures were re-traced to the saved runs and corrected where the earlier record did not match them.
+
+### 21.4 Portal compatibility verification
+
+The approved design (§16) includes portal verification. The automatic PR CI selected the backend scope only, which is
+correct for the change. So the portal unit and E2E suites had not been executed. The owner authorized supplementary CI on
+the final PR revision through an existing supported scope. This is a manual `workflow_dispatch` run with
+`scope=frontend` (`CI_EXECUTION_POLICY.md` §4). The workflow, the classifier and the gate are not modified.
+
+The run executes:
+
+- `pnpm verify` (lint, typecheck, build and unit tests, including the portal identity and workspace gateway tests that
+  forward only `x-csrf-token` and refuse non-JSON bodies);
+- the portal browser E2E;
+- **"Portal end-to-end with the Identity API"**: the API built from this revision, PostgreSQL, the Worker and Mailpit,
+  with Playwright driving registration and account completion through the portal's header-token flow;
+- the marketing E2E and the UI component jobs that the frontend scope also selects.
+
+The repository hygiene job always runs as well. Its result is reported as `CI gate (manual frontend)`. A dispatch tests
+the branch head, not the PR merge revision, so it does **not** substitute for the automatic `CI gate` on the PR.
+It runs on the commit that contains this section, so its run id and result are recorded in the PR description and the
+owner report, not here.
+
+### 21.5 Residuals preserved (none remediated by this correction)
+
+- Transport draining and connection occupancy.
+- HTTP/2, HTTP/3 and proxy verification limits (K1 is HTTP/1.1 on loopback).
+- Key-ring 403 versus 503 truthfulness.
+- Missing rate-limit metadata and route-shape observability on the framework 405/415 endpoints.
+- Post-start options mutation and service replacement, which are guarded by convention only.
+- OD-SEC-6 → SEC-BOOTSTRAP-01: separate, and only after this PR is merged and the automatic `main` CI passes.
+- Every outstanding T02 resource-protection requirement: SR-m1, SR-m2 #3 to #8 (#7 included), D5, and full #1 and #2
+  compliance on T02's routes.
+
+### 21.6 Focused confirmation (2026-12-13, `architect-reviewer`, Opus, read-only)
+
+**Scope:** the evidence correction and the OD-SEC-7 disposition only. This is not a repeat of the HIGH-risk review,
+because no material change was found.
+
+**Round 1: changes required, Minor only (no Blocker, no Major).** Findings and how they were applied:
+
+- **m1:** the allocation measurement is described as process-wide.
+- **m2:** §21.2 now governs §19 "Scope of the claim" and supersedes the §20.5 R1 statement.
+- **m3:** the PR test heading no longer implies that 74 tests were written first.
+- **Nits:**
+  - 405 added to the route-shape observation;
+  - the dispatch is described as testing the branch head;
+  - the review summary wording is corrected;
+  - n2 and n3 led to the log check that found the 65-test baseline.
+
+**Round 2, against the raw run logs.**
+
+- **Confirmed:**
+  - the 65-test baseline with 32 failures;
+  - the 65 → 68 and 68 → 74 transitions, from the test-name lists;
+  - the derived 71.
+- **Changes required, Minor only:**
+  - the baseline K1 40 MB failure is a test artefact, not a form read, so the split is 29 + 3;
+  - stage 2 had to be confirmed from the session record. Its K1 already asserted the server-side status, and T9 was its
+    only failure;
+  - the allocation and timing figures had to be re-traced to the saved runs.
+- **Result:** all applied in §20.3, §20.5 and §21.3.
+
+**No overclaim remains** on SR-m1, SR-m2, D5 or OD-SEC-7. **All residuals are preserved.**
+
