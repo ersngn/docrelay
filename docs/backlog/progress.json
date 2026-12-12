@@ -101,6 +101,25 @@
       ],
       "verification": "Main push runs: 48596809609 on 69636a8 (C01-T01), 48619105323 on ecb8915 (C01-T02, incl. full visual matrix; .NET 2671/2671), 48644906619 on 15a66b6 (C01-T03; full cross-stack, visual matrix compare, .NET 2678/2678). C01-T03 approved head 2399795: PR run 48635152335 and manual full run 48635156020 (.NET 2678/2678, visual matrix compare), CI gate green; merge tree equals the approved head",
       "laterNote": "Not closed by C01: K01 behavioural snapshot test; W04 and H04 lifecycle serialization; AT-01; D01-T04; G01-T04 (incl. the proposed source-integrity check); Ops-surface design obligation (evidence §20.2, no backlog ID); deployment-level ?search= redaction and all production-readiness and legal gates (evidence §20.7)"
+    },
+    "T01": {
+      "evidence": "docs/evidence/T01.md",
+      "pr": "#56, #59, #60, #61",
+      "mergedCommit": "07d4dfb23d9b53cc2c475d2b8d18fbcd4765c5e8",
+      "taskPrs": {
+        "T01-T01": "#56 f893bd996d2b1e44822849466fd70abbefc76c31",
+        "T01-T02": "#59 9e4f85ccca3c9e4e1877406cc6a135a001b05f75",
+        "T01-T03": "#60 947342e8806dcaaadee732c1f261de70d0973abb"
+      },
+      "acceptanceCloseout": "#61 07d4dfb23d9b53cc2c475d2b8d18fbcd4765c5e8 (owner-authorized work package T01-CLOSEOUT: TM-06, TM-35, TM-57; not a backlog ID; docs/evidence/T01-CLOSEOUT.md)",
+      "scope": "Owner-approved T01 design (revision 5, ADR-020 Accepted 2026-12-11) and readings of T01.md §1.1: the requirement field codec, versioned canonical config and frozen version 1 stored readers, the shared TR/EN field editor, and verification. T01 owns no table or operation: criterion 1 is proven in a disposable PostgreSQL database, criterion 2 through a test-only probe route. Production persistence, template lifecycle, Collection workflows and real consumer endpoints are later stories (T01.md §12). Stage A memory is accepted for development only; Stage B is cancelled; TM-81 is verified against the owner-redefined protocol.",
+      "criteria": [
+        "Altı alan türü geçerli config ile saklanır — RequirementFieldCodecStructureTests.Minimal_valid_field_of_each_type_succeeds_with_canonical_output; RequirementFieldStoredReaderTests; disposable PostgreSQL proof RequirementFieldStorageProofTests (all six types, jsonb round trip through ReadStoredConfig/ReadStoredField/ReadStoredFieldList; TM-18/TM-24/TM-84); golden corpus",
+        "Geçersiz tür/JSON/limit 400 veya 422 — probe TM-29 (TR/EN), TM-30 (400 value vs 422 relation), TM-41, TM-42; RequirementFieldNumericBoundaryTests (TM-06); TM-80 text limits; transport TM-70/TM-71 (16 MiB budget, 413); TM-59 corpus (never 500)",
+        "Server ve UI aynı discriminated contractı kullanır — generated OpenAPI types (FieldInput, RequirementType); shared fixtures through ajv (TM-31/TM-28), the .NET codec and the UI rule copy (TM-33); parity corpus TM-21/TM-48/TM-51; generated bounds with drift test (TM-58); TS exhaustive switch (TM-32)"
+      ],
+      "verification": "Post-merge main push runs: 48836277719 on f893bd9 (T01-T01; .NET 2878 total, 0 failed), 48864155475 attempt 3 on 9e4f85c (T01-T02; attempts 1-2 Docker Hub timeouts), 48971888519 on 947342e (T01-T03), 48980373645 on 07d4dfb (T01-CLOSEOUT; .NET 3155 total, 0 failed, 5 skipped; visual matrix 782 passed). Each merge tree equals its reviewed head (ac97094, e05a37a, 345b1e3, fd5e510). Closeout PR runs 48978035646 and 48978602062 green on fd5e510. Native Linux x64 TM-81 confirmation: diagnostic run 48959496821 (630 samples, none above bound).",
+      "laterNote": "Not closed by T01: every T01.md §12 consumer obligation (O-T02-*, O-T03-*, O-K01-*, O-K03-1, O-K05-1, O-A03-1, O-D02-1, O-R03-1, O-ALL-*), including the binding SR-m1/SR-m2 for O-T02-4/O-K01-3 and production resilience verification of post-OOM behaviour; AT-01; production persistence and readiness. Accepted limitations (T01.md §19.4): development-only memory, NC-B 18/21, TM-56 element writes, TM-57 hand-applied [CompilerGenerated] trust, golden-corpus finite equivalence, raw evidence outside git. Issue #58 and OD-6 open."
     }
   },
   "blocked": {},
