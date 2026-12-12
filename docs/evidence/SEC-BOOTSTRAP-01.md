@@ -2,8 +2,8 @@
 
 - **Kind:** owner-authorized HIGH-risk security work package (owner instruction "SEC-CSRF-01 Final Acceptance and
   SEC-BOOTSTRAP-01 Investigation", 2026-12-13). Not a canonical backlog story; no progress record.
-- **Status:** design **revision 2** (revision 1 `7ae8f30` plus the architect review and its reproduction requests,
-  §16), proposed. Stops at the owner design-approval gate. No production code is changed by
+- **Status:** design **revision 3** (revision 1 `7ae8f30`; revision 2 `df5bfa3` after architect round 1 and its
+  reproduction requests; revision 3 after round 2, §16), proposed. Stops at the owner design-approval gate. No production code is changed by
   this document.
 - **Baseline:** `main` `92cfd4c516ef603bba30925cedcf62bcd55ed188` (the SEC-CSRF-01 merge).
 - **Branch / worktree:** `task/SEC-BOOTSTRAP-01-public-auth-resource-protection`, `/Users/eg/docrelay-sec-bootstrap-01`.
@@ -205,8 +205,9 @@ precedence, accepted as pre-existing). Any endpoint limit makes 413 a routine ou
   (prototype below): the per-request value becomes the endpoint's limit.
 - **On a server without that feature (TestServer) the limit is not applied**; routing logs warning event 9 "A request
   body size limit could not be applied. This server does not support the IHttpMaxRequestBodySizeFeature." and the request
-  is processed unbounded (prototype B run: 20 MB still read, 400; event 9 retained in the R2 log, §16). The mechanism
-  fails open on such servers.
+  is processed unbounded. Retained (R2, §16): event 9 and an unbounded 20 MB bind on the default host, which then
+  answers 500 at the quota filter (no control-plane connection). The healthy-host outcome of the same case (20 MB read,
+  400) was seen in the prototype B run but its output was not retained. The mechanism fails open on such servers.
 - **How the 413 is produced (R4):** with `RouteHandlerOptions.ThrowOnBadRequest = false` (`ApiPipeline.cs`), the minimal-API
   binder catches Kestrel's `BadHttpRequestException(413)`, logs it at **Debug** (`RequestDelegateFactory` event 1), sets
   413 and returns **before endpoint filters run**; the status-code pages middleware then writes the problem through
@@ -326,25 +327,28 @@ only demonstrates the mechanism.
 | declared 31 MB, 16 KB sent | server 413 |
 | malformed 20 KB | 413 (before parsing) |
 | side effects | only the two legitimate registrations: 2 users, 2 permits |
-| TestServer with the same metadata | limit **not** applied; warning event 9; 20 MB read, 400 |
+| TestServer with the same metadata | limit **not** applied; warning event 9; 20 MB bound (healthy host: 400, output not retained; default host in R2: 500 at the quota filter) |
 
 **Reproduction requests R3–R5 (8 192 bytes on all four routes, revision 2):** 8 193 bytes with `Content-Length` →
 413 `PAYLOAD_TOO_LARGE`, no permit, no user; chunked 9 000 bytes → 413; chunked 20 KB with an invalid token at byte 10,
 and chunked 20 KB with an unknown first member → **413** (shipped code: 400 from binding, `JsonException`); no
-Warning or Error event in any case; after a 403 with a 1 MB body the connection is closed, not reused (§16).
+Warning or Error event in the captured ASP.NET Core categories (the earlier K harness, which captured every category
+at Warning and above, also recorded none for any 413); after a 403 with a 1 MB body the connection is closed, not reused (§16).
 
 **Exact boundary (second prototype, 8 192 bytes on `register`, real Kestrel):**
 
 | Body | Transfer | Result |
 |---|---|---|
 | 8 190, 8 191, 8 192 bytes | `Content-Length` | 200 (the limit itself is accepted) |
-| 8 190, 8 191, 8 192 bytes | chunked (3 writes) | **413** |
+| 8 190, 8 191, 8 192 bytes | chunked (three writes: `{`, the padding, the tail) | **413** |
 | 8 100 bytes | chunked, 1 chunk | 200 |
 | 8 180, 8 190, 8 192 bytes | chunked, 1 chunk | 413 |
 | 8 100 bytes | chunked, 100 chunks | 413 |
 | 7 000, 7 500 bytes | chunked, 100 chunks | 200 |
 
-The chunked results are consistent with Kestrel counting the chunk framing (chunk-size lines and CRLFs, about 5–13
+The source of this boundary run was not retained as a file (it is in the session record only); its results rest on
+the log `secboot-k-boundary.txt`, and T-B3 and T-B4 re-establish them. The framing run's source is retained
+(`secboot-harness/ScratchSecBootstrap01Kestrel-framing.cs`). The chunked results are consistent with Kestrel counting the chunk framing (chunk-size lines and CRLFs, about 5–13
 bytes per chunk) toward `MaxRequestBodySize`; this is inferred from these seven data points, not from the framework
 source. Consequence: for a chunked request the usable payload is the limit minus its framing. The earlier 16 383-byte
 chunked 413 (first prototype, 16 384 limit) fits the same explanation. The `+1` boundary with `Content-Length` (8 193)
@@ -360,7 +364,7 @@ was not run; T-B3 covers it.
 | I4 | CSRF, `Origin`, HTTPS, per-replica rate limits and their precedence over 413 are unchanged (server-side status) | no pipeline change | T-B10 – T-B12, T-B23 |
 | I5 | 413 is a stable, localized problem response; no token, body or PII in it or in logs | status-code pages and `ProblemCatalog` | T-B13, T-B14 |
 | I6 | The limit applies only to the four routes; the T01 probe (C-9) and every other route keep their limits | per-endpoint metadata | T-B15 |
-| I7 | The anonymous production endpoints that accept a body are **exactly** the four routes, and each carries `IRequestSizeLimitMetadata` equal to the shared constant. Any **other** anonymous endpoint that accepts a body must carry some `IRequestSizeLimitMetadata` whose value its own design derives (no 8 KiB ceiling). "Anonymous" = `IAllowAnonymous` present or no `IAuthorizeData`; "accepts a body" = `IAcceptsMetadata`. Endpoints that read `Request.Body` by hand are covered by convention and review | exact allowlist, in the style of `ApiHostTests` | T-B16; NC3 |
+| I7 | Every anonymous production endpoint that accepts a body appears in a reviewed **route → expected limit** table, and carries `IRequestSizeLimitMetadata` equal to its row. Today the table has exactly four rows, each mapped to the shared constant; a future anonymous body route adds its own row with the value its own design derives (no 8 KiB ceiling). "Anonymous" = `IAllowAnonymous` present or no `IAuthorizeData`; "accepts a body" = `IAcceptsMetadata`. Endpoints that read `Request.Body` by hand are covered by convention and review | reviewed table, in the style of `ApiHostTests` | T-B16; NC3, NC3b |
 | I8 | No 500 for any size, shape or transfer mode on a configured host | – | T-B5 – T-B8, T-B21 |
 | I9 | A 413 writes no Warning or Error event at the shipped minimum levels (anonymous 413s cannot flood the error log) | binder handles it at Debug (R4) | T-B22 |
 
@@ -417,7 +421,7 @@ not asserted, when the server closes the connection.
 | T-B13 | contract | 413 problem shape, TR and EN titles, `no-store`, `Content-Language` | stable code `PAYLOAD_TOO_LARGE`, localized |
 | T-B14 | leakage | sentinel values in the oversized body; capture all categories at Debug | no sentinel, token or address in any log or the response |
 | T-B15 | scope | the T01 probe (16 MiB budget) and an authenticated route accept bodies above 8 KiB as before | unchanged |
-| T-B16 | coverage | production endpoints: the anonymous body-accepting set equals the four routes, each with metadata equal to the constant; every other anonymous body-accepting endpoint carries some `IRequestSizeLimitMetadata` | passes |
+| T-B16 | coverage | production endpoints: every anonymous body-accepting endpoint is a row of the reviewed route → expected-limit table (today the four routes → the shared constant) and carries exactly that value | passes; an anonymous body route missing from the table, or one whose value differs from its row, fails |
 | T-B17 | client | cancellation and disconnect on Kestrel | no 500; no permit; byte bound |
 | T-B18 | compatibility | portal unit, portal E2E and identity E2E through the gateway | unchanged (CI frontend scope) |
 | T-B19 | characterization | slow body: 10 bytes, then a 20 s stall; control: the same body without a stall | stall: server outcome within about 5–7 s, 400, no permit, no user; control: 200, 1 user, 1 permit. Recorded; only "no 500, no permit" asserted (O6) |
@@ -433,19 +437,22 @@ not asserted, when the server closes the connection.
 
 | Control | Tests that must fail |
 |---|---|
-| **NC1 (principal):** the metadata removed from one route at a time (restores unbounded processing) | T-B3 – T-B9, T-B20, T-B21, T-B24 for that route; T-B16 |
+| **NC1 (principal):** the metadata removed from one route at a time (restores unbounded processing) | T-B3 – T-B9, T-B20, T-B21, T-B23, T-B24 for that route; T-B16 |
 | NC2: the constant raised to 30 000 000 | T-B3, T-B5 (the 29 MB cases), T-B8 |
-| NC-low: the constant lowered to 5 198 | T-B2, T-B4 |
-| NC3: a temporary anonymous JSON route without a limit added to `IdentityEndpoints` (production composition) | T-B16 |
+| NC-low: the constant lowered to 5 198 | T-B2 and T-B4 for VerifyEmail (the other routes' worst cases are 1 560 and 2 337 bytes) |
+| NC3: a temporary anonymous JSON route without a limit added to `IdentityEndpoints` (production composition) | T-B16 (missing row) |
+| NC3b: one of the four routes given a different value (temporary) | T-B16 (value differs from its row) |
 | NC4: 413 mapping removed from `ProblemCatalog.ForFrameworkStatus` | T-B13 |
 | NC5: `PAYLOAD_TOO_LARGE` TR resource removed | T-B13 (TR) |
 | NC6: the metadata applied to the T01 probe as well | T-B15 |
 | NC7: a temporary middleware before CSRF that buffers the body | T-B10 (byte oracle), T-B3 (the feature becomes read-only, the limit inert) |
-| NC8: the binder made to throw (`ThrowOnBadRequest = true`, temporary) so the 413 goes through the exception handler | T-B22 |
+| NC8: a 413 routed through the exception handler. First form: `ThrowOnBadRequest = true` (temporary) — **to be confirmed on the built binary**, because the binder may still handle a `BadHttpRequestException` itself; fallback: a temporary post-routing middleware that throws `BadHttpRequestException(413)` for an over-limit `Content-Length` on these routes | T-B22 |
 | NC-TestServer: the Kestrel suite run on TestServer | T-B3 – T-B9 |
 | NC9: the production composition's server replaced (temporary) | T-B25 |
 
-Bounded workloads only (largest body 40 MB, at most 8 concurrent requests); no stress test.
+Bounded workloads only (largest body 40 MB, at most 8 concurrent requests); no stress test. Expected noise: every
+TestServer request to the four routes will log Warning event 9 (the limit cannot be applied there); no existing test
+asserts on it.
 
 ## 13. Relationship to T02 and SEC-CSRF-01
 
@@ -496,7 +503,7 @@ reused from SEC-CSRF-01 K1), negative controls, code and security reviews. Estim
 | m2 draining after 403/429 shortened | reproduced (R3); O7, §8.1, §10, T-B23, OD-B-9 |
 | m3 Contacts precedent omitted | §7 precedent paragraph, O8, OD-B-6 |
 | m4 OD-B-3 incomplete; HTTP/2/3 claim unsupported | OD-B-3 options (i)/(ii) with cost; T-B25 and NC9; the HTTP/2/3 statement labelled as framework documentation |
-| m5 claims not in retained logs | event 9 and the A6 exception type and top frame retained by R2 (§16 below); the K_boundary and framing harness copies are kept in the session scratch directory (`secboot-harness/`) |
+| m5 claims not in retained logs | event 9 and the A6 exception type and top frame retained by R2 (§16 below); the framing harness source is kept in `secboot-harness/` (the `K_boundary` source was not retained: corrected in round 2) |
 | m6 oracles and controls | T-B5 oracle defined (SEC-CSRF-01 byte-counting body and server recorder); I1 names transport buffering; NC-low, NC-TestServer and a concrete NC7 added; §10 cites T-B3 instead of I7 |
 | m7 I2 depends on the binder returning before filters | stated in I2; OD-B-8 |
 | Nits | 3.9× → about 4× (MiB/MiB); "≈ 1 B/s" removed; formatting margin (indentation, BOM, trimmed whitespace) in §6; A-host equivalence stated in §4.1; portal alignment recorded as a convention (O5) |
@@ -511,4 +518,21 @@ reused from SEC-CSRF-01 K1), negative controls, code and security reviews. Estim
 | R4 8 193 bytes `Content-Length`; 9 000 chunked | 200 each (1 user, 1 permit each) | 413 `PAYLOAD_TOO_LARGE` each; binder event 1 (`BadHttpRequestException`) at Debug; no exception-handler event; no Warning+; no permit |
 | R5 chunked 20 KB, invalid token at byte 10; chunked 20 KB, unknown first member | 400 each, binder `JsonException`, no permit | **413** each, no permit |
 
-Raw logs: `secboot-repro-shipped.txt`, `secboot-repro-proto.txt` in the session scratch directory.
+Raw logs: `secboot-repro-shipped.txt`, `secboot-repro-proto.txt` in the session scratch directory. (The R1 log label
+says "valid 139-byte body"; the body actually sent was 75 bytes, as its `wrote` field shows. The design does not use
+the label.)
+
+### Round 2: revision 2 (`df5bfa3`), 2026-12-13 (same reviewer, focused)
+
+**Verdict: ready for the owner design gate after five Minor text corrections; no Blocker, no Major.** All round-1
+findings resolved, every statement traced to R1–R5 or round-1 evidence except the points below, no scope creep, a
+negative control for every invariant (I9's to be confirmed). Applied in revision 3:
+
+| Finding | Disposition |
+|---|---|
+| Minor 1: the `K_boundary` source is not in `secboot-harness/` | corrected: not retained as a file; results rest on its log; T-B3/T-B4 re-establish them (§8.2) |
+| Minor 2: the TestServer "400" outcome is unretained; R2 ran on the default host (500) | §5.4 and §8.2 state what R2 retains (event 9, unbounded 20 MB bind, 500 at the quota filter) and that the healthy-host 400 was not retained |
+| Minor 3: NC8 unverified | marked "to be confirmed on the built binary" with a named fallback |
+| Minor 4: I7/T-B16 wording self-contradictory | reviewed route → expected-limit table; NC3 (missing row) and NC3b (different value) |
+| Minor 5: NC1 omitted T-B23 | added |
+| Nits | "captured ASP.NET Core categories" qualifier; NC-low names VerifyEmail; R1 label noted; event 9 noise noted |
