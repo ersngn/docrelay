@@ -76,6 +76,7 @@ public sealed class RequirementFieldMemoryTests
         Assert.Equal(maxProblems, root.GetProperty("maxProblems").GetInt32());
         Assert.Equal(10, root.GetProperty("warmup").GetInt32());
         Assert.Equal(10, root.GetProperty("iterations").GetInt32());
+        Assert.Equal("default", root.GetProperty("tieredCompilation").GetString()); // the calibrated configuration
         var expected = ExpectedOutcome[workload];
         Assert.Equal(expected.Problems == 0, root.GetProperty("succeeded").GetBoolean());
         Assert.Equal(expected.Fields, root.GetProperty("fields").GetInt32());
@@ -107,6 +108,13 @@ public sealed class RequirementFieldMemoryTests
             start.ArgumentList.Add(argument);
         }
 
+        // The bounds were calibrated under the runtime defaults (§8.15): JIT and GC tuning inherited from the caller's
+        // environment would measure a different configuration, so it is removed from the child (review m-4).
+        foreach (var key in start.Environment.Keys.Where(static k => IsRuntimeTuning(k)).ToList())
+        {
+            start.Environment.Remove(key);
+        }
+
         using var child = Process.Start(start)!;
         var error = child.StandardError.ReadToEndAsync();
         var output = child.StandardOutput.ReadToEndAsync();
@@ -121,6 +129,13 @@ public sealed class RequirementFieldMemoryTests
         Assert.True(child.ExitCode == 0, $"harness exited with {child.ExitCode}: {error.Result}");
         return JsonDocument.Parse(output.Result);
     }
+
+    private static bool IsRuntimeTuning(string key) =>
+        (key.StartsWith("DOTNET_", StringComparison.OrdinalIgnoreCase) || key.StartsWith("COMPlus_", StringComparison.OrdinalIgnoreCase))
+        && key[(key.IndexOf('_', StringComparison.Ordinal) + 1)..] is var setting
+        && (setting.StartsWith("gc", StringComparison.OrdinalIgnoreCase) || setting.StartsWith("Tiered", StringComparison.OrdinalIgnoreCase)
+            || setting.StartsWith("TC_", StringComparison.OrdinalIgnoreCase) || setting.StartsWith("ReadyToRun", StringComparison.OrdinalIgnoreCase)
+            || setting.StartsWith("Jit", StringComparison.OrdinalIgnoreCase) || setting.StartsWith("OSR", StringComparison.OrdinalIgnoreCase));
 
     private static string HarnessPath()
     {

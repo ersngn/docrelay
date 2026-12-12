@@ -211,7 +211,7 @@ public sealed class RequirementFieldProbeTests(PostgresFixture fixture) : IAsync
 
         using (var forbidden = await PostAsync(viewer.Browser, workspace, body))
         {
-            Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+            Assert.Equal((HttpStatusCode.Forbidden, (string?)"FORBIDDEN"), ((await ProblemAsync(forbidden)).Status, (await ProblemAsync(forbidden)).Code));
         }
 
         Assert.Equal(0, counter.ParseLists);

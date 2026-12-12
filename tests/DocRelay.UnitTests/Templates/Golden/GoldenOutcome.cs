@@ -102,14 +102,49 @@ public static class Golden
         return Short(b.ToString());
     }
 
+    /// <summary>
+    /// The inputs of a group. Fixtures and parity use the exact inputs frozen beside the golden files (their digest equals
+    /// the one recorded by the reference generation), so later legitimate edits of the shared contract files, or a change
+    /// in JSON re-serialization, cannot invalidate the golden expectations (final review m-3). The mutations and maximal
+    /// bodies are generated in code, guarded by the same input digest. Expectations are never regenerated from production
+    /// code: regeneration needs the frozen reference (check out b47fa43).
+    /// </summary>
     public static IEnumerable<CorpusCase> Cases(string group) => group switch
     {
-        "fixtures" => RequirementFieldCorpus.Fixtures(),
-        "parity" => RequirementFieldCorpus.Parity(),
+        "fixtures" or "parity" => Frozen(group),
         "mutations" => RequirementFieldCorpus.Mutations(),
         "maximal" => RequirementFieldCorpus.MaximalBodies(),
         _ => throw new ArgumentOutOfRangeException(nameof(group), group, null),
     };
+
+    private static List<CorpusCase> Frozen(string group)
+    {
+        var single = Path.Combine(Directory(), $"golden-{group}-inputs.jsonl");
+        var files = File.Exists(single)
+            ? [single]
+            : System.IO.Directory.GetFiles(Directory(), $"golden-{group}-inputs-*.jsonl").Order(StringComparer.Ordinal).ToList();
+        if (files.Count == 0)
+        {
+            throw new InvalidOperationException($"no frozen inputs for {group}");
+        }
+
+        var cases = new List<CorpusCase>();
+        for (var part = 1; part <= files.Count; part++)
+        {
+            var path = files.Count == 1 ? files[0] : Path.Combine(Directory(), $"golden-{group}-inputs-{part}.jsonl");
+            var lines = File.ReadAllLines(path);
+            var header = JsonNode.Parse(lines[0])!;
+            if (header["group"]!.GetValue<string>() != group + "-inputs" || header["part"]!.GetValue<int>() != part || header["parts"]!.GetValue<int>() != files.Count)
+            {
+                throw new InvalidOperationException($"unexpected frozen-input header in {path}");
+            }
+
+            cases.AddRange(lines.Skip(1).Where(static l => l.Length > 0).Select(l => JsonNode.Parse(l)!)
+                .Select(n => new CorpusCase(group, n["id"]!.GetValue<string>(), n["input"]!.GetValue<string>(), true)));
+        }
+
+        return cases;
+    }
 
     public static string Directory()
     {

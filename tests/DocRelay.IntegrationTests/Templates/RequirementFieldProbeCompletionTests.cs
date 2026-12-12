@@ -68,10 +68,8 @@ public sealed class RequirementFieldProbeCompletionTests(PostgresFixture fixture
     {
         var json = Encoding.UTF8.GetBytes("""[{"fieldKey":"gizli","label":"Gizli etiket \u015f","isRequired":true}]""");
         var text = new ProbeFieldsCommand(Guid.Parse("11111111-2222-3333-4444-555555555555"), json).ToString();
+        Assert.Equal($"ProbeFieldsCommand {{ WorkspaceId = 11111111-2222-3333-4444-555555555555, FieldsJson = {json.Length} bytes }}", text);
         Assert.DoesNotContain("gizli", text, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("etiket", text, StringComparison.Ordinal);
-        Assert.DoesNotContain("123", text, StringComparison.Ordinal); // no byte values
-        Assert.Contains($"{json.Length} bytes", text, StringComparison.Ordinal);
     }
 
     [Theory] // TM-39 (cap) and TM-68 (paths unchanged, at most 200 characters) through the probe
