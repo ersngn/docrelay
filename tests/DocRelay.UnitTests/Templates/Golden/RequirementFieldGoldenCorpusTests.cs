@@ -77,7 +77,7 @@ public sealed class RequirementFieldGoldenCorpusTests
     private static (JsonObject Header, List<JsonNode> Lines) Load(string group)
     {
         var first = Path.Combine(Golden.Directory(), Golden.FileName(group, 1, 1));
-        var parts = File.Exists(first) ? 1 : Directory.GetFiles(Golden.Directory(), $"golden-{group}-*.jsonl").Length;
+        var parts = File.Exists(first) ? 1 : Directory.GetFiles(Golden.Directory(), $"golden-{group}-*.jsonl").Count(static f => !f.Contains("-inputs", StringComparison.Ordinal));
         Assert.True(parts >= 1, $"no golden file for {group}");
         JsonObject? header = null;
         var lines = new List<JsonNode>();

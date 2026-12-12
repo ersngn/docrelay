@@ -21,6 +21,9 @@ public static class RequirementFieldCorpus
 
     public static readonly string[] Prefixes = ["fields", "", "x.y[3]"];
 
+    /// <summary>
+    /// How the frozen fixture inputs were produced (the golden tests read the frozen copy; see <see cref="Golden.Cases"/>).
+    /// </summary>
     public static IEnumerable<CorpusCase> Fixtures()
     {
         foreach (var f in LoadContract("fixtures.json")["fixtures"]!.AsArray())
@@ -30,6 +33,7 @@ public static class RequirementFieldCorpus
         }
     }
 
+    /// <summary>How the frozen parity inputs were produced (the golden tests read the frozen copy).</summary>
     public static IEnumerable<CorpusCase> Parity()
     {
         var parity = LoadContract("parity.json");
