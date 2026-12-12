@@ -13,8 +13,7 @@
 
   Allowed changes are tests, stories and evidence only: no production code, API, schema, permission, RLS, dependency,
   workflow or visual-baseline change.
-- **Branch:** `task/T01-acceptance-closeout`, in the isolated worktree `/Users/eg/docrelay-t01-closeout`, created from
-  the verified `origin/main`.
+- **Branch:** `task/T01-acceptance-closeout`, in a separate isolated worktree created from the verified `origin/main`.
 
 ## 1. Phase 0 (post-merge prerequisites), 2026-12-12
 
@@ -24,7 +23,7 @@
 | PR #60 automatic CI 48970579852 | success |
 | Post-merge `main` CI 48971888519 on `947342e` | CI gate success, every job green |
 | `origin/main` = remote `main` | yes (`947342e`) |
-| Primary checkout `/Users/eg/docrelay` | stale local `main` (`05af87f`) with the owner's uncommitted `.claude/settings.json`; **left untouched** per the unblock authorization (not stashed, committed, reset, switched or copied) |
+| Primary checkout | stale local `main` (`05af87f`) with the owner's uncommitted local changes; **left untouched** per the unblock authorization (not stashed, committed, reset, switched or copied) |
 | Overlapping PR or claim | none (only Dependabot #31, #35) |
 | `python3 scripts/backlog.py next` (fresh worktree) | `NEXT` **T01**, source `default-branch` `refs/remotes/origin/main` at `947342e` (equals the baseline) |
 | T01 completion record | none |
@@ -80,90 +79,117 @@ dotnet tests/DocRelay.UnitTests/bin/Release/net10.0/DocRelay.UnitTests.dll -clas
 ```
 Result: 28 total, 28 passed.
 
-**Negative controls.** Each control moves one bound in `RequirementFieldCodec.cs` by one; the source was restored
-byte-for-byte and `git status -- src` was clean. Every control is **detected**, by exactly the intended cases:
+**Negative controls.** Each control moves one bound in `RequirementFieldCodec.cs` by one, loosening or tightening it;
+the source was restored byte-for-byte and `git status -- src` was clean. All **17** are **detected**:
 
-| Control | Failing cases |
+| Control | Failing tests |
 |---|---|
-| maxFiles 1→0 | 1 |
-| maxFiles 10→11 | 1 |
-| maxBytes 1→0 | 1 |
-| maxBytes 25 000 000→25 000 001 | 1 |
-| minLength 0→−1 | 2 (both text types) |
-| short_text upper 200→201 | 3 (minLength 201, maxLength 201, precedence) |
-| long_text upper 5000→5001 | 2 |
-| maxLength 1→0 | 2 |
-| scale 0→−1 | 1 |
-| scale 6→7 | 1 |
+| loosen maxFiles 1→0 / 10→11 | 1 / 1 (the past-the-limit case) |
+| loosen maxBytes 1→0 / 25 000 000→25 000 001 | 1 / 1 |
+| loosen minLength 0→−1 | 2 (both text types) |
+| loosen short_text upper 200→201 | 3 (minLength 201, maxLength 201, and the C-5 precedence test) |
+| loosen long_text upper 5000→5001 | 2 |
+| loosen maxLength 1→0 | 2 |
+| loosen scale 0→−1 / 6→7 | 1 / 1 |
+| tighten maxFiles 10→9 | 1 (at-limit 10) |
+| tighten maxBytes 25 000 000→24 999 999 | 1 (at-limit 25 000 000) |
+| tighten minLength 0→1 | 9 (every field defaults to minLength 0) |
+| tighten maxLength 1→2 | 2 (lowest maxLength; precedence) |
+| tighten short_text upper 200→199 | 5 |
+| tighten long_text upper 5000→4999 | 5 |
+| tighten scale 6→5 | 1 (at-limit 6) |
 
-## 4. TM-35 — Turkish and English accessibility (`f412e49`)
+## 4. TM-35 — Turkish and English accessibility (`f412e49`, `630b939`)
 
 **Changes** (`packages/ui/src/components/forms/FieldConfigEditor.stories.tsx`, stories only):
-- Every story takes its copy from the story's `locale` global (TR by default) in render and play (`messagesFor`), so
-  each story is rendered and checked in the copy of its locale.
-- Each story, `Matrix` included, gains an English variant: 12 exports `…En`. Each reuses the story's render and play
-  with `globals.locale = "en"`. Before the original play it asserts that:
-  - the TR and EN titles differ;
-  - `<html lang>` is `en` (set by the preview decorator);
-  - the English heading is present and the Turkish one absent.
+- Each story body is an internal base definition that takes its copy from the `locale` global (`messagesFor`) in render
+  and play. Data and assertions are unchanged.
+- Every base is exported twice through one helper (`inLocale`), which pins the locale global and asserts, before the
+  story's own play, that `<html lang>` is the pinned locale, that the pinned locale's editor heading is present, and that
+  the other locale's heading is absent:
+  - its **original export name, pinned to `tr`**. The story ID is unchanged, including the one `visual/date-bounds.spec.ts`
+    uses.
+  - an **`…En` export, pinned to `en`**.
+- `Matrix` keeps no globals, because the visual runner sets its locale through the URL. `MatrixTr` and `MatrixEn` pin it
+  for axe.
 - `EnglishCopy` is unchanged and EN-only by design.
-- All six field types and every existing state story are covered in both locales.
-- axe runs on every story through the unchanged `a11y: { test: "error" }` preview parameter. No rule was suppressed and
-  no story excluded.
+- **Story counts:** 26 FieldConfigEditor stories:
+  - `Matrix` (TR by default);
+  - 12 pinned TR stories (11 interaction stories and `MatrixTr`);
+  - `EnglishCopy`;
+  - 12 pinned EN variants.
+
+  All six field types and every state story run in both locales.
+- axe runs on every story through the unchanged `a11y: { test: "error" }`. No rule is suppressed and no story is
+  excluded.
 
 **Visual matrix intact.**
-- The variants carry the existing `no-visual` tag, written literally on each export. A first attempt set the tag inside
-  a helper. Storybook indexes tags statically, so the baseline preflight then reported 12 stories as missing baselines;
-  that attempt was replaced, not committed.
-- After the fix: `node visual/check-baselines.ts` reports **544 present / 544 expected, 0 missing, 0 orphaned**. Only
-  `Matrix` is visual, as before. No baseline, selection rule or localization resource changed. The visual matrix
-  already renders `Matrix` in both locales from its own locale axis.
+- The pinned exports carry the existing `no-visual` tag, written literally on each export.
+- A first attempt set the tag inside a helper. Storybook indexes tags statically, so the baseline preflight reported 12
+  stories as missing baselines; that attempt was replaced before commit.
+- `node visual/check-baselines.ts`: **544 present / 544 expected, 0 missing, 0 orphaned**. Only `Matrix` is visual. No
+  baseline, selection rule or localization resource changed.
 
 **Runs.**
-- `pnpm --filter @docrelay/ui test:stories`: 33 files, **128 tests passed** (116 before; +12 EN variants). The verbose
-  run lists all 25 FieldConfigEditor stories, 13 TR and 12 EN, as passed.
-- `pnpm exec eslint` on the stories file: clean. `pnpm --filter @docrelay/ui typecheck`: clean.
+- `test:stories`: 33 files, **129 passed** (116 before: +12 EN variants, +`MatrixTr`).
+- ESLint and `typecheck`: clean.
 
-**Negative controls.** Each mutates `FieldConfigEditor.tsx` temporarily; the file was restored byte-for-byte.
+**Negative controls.** The component, `preview.tsx` and the stories file were each restored byte-for-byte after use.
 
-| Control | axe rule | Failing stories |
-|---|---|---|
-| an option "move down" icon button with an empty accessible name | `button-name` | 12: 6 TR stories and their 6 EN variants, including `Matrix` and `Matrix En`, which have no play function, so the failure is axe's |
-| the `maxFiles` input without a label | `label` | 11: 5 TR stories and their 5 EN variants, plus `EnglishCopy` |
+| Control | Result |
+|---|---|
+| an option "move down" icon button with an empty accessible name (component) | axe `button-name` fails 13: 6 TR stories, their 6 EN variants and `Matrix`/`MatrixTr`/`MatrixEn` (no play functions, so axe is what failed) |
+| the `maxFiles` input without a label (component) | axe `label` fails 12: 5 TR stories, their 5 EN variants, `EnglishCopy` and the three Matrix stories |
+| default locale flipped to `en` (`preview.tsx`) | all 26 still pass: the pinned TR stories stay Turkish (final review m-3) |
+| default flipped to `en` **and** the TR pin removed | exactly the 12 pinned TR exports fail on the locale guard, so the guard is not vacuous |
 
-## 5. TM-57 — Contracts property getters (`0cd8eee`)
+## 5. TM-57 — Contracts logic scan (`0cd8eee`, `23339ea`)
 
 **Change** (`tests/DocRelay.ArchitectureTests/RequirementFieldArchitectureTests.cs`,
-`Contracts_types_hold_no_logic_and_outcomes_have_no_public_constructor`; every existing rule kept):
-- Every non-abstract special-name member of the Templates.Contracts types must be one of:
-  - compiler-generated (auto-property accessors, record plumbing);
-  - a getter whose IL only loads one constant and returns it (`IsConstantBody`; the Release shape `ldc; ret` and the
-    Debug shape with `stloc.0; br.s; ldloc.0` and `nop`s). These are the permitted constant `Type` getters.
-- Non-vacuity: exactly the six config `get_Type` getters must take the constant path, and more than 20
-  compiler-generated accessors must be inspected.
-- No new framework or IL infrastructure; the check is one local helper next to the existing operand scanner.
+`Contracts_types_hold_no_logic_and_outcomes_have_no_public_constructor`). Every existing rule is kept or tightened.
+- **Methods.** Record plumbing (`Equals`, `GetHashCode`, `<Clone>$`, `Deconstruct`, `PrintMembers`, `ToString`) is
+  accepted only when compiler-generated. The only hand-written methods allowed are `ToString` and `PrintMembers`, and
+  both get the callee check: BCL string building and the type's own members only. Before, hand-written `Equals`,
+  `GetHashCode`, `<Clone>$` and `Deconstruct` passed by name, and only `ToString`'s callees were checked.
+- **Accessors and other special-name members**, which were skipped before:
+  - **Marked `[CompilerGenerated]`:** must have the compiler's auto-property IL (`ldarg.0; ldfld <Name>k__BackingField;
+    ret`, or `ldarg.0; ldarg.1; stfld …; ret` for a setter or init accessor), on the type's own compiler-generated
+    backing field. Otherwise they must be record plumbing (`get_EqualityContract`, `op_Equality`, `op_Inequality`). A
+    hand-applied attribute therefore cannot hide logic.
+  - **Hand-written:** must be a `get_Type` getter whose IL only loads one constant (`IsConstantBody`, in the Release and
+    Debug shapes).
+- **Non-vacuity:** exactly six constant getters, all `get_Type`, and more than 20 compiler-generated accessors inspected.
+- No new framework: two local IL helpers next to the existing operand scanner.
 
-**Runs.** The architecture tests in Release: 9/9 in the class. The class in a Debug build: 9/9. The full architecture
-assembly is in §6.
+**Runs.** The class passes 9/9 in Release and in Debug.
 
-**Negative controls.** Each control is a temporary edit to `RequirementFieldTypes.cs`. Each was run against the
-original test (from `HEAD` before the change) and the strengthened one; the source was restored and `git status -- src`
-was clean.
+**Negative controls.** Each control is a temporary edit to `RequirementFieldTypes.cs`. Each was run against **`main`'s
+original test** and the strengthened one; the source was restored and `git status -- src` was clean.
 
-| Control | Original test | Strengthened test |
+| Control | `main`'s test | Strengthened test |
 |---|---|---|
 | none | pass | pass |
 | computed getter `ProblemCount => Problems.Length` | **pass (missed)** | **fails** (`RequirementFieldListOutcome.get_ProblemCount`) |
 | branching getter `IsFile => TypeWireValue == "file"` | **pass (missed)** | **fails** (`ValidatedRequirementField.get_IsFile`) |
 | `Type` getter turned into logic | **pass (missed)** | **fails** (`FileFieldConfig.get_Type`) |
+| hand-written value `Equals` and `GetHashCode` on `FileFieldConfig` | **pass (missed)** | **fails** (`FileFieldConfig.Equals`) |
+| getter with a hand-applied `[CompilerGenerated]` | **pass (missed)** | **fails** (`RequirementFieldListOutcome.get_ProblemCount`) |
+| static constant getter `MaxFilesLimit => 10` | **pass (missed)** | **fails** (`FileFieldConfig.get_MaxFilesLimit`) |
 
-## 6. Final verification (local, macOS Arm64, .NET SDK 10.0.405 / runtime 10.0.16)
+An instance constant getter does not compile: analyzer CA1822 is an error in this repository. That is why the
+constant-getter control is static.
+
+**Residual limit (recorded).** A non-accessor method that both carries a hand-applied `[CompilerGenerated]` attribute
+and has a record-plumbing name is still trusted by attribute. Closing that would need IL comparison with the compiler's
+synthesized bodies, which is beyond this package's scope.
+
+## 6. Final verification (local, macOS Arm64, .NET SDK 10.0.405 / runtime 10.0.16; rerun after the review fixes)
 
 | Suite | Total | Passed | Failed | Skipped |
 |---|---|---|---|---|
 | .NET (`dotnet test --solution DocRelay.slnx -c Release --no-build --filter-not-trait "Category=RemoteAws"`) | 3 155 | 3 150 | 0 | 5 |
 | Architecture tests (in the .NET run) | all | all | 0 | 0 |
-| Storybook story tests (`test:stories`, axe) | 128 | 128 | 0 | 0 |
+| Storybook story tests (`test:stories`, axe) | 129 | 129 | 0 | 0 |
 | Script tests (`python3 -m unittest discover -s scripts/tests -p 'test_*.py'`) | 297 | 297 | 0 | 0 |
 | Frontend (`pnpm verify`) | api-types 80, ui 175, portal 156, marketing 64, design-tokens 5 | all | 0 | 0 |
 
@@ -178,14 +204,36 @@ was clean.
   device` while a test copied the repository to a temporary directory; this was environmental, not a test failure.
   Space was reclaimed from this session's own artifacts only: the merged T01-T03 worktree (its branch is kept) and
   regenerable scratch build copies. Docker volumes and images and the primary checkout were not touched. The rerun
-  passed 297/297.
+  passed 297/297, and so did the run after the review fixes. Free disk space on the development machine remains low
+  (under 0.5 GB); this does not affect the remote CI.
 - **Scope check against `origin/main`.** Five files changed: three test/story files and two evidence files. There is no
   change under `src/`, `docs/api/`, `.github/`, the `FieldConfigEditor` component, any `package.json`, lock file,
   `.csproj` or visual baseline.
 
-## 7. Independent reviews
+## 7. Independent reviews (Opus, at `42ec30f`)
 
-_Recorded after the reviews._
+**Code reviewer.** No Blocker; one Major, fixed.
+
+| Finding | Disposition |
+|---|---|
+| **M-1** TM-57 marked complete while hand-written `Equals`/`GetHashCode`/`<Clone>$`/`Deconstruct` passed by name and `PrintMembers` callees were unchecked | **fixed** (`23339ea`): only compiler-generated record plumbing; hand-written `ToString`/`PrintMembers` with the callee check; the hand-written value-equality control is detected (§5) |
+| m-1 any constant getter accepted | **fixed**: only the six `get_Type` getters (static-getter control detected) |
+| m-2 hand-applied `[CompilerGenerated]` on an accessor trusted | **fixed**: auto-property IL on the own backing field is required (spoof control detected). Non-accessor plumbing names remain a recorded residual limit (§5) |
+| m-3 TR stories not pinned; a changed default would silently drop the TR half | **fixed** (`630b939`): TR exports pinned and guarded; controls in §4 |
+| n-1 story-count wording | **fixed** (§4) |
+| n-2 the TM-06 NC report named 2 of 3 failures | **fixed**: the report names every failing test (§3) |
+| n-3 no tightening controls for the at-the-limit cases | **fixed**: 7 tightening controls, all detected (§3) |
+| n-4 "full run" pointed at the T01-T03 run | **fixed**: the rows say "full run (T01-CLOSEOUT §6)", and §7 has an update note |
+| n-5 meta `args.messages` unused by stories | kept: it types the meta and feeds the Storybook controls panel; harmless |
+| n-6 loose `generatedAccessors > 20` floor | kept: the exact six-`get_Type` count is the binding non-vacuity check |
+
+**Security reviewer.** No Blocker, Major or Minor.
+- **Nit-1** (accessor `[CompilerGenerated]` trust): **fixed** with code m-2.
+- **Nit-2** (local paths in the evidence): **fixed**; this file names no local paths.
+- **Confirmed unchanged:** no production, API, permission, RLS, dependency, workflow or baseline change; no weakened
+  security check; SR-m1/SR-m2 and the memory limitations preserved.
+
+A focused confirmation of these dispositions was obtained before the PR.
 
 ## 8. Preserved, unchanged
 
