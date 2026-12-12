@@ -79,6 +79,9 @@ public sealed class RequirementFieldArchitectureTests
             Assert.DoesNotContain(method.GetParameters(), p => values.Any(v => v.IsAssignableFrom(p.ParameterType)));
         }
 
+        var constantGetters = new List<string>();
+        var generatedAccessors = 0;
+
         // No static members other than compiler-generated ones; methods only accessors, ToString/PrintMembers and
         // record plumbing. Callees of hand-written members are limited to BCL string building and the record's own members.
         foreach (var type in types)
@@ -86,18 +89,117 @@ public sealed class RequirementFieldArchitectureTests
             Assert.DoesNotContain(type.GetFields(Everything), static f => f.IsStatic && !f.IsLiteral && !f.IsDefined(typeof(CompilerGeneratedAttribute)));
             foreach (var method in type.GetMethods(Everything).Where(static m => !m.IsSpecialName && !m.IsAbstract))
             {
-                Assert.True(
-                    method.Name is "ToString" or "PrintMembers" or "Equals" or "GetHashCode" or "<Clone>$" or "Deconstruct" or "get_EqualityContract"
-                    || method.IsDefined(typeof(CompilerGeneratedAttribute)),
-                    $"{type.Name}.{method.Name} is logic in Contracts");
-                if (method.Name is "ToString" && !method.IsDefined(typeof(CompilerGeneratedAttribute)))
+                // Record plumbing (Equals, GetHashCode, <Clone>$, Deconstruct, PrintMembers, ToString) is compiler-generated;
+                // the only hand-written members allowed are ToString and PrintMembers, and both may call only BCL string
+                // building and the record's own members (T01 acceptance closeout, final review M-1).
+                var generated = method.IsDefined(typeof(CompilerGeneratedAttribute));
+                Assert.True(generated || method.Name is "ToString" or "PrintMembers", $"{type.Name}.{method.Name} is logic in Contracts");
+                if (!generated)
                 {
                     Assert.All(Operands(method).OfType<MethodBase>(), callee => Assert.True(
                         callee.DeclaringType!.Assembly.GetName().Name!.StartsWith("System.", StringComparison.Ordinal) || callee.DeclaringType.Assembly == typeof(object).Assembly || callee.DeclaringType.Assembly == Contracts,
-                        $"{type.Name}.ToString calls {callee.DeclaringType.FullName}.{callee.Name}"));
+                        $"{type.Name}.{method.Name} calls {callee.DeclaringType.FullName}.{callee.Name}"));
                 }
             }
+
+            // Property accessors and other special-name members (T01 acceptance closeout, TM-57): a compiler-generated one
+            // must really be an auto-property accessor (or record plumbing), so a hand-applied [CompilerGenerated] cannot hide
+            // logic; the only hand-written accessors allowed are the constant `Type` getters.
+            foreach (var accessor in type.GetMethods(Everything).Where(static m => m.IsSpecialName && !m.IsAbstract))
+            {
+                if (accessor.IsDefined(typeof(CompilerGeneratedAttribute)))
+                {
+                    Assert.True(
+                        IsAutoPropertyAccessor(accessor) || accessor.Name is "get_EqualityContract" or "op_Equality" or "op_Inequality",
+                        $"{type.Name}.{accessor.Name} is marked compiler-generated but is not an auto-property accessor");
+                    generatedAccessors++;
+                    continue;
+                }
+
+                Assert.True(
+                    accessor.Name == "get_Type" && IsConstantBody(accessor),
+                    $"{type.Name}.{accessor.Name} is logic in Contracts (only auto-properties and constant Type getters are allowed)");
+                constantGetters.Add($"{type.Name}.{accessor.Name}");
+            }
         }
+
+        // Non-vacuous: exactly the six configs' constant `Type` getters take the constant path, and accessors are inspected.
+        Assert.Equal(6, constantGetters.Count);
+        Assert.All(constantGetters, static g => Assert.EndsWith(".get_Type", g, StringComparison.Ordinal));
+        Assert.True(generatedAccessors > 20, $"{generatedAccessors} compiler-generated accessors inspected");
+    }
+
+    /// <summary>
+    /// True for the compiler's auto-property accessor shapes: <c>ldarg.0; ldfld &lt;Name&gt;k__BackingField; ret</c> for a
+    /// getter and <c>ldarg.0; ldarg.1; stfld &lt;Name&gt;k__BackingField; ret</c> for a setter or init accessor, where the
+    /// field is the property's own compiler-generated backing field.
+    /// </summary>
+    internal static bool IsAutoPropertyAccessor(MethodInfo accessor)
+    {
+        var il = accessor.GetMethodBody()?.GetILAsByteArray();
+        var isGetter = accessor.Name.StartsWith("get_", StringComparison.Ordinal);
+        var isSetter = accessor.Name.StartsWith("set_", StringComparison.Ordinal);
+        int token;
+        if (isGetter && il is [0x02, 0x7B, _, _, _, _, 0x2A])
+        {
+            token = BitConverter.ToInt32(il, 2);
+        }
+        else if (isSetter && il is [0x02, 0x03, 0x7D, _, _, _, _, 0x2A])
+        {
+            token = BitConverter.ToInt32(il, 3);
+        }
+        else
+        {
+            return false;
+        }
+
+        var field = accessor.Module.ResolveField(token, accessor.DeclaringType!.GetGenericArguments(), null);
+        return field is not null && field.Name == $"<{accessor.Name[4..]}>k__BackingField" && field.DeclaringType == accessor.DeclaringType
+            && field.IsDefined(typeof(CompilerGeneratedAttribute));
+    }
+
+    /// <summary>
+    /// True when the IL only loads one constant and returns it (Release: <c>ldc; ret</c>; Debug adds
+    /// <c>stloc.0; br.s; ldloc.0</c> and <c>nop</c>s). No call, field access or branch on data is possible in that shape.
+    /// </summary>
+    internal static bool IsConstantBody(MethodBase method)
+    {
+        var il = method.GetMethodBody()?.GetILAsByteArray();
+        if (il is null)
+        {
+            return false;
+        }
+
+        var ops = new List<byte>();
+        for (var i = 0; i < il.Length;)
+        {
+            var op = il[i++];
+            switch (op)
+            {
+                case 0x00: // nop
+                    continue;
+                case >= 0x14 and <= 0x1E: // ldnull, ldc.i4.m1 … ldc.i4.8
+                case 0x0A or 0x06 or 0x2A: // stloc.0, ldloc.0, ret
+                    break;
+                case 0x1F or 0x2B: // ldc.i4.s, br.s (1-byte operand)
+                    i += 1;
+                    break;
+                case 0x20 or 0x22 or 0x72: // ldc.i4, ldc.r4, ldstr (4-byte operand)
+                    i += 4;
+                    break;
+                case 0x21 or 0x23: // ldc.i8, ldc.r8 (8-byte operand)
+                    i += 8;
+                    break;
+                default:
+                    return false;
+            }
+
+            ops.Add(op);
+        }
+
+        static bool IsConstant(byte op) => op is (>= 0x14 and <= 0x1E) or 0x1F or 0x20 or 0x21 or 0x22 or 0x23 or 0x72;
+        return (ops.Count == 2 && IsConstant(ops[0]) && ops[1] == 0x2A)
+            || (ops.Count == 5 && IsConstant(ops[0]) && ops[1] == 0x0A && ops[2] == 0x2B && ops[3] == 0x06 && ops[4] == 0x2A);
     }
 
     [Fact] // TM-56 (strengthened: T01-T03 architect reviews MAJOR-5, M-1 and the Stage A confirmation m-1, m-2, m-3, Nit-1)
