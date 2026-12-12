@@ -2,10 +2,13 @@ using System.Reflection;
 using System.Text.Json;
 using DocRelay.Api;
 using DocRelay.IntegrationTests.Api;
+using DocRelay.Templates.Contracts.RequirementFields;
+using DocRelay.Templates.Infrastructure.RequirementFields;
 using DocRelay.Tests.RequirementConsumer.Application;
 using DocRelay.Tests.RequirementConsumer.Endpoints;
 using DocRelay.Worker;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -66,6 +69,30 @@ public sealed class RequirementFieldProbeIsolationTests(WebApplicationFactory<Ap
             Assert.Contains(libraries, static l => l.StartsWith("DocRelay.Templates.Infrastructure/", StringComparison.Ordinal));
             Assert.DoesNotContain(libraries, static l => l.StartsWith("DocRelay.Tests.", StringComparison.Ordinal));
         }
+    }
+
+    [Fact] // TM-53 (production composition): API and Worker each register one IRequirementFieldCodec, as a singleton
+    public void The_production_api_and_worker_register_one_singleton_codec()
+    {
+        var captured = new List<ServiceDescriptor>();
+        using var api = factory.WithWebHostBuilder(b => b.ConfigureTestServices(s => captured.AddRange(s))); // observes only
+        var apiCodec = api.Services.GetRequiredService<IRequirementFieldCodec>();
+        var apiDescriptor = Assert.Single(captured, static d => d.ServiceType == typeof(IRequirementFieldCodec));
+        Assert.Equal(ServiceLifetime.Singleton, apiDescriptor.Lifetime);
+        Assert.IsType<RequirementFieldCodec>(apiCodec);
+        using (var scope = api.Services.CreateScope())
+        {
+            Assert.Same(apiCodec, scope.ServiceProvider.GetRequiredService<IRequirementFieldCodec>());
+        }
+
+        var worker = WorkerHost.CreateBuilder([]);
+        var workerDescriptor = Assert.Single(worker.Services, static d => d.ServiceType == typeof(IRequirementFieldCodec));
+        Assert.Equal(ServiceLifetime.Singleton, workerDescriptor.Lifetime);
+        using var provider = worker.Services.BuildServiceProvider();
+        var workerCodec = provider.GetRequiredService<IRequirementFieldCodec>();
+        Assert.IsType<RequirementFieldCodec>(workerCodec);
+        using var workerScope = provider.CreateScope();
+        Assert.Same(workerCodec, workerScope.ServiceProvider.GetRequiredService<IRequirementFieldCodec>());
     }
 
     internal static bool IsTestConsumer(string? assembly) => assembly?.StartsWith("DocRelay.Tests.", StringComparison.Ordinal) == true;
