@@ -20,6 +20,8 @@ namespace DocRelay.IntegrationTests.Api;
 /// The production API pipeline (<see cref="ApiHost"/>) on an in-memory TestServer, plus the test-only
 /// probe modules (the F03 pipeline probe and the ENT-00 gated probe), test authentication and, optionally,
 /// the in-memory idempotency double. HTTPS base address so the CSRF cookie and Origin rules behave as in production.
+/// TestServer has no request-body size feature, so a test-only shim emulates Kestrel's (SEC-BOOTSTRAP-01); body-limit
+/// enforcement evidence comes from real Kestrel only.
 /// </summary>
 internal sealed class TestApiHost : IAsyncDisposable
 {
@@ -93,6 +95,9 @@ internal sealed class TestApiHost : IAsyncDisposable
         Identity.PasswordHashStatementGuard.Install(builder.Services);
         afterComposition?.Invoke(builder.Services); // fault seams decorate production services after they are registered
         builder.Services.AddSingleton<IStartupFilter, PeerAddressStartupFilter>();
+        // TestServer has no request-body size feature; the test-only shim supplies Kestrel's semantics so the production
+        // body-limit guard can run here (SEC-BOOTSTRAP-01 §17.6). Not transport evidence: see BodySizeFeatureShim.
+        builder.Services.AddSingleton<IStartupFilter, BodyLimit.BodySizeFeatureShimStartupFilter>();
 
         if (!realAuthentication)
         {
