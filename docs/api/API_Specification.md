@@ -122,18 +122,18 @@ Routes relative to `/api/v1`. W = `/workspaces/{workspaceId}` is not used in thi
 - Phase: MVP; Screen: AUTH-02; Success: 200; Request: RegisterRequest; Response: Acknowledged.
 - Auth: public; permission: `anonymous` (Public / bootstrap only); CQRS: `RegisterCommand`; Validator: `RegisterCommandValidator`.
 - Filters: none; If-Match: no; Idempotency-Key: False; step-up: False; Location: none.
-- Rule: Email-first (ADR-015 Amendment A2): request is email + resolved application locale only (no password, no profile); creates a pending account; for an existing pending account it never replaces a still-valid token or queues another message, and after the token expired it reissues within the resend cooldown and the per-account issuance cap (ADR-015 Amendment A3); never changes a confirmed account. Generic acknowledgement; verification email queued. No public registration status endpoint.
+- Rule: Email-first (ADR-015 Amendment A2): request is email + resolved application locale only (no password, no profile); creates a pending account; for an existing pending account it never replaces a still-valid token or queues another message, and after the token expired it reissues within the resend cooldown and the per-account issuance cap (ADR-015 Amendment A3); never changes a confirmed account. Generic acknowledgement; verification email queued. No public registration status endpoint. Transport (SEC-BOOTSTRAP-01, ADR-014 §3): the request body is at most 8 192 bytes as received (with chunked transfer, the chunk framing included); a larger body is refused with 413 PAYLOAD_TOO_LARGE before it is parsed and consumes no quota, although a body that is already malformed in the bytes read before the limit may get 400 VALIDATION_FAILED instead; a non-JSON media type is 415 UNSUPPORTED_MEDIA_TYPE; if the server cannot enforce the limit the request is refused with 500 INTERNAL_ERROR (fail closed).
 - Tables (not direct CRUD contract): identity.users.
-- Errors: VALIDATION_FAILED, CSRF_INVALID, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
+- Errors: VALIDATION_FAILED, CSRF_INVALID, PAYLOAD_TOO_LARGE, UNSUPPORTED_MEDIA_TYPE, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
 
 #### SignIn — POST `/auth/session`
 
 - Phase: MVP; Screen: AUTH-01; Success: 200; Request: LoginRequest; Response: AuthResult.
 - Auth: public; permission: `anonymous` (Public / bootstrap only); CQRS: `SignInCommand`; Validator: `SignInCommandValidator`.
 - Filters: none; If-Match: no; Idempotency-Key: False; step-up: False; Location: none.
-- Rule: Enumeration-safe; rate limit; unverified cannot get full session; MFA challenge if enabled.
+- Rule: Enumeration-safe; rate limit; unverified cannot get full session; MFA challenge if enabled. Transport (SEC-BOOTSTRAP-01, ADR-014 §3): the request body is at most 8 192 bytes as received (with chunked transfer, the chunk framing included); a larger body is refused with 413 PAYLOAD_TOO_LARGE before it is parsed and consumes no quota, although a body that is already malformed in the bytes read before the limit may get 400 VALIDATION_FAILED instead; a non-JSON media type is 415 UNSUPPORTED_MEDIA_TYPE; if the server cannot enforce the limit the request is refused with 500 INTERNAL_ERROR (fail closed).
 - Tables (not direct CRUD contract): identity.users, identity.sessions.
-- Errors: VALIDATION_FAILED, INVALID_CREDENTIALS, CSRF_INVALID, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
+- Errors: VALIDATION_FAILED, INVALID_CREDENTIALS, CSRF_INVALID, PAYLOAD_TOO_LARGE, UNSUPPORTED_MEDIA_TYPE, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
 
 #### VerifySignInMfa — POST `/auth/mfa/verify`
 
@@ -149,18 +149,18 @@ Routes relative to `/api/v1`. W = `/workspaces/{workspaceId}` is not used in thi
 - Phase: MVP; Screen: AUTH-03; Success: 204; Request: VerifyEmailRequest; Response: none.
 - Auth: public; permission: `anonymous` (Public / bootstrap only); CQRS: `VerifyEmailCommand`; Validator: `VerifyEmailCommandValidator`.
 - Filters: none; If-Match: no; Idempotency-Key: False; step-up: False; Location: none.
-- Rule: One-purpose expiring token; do not consume on GET. Activation (ADR-015 Amendment A2): the mailbox owner sets the initial `displayName` and `password`; token consumption, profile, password and confirmation commit together; invalid/expired/replayed token → 400 VALIDATION_FAILED (`token`, INVALID); no sign-in. Consent (ADR-015 Amendment A5): `acceptTerms` (true), `termsVersion` and `locale` are required, `marketingConsent` with `marketingConsentVersion` optional; versions are compared with the published ones before any token work (400 on a mismatch, nothing consumed); no published terms version → 503; the records are written in the activation's transaction.
+- Rule: One-purpose expiring token; do not consume on GET. Activation (ADR-015 Amendment A2): the mailbox owner sets the initial `displayName` and `password`; token consumption, profile, password and confirmation commit together; invalid/expired/replayed token → 400 VALIDATION_FAILED (`token`, INVALID); no sign-in. Consent (ADR-015 Amendment A5): `acceptTerms` (true), `termsVersion` and `locale` are required, `marketingConsent` with `marketingConsentVersion` optional; versions are compared with the published ones before any token work (400 on a mismatch, nothing consumed); no published terms version → 503; the records are written in the activation's transaction. Transport (SEC-BOOTSTRAP-01, ADR-014 §3): the request body is at most 8 192 bytes as received (with chunked transfer, the chunk framing included); a larger body is refused with 413 PAYLOAD_TOO_LARGE before it is parsed and consumes no quota, although a body that is already malformed in the bytes read before the limit may get 400 VALIDATION_FAILED instead; a non-JSON media type is 415 UNSUPPORTED_MEDIA_TYPE; if the server cannot enforce the limit the request is refused with 500 INTERNAL_ERROR (fail closed).
 - Tables (not direct CRUD contract): identity.users, identity.consent_records.
-- Errors: VALIDATION_FAILED, CSRF_INVALID, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
+- Errors: VALIDATION_FAILED, CSRF_INVALID, PAYLOAD_TOO_LARGE, UNSUPPORTED_MEDIA_TYPE, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
 
 #### ResendVerification — POST `/auth/email/resend`
 
 - Phase: MVP; Screen: AUTH-03; Success: 200; Request: EmailRequest; Response: Acknowledged.
 - Auth: public; permission: `anonymous` (Public / bootstrap only); CQRS: `ResendVerificationCommand`; Validator: `ResendVerificationCommandValidator`.
 - Filters: none; If-Match: no; Idempotency-Key: False; step-up: False; Location: none.
-- Rule: Generic response and cooldown; a successful resend replaces the single active token. Persistent per-account issuance cap shared with registration (default 3 per rolling 15 minutes, ADR-015 Amendment A3); a capped request gets the same generic response.
+- Rule: Generic response and cooldown; a successful resend replaces the single active token. Persistent per-account issuance cap shared with registration (default 3 per rolling 15 minutes, ADR-015 Amendment A3); a capped request gets the same generic response. Transport (SEC-BOOTSTRAP-01, ADR-014 §3): the request body is at most 8 192 bytes as received (with chunked transfer, the chunk framing included); a larger body is refused with 413 PAYLOAD_TOO_LARGE before it is parsed and consumes no quota, although a body that is already malformed in the bytes read before the limit may get 400 VALIDATION_FAILED instead; a non-JSON media type is 415 UNSUPPORTED_MEDIA_TYPE; if the server cannot enforce the limit the request is refused with 500 INTERNAL_ERROR (fail closed).
 - Tables (not direct CRUD contract): identity.users.
-- Errors: VALIDATION_FAILED, CSRF_INVALID, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
+- Errors: VALIDATION_FAILED, CSRF_INVALID, PAYLOAD_TOO_LARGE, UNSUPPORTED_MEDIA_TYPE, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
 
 #### RequestPasswordReset — POST `/auth/password/forgot`
 
