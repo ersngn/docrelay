@@ -2,11 +2,9 @@
 
 - **Kind:** owner-authorized HIGH-risk security work package (owner instruction "SEC-CSRF-01 Final Acceptance and
   SEC-BOOTSTRAP-01 Investigation", 2026-12-13). Not a canonical backlog story; no progress record.
-- **Status:** design **revision 5**: revision 3 (`f3c5444`, reviewed by the owner); revision 4 (`0df47ec`) with the owner
-  decisions of 2026-12-13 and the OD-B-3 analysis (§17); revision 5 with the architect's round-3 confirmation applied
-  (§17.9). **Implementation is not started:** §17.6 proposes a fail-closed guard (G1), a new pipeline
-  mechanism that needs renewed owner approval (OD-B-10). Stops at the owner design-approval gate. No production code is changed by
-  this document.
+- **Status:** design **revision 5** (`b44fbec`) **approved by the owner** with OD-B-10 (§18, 2026-12-13); implementation
+  in progress on this branch (§19). Earlier revisions: 3 (`f3c5444`, reviewed by the owner), 4 (`0df47ec`, the owner
+  decisions of 2026-12-13 and the OD-B-3 analysis, §17).
 - **Baseline:** `main` `92cfd4c516ef603bba30925cedcf62bcd55ed188` (the SEC-CSRF-01 merge).
 - **Branch / worktree:** `task/SEC-BOOTSTRAP-01-public-auth-resource-protection`, `/Users/eg/docrelay-sec-bootstrap-01`.
 
@@ -753,3 +751,33 @@ confirmation).**
 | Nits | HTTP/3 "partial"; web-fetch provenance stated; "will be verified" |
 
 Remaining for the owner: **OD-B-10** (§17.8). Implementation starts only after it is decided.
+
+## 18. Owner approval of G1 (OD-B-10), 2026-12-13
+
+Instruction "SEC-BOOTSTRAP-01 — OD-B-10 Final Design Approval and Implementation Authorization", 2026-12-13.
+
+- **OD-B-10 accepted:** G1 as specified in §17.6 of design revision 5
+  `b44fbec9bb74b1f3bf2b351d818f4f9f7568db58`; reviewed baseline `main` `92cfd4c516ef603bba30925cedcf62bcd55ed188`;
+  baseline automatic CI 49038907318. The architect's round-3 verdict and its seven Minor and three Nit corrections are
+  accepted. OD-B-1 – OD-B-9 and their conditions are unchanged.
+- **Authorized:** test-first implementation of SEC-BOOTSTRAP-01 including G1, the contract changes of OD-B-2 and OD-B-7,
+  the T-B1 – T-B31 matrix with NC-G1 – NC-G3 and the shim self-test, independent reviews, one PR, CI. No further design
+  round unless a material design change or a new unresolved security invariant is found.
+- **Boundaries set by the approval:**
+  - G1 verifies effective enforcement **at its position**; it does not prevent or reverse a body read performed before
+    it runs. The convention that nothing reads the body before routing and the security checks stays, with its
+    regression coverage; G1 does not replace it.
+  - Route metadata completeness is verified independently of G1: marker removal, limit-metadata removal and wrong values
+    are covered by tests and controls.
+  - Protocols: the guard's design is protocol-independent; only the Kestrel HTTP/1.1 behaviour actually exercised is
+    claimed; HTTP/2, HTTP/3 and reverse proxies stay unverified.
+  - The TestServer feature shim is test code only, has its self-test, and is never transport evidence; every
+    body-limit enforcement claim rests on real Kestrel.
+  - Scope: the four routes only; every limit, check and semantic listed in §2 is preserved; the server's response and
+    what the uploading client receives are reported separately.
+- **Residuals kept open:** the slow-body timeout reported as 400 (O6); duplicate JSON members (O1); the missing
+  control-database configuration behaviour (O4); Contacts' error semantics (O8); connection draining and occupancy (O7);
+  HTTP/2, HTTP/3 and proxy behaviour; the SEC-CSRF-01 residuals; every T02 SR-m1, SR-m2 and D5 obligation.
+- **Preserved:** T02 at `3d4f296ec899d2780fbc770b04b891889e039a07`; ADR-021 Proposed; the diagnostic branch, the raw
+  evidence archive, the design exports and the owner's primary checkout.
+
