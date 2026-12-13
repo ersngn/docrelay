@@ -305,6 +305,8 @@ Route: /w/:wid/templates/:id/edit  •  Rol: O/A/M  •  PRD: FR-013–016
 
 **Kabul kriteri** — Her tür alan önizlemede doğru render; klavye ile reorder; snapshot şablon dilini ve kısıtları korur; koşullu mantık P1.
 
+**Owner decisions O-T02-7 (2026-12-12; T02 evidence §4)** — D1: no "Category (optional)" field and no template categorization (no API or data-model extension). D2: requirement cards carry no "Pending" or other collection-fulfilment badge. D3: accessible reordering with stable field keys and contiguous positions, operable by keyboard and touch, focus preserved; drag-and-drop optional and never the only mechanism. The Figma frame `2:1451` is read with these decisions applied; it is not modified.
+
 ## 05 / Ekran spesifikasyonları  ·  17–18
 
 ### BUS-13  Automation & Reminder Policies
