@@ -57,6 +57,7 @@ public static partial class SessionEndpoints
                 var result = await dispatcher.SendAsync(command, ct).ConfigureAwait(false);
                 return result.IsSuccess ? Respond(http, result.Value) : result.ToHttpResult(static _ => TypedResults.NoContent());
             })
+            .WithRequestBodyLimit(IdentityEndpoints.PublicBootstrapBodyLimit)
             .RequireClientRateLimit("SignIn", signIn)
             .RequireSharedClientQuota(RequestQuotaOperation.SignIn, signIn);
     }

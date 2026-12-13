@@ -118,7 +118,9 @@ paths:
       operationId: register
       summary: Register
       description: Email-first (ADR-015 A2); generic acknowledgement; verification email queued; no password or
-        profile is accepted here. No public registration status endpoint.
+        profile is accepted here. No public registration status endpoint. Request body at most 8 192 bytes as received (with chunked transfer, chunk framing included;
+        trailer fields are bounded by the request-header limits instead), else 413 PAYLOAD_TOO_LARGE before it is bound (a chunked body already malformed in its first bytes may get 400 VALIDATION_FAILED
+        instead; SEC-BOOTSTRAP-01); JSON only (415 UNSUPPORTED_MEDIA_TYPE).
       tags:
       - Identity
       security: []
@@ -173,6 +175,32 @@ paths:
                     code:
                       enum:
                       - CSRF_INVALID
+        '413':
+          description: PAYLOAD_TOO_LARGE
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/Problem'
+                - properties:
+                    status:
+                      const: 413
+                    code:
+                      enum:
+                      - PAYLOAD_TOO_LARGE
+        '415':
+          description: UNSUPPORTED_MEDIA_TYPE
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/Problem'
+                - properties:
+                    status:
+                      const: 415
+                    code:
+                      enum:
+                      - UNSUPPORTED_MEDIA_TYPE
         '429':
           description: RATE_LIMITED
           content:
@@ -342,7 +370,9 @@ paths:
       operationId: signIn
       summary: Sign In
       description: Enumeration-safe; rate limit; unverified cannot get full session; MFA challenge if enabled. Before I03/I04 the
-        state is always authenticated (pending and MFA-enabled accounts get 401 INVALID_CREDENTIALS; ADR-015 A8.6).
+        state is always authenticated (pending and MFA-enabled accounts get 401 INVALID_CREDENTIALS; ADR-015 A8.6). Request body at most 8 192 bytes as received (with chunked transfer, chunk framing included;
+        trailer fields are bounded by the request-header limits instead), else 413 PAYLOAD_TOO_LARGE before it is bound (a chunked body already malformed in its first bytes may get 400 VALIDATION_FAILED
+        instead; SEC-BOOTSTRAP-01); JSON only (415 UNSUPPORTED_MEDIA_TYPE).
       tags:
       - Identity
       security: []
@@ -415,6 +445,32 @@ paths:
                     code:
                       enum:
                       - CSRF_INVALID
+        '413':
+          description: PAYLOAD_TOO_LARGE
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/Problem'
+                - properties:
+                    status:
+                      const: 413
+                    code:
+                      enum:
+                      - PAYLOAD_TOO_LARGE
+        '415':
+          description: UNSUPPORTED_MEDIA_TYPE
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/Problem'
+                - properties:
+                    status:
+                      const: 415
+                    code:
+                      enum:
+                      - UNSUPPORTED_MEDIA_TYPE
         '429':
           description: RATE_LIMITED
           content:
@@ -807,7 +863,9 @@ paths:
         owner sets the initial display name and password; the token, profile, password and confirmation commit together;
         no sign-in. The request also carries the terms acceptance in the displayed version and language and, optionally,
         marketing consent (ADR-015 A5); a version other than the published one is VALIDATION_FAILED and consumes nothing,
-        and activation is SERVICE_UNAVAILABLE while no terms version is published.
+        and activation is SERVICE_UNAVAILABLE while no terms version is published. Request body at most 8 192 bytes as received (with chunked transfer, chunk framing included;
+        trailer fields are bounded by the request-header limits instead), else 413 PAYLOAD_TOO_LARGE before it is bound (a chunked body already malformed in its first bytes may get 400 VALIDATION_FAILED
+        instead; SEC-BOOTSTRAP-01); JSON only (415 UNSUPPORTED_MEDIA_TYPE).
       tags:
       - Identity
       security: []
@@ -858,6 +916,32 @@ paths:
                     code:
                       enum:
                       - CSRF_INVALID
+        '413':
+          description: PAYLOAD_TOO_LARGE
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/Problem'
+                - properties:
+                    status:
+                      const: 413
+                    code:
+                      enum:
+                      - PAYLOAD_TOO_LARGE
+        '415':
+          description: UNSUPPORTED_MEDIA_TYPE
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/Problem'
+                - properties:
+                    status:
+                      const: 415
+                    code:
+                      enum:
+                      - UNSUPPORTED_MEDIA_TYPE
         '429':
           description: RATE_LIMITED
           content:
@@ -928,7 +1012,9 @@ paths:
     post:
       operationId: resendVerification
       summary: Resend Verification
-      description: Generic response and cooldown.
+      description: Generic response and cooldown. Request body at most 8 192 bytes as received (with chunked transfer, chunk framing included;
+        trailer fields are bounded by the request-header limits instead), else 413 PAYLOAD_TOO_LARGE before it is bound (a chunked body already malformed in its first bytes may get 400 VALIDATION_FAILED
+        instead; SEC-BOOTSTRAP-01); JSON only (415 UNSUPPORTED_MEDIA_TYPE).
       tags:
       - Identity
       security: []
@@ -983,6 +1069,32 @@ paths:
                     code:
                       enum:
                       - CSRF_INVALID
+        '413':
+          description: PAYLOAD_TOO_LARGE
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/Problem'
+                - properties:
+                    status:
+                      const: 413
+                    code:
+                      enum:
+                      - PAYLOAD_TOO_LARGE
+        '415':
+          description: UNSUPPORTED_MEDIA_TYPE
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/Problem'
+                - properties:
+                    status:
+                      const: 415
+                    code:
+                      enum:
+                      - UNSUPPORTED_MEDIA_TYPE
         '429':
           description: RATE_LIMITED
           content:

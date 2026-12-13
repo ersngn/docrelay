@@ -59,6 +59,20 @@
 ### 3. HTTP pipeline (BuildingBlocks.Endpoints and the API host)
 - **Middleware order:** exception handler → status-code problems → `Cache-Control: no-store` → routing →
   authentication → CSRF → authorization → endpoints.
+
+  *Clarification (SEC-BOOTSTRAP-01, owner decisions OD-B-1, OD-B-2, OD-B-7 and OD-B-10, 2026-12-13):*
+  - The four anonymous bootstrap operations (`POST /auth/register`, `/auth/email/verify`, `/auth/email/resend`,
+    `/auth/session`) carry a request-body limit of 8 192 bytes as received (with chunked transfer, the chunk framing
+    included; trailer fields are bounded by the server's request-header limits instead), declared as endpoint metadata (`RequestBodyLimit`) and enforced by the server. A larger body is
+    answered 413 `PAYLOAD_TOO_LARGE` before it is bound and before the shared quota, validation or the handler; a
+    chunked body that is already malformed in the bytes read before the limit may get the binder's 400 instead.
+  - The order becomes "… → authorization → **body-limit guard** → endpoints". The guard acts only on endpoints with
+    `RequestBodyLimit` metadata. When the server's effective limit is missing, unlimited, invalid or larger than the
+    endpoint's, it refuses the request with 500 `INTERNAL_ERROR` and one Error event (42103) that names only the route
+    pattern. It never reads the body, and it checks enforcement at its own position only.
+  - Nothing reads a request body before routing and the security checks (convention, with regression tests).
+  - Every other limit is unchanged: the host-wide transport limit, C-9 and the other endpoints. No other decision
+    changes.
 - **Route groups:** `/api/v1`, then one group per module tagged with the module name. The group
   **requires authorization by default** (fail closed); public operations must opt out with `AllowAnonymous()`.
 - **Problem Details (RFC 9457):**

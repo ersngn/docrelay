@@ -74,6 +74,12 @@ public sealed class IdentityEndpoints : IEndpointModule
 {
     public const string RateLimitSection = "Identity:RateLimits";
 
+    /// <summary>
+    /// The request-body limit of the four anonymous bootstrap mutations, in bytes as received (SEC-BOOTSTRAP-01, OD-B-1):
+    /// 1.58× the largest legitimate body (VerifyEmail, every unit escaped) and equal to the portal gateway's limit.
+    /// </summary>
+    public const long PublicBootstrapBodyLimit = 8_192;
+
     private static readonly ResourceManager Messages = new("DocRelay.Identity.Endpoints.Resources.IdentityMessages", typeof(IdentityEndpoints).Assembly);
 
     public string Name => "Identity";
@@ -115,6 +121,7 @@ public sealed class IdentityEndpoints : IEndpointModule
         auth.MapPost("/register", static async (RegisterRequest body, HttpContext http, IDispatcher dispatcher, CancellationToken ct) =>
                 (await dispatcher.SendAsync(new RegisterCommand(body.Email?.Trim(), body.Locale), ct).ConfigureAwait(false))
                     .ToHttpResult(_ => TypedResults.Ok(Acknowledged(http))))
+            .WithRequestBodyLimit(PublicBootstrapBodyLimit)
             .RequireClientRateLimit("Register", register)
             .RequireSharedClientQuota(RequestQuotaOperation.Register, register);
 
@@ -122,6 +129,7 @@ public sealed class IdentityEndpoints : IEndpointModule
         auth.MapPost("/email/verify", static async (VerifyEmailRequest body, IDispatcher dispatcher, CancellationToken ct) =>
                 (await dispatcher.SendAsync(body.ToCommand(), ct).ConfigureAwait(false))
                     .ToHttpResult(static _ => TypedResults.NoContent()))
+            .WithRequestBodyLimit(PublicBootstrapBodyLimit)
             .RequireClientRateLimit("VerifyEmail", verify)
             .RequireSharedClientQuota(RequestQuotaOperation.VerifyEmail, verify);
 
@@ -129,6 +137,7 @@ public sealed class IdentityEndpoints : IEndpointModule
         auth.MapPost("/email/resend", static async (EmailRequest body, HttpContext http, IDispatcher dispatcher, CancellationToken ct) =>
                 (await dispatcher.SendAsync(new ResendVerificationCommand(body.Email?.Trim(), body.Locale), ct).ConfigureAwait(false))
                     .ToHttpResult(_ => TypedResults.Ok(Acknowledged(http))))
+            .WithRequestBodyLimit(PublicBootstrapBodyLimit)
             .RequireClientRateLimit("ResendVerification", resend)
             .RequireSharedClientQuota(RequestQuotaOperation.ResendVerification, resend);
     }
