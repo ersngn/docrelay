@@ -64,7 +64,8 @@
   - The four anonymous bootstrap operations (`POST /auth/register`, `/auth/email/verify`, `/auth/email/resend`,
     `/auth/session`) carry a request-body limit of 8 192 bytes as received (with chunked transfer, the chunk framing
     included), declared as endpoint metadata (`RequestBodyLimit`) and enforced by the server. A larger body is
-    answered 413 `PAYLOAD_TOO_LARGE` before it is parsed and before the shared quota, validation or the handler.
+    answered 413 `PAYLOAD_TOO_LARGE` before it is parsed and before the shared quota, validation or the handler; a
+    chunked body that is already malformed in the bytes read before the limit may get the binder's 400 instead.
   - The order becomes "… → authorization → **body-limit guard** → endpoints". The guard acts only on endpoints with
     `RequestBodyLimit` metadata. When the server's effective limit is missing, unlimited, invalid or larger than the
     endpoint's, it refuses the request with 500 `INTERNAL_ERROR` and one Error event (42103) that names only the route
