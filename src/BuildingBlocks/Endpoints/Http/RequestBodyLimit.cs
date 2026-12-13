@@ -6,7 +6,7 @@ namespace DocRelay.BuildingBlocks.Endpoints.Http;
 /// <summary>
 /// The request-body limit of an endpoint, in bytes as received (for chunked transfer including the chunk framing;
 /// SEC-BOOTSTRAP-01, ADR-014 §3). Routing applies it to the server's request-body size feature before the endpoint runs,
-/// so the server refuses a larger body with 413 <c>PAYLOAD_TOO_LARGE</c> before it is parsed; the body-limit guard
+/// so the server refuses a larger body with 413 <c>PAYLOAD_TOO_LARGE</c> before it is bound; the body-limit guard
 /// (<see cref="RequestBodyLimitGuard"/>) refuses the request with 500 when the server cannot make the limit effective.
 /// </summary>
 public sealed class RequestBodyLimit : IRequestSizeLimitMetadata
