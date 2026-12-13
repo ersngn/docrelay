@@ -781,3 +781,151 @@ Instruction "SEC-BOOTSTRAP-01 — OD-B-10 Final Design Approval and Implementati
 - **Preserved:** T02 at `3d4f296ec899d2780fbc770b04b891889e039a07`; ADR-021 Proposed; the diagnostic branch, the raw
   evidence archive, the design exports and the owner's primary checkout.
 
+## 19. Implementation and verification (2026-12-13)
+
+Implemented on `task/SEC-BOOTSTRAP-01-public-auth-resource-protection` from the approved design `b44fbec` (§18). All
+numbers below come from runs on this branch; raw logs and result XML are in the session scratch directory
+(`secboot-impl/`), not committed.
+
+### 19.1 What changed
+
+| Area | Change |
+|---|---|
+| `src/BuildingBlocks/Endpoints/Http/RequestBodyLimit.cs` (new) | the marker `RequestBodyLimit : IRequestSizeLimitMetadata` (positive byte count) and `WithRequestBodyLimit(...)` |
+| `src/BuildingBlocks/Endpoints/Http/RequestBodyLimitGuard.cs` (new) | G1: active only when the endpoint carries `RequestBodyLimit`; bound = the smallest marker; passes when the server's effective `MaxRequestBodySize` is non-null, ≥ 0 and ≤ the bound (a read-only feature already that strict passes); otherwise 500 `INTERNAL_ERROR` through `ApiProblem` and one Error event 42103 whose only field is the route pattern. Never reads the body; no try/catch |
+| `src/BuildingBlocks/Endpoints/ApiPipeline.cs` | `UseMiddleware<RequestBodyLimitGuard>()` immediately after `UseAuthorization` |
+| `IdentityEndpoints.cs`, `Sessions/SessionEndpoints.cs` | `PublicBootstrapBodyLimit = 8_192`; `.WithRequestBodyLimit(...)` on `POST /auth/register`, `/auth/email/verify`, `/auth/email/resend`, `/auth/session` only |
+| contract | `openapi.yaml` (413 and 415 on the four operations; the rule in their descriptions), API Specification §10, `endpoint_catalog.csv` (four rows), regenerated `packages/api-types/src/schema.d.ts`, ADR-014 §3 clarification |
+| tests (test project only) | `Api/BodyLimit/*`: the kit (outermost counting-stream recorder, pre-routing seams, counting dispatcher, database snapshots), the Kestrel host on a disposable database, the TestServer feature shim, and the T-B tests; `TestApiHost` installs the shim |
+
+No other production behaviour changed: no new error code, dependency, option, route exemption or admission mechanism;
+the host-wide limit, C-9, Contacts, CSRF, Origin/HTTPS, rate limits, shared quota, sessions and enumeration safety are
+untouched.
+
+### 19.2 Test-first record
+
+| Stage | Tree | Command | Result |
+|---|---|---|---|
+| Baseline | `e353e66` (src = `main`) | existing RequestQuota, ApiHost, FormBodyCsrf*, ApiPipeline, OpenApiRouteContract, EnumerationEquivalence, Redaction tests | **178 / 178 passed** |
+| Red | tests + shim; marker type and constant only (not applied), no guard | `Api.BodyLimit` namespace | 207 tests, **116 failed**: every limit, guard and coverage test, as expected; precedence (T-B10, T-B11), T-B2, T-B15, T-B17, T-B19 and the shim unit tests passed (they hold on `main` already) |
+| Green 1 | marker on the four routes + G1 | same | 17 failed, all test-side defects (below); no production defect |
+| Green 2 | test fixes | same | **207 / 207** |
+| Final | review follow-ups (§19.6) | same | **210 / 210** (`db206e9`) |
+
+Test-side defects fixed after the red stage (none changed an expectation of the design):
+- VerifyEmail's legitimate-shaped request (a never-issued token) is 400, not 401;
+- T-B25's CSRF bootstrap needs the trusted proxy's `X-Forwarded-Proto: https`, like the other Kestrel tests;
+- T-B13: the problem `type` is the URN `urn:docrelay:problem:payload-too-large`;
+- T-B7 "31 MB declared, 16 KB sent": `HttpClient` aborted its own short request (server 499 before reading); the case now
+  keeps the connection open, and the server answers 413;
+- large bodies now open with a member the route binds (`"email"` was unknown to VerifyEmail, so the binder correctly
+  stopped early with 400, the documented chunked early-malformed case);
+- T-B27: routing's own fail-open Warning 9 accompanies G1's Error event (now asserted as the only other event);
+- T-B29: with `Content-Length` 5 000 > 4 096 the seam's own one-byte read triggered Kestrel's 413 before the
+  application; the oversized case is chunked, and the recorder records a status thrown past it.
+
+### 19.3 Results (real Kestrel HTTP/1.1, healthy disposable PostgreSQL, synthetic data)
+
+| Test | Result |
+|---|---|
+| T-B1 | each route, `Content-Length` and chunked: unchanged outcome (register/resend 200, verify 400, sign-in 401); **exactly +1 permit** of the route's operation each; an in-limit invalid body: 400 and +1 permit (O2). TestServer part: same outcome through the shim, effective limit 8 192 |
+| T-B2 | worst cases re-derived and asserted exactly: 1 560 / 1 560 / 2 337 / **5 198** bytes; each processed (dispatch +1, permit +1) |
+| T-B3 | 8 192 processed; 8 193 → server 413 `PAYLOAD_TOO_LARGE`, client 413, application read 0, no permit, no dispatch, no row |
+| T-B4 | worst case in 1 and in 64 chunks processed; 9 000 chunked → 413; **8 190 payload bytes in three chunks → 413** (framing counted: the transport-only discriminator) |
+| T-B5 – T-B7 | 29 MB and 40 MB declared, 29 MB chunked, 31 MB declared with 16 KB sent: server 413 on every route, application read 0, no side effect; the client saw a transport error after 1.9 – 3.7 MB (OD-B-9) |
+| T-B8 | below the limit: today's outcomes (malformed and unknown member 400; duplicate member binds, O1); above: 413 with `Content-Length`; chunked above: 413 in every run (400 allowed and not claimed impossible); never a permit or a 500 |
+| T-B9 | four over-limit variants per route: no permit, user, token, session, consent or outbox row; no dispatch (no validation, use case or credential check) |
+| T-B10 – T-B12 | 1 MB bodies: no token / forged token / foreign Origin / plain HTTP → 403; `text/plain` → 415; rate limited → 429; application read 0 in every case |
+| T-B13 | 413 problem: code, URN type, `application/problem+json`, `no-store`, `Content-Language` en/tr, localized TR and EN titles from the catalog |
+| T-B14 | every category at Debug: no body sentinel, address or CSRF token in any event or response |
+| T-B15 | Kestrel: an unmarked probe route reads 20 KB and 1 MB (both transfer modes) at the host-wide 30 000 000; TestServer: an authenticated route answers 201 after reading 20 000 bytes; the C-9 probe suite (RequirementFieldTransportTests, TM-70) passes unchanged |
+| T-B16 | the anonymous body-accepting production endpoints are exactly the reviewed four, each with exactly one `RequestBodyLimit` of 8 192 that is also the last size metadata routing applies; no other endpoint carries the marker; no guarded endpoint short-circuits routing |
+| T-B17 | client cancellation (5 MB declared, 5 MB chunked, in-limit chunked): server 499, never 500; application read ≤ 3 000; no permit, no dispatch |
+| T-B19 | 10 bytes then a 20 s stall: server 400 after 6.0 s (O6, unchanged), no permit, no user; control 200, 1 user, 1 permit |
+| T-B20 | shared quota exhausted by a second replica: 20 KB body → 413 (no permit); control in-limit → 429 `RATE_LIMITED` |
+| T-B21 | quota store failing (`REVOKE INSERT`): 20 KB body → 413 and no Warning or Error; control in-limit → 500 with an Error event |
+| T-B22 | 413 via `Content-Length` and via chunked at the shipped log levels: zero Warning/Error events. Non-vacuity: G1's Error is seen by the same filter (feature removed), and NC8 below |
+| T-B23 | 403 with a small body: connection reused; with 1 MB unread: connection closed, next request on a new one (O7 for 403/429) |
+| T-B24 | 8 concurrent 1 MB chunked bodies released together: 413 each, total application read 80 bytes |
+| T-B25 | the shipped `DocRelay.Api.dll` (`Program`), started as a process with the API's own content root: `Server: Kestrel`; 8 193 bytes → 413 before the shared quota |
+| T-B26 | `Expect: 100-continue`, 20 000 bytes: server 413, client wrote 0 bytes |
+| T-B27 | feature removed before routing: 500 `INTERNAL_ERROR`; application read 0; no dispatch, no row; exactly one event 42103 (Error, no exception, fields `RoutePattern` = the route and `{OriginalFormat}` only); the only other Warning+ event is routing's Warning 9; no body, header or query sentinel, address, token or peer address in any event or the response |
+| T-B28 | one byte read before routing (feature read-only at 30 000 000): 500; application read 1 (the seam's); no permit, no row |
+| T-B29 | feature lowered to 4 096 then read-only: legitimate request processed (+1 permit); 5 000 bytes chunked → 413 (the lower limit is effective) |
+| T-B30 / T-B30b | a later null (disabled) or 1 000 000 framework size metadata on a guarded probe route: 500, handler not reached; control route with only the marker: 200 and 413 |
+| T-B31 | feature removed: no token → 403, rate limited → 429, `text/plain` → 415 (G1 pre-empts none) |
+| shim self-test | TestServer: 8 192 → 200; 8 193 → 413 with 0 bytes read; 20 000 chunked → 413 with 12 288 bytes pulled (limit + one read); unit tests on both `Body` and `BodyReader`: 413 past the limit, read-only after the first read, setter refused, declared length checked on the first read, default 30 000 000, null unlimited |
+| RR-A (security review) | chunk trailers are **not** counted toward the 8 192 bytes (framework source, §17.4): 5 KB and 26 KB of trailers after a 7 000-byte body → 200; 41 KB → 400 by Kestrel's request-header limits, no permit. The contract texts now say so |
+| RR-B (security review) | `Connection: Upgrade` POST streaming 1 MB: 400, application read 0, no dispatch, no row |
+| RR-C (security review) | 1 MB `text/plain`: 415, application read 0; the 415 endpoint keeps the host-wide limit, so Kestrel drained the unread body and reused the connection (pre-existing; recorded under O7) |
+
+### 19.4 Negative controls (each a temporary edit, a fresh build, the suite, then restore; tree verified clean after each)
+
+| Control | Edit | Detected by (failed tests) |
+|---|---|---|
+| NC1-register / -verify / -resend / -session | marker removed from one route | 28 / 25 / 25 / 25 failures, **only on that route** (T-B3 – T-B9, T-B13, T-B14, T-B20 – T-B24, T-B26) plus T-B16; no other route failed |
+| NC2 | constant 30 000 000 | 91 (T-B3, T-B5 29 MB, T-B8 above, …) |
+| NC-low | constant **5 197** (the design's 5 198 is now the exact VerifyEmail worst case, which a limit of 5 198 accepts) | T-B2 and T-B4 VerifyEmail; T-B2 for the other routes passed |
+| NC3 | an extra anonymous JSON route without a limit | T-B16 (only) |
+| NC3b | register given 16 384 | T-B16, T-B3 register, … (10) |
+| NC3c | register given a framework size metadata (8 192) instead of the marker | T-B16, and G1 then inactive on register: T-B27, T-B28, T-B31 register |
+| NC3d | a later null size metadata on register (marker kept) | T-B16, and G1 refuses every register request (38) |
+| NC4 | 413 mapping removed from `ProblemCatalog` | 72 (T-B13 and every 413 assertion) |
+| NC5 | TR `PAYLOAD_TOO_LARGE` text removed | T-B13 (4) |
+| NC6 | the marker on the C-9 probe | RequirementFieldTransportTests TM-70/71/92 (6 of 9) |
+| NC7 | body buffered after routing, before CSRF | T-B10 (byte oracle), T-B11, T-B21 – T-B23, T-B27 (42). T-B3 did **not** fail: routing had already applied the limit, so the buffering read itself got 413 |
+| NC7b | body buffered **before routing** | 161: the feature is read-only at 30 000 000 and G1 refuses every guarded request (T-B3, T-B1, T-B10, …) |
+| NC8 | a post-routing middleware throws `BadHttpRequestException(413)` into the exception handler | T-B22 (the exception handler's Error event; the log-flood control is non-vacuous), T-B14, T-B21 |
+| NC9 | `Program` composes a server that never listens | T-B25 |
+| NC-G1 | guard not registered | T-B27, T-B28, T-B30, T-B30b, T-B31, T-B22 non-vacuity |
+| NC-G2a | comparison inverted | T-B28, T-B29, T-B30 |
+| NC-G2b | a null limit treated as a pass | T-B27, T-B30 (disabled), T-B31, T-B22 non-vacuity |
+| NC-G3 | guard registered right after routing (before the rate limiter and CSRF) | T-B31 (403 and 429 cases, 8) |
+| shim-off | test-only: the shim stops enforcing | both shim self-tests |
+
+Two control patches first failed to build under the production analyzers (CA1506, CA1050). Only the temporary control
+code was adjusted and they were rerun; no analyzer was changed.
+
+### 19.5 Compatibility
+
+| Check | Result |
+|---|---|
+| Full backend, Release, `dotnet test --solution DocRelay.slnx --filter-not-trait Category=RemoteAws` (on `fbdb66a`) | 3 436 tests: integration, unit, architecture and remote-storage projects passed; 11 StorageScanner browser tests failed only because Playwright Chromium was not installed locally; after installing it, StorageScanner **374 / 374** |
+| Frontend `pnpm verify` (lint, typecheck, build, test; portal 156 tests including the identity gateway) | passed |
+| `@docrelay/api-types` regenerate, test (80), typecheck | passed; `schema.d.ts` committed |
+| `scripts/check_openapi_breaking.sh 92cfd4c` (oasdiff 1.41.0) | no breaking change at ERR level; exception controls passed |
+| hygiene, script tests (300), backlog validate, dependency plan, problem resources | passed |
+| local `ci_scope.py` classification | backend, frontend, contract (full cross-stack); the CI classification on the PR is recorded in the PR |
+
+### 19.6 Independent reviews (Opus, read-only)
+
+- **Code review: no Blocker or Major.**
+  - Minor 1 (T-B15 TestServer asserted only "not 413/500") is fixed: 201 and the bytes read are asserted.
+  - Nit 1 (pipeline comment) and Nit 2 (contract caveat for chunked early-malformed 400) are fixed.
+- **Security review: no Blocker or Major.**
+  - Minor 1 (trailers not counted; "as received" overpromised) is measured (RR-A) and stated in the contract texts.
+  - Nit 1 (415 drains up to 30 MB) is measured (RR-C) and recorded as a residual.
+  - Nit 2 (short-circuit endpoints) is now asserted in T-B16.
+  - Nit 3 (this section) is present.
+  - Nit 4 is fixed: "before it is bound".
+  - Nit 5 (G1 event volume in a misconfigured deployment) is accepted as designed (§17.6).
+  - The reviewer's caveat that files changed while it read them was the negative controls running in the worktree. The
+    committed `fbdb66a` carries the marker on all four routes and registers the guard once.
+
+### 19.7 Limits of the evidence and residuals (open)
+
+- G1 verifies enforcement at its own position; it cannot undo a body read before it. The convention "nothing reads the
+  body before routing" stays, guarded by T-B10, T-B28 and NC7/NC7b.
+- **Protocols:** only Kestrel HTTP/1.1 was exercised. The guard checks the feature regardless of protocol, but HTTP/2,
+  HTTP/3 and reverse-proxy behaviour are **unverified**.
+- The TestServer shim supplies feature semantics only; no enforcement claim rests on it.
+- Chunk trailers are outside the 8 192 bytes; Kestrel's request-header limits bound them (RR-A).
+- **Residuals kept open:**
+  - O6: the slow-body timeout is reported as 400;
+  - O1: duplicate JSON members;
+  - O4: missing control-database configuration gives 500 (oversized bodies now get 413 first);
+  - O8: Contacts semantics;
+  - O7: connection draining and occupancy, now including the 415 drain (RR-C);
+  - the SEC-CSRF-01 residuals;
+  - every T02 SR-m1, SR-m2 and D5 obligation.
+
