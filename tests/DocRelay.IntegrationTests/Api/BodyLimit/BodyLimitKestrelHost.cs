@@ -168,6 +168,8 @@ internal sealed class BodyLimitKestrelHost : IAsyncDisposable
     {
         public string Token => token;
 
+        public string Cookie => cookie;
+
         public async Task<Exchange> SendAsync(string path, HttpContent content, string? peer = null, bool withToken = true, string? origin = TestApiHost.PortalOrigin,
             bool https = true, string? seam = null, string? acceptLanguage = null, IReadOnlyDictionary<string, string>? headers = null,
             CancellationTokenSource? abort = null, bool expectContinue = false)

@@ -63,8 +63,8 @@
   *Clarification (SEC-BOOTSTRAP-01, owner decisions OD-B-1, OD-B-2, OD-B-7 and OD-B-10, 2026-12-13):*
   - The four anonymous bootstrap operations (`POST /auth/register`, `/auth/email/verify`, `/auth/email/resend`,
     `/auth/session`) carry a request-body limit of 8 192 bytes as received (with chunked transfer, the chunk framing
-    included), declared as endpoint metadata (`RequestBodyLimit`) and enforced by the server. A larger body is
-    answered 413 `PAYLOAD_TOO_LARGE` before it is parsed and before the shared quota, validation or the handler; a
+    included; trailer fields are bounded by the server's request-header limits instead), declared as endpoint metadata (`RequestBodyLimit`) and enforced by the server. A larger body is
+    answered 413 `PAYLOAD_TOO_LARGE` before it is bound and before the shared quota, validation or the handler; a
     chunked body that is already malformed in the bytes read before the limit may get the binder's 400 instead.
   - The order becomes "… → authorization → **body-limit guard** → endpoints". The guard acts only on endpoints with
     `RequestBodyLimit` metadata. When the server's effective limit is missing, unlimited, invalid or larger than the

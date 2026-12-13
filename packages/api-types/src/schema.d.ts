@@ -35,7 +35,7 @@ export interface paths {
         put?: never;
         /**
          * Register
-         * @description Email-first (ADR-015 A2); generic acknowledgement; verification email queued; no password or profile is accepted here. No public registration status endpoint. Request body at most 8 192 bytes as received (with chunked transfer, chunk framing included), else 413 PAYLOAD_TOO_LARGE before it is parsed (a chunked body already malformed in its first bytes may get 400 VALIDATION_FAILED instead; SEC-BOOTSTRAP-01); JSON only (415 UNSUPPORTED_MEDIA_TYPE).
+         * @description Email-first (ADR-015 A2); generic acknowledgement; verification email queued; no password or profile is accepted here. No public registration status endpoint. Request body at most 8 192 bytes as received (with chunked transfer, chunk framing included; trailer fields are bounded by the request-header limits instead), else 413 PAYLOAD_TOO_LARGE before it is bound (a chunked body already malformed in its first bytes may get 400 VALIDATION_FAILED instead; SEC-BOOTSTRAP-01); JSON only (415 UNSUPPORTED_MEDIA_TYPE).
          */
         post: operations["register"];
         delete?: never;
@@ -59,7 +59,7 @@ export interface paths {
         put?: never;
         /**
          * Sign In
-         * @description Enumeration-safe; rate limit; unverified cannot get full session; MFA challenge if enabled. Before I03/I04 the state is always authenticated (pending and MFA-enabled accounts get 401 INVALID_CREDENTIALS; ADR-015 A8.6). Request body at most 8 192 bytes as received (with chunked transfer, chunk framing included), else 413 PAYLOAD_TOO_LARGE before it is parsed (a chunked body already malformed in its first bytes may get 400 VALIDATION_FAILED instead; SEC-BOOTSTRAP-01); JSON only (415 UNSUPPORTED_MEDIA_TYPE).
+         * @description Enumeration-safe; rate limit; unverified cannot get full session; MFA challenge if enabled. Before I03/I04 the state is always authenticated (pending and MFA-enabled accounts get 401 INVALID_CREDENTIALS; ADR-015 A8.6). Request body at most 8 192 bytes as received (with chunked transfer, chunk framing included; trailer fields are bounded by the request-header limits instead), else 413 PAYLOAD_TOO_LARGE before it is bound (a chunked body already malformed in its first bytes may get 400 VALIDATION_FAILED instead; SEC-BOOTSTRAP-01); JSON only (415 UNSUPPORTED_MEDIA_TYPE).
          */
         post: operations["signIn"];
         /**
@@ -103,7 +103,7 @@ export interface paths {
         put?: never;
         /**
          * Verify Email
-         * @description One-purpose expiring token; do not consume on GET. Email-first activation (ADR-015 A2) - the mailbox owner sets the initial display name and password; the token, profile, password and confirmation commit together; no sign-in. The request also carries the terms acceptance in the displayed version and language and, optionally, marketing consent (ADR-015 A5); a version other than the published one is VALIDATION_FAILED and consumes nothing, and activation is SERVICE_UNAVAILABLE while no terms version is published. Request body at most 8 192 bytes as received (with chunked transfer, chunk framing included), else 413 PAYLOAD_TOO_LARGE before it is parsed (a chunked body already malformed in its first bytes may get 400 VALIDATION_FAILED instead; SEC-BOOTSTRAP-01); JSON only (415 UNSUPPORTED_MEDIA_TYPE).
+         * @description One-purpose expiring token; do not consume on GET. Email-first activation (ADR-015 A2) - the mailbox owner sets the initial display name and password; the token, profile, password and confirmation commit together; no sign-in. The request also carries the terms acceptance in the displayed version and language and, optionally, marketing consent (ADR-015 A5); a version other than the published one is VALIDATION_FAILED and consumes nothing, and activation is SERVICE_UNAVAILABLE while no terms version is published. Request body at most 8 192 bytes as received (with chunked transfer, chunk framing included; trailer fields are bounded by the request-header limits instead), else 413 PAYLOAD_TOO_LARGE before it is bound (a chunked body already malformed in its first bytes may get 400 VALIDATION_FAILED instead; SEC-BOOTSTRAP-01); JSON only (415 UNSUPPORTED_MEDIA_TYPE).
          */
         post: operations["verifyEmail"];
         delete?: never;
@@ -123,7 +123,7 @@ export interface paths {
         put?: never;
         /**
          * Resend Verification
-         * @description Generic response and cooldown. Request body at most 8 192 bytes as received (with chunked transfer, chunk framing included), else 413 PAYLOAD_TOO_LARGE before it is parsed (a chunked body already malformed in its first bytes may get 400 VALIDATION_FAILED instead; SEC-BOOTSTRAP-01); JSON only (415 UNSUPPORTED_MEDIA_TYPE).
+         * @description Generic response and cooldown. Request body at most 8 192 bytes as received (with chunked transfer, chunk framing included; trailer fields are bounded by the request-header limits instead), else 413 PAYLOAD_TOO_LARGE before it is bound (a chunked body already malformed in its first bytes may get 400 VALIDATION_FAILED instead; SEC-BOOTSTRAP-01); JSON only (415 UNSUPPORTED_MEDIA_TYPE).
          */
         post: operations["resendVerification"];
         delete?: never;

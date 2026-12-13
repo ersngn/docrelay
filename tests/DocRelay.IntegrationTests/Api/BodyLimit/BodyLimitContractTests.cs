@@ -120,6 +120,10 @@ public sealed class BodyLimitContractTests(PostgresFixture fixture) : IAsyncLife
             Assert.Same(marker, endpoint.Metadata.GetMetadata<IRequestSizeLimitMetadata>());
         }
 
+        // A guarded endpoint never short-circuits routing (that would skip the rate limiter, CSRF, authorization and G1).
+        Assert.All(endpoints.Where(static e => e.Metadata.GetMetadata<RequestBodyLimit>() is not null),
+            static e => Assert.DoesNotContain(e.Metadata, static m => m.GetType().FullName == "Microsoft.AspNetCore.Routing.ShortCircuit.ShortCircuitMetadata")); // internal type
+
         // The marker is on no other production endpoint, and the shared constant is the approved value (OD-B-1).
         Assert.Equal(ReviewedLimits.Keys.Order(StringComparer.Ordinal),
             endpoints.Where(static e => e.Metadata.GetMetadata<RequestBodyLimit>() is not null).Select(RouteOf).Order(StringComparer.Ordinal));
@@ -148,18 +152,22 @@ public sealed class BodyLimitContractTests(PostgresFixture fixture) : IAsyncLife
     public async Task T_B15_an_authenticated_route_accepts_bodies_above_8_KiB_as_before()
     {
         await using var host = await StartAsync();
-        using var client = await host.CreateBrowserClientAsync();
-        var workspace = Guid.NewGuid();
-        using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/probe/workspaces/{workspace}/items")
+        using var client = await host.CreateBrowserClientAsync(); // member of ProbeData.WorkspaceA
+        var id = Guid.NewGuid().ToString("N");
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/probe/workspaces/{ProbeData.WorkspaceA}/items")
         {
-            Content = PiecesBody.Of(PadTo("""{"name":"padded","status":"Active"}""", 20_000)),
+            Content = PiecesBody.Of(PadTo("""{"name":"padded","status":"active"}""", 20_000)),
         };
         request.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString());
+        request.Headers.Add(ProbeHeader, id);
 
         using var response = await client.SendAsync(request, Ct);
 
-        Report($"T-B15 TestServer authenticated 20 KB: {(int)response.StatusCode}");
-        Assert.DoesNotContain((int)response.StatusCode, new[] { 413, 500 });
+        var server = await host.Services.GetRequiredService<BodyRecorder>().WaitAsync(id);
+        Report($"T-B15 TestServer authenticated 20 KB: {(int)response.StatusCode}, read {server.AppRead}, effective limit {server.EffectiveLimit}");
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode); // bound, authorized and handled
+        Assert.True(server.AppRead >= 20_000, $"the application read {server.AppRead} bytes");
+        Assert.Equal(BodySizeFeatureShim.KestrelDefault, server.EffectiveLimit);
     }
 
     // ---------- the shim's self-test (§17.6) ----------

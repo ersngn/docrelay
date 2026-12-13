@@ -598,6 +598,112 @@ public sealed class BodyLimitKestrelTests(PostgresFixture fixture) : IAsyncLifet
         }
     }
 
+    // ---------- security review RR-A – RR-C: raw HTTP/1.1 characterizations ----------
+
+    /// <summary>
+    /// One raw HTTP/1.1 request over its own TCP connection: <paramref name="head"/> (request line and headers, without the
+    /// blank line), then <paramref name="body"/> written while the server may already be answering. Returns the server's
+    /// recorded outcome and the status line the client read, if any.
+    /// </summary>
+    private async Task<(BodyServerSide Server, string? StatusLine)> RawAsync(BodyLimitKestrelHost.Client client, string head, Func<Stream, Task> body)
+    {
+        var id = Guid.NewGuid().ToString("N");
+        using var tcp = new System.Net.Sockets.TcpClient();
+        await tcp.ConnectAsync(_host.BaseAddress.Host, _host.BaseAddress.Port, Ct);
+        await using var stream = tcp.GetStream();
+        var headers = $"{head}\r\nHost: 127.0.0.1\r\nOrigin: {TestApiHost.PortalOrigin}\r\nX-Forwarded-Proto: https\r\nX-Forwarded-For: {NextPeer()}\r\n" +
+                      $"Cookie: {client.Cookie}\r\n{BuildingBlocks.Endpoints.Security.CsrfOptions.HeaderName}: {client.Token}\r\n{ProbeHeader}: {id}\r\n\r\n";
+        await stream.WriteAsync(Utf8(headers), Ct);
+        try
+        {
+            await body(stream);
+        }
+        catch (IOException)
+        {
+            // the server closed the connection while the body was still being sent
+        }
+
+        string? statusLine = null;
+        try
+        {
+            using var reader = new StreamReader(stream, leaveOpen: true);
+            statusLine = await reader.ReadLineAsync(Ct).AsTask().WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        }
+        catch (Exception e) when (e is IOException or TimeoutException)
+        {
+        }
+
+        return (await _host.Recorder.WaitAsync(id), statusLine);
+    }
+
+    [Fact] // RR-A: chunk trailers are not counted toward the limit (framework source, §17.4); the header limits bound them
+    public async Task RR_A_chunk_trailers_are_bounded_by_the_header_limits_not_by_the_body_limit()
+    {
+        using var client = await _host.ClientAsync();
+        foreach (var fields in new[] { 10, 50, 80 })
+        {
+            var before = await _host.SideEffectsAsync();
+            var json = Utf8(PadTo(Legit(Register), 7_000));
+            var trailer = string.Concat(Enumerable.Range(0, fields).Select(i => $"X-Trailer-{i}: {new string('t', 500)}\r\n"));
+            var (server, status) = await RawAsync(client, $"POST {Register.Path} HTTP/1.1\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked",
+                async s =>
+                {
+                    await s.WriteAsync(Utf8($"{json.Length:x}\r\n"), Ct);
+                    await s.WriteAsync(json, Ct);
+                    await s.WriteAsync(Utf8("\r\n0\r\n" + trailer + "\r\n"), Ct);
+                });
+            var after = await _host.SideEffectsAsync();
+            Report($"RR-A {fields} trailer fields of 500 bytes ({trailer.Length} bytes): server {server.Status}, read {server.AppRead}; client '{status}'; " +
+                   $"permits {before.PermitsOf("register")} -> {after.PermitsOf("register")}");
+            Assert.NotEqual(500, server.Status);
+            Assert.True(server.AppRead <= Limit, $"the application read {server.AppRead} bytes");
+            if (fields == 80)
+            {
+                // About 41 KB of trailers exceed Kestrel's request-header limits: refused, nothing reached.
+                Assert.Equal(400, server.Status);
+                Assert.Equal(before.PermitsOf("register"), after.PermitsOf("register"));
+            }
+        }
+    }
+
+    [Fact] // RR-B: an upgradable request exposes no body until it is upgraded; nothing is read, nothing is reached
+    public async Task RR_B_an_upgrade_request_reads_no_body_and_reaches_nothing()
+    {
+        using var client = await _host.ClientAsync();
+        var before = await _host.SideEffectsAsync();
+        var dispatched = _host.Dispatched;
+
+        var (server, status) = await RawAsync(client, $"POST {Register.Path} HTTP/1.1\r\nContent-Type: application/json\r\nConnection: Upgrade\r\nUpgrade: x-test",
+            async s =>
+            {
+                await s.WriteAsync(Utf8("{\"email\":\""), Ct);
+                var filler = Enumerable.Repeat((byte)'a', 64 * 1024).ToArray();
+                for (var i = 0; i < 16; i++)
+                {
+                    await s.WriteAsync(filler, Ct);
+                }
+            });
+
+        Report($"RR-B upgrade with 1 MB: server {server.Status}, read {server.AppRead}, effective limit {server.EffectiveLimit}; client '{status}'");
+        Assert.NotEqual(500, server.Status);
+        Assert.True(server.AppRead <= Limit, $"the application read {server.AppRead} bytes");
+        Assert.Equal(dispatched, _host.Dispatched);
+        (await _host.SideEffectsAsync()).AssertSameAs(before, "RR-B");
+    }
+
+    [Fact] // RR-C (characterization, pre-existing O7 residual): a 415 keeps the host-wide limit, so Kestrel may drain the unread body
+    public async Task RR_C_a_415_reads_nothing_and_its_unread_body_is_drained_within_the_host_wide_limit()
+    {
+        using var client = await _host.ClientAsync();
+        var first = await client.SendAsync(Register.Path, PiecesBody.Large(Opening(Register), 1_000_000, "\"}", mediaType: "text/plain"));
+        var next = await client.SendAsync(Register.Path, PiecesBody.Of(Legit(Register)), withToken: false);
+        Report($"RR-C 1 MB text/plain: {first}; connection {first.Server.ConnectionId}, next request on {next.Server.ConnectionId} " +
+               $"({(first.Server.ConnectionId == next.Server.ConnectionId ? "drained and reused" : "closed")})");
+        Assert.Equal(415, first.Server.Status);
+        Assert.Equal(0, first.Server.AppRead);
+        Assert.Equal(30_000_000, first.Server.EffectiveLimit); // the 415 endpoint carries no marker: the host-wide limit stays
+    }
+
     [Theory] // optional in the design; run
     [MemberData(nameof(Names))]
     public async Task T_B26_expect_100_continue_gets_the_413_without_the_body(string name)

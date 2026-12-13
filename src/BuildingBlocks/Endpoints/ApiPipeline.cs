@@ -154,8 +154,9 @@ public static class ApiPipeline
         app.UseAuthentication();
         app.UseMiddleware<CsrfProtectionMiddleware>();
         app.UseAuthorization();
-        // G1 (SEC-BOOTSTRAP-01): an endpoint with a RequestBodyLimit runs only when the server enforces that limit; after
-        // the earlier refusals (415, 429, 403/401), before the endpoint reads the body.
+        // G1 (SEC-BOOTSTRAP-01): an endpoint with a RequestBodyLimit runs only when the server enforces that limit. It runs
+        // after the rate limiter, CSRF and authorization refusals (429, 403/401; routing's 415 endpoint carries no limit),
+        // and before the endpoint reads the body.
         app.UseMiddleware<RequestBodyLimitGuard>();
         return app;
     }
