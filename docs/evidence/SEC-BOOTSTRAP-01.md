@@ -2,8 +2,9 @@
 
 - **Kind:** owner-authorized HIGH-risk security work package (owner instruction "SEC-CSRF-01 Final Acceptance and
   SEC-BOOTSTRAP-01 Investigation", 2026-12-13). Not a canonical backlog story; no progress record.
-- **Status:** design **revision 3** (revision 1 `7ae8f30`; revision 2 `df5bfa3` after architect round 1 and its
-  reproduction requests; revision 3 after round 2, §16), proposed. Stops at the owner design-approval gate. No production code is changed by
+- **Status:** design **revision 4**: revision 3 (`f3c5444`, reviewed by the owner) plus the owner decisions of 2026-12-13
+  and the OD-B-3 analysis (§17). **Implementation is not started:** §17.6 proposes a fail-closed guard (G1), a new pipeline
+  mechanism that needs renewed owner approval (OD-B-10). Stops at the owner design-approval gate. No production code is changed by
   this document.
 - **Baseline:** `main` `92cfd4c516ef603bba30925cedcf62bcd55ed188` (the SEC-CSRF-01 merge).
 - **Branch / worktree:** `task/SEC-BOOTSTRAP-01-public-auth-resource-protection`, `/Users/eg/docrelay-sec-bootstrap-01`.
@@ -536,3 +537,142 @@ negative control for every invariant (I9's to be confirmed). Applied in revision
 | Minor 4: I7/T-B16 wording self-contradictory | reviewed route → expected-limit table; NC3 (missing row) and NC3b (different value) |
 | Minor 5: NC1 omitted T-B23 | added |
 | Nits | "captured ASP.NET Core categories" qualifier; NC-low names VerifyEmail; R1 label noted; event 9 noise noted |
+
+## 17. Owner decisions and the OD-B-3 analysis (2026-12-13)
+
+### 17.1 Decisions recorded
+
+Instruction "SEC-BOOTSTRAP-01 — Owner Decisions and Conditional Implementation Authorization", 2026-12-13. Reviewed design
+`f3c54440c23f6d1d8b0e89eda40765edb45c60fd`; baseline `main` `92cfd4c516ef603bba30925cedcf62bcd55ed188`; SEC-CSRF-01
+post-merge CI 49038907318. Investigation conclusion accepted: RR-7's 500 was the investigation host's missing
+`ConnectionStrings:DocRelayControl`; size was not established as its cause; the resource defect F1 is real and is to be
+remediated, subject to the decisions below and a focused architect confirmation before production implementation.
+
+| Id | Owner decision | Consequence in this design |
+|---|---|---|
+| OD-B-1 | **accepted:** exactly 8 192 bytes, shared by the four routes; not global; the host-wide limit and C-9 (16 777 216) unchanged | §6; inventory and derivation re-verified (§17.2, §17.3) |
+| OD-B-2 | **accepted:** add 413 `PAYLOAD_TOO_LARGE`, document the existing 415 `UNSUPPORTED_MEDIA_TYPE`, in the API Specification, `openapi.yaml`, `endpoint_catalog.csv` and the generated API artifacts; no new error code; an approved contract change; the OpenAPI gate is not weakened | §17.7 |
+| OD-B-3 | **conditionally accepted:** framework metadata preferred; **production fail-open not accepted**; establish whether the composition guarantees enforcement; otherwise the smallest fail-closed correction, which needs targeted review and renewed approval; real Kestrel tests mandatory | §17.4 – §17.6: the composition does **not** guarantee it; G1 proposed (OD-B-10) |
+| OD-B-4 | **deferred:** the timeout reported as 400 stays a documented residual (O6) | no change |
+| OD-B-5 | **accepted unchanged:** duplicate members; no 500 → 503 mapping for missing control-database configuration | no change; main acceptance tests on a healthy disposable database |
+| OD-B-6 | **accepted:** 413 here; Contacts keeps its 400 `body` `TOO_LONG` | no Contacts change |
+| OD-B-7 | **accepted:** decisions recorded here; a narrow ADR-014 clarification on the bootstrap transport limit and its enforcement contract | §17.7; G1, if approved, is part of that clarification |
+| OD-B-8 | **conditionally accepted:** ordering unchanged; quota exclusion must be **proven** (no permit, no handler, no database side effect for a rejected body; valid requests keep their quota behaviour), not inferred from a status-code convention; stop if the framework does not preserve it | T-B9, T-B20, T-B21 with per-route NC1 (§12); the guard adds T-B28 (§17.6) |
+| OD-B-9 | **accepted:** the connection may close after 403/429/413 with an unread oversized body; the server's response and what the client receives are reported separately; no guaranteed delivery is claimed | §8.1, §10, T-B23 |
+
+### 17.2 Inventory re-verified (production endpoint metadata)
+
+`ApiHostTests` asserts that the anonymous production endpoints are exactly `GET /api/v1/auth/csrf`, `POST
+/api/v1/auth/email/resend`, `POST /api/v1/auth/email/verify`, `POST /api/v1/auth/register` and `POST /api/v1/auth/session`.
+`GET /auth/csrf` binds no body. The four POSTs are the anonymous body-accepting set, as in §3.
+
+### 17.3 Derivation re-verified against the schemas and the portal
+
+- **Schemas** (`openapi.yaml`, `additionalProperties: false`) and validator bounds: as in §6 (UTF-16 units; FluentValidation
+  `MaximumLength`). Every optional member is included in the worst case (`rememberMe`; `marketingConsent` and
+  `marketingConsentVersion`).
+- **Portal behaviour:**
+  - The portal builds the bodies with `openapi-fetch`, which writes compact `JSON.stringify` output:
+    - `register` and `resend` send `{email, locale}`;
+    - `verify` sends the account-completion fields plus `locale`;
+    - `session` sends `{email, password, rememberMe}`.
+  - The gateway caps the body at 8 KiB and forwards it as a byte array, so the API receives a known `Content-Length`.
+  - Raw UTF-8 maxima are 792, 792, 2 673 and 1 191 bytes: all below the limit with a margin of at least 3×.
+
+### 17.4 Framework source facts (ASP.NET Core `v10.0.16`, commit `da0018c2d2c9d66ceb4a1e4427b1e786c1554d1b`)
+
+Read from the public repository at the tag matching the repository runtime 10.0.16.
+
+| Fact | Source | Status |
+|---|---|---|
+| Routing applies `IRequestSizeLimitMetadata` (`SetMaxRequestBodySize`) for an endpoint it matches, before the endpoint's delegate runs | `src/Http/Routing/src/EndpointRoutingMiddleware.cs` | verified |
+| Feature **missing**: Warning event 9 `RequestSizeFeatureNotFound`, request continues. Feature **read-only**: Warning event 10 `RequestSizeFeatureIsReadOnly`, nothing assigned, request continues. Metadata value null: the limit is **disabled** (Debug event 12). Set: Debug event 11. No branch throws: **the framework fails open** | same | verified |
+| Kestrel `IsReadOnly` = `HasStartedConsumingRequestBody || IsUpgraded || IsExtendedConnectRequest` | `src/Servers/Kestrel/Core/src/Internal/Http/HttpProtocol.FeatureCollection.cs` | verified |
+| HTTP/1.1 chunked: `AddAndCheckObservedBytes` counts chunk-size digits with their CRLF, chunk extensions with their CRLF, the decoded data, the CRLF after each chunk and the final CRLF; trailer fields are not counted. **Decoded JSON bytes are therefore fewer than the counted bytes**; the §8.2 inference is confirmed by source | `Http1ChunkedEncodingMessageBody.cs`, `MessageBody.cs` | verified |
+| Over the limit: keep-alive disabled (`MaxRequestBodySizeExceeded`), then a `BadHttpRequestException` with `RequestBodyTooLarge` | `Http1MessageBody.cs` | verified; the 413 status itself is verified empirically (R4, K-runs), not from source |
+| `Content-Length` above the limit is rejected when reading starts (`OnReadStarting`), not at header parsing | `Http1ContentLengthMessageBody.cs` | verified |
+| HTTP/2 and HTTP/3 streams inherit the feature and check both the declared length and observed bytes | `Http2MessageBody.cs`, `Http3MessageBody.cs` | verified (HTTP/3 tail summarized); **not exercised** in this evidence |
+| IIS in-process and HTTP.sys implement the feature; TestServer does not register it | IIS `IISHttpContext.FeatureCollection.cs`, HttpSys `RequestContext.FeatureCollection.cs`, TestHost `HttpContextBuilder.cs` | verified (TestServer also observed: event 9) |
+| `WebApplication.CreateBuilder` web defaults: `UseKestrel`, then `UseIIS` (takes over only on Windows with the ASP.NET Core Module loaded) and `UseIISIntegration` (out-of-process, Kestrel stays the server) | `src/DefaultBuilder/src/WebHost.cs`, IIS `WebHostBuilderIISExtensions.cs` | verified in part (the `CreateBuilder` → `ConfigureWebDefaults` chain not read) |
+| The minimal-API binder catches `BadHttpRequestException`, sets its status and returns without running filters or the handler; logs at Debug | `RequestDelegateFactory.cs` | **empirical only** (R4, R5; the source section was not retrieved verbatim) |
+
+### 17.5 OD-B-3: what the existing composition guarantees
+
+| Owner's requirement | Finding |
+|---|---|
+| 1. A supported Kestrel hosting configuration | `Program.cs` uses `WebApplication.CreateBuilder` without a server override; the SAD's target is Linux containers (ECS Fargate candidate), where only Kestrel applies; IIS in-process (Windows only) also implements the feature. **Not enforced in code** |
+| 2. Effective enforcement of the intended per-route limit | yes, on Kestrel, once routing has set the feature (K-runs, R4, boundary runs) |
+| 3. Limit applied before body consumption | yes: routing sets it before the endpoint delegate; nothing in the pipeline reads the body before routing (SEC-CSRF-01 made CSRF header-only). Guarded only by convention and tests |
+| 4. No silent fallback to an unrestricted or the host-wide limit | **not guaranteed.** If the feature is missing (another server) or read-only (a future middleware that reads the body before routing, or an upgraded request), routing logs one Warning and the request proceeds with the previous limit (30 MB) or none |
+
+A read-only feature is not a failure in itself: the case where the effective value is already at or below the intended
+limit is safe. The unsafe cases are a missing feature, and a read-only or unapplied feature whose effective value is
+null or larger than the limit.
+
+**Conclusion:** the composition cannot guarantee requirement 4. Under OD-B-3 the smallest fail-closed correction is
+proposed below. It is a new pipeline mechanism with a failure contract, so it needs targeted architect review and
+**renewed owner approval (OD-B-10) before implementation**.
+
+### 17.6 Proposed fail-closed correction G1 (for renewed approval; not implemented)
+
+- **What:** an effective-limit check for endpoints that carry the new `RequestBodyLimit` metadata, and only those (not
+  every `IRequestSizeLimitMetadata`). It never reads the body.
+  - **It passes when:** `IHttpMaxRequestBodySizeFeature` is present and its effective `MaxRequestBodySize` is non-null
+    and at most the metadata's limit. This covers a read-only feature whose bound is already effective.
+  - **Otherwise it refuses:** 500 `INTERNAL_ERROR` (existing code; a server that cannot enforce the contract is a
+    server fault, not the client's). It writes one content-free Error event (event id in the BuildingBlocks range;
+    route pattern only).
+  - **The quota, the validator and the handler are never reached.**
+- **Where:** one small middleware registered in `UseDocRelayApi` **immediately after `UseAuthorization`**. Placed
+  there, the existing precedence (415 → 429 → 403/401) is unchanged, and the check still runs before the endpoint
+  delegate, so before any body read by the binder.
+- **Size:** about 30 lines and one `LoggerMessage`. No dependency, no options, no generic framework. It shares one
+  metadata type with the routes, so a route without the metadata is not affected.
+- **Precedence after G1:** 415 → 429 → 403/401 → **500 (only when the limit cannot be effective)** → [413 | 400
+  binding] → shared quota → validation → handler.
+- **Tests (additional):**
+
+  | Id | Scenario | Expected |
+  |---|---|---|
+  | T-B27 | the feature removed (test host without it, guard active) | 500 `INTERNAL_ERROR`, one Error event without content, body not read, no permit, no handler |
+  | T-B28 | a test-only middleware before routing reads one byte (feature read-only, effective 30 MB) | 500; no permit; no user |
+  | T-B29 | read-only feature whose effective value is already ≤ 8 192 | passes; normal outcome |
+  | T-B30 | metadata value null (limit disabled) on a guarded route | 500 |
+
+  - **NC-G1:** the guard removed. T-B27 and T-B28 fail: the request proceeds unbounded, with 400 or 200 after a
+    full read.
+  - **NC-G2:** the comparison inverted, or `null` treated as pass. T-B29 or T-B30 fails.
+- **TestServer consequence (test environment only):**
+  - TestServer has no `IHttpMaxRequestBodySizeFeature`, so without a shim every TestServer request to the four routes
+    would get 500.
+  - `TestApiHost` therefore installs a **test-only** startup filter that provides the feature and enforces it: it wraps
+    `Request.Body` in a counting stream that raises `BadHttpRequestException(413)` past the limit. This is an emulation
+    for functional tests only.
+  - Transport enforcement evidence stays on real Kestrel (T-B3 – T-B9, T-B24). The shim cannot reach production code,
+    because it lives in the test project.
+- **Rejected alternatives:**
+  - **A startup check that the server is Kestrel:** it does not cover the read-only case.
+  - **Treating routing's Warning as a signal:** logging is not enforcement.
+  - **A handwritten bounded reader:** OD-B-3 prefers the framework mechanism.
+
+### 17.7 Contract and generated artifacts (implementation plan, unchanged by G1 except §8.1)
+
+- **API Specification §10** (four operations), **`openapi.yaml`** (413 and 415 responses on the four paths, using the
+  existing problem schema and codes) and **`docs/api/endpoint_catalog.csv`** (rows 3, 5, 7, 8): the 413 rule of §8 item 2
+  and the existing 415.
+- **Generated artifacts:** `packages/api-types/src/schema.d.ts` is generated from `openapi.yaml` (`pnpm --filter
+  @docrelay/api-types generate`) and has a drift check, so it is regenerated. This puts the change in the frontend scope as
+  well. Change-aware CI is expected to select **backend + frontend + contract**; the classification is verified, not
+  assumed.
+- **OpenAPI gate:** `scripts/check_openapi_breaking.sh` (pinned oasdiff) runs on the contract scope. Added non-success
+  responses are expected to be non-breaking. If the gate reports a breaking change, the established exception process
+  (`openapi_exception_controls.py`) is followed with owner approval; the check is not weakened.
+- **ADR-014:** one narrow clarification: the four bootstrap operations carry an 8 192-byte request-body limit enforced by
+  the transport, answered with 413; with G1, a guarded route whose limit cannot be effective answers 500. No other
+  ADR-014 decision changes.
+
+### 17.8 Open owner decision
+
+| Id | Decision | Recommendation |
+|---|---|---|
+| **OD-B-10** | approve G1 (§17.6): the effective-limit guard after authorization, 500 `INTERNAL_ERROR` with one content-free Error event when the limit cannot be effective, and the test-only TestServer feature shim; or choose another correction | approve G1 |
