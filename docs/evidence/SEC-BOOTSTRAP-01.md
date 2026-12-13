@@ -2,8 +2,9 @@
 
 - **Kind:** owner-authorized HIGH-risk security work package (owner instruction "SEC-CSRF-01 Final Acceptance and
   SEC-BOOTSTRAP-01 Investigation", 2026-12-13). Not a canonical backlog story; no progress record.
-- **Status:** design **revision 4**: revision 3 (`f3c5444`, reviewed by the owner) plus the owner decisions of 2026-12-13
-  and the OD-B-3 analysis (§17). **Implementation is not started:** §17.6 proposes a fail-closed guard (G1), a new pipeline
+- **Status:** design **revision 5**: revision 3 (`f3c5444`, reviewed by the owner); revision 4 (`0df47ec`) with the owner
+  decisions of 2026-12-13 and the OD-B-3 analysis (§17); revision 5 with the architect's round-3 confirmation applied
+  (§17.9). **Implementation is not started:** §17.6 proposes a fail-closed guard (G1), a new pipeline
   mechanism that needs renewed owner approval (OD-B-10). Stops at the owner design-approval gate. No production code is changed by
   this document.
 - **Baseline:** `main` `92cfd4c516ef603bba30925cedcf62bcd55ed188` (the SEC-CSRF-01 merge).
@@ -581,7 +582,9 @@ remediated, subject to the decisions below and a focused architect confirmation 
 
 ### 17.4 Framework source facts (ASP.NET Core `v10.0.16`, commit `da0018c2d2c9d66ceb4a1e4427b1e786c1554d1b`)
 
-Read from the public repository at the tag matching the repository runtime 10.0.16.
+Read from the public repository at the tag matching the repository runtime 10.0.16, by a web-fetch agent (not from
+this repository). The facts agree with the K, R and boundary runs of this investigation, in particular the chunk
+framing.
 
 | Fact | Source | Status |
 |---|---|---|
@@ -591,7 +594,7 @@ Read from the public repository at the tag matching the repository runtime 10.0.
 | HTTP/1.1 chunked: `AddAndCheckObservedBytes` counts chunk-size digits with their CRLF, chunk extensions with their CRLF, the decoded data, the CRLF after each chunk and the final CRLF; trailer fields are not counted. **Decoded JSON bytes are therefore fewer than the counted bytes**; the §8.2 inference is confirmed by source | `Http1ChunkedEncodingMessageBody.cs`, `MessageBody.cs` | verified |
 | Over the limit: keep-alive disabled (`MaxRequestBodySizeExceeded`), then a `BadHttpRequestException` with `RequestBodyTooLarge` | `Http1MessageBody.cs` | verified; the 413 status itself is verified empirically (R4, K-runs), not from source |
 | `Content-Length` above the limit is rejected when reading starts (`OnReadStarting`), not at header parsing | `Http1ContentLengthMessageBody.cs` | verified |
-| HTTP/2 and HTTP/3 streams inherit the feature and check both the declared length and observed bytes | `Http2MessageBody.cs`, `Http3MessageBody.cs` | verified (HTTP/3 tail summarized); **not exercised** in this evidence |
+| HTTP/2 and HTTP/3 streams inherit the feature and check both the declared length and observed bytes | `Http2MessageBody.cs`, `Http3MessageBody.cs` | HTTP/2 verified; HTTP/3 **partial** (tail summarized); neither **exercised** in this evidence |
 | IIS in-process and HTTP.sys implement the feature; TestServer does not register it | IIS `IISHttpContext.FeatureCollection.cs`, HttpSys `RequestContext.FeatureCollection.cs`, TestHost `HttpContextBuilder.cs` | verified (TestServer also observed: event 9) |
 | `WebApplication.CreateBuilder` web defaults: `UseKestrel`, then `UseIIS` (takes over only on Windows with the ASP.NET Core Module loaded) and `UseIISIntegration` (out-of-process, Kestrel stays the server) | `src/DefaultBuilder/src/WebHost.cs`, IIS `WebHostBuilderIISExtensions.cs` | verified in part (the `CreateBuilder` → `ConfigureWebDefaults` chain not read) |
 | The minimal-API binder catches `BadHttpRequestException`, sets its status and returns without running filters or the handler; logs at Debug | `RequestDelegateFactory.cs` | **empirical only** (R4, R5; the source section was not retrieved verbatim) |
@@ -615,10 +618,12 @@ proposed below. It is a new pipeline mechanism with a failure contract, so it ne
 
 ### 17.6 Proposed fail-closed correction G1 (for renewed approval; not implemented)
 
-- **What:** an effective-limit check for endpoints that carry the new `RequestBodyLimit` metadata, and only those (not
-  every `IRequestSizeLimitMetadata`). It never reads the body.
+- **What:** an effective-limit check, active on an endpoint when **any** `RequestBodyLimit` metadata is present, and
+  only then (not for every `IRequestSizeLimitMetadata`). Its bound is the **minimum** of the endpoint's `RequestBodyLimit`
+  values. Routing applies the *last* `IRequestSizeLimitMetadata`, which may be another type that disables or raises the
+  limit, so G1 compares against its own bound, never against what routing chose. It never reads the body.
   - **It passes when:** `IHttpMaxRequestBodySizeFeature` is present and its effective `MaxRequestBodySize` is non-null
-    and at most the metadata's limit. This covers a read-only feature whose bound is already effective.
+    and at most that bound. This covers a read-only feature whose bound is already effective.
   - **Otherwise it refuses:** 500 `INTERNAL_ERROR` (existing code; a server that cannot enforce the contract is a
     server fault, not the client's). It writes one content-free Error event (event id in the BuildingBlocks range;
     route pattern only).
@@ -626,6 +631,14 @@ proposed below. It is a new pipeline mechanism with a failure contract, so it ne
 - **Where:** one small middleware registered in `UseDocRelayApi` **immediately after `UseAuthorization`**. Placed
   there, the existing precedence (415 → 429 → 403/401) is unchanged, and the check still runs before the endpoint
   delegate, so before any body read by the binder.
+- **Bypasses closed by construction:** G1 decides from the endpoint and the feature value, so these all fail closed with
+  500: a missing feature; a read-only feature with a larger effective value; routing's match-skipped path (an endpoint
+  already set, so routing does not apply the limit); a later re-execution into a guarded route; a later framework
+  metadata that disables or raises the limit. HTTP/2 and HTTP/3 are covered because G1 checks the feature, not the
+  protocol (not exercised; SEC-CSRF-01 residual).
+- **Logging:** the Error event fires only in a misconfigured deployment and is bounded per client by the per-replica
+  limiter, which runs first; it carries the event id and the route pattern only. (Optional owner choice: Error for the
+  first occurrence per endpoint, Debug afterwards; not proposed.)
 - **Size:** about 30 lines and one `LoggerMessage`. No dependency, no options, no generic framework. It shares one
   metadata type with the routes, so a route without the metadata is not affected.
 - **Precedence after G1:** 415 → 429 → 403/401 → **500 (only when the limit cannot be effective)** → [413 | 400
@@ -634,22 +647,43 @@ proposed below. It is a new pipeline mechanism with a failure contract, so it ne
 
   | Id | Scenario | Expected |
   |---|---|---|
-  | T-B27 | the feature removed (test host without it, guard active) | 500 `INTERNAL_ERROR`, one Error event without content, body not read, no permit, no handler |
-  | T-B28 | a test-only middleware before routing reads one byte (feature read-only, effective 30 MB) | 500; no permit; no user |
-  | T-B29 | read-only feature whose effective value is already ≤ 8 192 | passes; normal outcome |
-  | T-B30 | metadata value null (limit disabled) on a guarded route | 500 |
+  | T-B27 | Kestrel; a test-only pre-routing middleware removes the feature (guard active); sentinels in the body and headers | 500 `INTERNAL_ERROR`; exactly one G1 Error event carrying only its event id and the route pattern (no sentinel, body, address or token); body not read; no permit; no handler |
+  | T-B28 | Kestrel; a test-only pre-routing middleware reads one byte (feature read-only, effective 30 MB) | 500; no permit; no user |
+  | T-B29 | Kestrel; read-only feature whose effective value is already ≤ 8 192 | passes; normal outcome |
+  | T-B30 | a later null `IRequestSizeLimitMetadata` (limit disabled) on a guarded route (test-only composition) | 500 |
+  | T-B30b | a later larger `IRequestSizeLimitMetadata` on a guarded route | 500 |
+  | T-B31 | Kestrel, feature removed (G1 would fire): a request without a token; a rate-limited request; a non-JSON media type | 403; 429; 415 (G1 does not pre-empt the earlier outcomes) |
 
-  - **NC-G1:** the guard removed. T-B27 and T-B28 fail: the request proceeds unbounded, with 400 or 200 after a
-    full read.
-  - **NC-G2:** the comparison inverted, or `null` treated as pass. T-B29 or T-B30 fails.
+  Controls:
+
+  | Control | Tests that must fail |
+  |---|---|
+  | NC-G1: the guard removed | T-B27, T-B28, T-B30, T-B30b (the request proceeds unbounded: 400 or 200 after a full read) |
+  | NC-G2: the comparison inverted, or `null` treated as pass | T-B29 or T-B30 |
+  | NC-G3: G1 registered before `UseRateLimiter` or before CSRF | T-B31 |
+
 - **TestServer consequence (test environment only):**
   - TestServer has no `IHttpMaxRequestBodySizeFeature`, so without a shim every TestServer request to the four routes
     would get 500.
-  - `TestApiHost` therefore installs a **test-only** startup filter that provides the feature and enforces it: it wraps
-    `Request.Body` in a counting stream that raises `BadHttpRequestException(413)` past the limit. This is an emulation
-    for functional tests only.
-  - Transport enforcement evidence stays on real Kestrel (T-B3 – T-B9, T-B24). The shim cannot reach production code,
-    because it lives in the test project.
+  - `TestApiHost` therefore installs a **test-only** startup filter that provides the feature and enforces it. It mirrors
+    Kestrel's semantics:
+    - the default is 30 000 000;
+    - `IsReadOnly` becomes true on the first read;
+    - setting the value while read-only throws;
+    - a declared length above the limit fails on the first read;
+    - reads past the limit raise `BadHttpRequestException(413)`.
+  - The shim enforces on every read path the binder may use, both `Request.Body` and `Request.BodyReader` (verified in
+    the implementation, because TestHost may supply its own pipe feature). It is an emulation for functional tests only.
+  - **Shim self-test:** on TestServer, an 8 193-byte body → 413, with the bytes consumed within the bound. Its control:
+    the shim's enforcement switched off → the self-test fails.
+  - Transport enforcement evidence stays on real Kestrel (T-B3 – T-B9, T-B23, T-B24, T-B27 – T-B29, T-B31). The shim
+    cannot reach production code, because it lives in the test project.
+  - **NC-TestServer redefined:** with the shim, parts of the Kestrel suite could pass on TestServer, so that control
+    would prove nothing. It is replaced by transport-only discriminators that the shim does not emulate:
+    - a T-B4 case "an 8 190-byte payload chunked in three writes → 413" (Kestrel counts the framing; the shim counts
+      decoded bytes and would accept it);
+    - T-B23 (connection close);
+    - an assertion in the Kestrel fixture that its server is Kestrel.
 - **Rejected alternatives:**
   - **A startup check that the server is Kestrel:** it does not cover the read-only case.
   - **Treating routing's Warning as a signal:** logging is not enforcement.
@@ -662,17 +696,60 @@ proposed below. It is a new pipeline mechanism with a failure contract, so it ne
   and the existing 415.
 - **Generated artifacts:** `packages/api-types/src/schema.d.ts` is generated from `openapi.yaml` (`pnpm --filter
   @docrelay/api-types generate`) and has a drift check, so it is regenerated. This puts the change in the frontend scope as
-  well. Change-aware CI is expected to select **backend + frontend + contract**; the classification is verified, not
-  assumed.
+  well. Change-aware CI is expected to select **backend + frontend + contract** (`ci_scope.py` maps `openapi.yaml` to
+  every scope); the actual classification will be verified, not assumed.
 - **OpenAPI gate:** `scripts/check_openapi_breaking.sh` (pinned oasdiff) runs on the contract scope. Added non-success
   responses are expected to be non-breaking. If the gate reports a breaking change, the established exception process
   (`openapi_exception_controls.py`) is followed with owner approval; the check is not weakened.
-- **ADR-014:** one narrow clarification: the four bootstrap operations carry an 8 192-byte request-body limit enforced by
-  the transport, answered with 413; with G1, a guarded route whose limit cannot be effective answers 500. No other
-  ADR-014 decision changes.
+- **ADR-014:** one narrow clarification:
+  - the four bootstrap operations carry an 8 192-byte request-body limit enforced by the transport, answered with 413;
+  - with G1, the §3 middleware order becomes "… → authorization → **body-limit guard** → endpoints";
+  - the guard acts only on endpoints with `RequestBodyLimit` metadata, and a guarded route whose limit cannot be
+    effective answers 500.
+
+  No other ADR-014 decision changes.
 
 ### 17.8 Open owner decision
 
 | Id | Decision | Recommendation |
 |---|---|---|
 | **OD-B-10** | approve G1 (§17.6): the effective-limit guard after authorization, 500 `INTERNAL_ERROR` with one content-free Error event when the limit cannot be effective, and the test-only TestServer feature shim; or choose another correction | approve G1 |
+
+### 17.9 Matrix amendments and architect round 3
+
+**Matrix amendments in revision 5** (they apply to §12; nothing has been run as an acceptance test):
+
+- **T-B1:** also asserts quota preservation: exactly +1 permit for each legitimate request, and +1 for an in-limit body
+  that fails validation (O2). With per-route NC1 this proves OD-B-8 by observed side effects.
+- **T-B16:** requires the `RequestBodyLimit` **type** on the four routes, not just any `IRequestSizeLimitMetadata`.
+  - **NC3c:** a route given a framework metadata type with the same value → T-B16 fails.
+- **NC8 (log-flood control), primary form:** a temporary post-routing middleware throws `BadHttpRequestException(413)`
+  into the exception handler. The handler logs Error in .NET 10, as the A and R2 runs show, so T-B22 must fail; this
+  control is therefore non-vacuous. `ThrowOnBadRequest = true` is optional.
+- **Second non-vacuity check for T-B22:** with the feature removed, G1's Error event makes T-B22 fail.
+- **NC-TestServer:** redefined in §17.6.
+
+**Round 3: revision 4 (`0df47ec`), 2026-12-13 (`architect-reviewer`, Opus, read-only, owner-mandated focused
+confirmation).**
+
+**Verdict: confirmed, ready for renewed owner approval of G1. No Blocker, no Major.** The reviewer found:
+- G1 is the smallest correct fail-closed correction, and it is **material**: it adds a shared-pipeline middleware, a new
+  500 path on four contract operations, a new log event and a change to `TestApiHost`;
+- the placement is correct;
+- 500 is the truthful outcome;
+- the flood risk is bounded by the per-replica limiter;
+- the bypasses fail closed;
+- §17 is not overclaimed.
+
+| Finding | Disposition (revision 5) |
+|---|---|
+| Minor 1: G1's comparison target underspecified (routing applies the last metadata) | G1 active on any `RequestBodyLimit`, bound = their minimum; T-B30 specified, T-B30b added; T-B16 requires the type; NC3c |
+| Minor 2: G1 precedence untested | T-B31 and NC-G3 |
+| Minor 3: shim soundness unproven; NC-TestServer vacuous with the shim | shim semantics mirror Kestrel on `Body` and `BodyReader`; shim self-test with its control; NC-TestServer redefined by transport-only discriminators; T-B27 – T-B29 on Kestrel |
+| Minor 4: OD-B-8 preservation not proven | T-B1 asserts exact permit counts, including O2 |
+| Minor 5: ADR-014 clarification incomplete | middleware order and guard scope added (§17.7) |
+| Minor 6: G1 event content unchecked | T-B27 sentinel assertions |
+| Minor 7: log-flood control vacuity | NC8 primary form = exception-handler path; second check via G1 |
+| Nits | HTTP/3 "partial"; web-fetch provenance stated; "will be verified" |
+
+Remaining for the owner: **OD-B-10** (§17.8). Implementation starts only after it is decided.
