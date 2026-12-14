@@ -160,7 +160,9 @@ internal sealed class TemplateProbe : IAdmissionGateObserver
         private readonly TaskCompletionSource _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _entered;
 
-        public Task Reached => _reached.Task;
+        // Bounded: a request that never reaches the parked point (it finished early or failed differently) fails the test
+        // with a TimeoutException instead of hanging it until the runner's own timeout.
+        public Task Reached => _reached.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
         public int Entered => Volatile.Read(ref _entered);
 
