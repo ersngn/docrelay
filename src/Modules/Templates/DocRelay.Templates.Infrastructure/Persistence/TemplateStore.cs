@@ -80,17 +80,42 @@ internal sealed class TemplateStore(TemplatesDbContext db, IWorkspaceScope scope
         ArgumentNullException.ThrowIfNull(template);
         ArgumentNullException.ThrowIfNull(draft);
         ArgumentNullException.ThrowIfNull(fields);
-        return db.ExecuteInTenantTransactionAsync(_ =>
+        return InsertTemplateCoreAsync(template, draft, fields, cancellationToken);
+    }
+
+    /// <summary>
+    /// One flush per table, parent first: the foreign keys exist only in the frozen SQL (not in the EF model), so EF does not
+    /// order the inserts; each helper call joins the operation's tenant transaction and flushes its rows.
+    /// </summary>
+    private async Task InsertTemplateCoreAsync(Template template, TemplateRevision draft, IReadOnlyList<NewTemplateField> fields, CancellationToken cancellationToken)
+    {
+        await db.ExecuteInTenantTransactionAsync(_ =>
         {
             db.Templates.Add(new TemplateRow
             {
                 Id = template.Id, WorkspaceId = template.WorkspaceId, Name = template.Name, Status = template.Status,
                 CurrentPublishedVersionId = null, Version = template.Version, CreatedAt = template.CreatedAt, UpdatedAt = template.UpdatedAt,
             });
+            return Task.CompletedTask;
+        }, cancellationToken).ConfigureAwait(false);
+        await InsertVersionAndFieldsAsync(draft, fields, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task InsertVersionAndFieldsAsync(TemplateRevision draft, IReadOnlyList<NewTemplateField> fields, CancellationToken cancellationToken)
+    {
+        await db.ExecuteInTenantTransactionAsync(_ =>
+        {
             db.Versions.Add(VersionRow(draft));
-            db.Fields.AddRange(fields.Select(f => FieldRow(draft, f)));
-            return Task.CompletedTask; // flushed by the transaction helper, in dependency order
-        }, cancellationToken);
+            return Task.CompletedTask;
+        }, cancellationToken).ConfigureAwait(false);
+        if (fields.Count > 0)
+        {
+            await db.ExecuteInTenantTransactionAsync(_ =>
+            {
+                db.Fields.AddRange(fields.Select(f => FieldRow(draft, f)));
+                return Task.CompletedTask;
+            }, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     public async Task<DraftInsertResult> InsertDraftAsync(TemplateRevision draft, IReadOnlyList<NewTemplateField> fields, CancellationToken cancellationToken)
@@ -99,12 +124,7 @@ internal sealed class TemplateStore(TemplatesDbContext db, IWorkspaceScope scope
         ArgumentNullException.ThrowIfNull(fields);
         try
         {
-            await db.ExecuteInTenantTransactionAsync(_ =>
-            {
-                db.Versions.Add(VersionRow(draft));
-                db.Fields.AddRange(fields.Select(f => FieldRow(draft, f)));
-                return Task.CompletedTask;
-            }, cancellationToken).ConfigureAwait(false);
+            await InsertVersionAndFieldsAsync(draft, fields, cancellationToken).ConfigureAwait(false);
             return DraftInsertResult.Inserted;
         }
         catch (Exception error) when (IsOpenDraftDuplicate(error))
@@ -168,9 +188,11 @@ internal sealed class TemplateStore(TemplatesDbContext db, IWorkspaceScope scope
         if (filter.FoldedSearch is { } term)
         {
             // ASCII case-folded substring (strpos): lower() under the C collation folds ASCII letters only, as the folded term.
-#pragma warning disable CA1862 // translated to SQL: strpos(lower(name COLLATE "C"), @term) > 0, not evaluated in .NET
-            query = query.Where(t => EF.Functions.Collate(t.Name, "C").ToLowerInvariant().Contains(term));
-#pragma warning restore CA1862
+            // Translated to SQL (lower(name COLLATE "C") ... strpos), never evaluated in .NET: the culture analyzers do not apply,
+            // and Npgsql translates ToLower(), not ToLowerInvariant().
+#pragma warning disable CA1862, CA1304, CA1311
+            query = query.Where(t => EF.Functions.Collate(t.Name, "C").ToLower().Contains(term));
+#pragma warning restore CA1862, CA1304, CA1311
         }
 
         if (after is { } position)
