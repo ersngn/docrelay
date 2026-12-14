@@ -56,12 +56,18 @@ internal sealed class BodyLimitKestrelHost : IAsyncDisposable
 
     public IServiceProvider Services => _app.Services;
 
+    /// <summary>The outbound protection key directory (the identity harness reads queued verification mail with it).</summary>
+    public string OutboundDirectory => _directories[1];
+
     public BodyRecorder Recorder => _app.Services.GetRequiredService<BodyRecorder>();
 
     public int Dispatched => _app.Services.GetRequiredService<DispatchCounter>().Count;
 
+    /// <param name="extraSettings">T02-T01: additional configuration applied last (for example test-only admission pools).</param>
+    /// <param name="afterComposition">T02-T01: test seams installed after the production composition (for example the T02 probe).</param>
     public static async Task<BodyLimitKestrelHost> StartAsync(PostgresFixture fixture, string owner, bool debugLogs = false,
-        IEnumerable<IEndpointModule>? extraModules = null)
+        IEnumerable<IEndpointModule>? extraModules = null, IDictionary<string, string?>? extraSettings = null,
+        Action<IServiceCollection>? afterComposition = null)
     {
         var db = await IsolatedDatabase.CreateAsync(fixture, owner);
         var keys = Directory.CreateTempSubdirectory("docrelay-secboot-keys-").FullName;
@@ -105,10 +111,16 @@ internal sealed class BodyLimitKestrelHost : IAsyncDisposable
                 settings["Logging:LogLevel:Microsoft"] = "Debug";
             }
 
+            foreach (var (key, value) in extraSettings ?? new Dictionary<string, string?>())
+            {
+                settings[key] = value;
+            }
+
             builder.Configuration.AddInMemoryCollection(settings);
             builder.Logging.AddProvider(logs);
             ApiHost.ConfigureServices(builder);
             Identity.PasswordHashStatementGuard.Install(builder.Services);
+            afterComposition?.Invoke(builder.Services);
             DispatchCounter.Install(builder.Services);
             builder.Services.AddSingleton<BodyRecorder>();
             builder.Services.AddSingleton<BodyLimitProbe>();
