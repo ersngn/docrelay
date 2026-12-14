@@ -90,18 +90,17 @@ public sealed class MembershipLookupCoalescerTests
     public async Task CO_2_different_identities_never_share_a_result()
     {
         var (coalescer, _) = Create(o => { o.Permits = 4; o.LaneRunning = 2; });
-        var lookups = new Lookups();
-        var aX = coalescer.ResolveAsync("a", X, lookups.Func, Ct).AsTask();
-        var aY = coalescer.ResolveAsync("a", Y, lookups.Func, Ct).AsTask();
-        var bX = coalescer.ResolveAsync("b", X, lookups.Func, Ct).AsTask();
-        await lookups.NthAsync(3);
-        Assert.Equal(3, lookups.Count);
-        lookups.Calls.ElementAt(0).Answer.SetResult(MembershipLookupResult.Member);
-        lookups.Calls.ElementAt(1).Answer.SetResult(MembershipLookupResult.NotMember);
-        lookups.Calls.ElementAt(2).Answer.SetResult(MembershipLookupResult.Failed);
+        var (forAX, forAY, forBX) = (new Lookups(), new Lookups(), new Lookups()); // one query source per identity
+        var aX = coalescer.ResolveAsync("a", X, forAX.Func, Ct).AsTask();
+        var aY = coalescer.ResolveAsync("a", Y, forAY.Func, Ct).AsTask();
+        var bX = coalescer.ResolveAsync("b", X, forBX.Func, Ct).AsTask();
+        (await forAX.NthAsync(1)).Answer.SetResult(MembershipLookupResult.Member);
+        (await forAY.NthAsync(1)).Answer.SetResult(MembershipLookupResult.NotMember);
+        (await forBX.NthAsync(1)).Answer.SetResult(MembershipLookupResult.Failed);
         Assert.Equal(AccountingKey.Workspace(X), await aX);
         Assert.True((await aY).IsUnattributed);
         Assert.True((await bX).IsUnattributed);
+        Assert.Equal((1, 1, 1), (forAX.Count, forAY.Count, forBX.Count)); // three separate queries, never shared
         AssertQuiescent(coalescer);
     }
 
