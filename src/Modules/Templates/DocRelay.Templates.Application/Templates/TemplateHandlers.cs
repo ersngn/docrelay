@@ -107,6 +107,19 @@ public sealed class TemplateVersionLoader(ITemplateStore store, IRequirementFiel
     public async Task<Result<LoadedTemplateVersion>> LoadAsync(
         Guid templateId, VersionPurpose purpose, Guid? versionId, VersionMeasure? verified, CancellationToken cancellationToken, bool exact = false)
     {
+        try
+        {
+            return await LoadCoreAsync(templateId, purpose, versionId, verified, exact, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TemplateStatementTimeoutException)
+        {
+            return Unavailable; // §21.6: statement timeout in the load phase → 503
+        }
+    }
+
+    private async Task<Result<LoadedTemplateVersion>> LoadCoreAsync(
+        Guid templateId, VersionPurpose purpose, Guid? versionId, VersionMeasure? verified, bool exact, CancellationToken cancellationToken)
+    {
         var reservation = admission.Current ?? throw new InvalidOperationException("A gated read runs only under an admission reservation.");
         var measure = verified;
         for (var attempt = 0; attempt < _o.LoadAttempts; attempt++)
@@ -506,7 +519,16 @@ public sealed class MeasureTemplateVersionHandler(ITemplateStore store, Template
     public async Task<Result<VersionMeasure>> HandleAsync(MeasureTemplateVersionQuery query, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(query);
-        var measure = await store.MeasureAsync(query.TemplateId, query.Purpose, query.VersionId, cancellationToken).ConfigureAwait(false);
+        VersionMeasure? measure;
+        try
+        {
+            measure = await store.MeasureAsync(query.TemplateId, query.Purpose, query.VersionId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TemplateStatementTimeoutException)
+        {
+            return TemplateVersionLoader.Unavailable; // PRE-TO: 503, no reservation taken
+        }
+
         if (measure is null)
         {
             return Error.NotFound;
@@ -568,7 +590,16 @@ public sealed class ListTemplateVersionMeasuresHandler(ITemplateStore store, ICu
             return start.Error;
         }
 
-        var rows = await store.ListPublishedMeasuresAsync(query.TemplateId, start.Value, query.Page.Limit + 1, cancellationToken).ConfigureAwait(false);
+        IReadOnlyList<VersionMeasure> rows;
+        try
+        {
+            rows = await store.ListPublishedMeasuresAsync(query.TemplateId, start.Value, query.Page.Limit + 1, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TemplateStatementTimeoutException)
+        {
+            return TemplateVersionLoader.Unavailable;
+        }
+
         if (rows.Any(r => r.Size > options.MaxVersionBytes))
         {
             return TemplateVersionLoader.StoredFault;

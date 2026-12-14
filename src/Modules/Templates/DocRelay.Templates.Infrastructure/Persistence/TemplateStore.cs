@@ -212,7 +212,7 @@ internal sealed class TemplateStore(TemplatesDbContext db, IWorkspaceScope scope
         var workspaceId = WorkspaceId;
         var id = versionId ?? Guid.Empty;
         var kind = (int)purpose;
-        var rows = await db.ExecuteInTenantTransactionAsync(ct => db.Database.SqlQuery<MeasureRow>($"""
+        var rows = await BoundedAsync(() => db.ExecuteInTenantTransactionAsync(ct => db.Database.SqlQuery<MeasureRow>($"""
                 SELECT v.id AS "VersionId", v.template_id AS "TemplateId", v.revision AS "Revision", (v.status = 'draft') AS "IsDraft",
                        v.version AS "Counter", v.published_at AS "PublishedAt",
                        COALESCE((SELECT sum(octet_length(f.config::text) + octet_length(f.field_key) + octet_length(f.label)
@@ -228,14 +228,14 @@ internal sealed class TemplateStore(TemplatesDbContext db, IWorkspaceScope scope
                         ELSE v.status = 'published' AND v.id = COALESCE(NULLIF({id}, '00000000-0000-0000-0000-000000000000'::uuid),
                              (SELECT t.current_published_version_id FROM templates.templates t WHERE t.workspace_id = {workspaceId} AND t.id = {templateId}))
                       END
-                """).ToListAsync(ct), cancellationToken).ConfigureAwait(false);
+                """).ToListAsync(ct), cancellationToken)).ConfigureAwait(false);
         return rows is [var r] ? r.ToMeasure() : null;
     }
 
     public async Task<LoadedTemplateVersion?> LoadIfCounterAsync(Guid templateId, Guid versionId, long counter, bool publishedOnly, CancellationToken cancellationToken)
     {
         var workspaceId = WorkspaceId;
-        var rows = await db.ExecuteInTenantTransactionAsync(ct => db.Database.SqlQuery<LoadRow>($"""
+        var rows = await BoundedAsync(() => db.ExecuteInTenantTransactionAsync(ct => db.Database.SqlQuery<LoadRow>($"""
                 SELECT v.id AS "Id", v.workspace_id AS "WorkspaceId", v.template_id AS "TemplateId", v.revision AS "Revision",
                        v.status AS "Status", v.published_at AS "PublishedAt", v.version AS "Version", v.description AS "Description",
                        v.created_at AS "CreatedAt", v.configuration_version AS "ConfigurationVersion",
@@ -246,7 +246,7 @@ internal sealed class TemplateStore(TemplatesDbContext db, IWorkspaceScope scope
                 WHERE v.workspace_id = {workspaceId} AND v.template_id = {templateId} AND v.id = {versionId} AND v.version = {counter}
                   AND (NOT {publishedOnly} OR v.status = 'published')
                 ORDER BY f.position
-                """).ToListAsync(ct), cancellationToken).ConfigureAwait(false);
+                """).ToListAsync(ct), cancellationToken)).ConfigureAwait(false);
         if (rows.Count == 0)
         {
             return null; // changed or not visible: nothing materialized
@@ -268,7 +268,7 @@ internal sealed class TemplateStore(TemplatesDbContext db, IWorkspaceScope scope
         var hasAfter = after is not null;
         var afterAt = after?.Timestamp ?? DateTimeOffset.UnixEpoch;
         var afterId = after?.Id ?? Guid.Empty;
-        var rows = await db.ExecuteInTenantTransactionAsync(ct => db.Database.SqlQuery<MeasureRow>($"""
+        var rows = await BoundedAsync(() => db.ExecuteInTenantTransactionAsync(ct => db.Database.SqlQuery<MeasureRow>($"""
                 SELECT v.id AS "VersionId", v.template_id AS "TemplateId", v.revision AS "Revision", false AS "IsDraft",
                        v.version AS "Counter", v.published_at AS "PublishedAt",
                        COALESCE((SELECT sum(octet_length(f.config::text) + octet_length(f.field_key) + octet_length(f.label)
@@ -280,7 +280,7 @@ internal sealed class TemplateStore(TemplatesDbContext db, IWorkspaceScope scope
                   AND (NOT {hasAfter} OR (v.published_at, v.id) < ({afterAt}, {afterId}))
                 ORDER BY v.published_at DESC, v.id DESC
                 LIMIT {take}
-                """).ToListAsync(ct), cancellationToken).ConfigureAwait(false);
+                """).ToListAsync(ct), cancellationToken)).ConfigureAwait(false);
         return rows.ConvertAll(static r => r.ToMeasure());
     }
 
@@ -313,6 +313,36 @@ internal sealed class TemplateStore(TemplatesDbContext db, IWorkspaceScope scope
 
     private static TemplateRevision ToRevision(TemplateVersionRow r) =>
         new(r.Id, r.WorkspaceId, r.TemplateId, r.Revision, r.Status, r.PublishedAt, r.Version, r.Description, r.CreatedAt);
+
+    /// <summary>
+    /// The size statements and the conditioned load run under the runtime role's pinned <c>statement_timeout</c>; its expiry
+    /// (SQLSTATE 57014) is a port-level <see cref="TemplateStatementTimeoutException"/>, mapped to 503 by the callers
+    /// (design §10.10, §21.5 D), never an unhandled error.
+    /// </summary>
+    private static async Task<T> BoundedAsync<T>(Func<Task<T>> statement)
+    {
+        try
+        {
+            return await statement().ConfigureAwait(false);
+        }
+        catch (Exception error) when (IsStatementTimeout(error))
+        {
+            throw new TemplateStatementTimeoutException("A Templates read statement exceeded its timeout.", error);
+        }
+    }
+
+    internal static bool IsStatementTimeout(Exception error)
+    {
+        for (var current = error; current is not null; current = current.InnerException)
+        {
+            if (current is PostgresException { SqlState: PostgresErrorCodes.QueryCanceled })
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     internal static bool IsOpenDraftDuplicate(Exception error)
     {

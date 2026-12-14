@@ -21,6 +21,9 @@ internal enum ProbePoint
 
     /// <summary>Inside the preliminary membership lookup's query (the coalescer's runner).</summary>
     Lookup,
+
+    /// <summary>Before a store write step (insert, replace, update, touch); the id is the template or version id.</summary>
+    BeforeWrite,
 }
 
 /// <summary>One conditioned load as the probe saw it: what was materialized and what the reservation held at that moment.</summary>
@@ -64,6 +67,12 @@ internal sealed class TemplateProbe : IAdmissionGateObserver
 
     /// <summary>Called for every observed gate state (under the gate lock): extra invariant checks may be added by a test.</summary>
     public Action<AdmissionPoolSnapshot>? OnChanged { get; set; }
+
+    /// <summary>RBK-1: a write step (store method name) for which the store throws instead of writing.</summary>
+    public Func<string, bool>? FailAt { get; set; }
+
+    /// <summary>Write steps reached, by store method name, in order.</summary>
+    public ConcurrentQueue<string> Steps { get; } = new();
 
     /// <summary>Lookup outcome override for the lookup query (after the hook): null keeps the real query's result.</summary>
     public Func<Guid, MembershipLookupResult?>? LookupOverride { get; set; }
@@ -120,6 +129,16 @@ internal sealed class TemplateProbe : IAdmissionGateObserver
 
     internal Task RunAsync(ProbePoint point, Guid id, CancellationToken ct) =>
         _hooks.TryGetValue(point, out var hook) ? hook(id, ct) : Task.CompletedTask;
+
+    internal async Task WriteAsync(string step, Guid id, CancellationToken ct)
+    {
+        Steps.Enqueue(step);
+        await RunAsync(ProbePoint.BeforeWrite, id, ct).ConfigureAwait(false);
+        if (FailAt?.Invoke(step) == true)
+        {
+            throw new InvalidOperationException("Injected store fault (test probe).");
+        }
+    }
 
     internal void Measured() => Interlocked.Increment(ref _measures);
 
@@ -178,21 +197,41 @@ internal sealed class TemplateProbe : IAdmissionGateObserver
 
         public Task<int> MaxRevisionAsync(Guid templateId, CancellationToken cancellationToken) => inner.MaxRevisionAsync(templateId, cancellationToken);
 
-        public Task InsertTemplateAsync(Template template, TemplateRevision draft, IReadOnlyList<NewTemplateField> fields, CancellationToken cancellationToken) =>
-            inner.InsertTemplateAsync(template, draft, fields, cancellationToken);
+        public async Task InsertTemplateAsync(Template template, TemplateRevision draft, IReadOnlyList<NewTemplateField> fields, CancellationToken cancellationToken)
+        {
+            await probe.WriteAsync(nameof(InsertTemplateAsync), template.Id, cancellationToken).ConfigureAwait(false);
+            await inner.InsertTemplateAsync(template, draft, fields, cancellationToken).ConfigureAwait(false);
+        }
 
-        public Task<DraftInsertResult> InsertDraftAsync(TemplateRevision draft, IReadOnlyList<NewTemplateField> fields, CancellationToken cancellationToken) =>
-            inner.InsertDraftAsync(draft, fields, cancellationToken);
+        public async Task<DraftInsertResult> InsertDraftAsync(TemplateRevision draft, IReadOnlyList<NewTemplateField> fields, CancellationToken cancellationToken)
+        {
+            await probe.WriteAsync(nameof(InsertDraftAsync), draft.TemplateId, cancellationToken).ConfigureAwait(false);
+            return await inner.InsertDraftAsync(draft, fields, cancellationToken).ConfigureAwait(false);
+        }
 
-        public Task<bool> ReplaceFieldsAsync(TemplateRevision draft, IReadOnlyList<NewTemplateField> fields, DateTimeOffset now, CancellationToken cancellationToken) =>
-            inner.ReplaceFieldsAsync(draft, fields, now, cancellationToken);
+        public async Task<bool> ReplaceFieldsAsync(TemplateRevision draft, IReadOnlyList<NewTemplateField> fields, DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            await probe.WriteAsync(nameof(ReplaceFieldsAsync), draft.TemplateId, cancellationToken).ConfigureAwait(false);
+            return await inner.ReplaceFieldsAsync(draft, fields, now, cancellationToken).ConfigureAwait(false);
+        }
 
-        public Task<bool> UpdateTemplateAsync(Template current, Template next, CancellationToken cancellationToken) => inner.UpdateTemplateAsync(current, next, cancellationToken);
+        public async Task<bool> UpdateTemplateAsync(Template current, Template next, CancellationToken cancellationToken)
+        {
+            await probe.WriteAsync(nameof(UpdateTemplateAsync), current.Id, cancellationToken).ConfigureAwait(false);
+            return await inner.UpdateTemplateAsync(current, next, cancellationToken).ConfigureAwait(false);
+        }
 
-        public Task TouchTemplateAsync(Guid templateId, DateTimeOffset now, CancellationToken cancellationToken) => inner.TouchTemplateAsync(templateId, now, cancellationToken);
+        public async Task TouchTemplateAsync(Guid templateId, DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            await probe.WriteAsync(nameof(TouchTemplateAsync), templateId, cancellationToken).ConfigureAwait(false);
+            await inner.TouchTemplateAsync(templateId, now, cancellationToken).ConfigureAwait(false);
+        }
 
-        public Task UpdateDraftDescriptionAsync(Guid draftId, string? description, CancellationToken cancellationToken) =>
-            inner.UpdateDraftDescriptionAsync(draftId, description, cancellationToken);
+        public async Task UpdateDraftDescriptionAsync(Guid draftId, string? description, CancellationToken cancellationToken)
+        {
+            await probe.WriteAsync(nameof(UpdateDraftDescriptionAsync), draftId, cancellationToken).ConfigureAwait(false);
+            await inner.UpdateDraftDescriptionAsync(draftId, description, cancellationToken).ConfigureAwait(false);
+        }
 
         public Task<TemplateDetails?> FindTemplateAsync(Guid templateId, CancellationToken cancellationToken) => inner.FindTemplateAsync(templateId, cancellationToken);
 

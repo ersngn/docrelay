@@ -14,6 +14,21 @@ namespace DocRelay.Templates.Infrastructure.Persistence;
 public sealed class TemplatesDbContext(DbContextOptions<TemplatesDbContext> options, IWorkspaceScope workspaceScope)
     : TenantDbContext(options, workspaceScope)
 {
+    /// <summary>
+    /// EF's own command-error, query-iteration and save-failure events are logged at Debug for this context: an expected statement timeout (PRE-TO, 503) and the
+    /// open-draft 23505 (409) are results, not errors. Unexpected faults still propagate and are logged once by the exception
+    /// handler (T02 design §10.10).
+    /// </summary>
+    protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+    {
+        ArgumentNullException.ThrowIfNull(optionsBuilder);
+        base.OnConfiguring(optionsBuilder);
+        optionsBuilder.ConfigureWarnings(static w => w.Log(
+            (Microsoft.EntityFrameworkCore.Diagnostics.RelationalEventId.CommandError, Microsoft.Extensions.Logging.LogLevel.Debug),
+            (Microsoft.EntityFrameworkCore.Diagnostics.CoreEventId.QueryIterationFailed, Microsoft.Extensions.Logging.LogLevel.Debug),
+            (Microsoft.EntityFrameworkCore.Diagnostics.CoreEventId.SaveChangesFailed, Microsoft.Extensions.Logging.LogLevel.Debug)));
+    }
+
     public const string SchemaName = "templates";
     public const string TemplatesTable = "templates";
     public const string VersionsTable = "template_versions";

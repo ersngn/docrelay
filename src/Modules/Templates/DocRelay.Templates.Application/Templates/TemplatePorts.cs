@@ -22,6 +22,24 @@ public sealed record TemplateListFilter(IReadOnlyList<string> Statuses, string? 
     public override string ToString() => $"{nameof(TemplateListFilter)} {{ redacted }}";
 }
 
+/// <summary>A Templates read statement (size statement, conditioned load, page measures) exceeded its timeout: 503.</summary>
+public sealed class TemplateStatementTimeoutException : Exception
+{
+    public TemplateStatementTimeoutException()
+    {
+    }
+
+    public TemplateStatementTimeoutException(string message)
+        : base(message)
+    {
+    }
+
+    public TemplateStatementTimeoutException(string message, Exception innerException)
+        : base(message, innerException)
+    {
+    }
+}
+
 public enum DraftInsertResult
 {
     Inserted,
