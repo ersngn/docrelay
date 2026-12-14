@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
 using System.Net;
 using DocRelay.BuildingBlocks.Application.Transactions;
 using DocRelay.IntegrationTests.Database;
@@ -13,8 +14,13 @@ namespace DocRelay.IntegrationTests.Templates;
 /// IDM-9, the parse and connection parts (ADR-021 decision 9; T02 §21.7; code review M-3): <c>ParseList</c> runs twice for a
 /// fresh <c>createTemplate</c> (validator, handler) and once for a replay (validator only), and the validator's parse, which
 /// the slot fill follows synchronously (no await in between), runs with no tenant unit of work active (positive control: the
-/// handler's parse runs inside it). The unit of work opens its own connection from the data source, so "no connection opened
-/// during the fill" is not observable from a module context; that part stays a recorded gap (delta review m-1).
+/// handler's parse runs inside it). Connection ownership (owner closeout, IDM-9): the unit of work opens its own connection
+/// from the runtime data source, so a module context's connection proves nothing (delta review m-1). Instead the provider's
+/// own instrumentation is read at the instant of each parse: Npgsql's <c>db.client.connection.count</c> (state "used") per
+/// pool, polled synchronously through a <see cref="MeterListener"/>; no production abstraction. With no other request in
+/// flight, the runtime pool has no connection in use during the validator's parse (and so during the fill that follows it
+/// synchronously), and at least one during the handler's parse (positive control). The validator's only dependency is the
+/// codec (no data access).
 /// </summary>
 public sealed class TemplateIdempotencyParseTests(PostgresFixture fixture) : IAsyncLifetime
 {
@@ -51,6 +57,14 @@ public sealed class TemplateIdempotencyParseTests(PostgresFixture fixture) : IAs
         Assert.False(calls[0].UnitOfWorkActive, "the validator's parse (the fill follows it) ran inside a unit of work");
         Assert.True(calls[1].UnitOfWorkActive, "positive control: the handler's parse runs inside the unit of work");
 
+        // The runtime pool: the pool whose connection the handler's unit of work holds (positive control: at least one in use).
+        var runtime = calls[1].UsedByPool.Where(static p => p.Value > 0 && p.Key.Contains("docrelay_app", StringComparison.Ordinal)).Select(static p => p.Key).ToList();
+        Assert.True(runtime.Count >= 1, "positive control: no runtime-pool connection in use during the handler's parse; pools: "
+            + string.Join("; ", calls[1].UsedByPool.Select(static p => $"{Redact(p.Key)}={p.Value}")));
+        Assert.All(runtime, pool => Assert.Equal(0, calls[0].UsedByPool.GetValueOrDefault(pool)));
+        Assert.Equal([typeof(IRequirementFieldCodec)], typeof(DocRelay.Templates.Infrastructure.Validation.CreateTemplateCommandValidator)
+            .GetConstructors().Single().GetParameters().Select(static p => p.ParameterType).ToArray());
+
         Codec.Calls.Clear();
         using (var replay = await kit.CreateAsync(kit.Owner.Browser, body, key))
         {
@@ -60,20 +74,28 @@ public sealed class TemplateIdempotencyParseTests(PostgresFixture fixture) : IAs
         calls = Codec.Calls.ToArray();
         Assert.Single(calls);
         Assert.False(calls[0].UnitOfWorkActive);
+        Assert.All(runtime, pool => Assert.Equal(0, calls[0].UsedByPool.GetValueOrDefault(pool)));
     }
 
-    internal sealed record ParseCall(bool UnitOfWorkActive);
+    /// <summary>The pool name without credentials (Npgsql's default pool name is the connection string without the password).</summary>
+    private static string Redact(string pool) => System.Text.RegularExpressions.Regex.Replace(pool, "(?i)(password|pwd)=[^;]*", "$1=***");
 
-    internal sealed class CountingCodec(IRequirementFieldCodec inner, IHttpContextAccessor accessor) : IRequirementFieldCodec
+    internal sealed record ParseCall(bool UnitOfWorkActive, IReadOnlyDictionary<string, long> UsedByPool);
+
+    internal sealed class CountingCodec(IRequirementFieldCodec inner, IHttpContextAccessor accessor) : IRequirementFieldCodec, IDisposable
     {
+        private readonly NpgsqlPools _pools = new();
+
         public ConcurrentQueue<ParseCall> Calls { get; } = new();
 
         public RequirementFieldListOutcome ParseList(ReadOnlyMemory<byte> utf8FieldsArrayJson, string pathPrefix, int maxProblems)
         {
             var unitOfWork = accessor.HttpContext?.RequestServices.GetService<ITenantUnitOfWork>();
-            Calls.Enqueue(new ParseCall(unitOfWork?.IsActive ?? false));
+            Calls.Enqueue(new ParseCall(unitOfWork?.IsActive ?? false, _pools.UsedNow()));
             return inner.ParseList(utf8FieldsArrayJson, pathPrefix, maxProblems);
         }
+
+        public void Dispose() => _pools.Dispose();
 
         public StoredRequirementConfigOutcome ReadStoredConfig(string typeWireValue, int configVersion, string configJson) =>
             inner.ReadStoredConfig(typeWireValue, configVersion, configJson);
@@ -82,5 +104,61 @@ public sealed class TemplateIdempotencyParseTests(PostgresFixture fixture) : IAs
 
         public StoredRequirementFieldListOutcome ReadStoredFieldList(string canonicalFieldsArrayJson, int configVersion) =>
             inner.ReadStoredFieldList(canonicalFieldsArrayJson, configVersion);
+    }
+
+    /// <summary>Npgsql's own pool metrics, polled on demand (observable instruments report on the calling thread).</summary>
+    internal sealed class NpgsqlPools : IDisposable
+    {
+        [ThreadStatic]
+        private static Dictionary<string, long>? t_used;
+
+        private readonly MeterListener _listener = new();
+
+        public NpgsqlPools()
+        {
+            _listener.InstrumentPublished = static (instrument, listener) =>
+            {
+                if (instrument.Meter.Name == "Npgsql" && instrument.Name == "db.client.connection.count")
+                {
+                    listener.EnableMeasurementEvents(instrument);
+                }
+            };
+            _listener.SetMeasurementEventCallback<int>(static (_, value, tags, _) => Record(value, tags));
+            _listener.SetMeasurementEventCallback<long>(static (_, value, tags, _) => Record(value, tags));
+            _listener.Start();
+        }
+
+        private static void Record(long value, ReadOnlySpan<KeyValuePair<string, object?>> tags)
+        {
+            string? pool = null;
+            string? state = null;
+            foreach (var tag in tags)
+            {
+                if (tag.Key == "db.client.connection.pool.name")
+                {
+                    pool = tag.Value?.ToString();
+                }
+                else if (tag.Key == "db.client.connection.state")
+                {
+                    state = tag.Value?.ToString();
+                }
+            }
+
+            if (pool is not null && state == "used" && t_used is { } used)
+            {
+                used[pool] = used.GetValueOrDefault(pool) + value;
+            }
+        }
+
+        public IReadOnlyDictionary<string, long> UsedNow()
+        {
+            t_used = new Dictionary<string, long>(StringComparer.Ordinal);
+            _listener.RecordObservableInstruments();
+            var result = t_used;
+            t_used = null;
+            return result;
+        }
+
+        public void Dispose() => _listener.Dispose();
     }
 }
