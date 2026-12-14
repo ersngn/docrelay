@@ -47,6 +47,8 @@ public sealed class ResourceAdmissionGate : IResourceAdmission
 
     public AdmissionPoolSnapshot Snapshot(string pool) => PoolOf(pool).Snapshot();
 
+    public bool IsConfigured(string pool) => _pools.ContainsKey(pool);
+
     public ValueTask<(AdmissionOutcome Outcome, IAdmissionReservation? Reservation)> AcquireAsync(
         AdmissionRequest request, CancellationToken cancellationToken) =>
         PoolOf(request.Pool).AcquireBytesAsync(request, cancellationToken);

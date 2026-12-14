@@ -64,6 +64,9 @@ public interface IAdmissionReservation : IDisposable
 /// <summary>The process-local admission gate (design §10.8, §21.5, §22; OD-T02-16). One implementation, in BuildingBlocks.Infrastructure.</summary>
 public interface IResourceAdmission
 {
+    /// <summary>False when the pool has no configuration: its routes fail closed (503).</summary>
+    bool IsConfigured(string pool);
+
     ValueTask<(AdmissionOutcome Outcome, IAdmissionReservation? Reservation)> AcquireAsync(
         AdmissionRequest request, CancellationToken cancellationToken);
 
