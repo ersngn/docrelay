@@ -225,6 +225,20 @@ public sealed class TemplateCalibrationCharacterization(PostgresFixture fixture)
             contacts.Add(await run.WorkspaceClientAsync());
         }
 
+        // Every template is created before the measured phases: under saturation a create is (correctly) refused 429/503.
+        var writerTemplates = new List<(Guid Id, string Tag)>();
+        foreach (var (client, ws) in writers)
+        {
+            writerTemplates.Add(await client.TemplateAsync(ws));
+        }
+
+        var extraTemplates = new List<(Guid Id, string Tag)>();
+        for (var x = 0; x < 12; x++)
+        {
+            var extra = writers[x % writers.Count];
+            extraTemplates.Add(await extra.Client.TemplateAsync(extra.Workspace));
+        }
+
         var late = Workloads.Build("late-failure");
         var edge = Workloads.Build("edge-w");
         var four = Workloads.Build("fourbyte-compact");
@@ -236,11 +250,12 @@ public sealed class TemplateCalibrationCharacterization(PostgresFixture fixture)
         {
             using var stop = new CancellationTokenSource(length);
             var tasks = new List<Task>();
-            foreach (var (client, ws) in writers)
+            for (var w = 0; w < writers.Count; w++)
             {
+                var (client, ws) = writers[w];
+                var (id, tag) = writerTemplates[w];
                 tasks.Add(Task.Run(async () =>
                 {
-                    var (id, tag) = await client.TemplateAsync(ws);
                     var n = 0;
                     while (!stop.IsCancellationRequested)
                     {
@@ -254,15 +269,17 @@ public sealed class TemplateCalibrationCharacterization(PostgresFixture fixture)
                             tag = r.ETag ?? tag;
                         }
                     }
+
+                    writerTemplates[writers.IndexOf((client, ws))] = (id, tag);
                 }));
             }
 
             for (var x = 0; x < extraWriters; x++)
             {
                 var extra = writers[x % writers.Count];
+                var (id, tag) = extraTemplates[x];
                 tasks.Add(Task.Run(async () =>
                 {
-                    var (id, tag) = await extra.Client.TemplateAsync(extra.Workspace);
                     while (!stop.IsCancellationRequested)
                     {
                         stats.Add(label + ":saturating-write", await extra.Client.SendAsync(HttpMethod.Put,
@@ -305,9 +322,11 @@ public sealed class TemplateCalibrationCharacterization(PostgresFixture fixture)
         var saturation = run.LiveDistributionSince(saturationMark);
 
         // Recovery: after the load stops, a maximal write is admitted (every permit and reservation returned).
-        var (rid, rtag) = await w3.Client.TemplateAsync(w3.Workspace);
+        // Recovery: once the load stops, a maximal (late-failure) write is admitted, i.e. answered 400 by validation, not 429/503.
+        var (rid, rtag) = writerTemplates[4];
         var recovery = await w3.Client.SendAsync(HttpMethod.Put, $"/api/v1/workspaces/{w3.Workspace:D}/templates/{rid:D}/draft", Bytes(late), new() { ["If-Match"] = rtag });
-        return new { sustained, saturation, recoveryStatus = recovery.Status, stats = stats.Report() };
+        var after = run.Summary();
+        return new { sustained, saturation, recoveryStatus = recovery.Status, afterLoad = after, stats = stats.Report() };
     }
 
     /// <summary>VP-1 (scaled on this machine): a page of <paramref name="items"/> published versions near S_max.</summary>
