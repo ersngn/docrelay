@@ -105,7 +105,7 @@ public sealed class TemplateVersionLoader(ITemplateStore store, IRequirementFiel
     /// reservation already covers) or, when null, from a fresh size statement.
     /// </summary>
     public async Task<Result<LoadedTemplateVersion>> LoadAsync(
-        Guid templateId, VersionPurpose purpose, Guid? versionId, VersionMeasure? verified, CancellationToken cancellationToken)
+        Guid templateId, VersionPurpose purpose, Guid? versionId, VersionMeasure? verified, CancellationToken cancellationToken, bool exact = false)
     {
         var reservation = admission.Current ?? throw new InvalidOperationException("A gated read runs only under an admission reservation.");
         var measure = verified;
@@ -132,6 +132,11 @@ public sealed class TemplateVersionLoader(ITemplateStore store, IRequirementFiel
             if (loaded is not null)
             {
                 return loaded;
+            }
+
+            if (exact)
+            {
+                return Unavailable; // emission pass: changed between the passes (never re-measured)
             }
 
             versionId ??= measure.VersionId;
@@ -522,7 +527,8 @@ public sealed class LoadTemplateVersionHandler(TemplateVersionLoader loader, Tem
     public async Task<Result<TemplateVersionDetails>> HandleAsync(LoadTemplateVersionQuery query, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(query);
-        var loaded = await loader.LoadAsync(query.TemplateId, query.Purpose, query.Verified.VersionId, query.Verified, cancellationToken).ConfigureAwait(false);
+        var loaded = await loader.LoadAsync(query.TemplateId, query.Purpose, query.Verified.VersionId, query.Verified, cancellationToken, query.Exact)
+            .ConfigureAwait(false);
         if (!loaded.IsSuccess)
         {
             return loaded.Error;

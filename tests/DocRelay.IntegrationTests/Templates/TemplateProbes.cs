@@ -1,0 +1,235 @@
+using System.Collections.Concurrent;
+using System.Text;
+using DocRelay.BuildingBlocks.Application.Admission;
+using DocRelay.BuildingBlocks.Application.Pagination;
+using DocRelay.BuildingBlocks.Infrastructure.Admission;
+using DocRelay.Templates.Application.Templates;
+using DocRelay.Templates.Domain.Templates;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+
+namespace DocRelay.IntegrationTests.Templates;
+
+/// <summary>Where a <see cref="TemplateProbe"/> hook runs.</summary>
+internal enum ProbePoint
+{
+    /// <summary>After the size statement returned (inside its unit of work), before the measure is used.</summary>
+    AfterMeasure,
+
+    /// <summary>Before the conditioned load is issued (the reservation already covers the verified measure).</summary>
+    BeforeLoad,
+
+    /// <summary>Inside the preliminary membership lookup's query (the coalescer's runner).</summary>
+    Lookup,
+}
+
+/// <summary>One conditioned load as the probe saw it: what was materialized and what the reservation held at that moment.</summary>
+internal sealed record Materialization(Guid VersionId, long Counter, long MaterializedSize, long ReservationBytes, long RequiredReservation, bool ZeroRows)
+{
+    public bool Covered => ZeroRows || RequiredReservation <= ReservationBytes;
+}
+
+/// <summary>
+/// Test-only instrumentation of T02 (design §21.7 "materialization probe"; never production code): a decorator of the
+/// Templates store, a decorator of the lookup coalescer's query and a gate observer, installed through DI after the
+/// production composition. Hooks park a request deterministically (a <see cref="TaskCompletionSource"/>, never a sleep).
+/// The probe computes the emitted size of every materialized row with the size statement's own formula and records whether
+/// the request's reservation covered it at that instant.
+/// </summary>
+internal sealed class TemplateProbe : IAdmissionGateObserver
+{
+    private readonly ConcurrentQueue<Materialization> _materializations = new();
+    private readonly ConcurrentDictionary<ProbePoint, Func<Guid, CancellationToken, Task>> _hooks = new();
+    private readonly object _gate = new();
+    private long _maxBytes;
+    private int _maxSlots;
+    private int _maxMetadataSlots;
+    private int _measures;
+    private int _lookups;
+
+    public IReadOnlyList<Materialization> Materializations => [.. _materializations];
+
+    public int Measures => Volatile.Read(ref _measures);
+
+    /// <summary>Underlying lookup queries started (the coalescer's runner calls).</summary>
+    public int Lookups => Volatile.Read(ref _lookups);
+
+    public long MaxBytes { get { lock (_gate) { return _maxBytes; } } }
+
+    public int MaxSlots { get { lock (_gate) { return _maxSlots; } } }
+
+    public int MaxMetadataSlots { get { lock (_gate) { return _maxMetadataSlots; } } }
+
+    public AdmissionPoolSnapshot? Last { get; private set; }
+
+    /// <summary>Called for every observed gate state (under the gate lock): extra invariant checks may be added by a test.</summary>
+    public Action<AdmissionPoolSnapshot>? OnChanged { get; set; }
+
+    /// <summary>Lookup outcome override for the lookup query (after the hook): null keeps the real query's result.</summary>
+    public Func<Guid, MembershipLookupResult?>? LookupOverride { get; set; }
+
+    public static TemplateProbe Install(IServiceCollection services)
+    {
+        var probe = new TemplateProbe();
+        services.AddSingleton(probe);
+        services.AddSingleton<IAdmissionGateObserver>(probe);
+
+        var store = services.Single(static d => d.ServiceType == typeof(ITemplateStore));
+        services.Remove(store);
+        services.AddScoped<ITemplateStore>(sp => new ProbeStore(
+            (ITemplateStore)ActivatorUtilities.CreateInstance(sp, store.ImplementationType!), probe,
+            sp.GetRequiredService<IAdmissionContext>(), sp.GetRequiredService<TemplateAdmissionOptions>()));
+
+        services.Replace(ServiceDescriptor.Singleton<IMembershipLookupCoalescer>(sp =>
+            new ProbeCoalescer(sp.GetRequiredService<MembershipLookupCoalescer>(), probe)));
+        return probe;
+    }
+
+    /// <summary>Runs <paramref name="hook"/> at <paramref name="point"/> for every call until removed.</summary>
+    public void On(ProbePoint point, Func<Guid, CancellationToken, Task> hook) => _hooks[point] = hook;
+
+    public void Off(ProbePoint point) => _hooks.TryRemove(point, out _);
+
+    /// <summary>Parks the first <paramref name="count"/> calls at <paramref name="point"/> until <see cref="Parked.Release"/>.</summary>
+    public Parked Park(ProbePoint point, int count = 1, Func<Guid, bool>? when = null)
+    {
+        var parked = new Parked(count);
+        On(point, async (id, ct) =>
+        {
+            if ((when?.Invoke(id) ?? true) && parked.TryEnter())
+            {
+                await parked.WaitAsync(ct).ConfigureAwait(false);
+            }
+        });
+        return parked;
+    }
+
+    public void Changed(string pool, AdmissionPoolSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        lock (_gate)
+        {
+            _maxBytes = Math.Max(_maxBytes, snapshot.Bytes);
+            _maxSlots = Math.Max(_maxSlots, snapshot.Slots);
+            _maxMetadataSlots = Math.Max(_maxMetadataSlots, snapshot.MetadataSlots);
+            Last = snapshot;
+        }
+
+        OnChanged?.Invoke(snapshot);
+    }
+
+    internal Task RunAsync(ProbePoint point, Guid id, CancellationToken ct) =>
+        _hooks.TryGetValue(point, out var hook) ? hook(id, ct) : Task.CompletedTask;
+
+    internal void Measured() => Interlocked.Increment(ref _measures);
+
+    internal void LookupStarted() => Interlocked.Increment(ref _lookups);
+
+    internal void Record(Materialization m) => _materializations.Enqueue(m);
+
+    /// <summary>The size statement's formula (design §22.14) over materialized rows.</summary>
+    public static long EmittedSize(LoadedTemplateVersion loaded)
+    {
+        ArgumentNullException.ThrowIfNull(loaded);
+        return loaded.Fields.Sum(static f => (long)Encoding.UTF8.GetByteCount(f.ConfigJson) + Encoding.UTF8.GetByteCount(f.FieldKey)
+            + Encoding.UTF8.GetByteCount(f.Label) + Encoding.UTF8.GetByteCount(f.HelpText ?? "") + Encoding.UTF8.GetByteCount(f.TypeWireValue) + 64);
+    }
+
+    internal sealed class Parked(int count)
+    {
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _entered;
+
+        public Task Reached => _reached.Task;
+
+        public int Entered => Volatile.Read(ref _entered);
+
+        public bool TryEnter()
+        {
+            var n = Interlocked.Increment(ref _entered);
+            if (n > count)
+            {
+                return false;
+            }
+
+            if (n == count)
+            {
+                _reached.TrySetResult();
+            }
+
+            return true;
+        }
+
+        public Task WaitAsync(CancellationToken ct) => _release.Task.WaitAsync(ct);
+
+        public void Release() => _release.TrySetResult();
+    }
+
+    private sealed class ProbeStore(ITemplateStore inner, TemplateProbe probe, IAdmissionContext admission, TemplateAdmissionOptions options) : ITemplateStore
+    {
+        public Task<DateTimeOffset> NowAsync(CancellationToken cancellationToken) => inner.NowAsync(cancellationToken);
+
+        public Task<Template?> LockTemplateAsync(Guid templateId, CancellationToken cancellationToken) => inner.LockTemplateAsync(templateId, cancellationToken);
+
+        public Task<TemplateRevision?> LockDraftAsync(Guid templateId, CancellationToken cancellationToken) => inner.LockDraftAsync(templateId, cancellationToken);
+
+        public Task<TemplateRevision?> FindDraftAsync(Guid templateId, CancellationToken cancellationToken) => inner.FindDraftAsync(templateId, cancellationToken);
+
+        public Task<int> MaxRevisionAsync(Guid templateId, CancellationToken cancellationToken) => inner.MaxRevisionAsync(templateId, cancellationToken);
+
+        public Task InsertTemplateAsync(Template template, TemplateRevision draft, IReadOnlyList<NewTemplateField> fields, CancellationToken cancellationToken) =>
+            inner.InsertTemplateAsync(template, draft, fields, cancellationToken);
+
+        public Task<DraftInsertResult> InsertDraftAsync(TemplateRevision draft, IReadOnlyList<NewTemplateField> fields, CancellationToken cancellationToken) =>
+            inner.InsertDraftAsync(draft, fields, cancellationToken);
+
+        public Task<bool> ReplaceFieldsAsync(TemplateRevision draft, IReadOnlyList<NewTemplateField> fields, DateTimeOffset now, CancellationToken cancellationToken) =>
+            inner.ReplaceFieldsAsync(draft, fields, now, cancellationToken);
+
+        public Task<bool> UpdateTemplateAsync(Template current, Template next, CancellationToken cancellationToken) => inner.UpdateTemplateAsync(current, next, cancellationToken);
+
+        public Task TouchTemplateAsync(Guid templateId, DateTimeOffset now, CancellationToken cancellationToken) => inner.TouchTemplateAsync(templateId, now, cancellationToken);
+
+        public Task UpdateDraftDescriptionAsync(Guid draftId, string? description, CancellationToken cancellationToken) =>
+            inner.UpdateDraftDescriptionAsync(draftId, description, cancellationToken);
+
+        public Task<TemplateDetails?> FindTemplateAsync(Guid templateId, CancellationToken cancellationToken) => inner.FindTemplateAsync(templateId, cancellationToken);
+
+        public Task<IReadOnlyList<TemplateDetails>> ListTemplatesAsync(TemplateListFilter filter, KeysetPosition? after, int take, CancellationToken cancellationToken) =>
+            inner.ListTemplatesAsync(filter, after, take, cancellationToken);
+
+        public async Task<VersionMeasure?> MeasureAsync(Guid templateId, VersionPurpose purpose, Guid? versionId, CancellationToken cancellationToken)
+        {
+            var measure = await inner.MeasureAsync(templateId, purpose, versionId, cancellationToken).ConfigureAwait(false);
+            probe.Measured();
+            await probe.RunAsync(ProbePoint.AfterMeasure, measure?.VersionId ?? Guid.Empty, cancellationToken).ConfigureAwait(false);
+            return measure;
+        }
+
+        public async Task<LoadedTemplateVersion?> LoadIfCounterAsync(Guid templateId, Guid versionId, long counter, bool publishedOnly, CancellationToken cancellationToken)
+        {
+            await probe.RunAsync(ProbePoint.BeforeLoad, versionId, cancellationToken).ConfigureAwait(false);
+            var loaded = await inner.LoadIfCounterAsync(templateId, versionId, counter, publishedOnly, cancellationToken).ConfigureAwait(false);
+            var size = loaded is null ? 0 : EmittedSize(loaded);
+            probe.Record(new Materialization(versionId, counter, size, admission.Current?.Bytes ?? 0, options.ReadReservation(size), loaded is null));
+            return loaded;
+        }
+
+        public Task<IReadOnlyList<VersionMeasure>> ListPublishedMeasuresAsync(Guid templateId, KeysetPosition? after, int take, CancellationToken cancellationToken) =>
+            inner.ListPublishedMeasuresAsync(templateId, after, take, cancellationToken);
+    }
+
+    private sealed class ProbeCoalescer(MembershipLookupCoalescer inner, TemplateProbe probe) : IMembershipLookupCoalescer
+    {
+        public ValueTask<AccountingKey> ResolveAsync(string principalKey, Guid workspaceId,
+            Func<IServiceProvider, CancellationToken, Task<MembershipLookupResult>> lookup, CancellationToken cancellationToken) =>
+            inner.ResolveAsync(principalKey, workspaceId, async (services, ct) =>
+            {
+                probe.LookupStarted();
+                await probe.RunAsync(ProbePoint.Lookup, workspaceId, ct).ConfigureAwait(false);
+                var result = await lookup(services, ct).ConfigureAwait(false);
+                return probe.LookupOverride?.Invoke(workspaceId) ?? result;
+            }, cancellationToken);
+    }
+}

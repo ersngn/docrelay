@@ -148,7 +148,13 @@ public sealed record CreateTemplateDraftCommand(Guid WorkspaceId, Guid TemplateI
 public sealed record MeasureTemplateVersionQuery(Guid WorkspaceId, Guid TemplateId, VersionPurpose Purpose, Guid? VersionId) : IQuery<VersionMeasure>;
 
 /// <summary>The authorized load of a gated read after admission (VBM, design §21.4.4).</summary>
-public sealed record LoadTemplateVersionQuery(Guid WorkspaceId, Guid TemplateId, VersionPurpose Purpose, VersionMeasure Verified) : IQuery<TemplateVersionDetails>;
+/// <summary>
+/// A gated version load from a verified measure. <paramref name="Exact"/>: the emission pass of <c>listTemplateVersions</c>
+/// (design §21.4.4): conditioned on the counter the verification pass verified, with no re-measure; a mismatch is a change
+/// between the passes and fails (the endpoint aborts the connection).
+/// </summary>
+public sealed record LoadTemplateVersionQuery(Guid WorkspaceId, Guid TemplateId, VersionPurpose Purpose, VersionMeasure Verified, bool Exact = false)
+    : IQuery<TemplateVersionDetails>;
 
 /// <summary>listTemplateVersions' metadata query: the page's published versions with counters and sizes, and the cursor.</summary>
 public sealed record ListTemplateVersionMeasuresQuery(Guid WorkspaceId, Guid TemplateId, PageRequest Page) : IQuery<Page<VersionMeasure>>;

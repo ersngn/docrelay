@@ -305,9 +305,11 @@ public sealed class TemplatesEndpoints : IEndpointModule
             return refused;
         }
 
-        Task<Result<TemplateVersionDetails>> LoadAsync(VersionMeasure m, CancellationToken ct) =>
+        Task<Result<TemplateVersionDetails>> LoadAsync(VersionMeasure m, bool exact, CancellationToken ct) =>
             gate.WithSlotAsync(workspace, SlotKind.Dispatch,
-                inner => dispatcher.QueryAsync(new LoadTemplateVersionQuery(workspaceId, templateId, VersionPurpose.PublishedItem, m), inner), ct);
+                inner => dispatcher.QueryAsync(new LoadTemplateVersionQuery(workspaceId, templateId, VersionPurpose.PublishedItem, m, exact), inner), ct);
+
+        var verifiedItems = new List<VersionMeasure>(items.Count);
 
         using (var preHeader = new CancellationTokenSource(gate.Options.PreHeaderDeadline))
         using (var linked = CancellationTokenSource.CreateLinkedTokenSource(http.RequestAborted, preHeader.Token))
@@ -317,7 +319,7 @@ public sealed class TemplatesEndpoints : IEndpointModule
                 Result<TemplateVersionDetails> verified;
                 try
                 {
-                    verified = await LoadAsync(item, linked.Token).ConfigureAwait(false);
+                    verified = await LoadAsync(item, exact: false, linked.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (preHeader.IsCancellationRequested && !http.RequestAborted.IsCancellationRequested)
                 {
@@ -328,10 +330,14 @@ public sealed class TemplatesEndpoints : IEndpointModule
                 {
                     return TemplateGate.Problem(verified.Error); // nothing written yet: the documented status
                 }
+
+                // The emission pass is conditioned on the counter this pass verified (the VBM loop may have moved it; the
+                // reservation already covers that size, it never shrinks).
+                verifiedItems.Add(item with { Counter = verified.Value.Version });
             }
         }
 
-        return TemplateEmission.Page(items, measures.Value.NextCursor, LoadAsync, gate.Options, gate.Log);
+        return TemplateEmission.Page(verifiedItems, measures.Value.NextCursor, (m, ct) => LoadAsync(m, exact: true, ct), gate.Options, gate.Log);
     }
 
     private static IResult Single(HttpContext http, Result<TemplateDetails> result, int status, string? location)
