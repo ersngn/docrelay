@@ -206,6 +206,7 @@ public sealed class MembershipLookupCoalescerTests
         Assert.Equal(16, coalescer.Snapshot().PrincipalJoiners["a"]);
         clock.Advance(TimeSpan.FromMilliseconds(250));
         await Task.WhenAll(calls);
+        await lookups.NthAsync(2); // both entries' queries have started (they run on the thread pool; under load they start late)
         foreach (var call in lookups.Calls)
         {
             call.Answer.TrySetResult(MembershipLookupResult.Member);
