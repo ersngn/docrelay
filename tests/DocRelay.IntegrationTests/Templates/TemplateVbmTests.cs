@@ -364,6 +364,19 @@ public sealed class TemplateVbmTests(PostgresFixture fixture) : IAsyncLifetime
             Assert.Equal(HttpStatusCode.PreconditionFailed, stale.StatusCode); // 412 before the source's stored fault
         }
 
+        using (var unknown = await kit.CreateDraftAsync(kit.Owner.Browser, Guid.CreateVersion7(), ETag(view)))
+        {
+            Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode); // 404 (member, unknown template)
+        }
+
+        // 409 before the 500: an open draft exists (seeded directly; the API cannot copy the faulty source).
+        var open = await TemplateFixtures.SeedVersionAsync(kit.Db, kit.WorkspaceId, id, 2, published: false);
+        using (var conflict = await kit.CreateDraftAsync(kit.Owner.Browser, id, ETag(view)))
+        {
+            Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
+        }
+
+        await Admin.ExecAsync(kit.Db, "DELETE FROM templates.template_versions WHERE id = $1", open);
         using (var fault = await kit.CreateDraftAsync(kit.Owner.Browser, id, ETag(view)))
         {
             Assert.Equal(HttpStatusCode.InternalServerError, fault.StatusCode);

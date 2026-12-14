@@ -219,8 +219,9 @@ public sealed class TemplatesEndpoints : IEndpointModule
         }
         else if (measure.Error.Code == ErrorCodes.InternalError)
         {
-            // A source above S_max: the handler's 404 → 412 → 409 come first (§21.6, code review Minor 2); its own load refuses
-            // the source before materializing anything, so the minimum is reserved.
+            // INTERNAL_ERROR from the measure (today only a source above S_max): the handler's 404 → 412 → 409 come first (§21.6,
+            // code review Minor 2). Safe for any 500 here, not only S_max: the handler's own VBM load re-measures, refuses a
+            // stored fault and grows before materializing anything, so the minimum is reserved (delta review n-1).
             size = 0;
         }
         else

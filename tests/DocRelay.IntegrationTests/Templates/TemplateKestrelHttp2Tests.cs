@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using DocRelay.IntegrationTests.Database;
+using DocRelay.IntegrationTests.Identity;
 using static DocRelay.IntegrationTests.Templates.TemplateKestrelKit;
 
 namespace DocRelay.IntegrationTests.Templates;
@@ -45,6 +46,24 @@ public sealed class TemplateKestrelHttp2Tests(PostgresFixture fixture)
             new Dictionary<string, string> { ["If-Match"] = templateTag }))
         {
             Assert.Equal(HttpStatusCode.OK, metadata.Response!.StatusCode);
+        }
+
+        // createTemplateDraft (201 emission) and listTemplateVersions (the two-pass page) over HTTP/2 (delta security review nit 3).
+        var draftId = await Admin.ScalarAsync<Guid>(kit.Host.Db, "SELECT id FROM templates.template_versions WHERE template_id = $1 AND status = 'draft'", id);
+        await Admin.ExecAsync(kit.Host.Db, "UPDATE templates.template_versions SET status = 'published', published_at = now() WHERE id = $1", draftId);
+        await Admin.ExecAsync(kit.Host.Db, "UPDATE templates.templates SET status = 'published', current_published_version_id = $2 WHERE id = $1", id, draftId);
+        using (var view = await kit.Owner.SendAsync(HttpMethod.Get, $"{kit.Path}/{id:D}", null))
+        using (var created = await kit.Owner.SendAsync(HttpMethod.Post, $"{kit.Path}/{id:D}/draft", null,
+            new Dictionary<string, string> { ["If-Match"] = view.Response!.Headers.ETag!.ToString(), ["Idempotency-Key"] = Key()["Idempotency-Key"] }))
+        {
+            Assert.Equal(HttpStatusCode.Created, created.Response!.StatusCode);
+            Assert.Equal(100, (await TemplateTestKit.JsonAsync(created.Response)).GetProperty("fields").GetArrayLength());
+        }
+
+        using (var page = await kit.Owner.SendAsync(HttpMethod.Get, $"{kit.Path}/{id:D}/versions", null))
+        {
+            Assert.Equal(HttpStatusCode.OK, page.Response!.StatusCode);
+            Assert.Equal(1, (await TemplateTestKit.JsonAsync(page.Response)).GetProperty("items").GetArrayLength());
         }
 
         Assert.Empty(kit.WarningsSince(start));

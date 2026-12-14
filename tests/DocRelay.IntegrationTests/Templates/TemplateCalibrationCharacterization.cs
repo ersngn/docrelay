@@ -47,7 +47,7 @@ public sealed class TemplateCalibrationCharacterization(PostgresFixture fixture)
         await using var run = await Container.StartAsync(fixture, memory, overrides);
         var record = new Dictionary<string, object?>
         {
-            ["profile"] = profile, ["memory"] = memory, ["settings"] = overrides, ["image"] = Image, ["started"] = DateTimeOffset.UtcNow,
+            ["profile"] = profile, ["memory"] = memory, ["settings"] = Redacted(overrides), ["image"] = Image, ["started"] = DateTimeOffset.UtcNow,
             ["container"] = run.Describe,
         };
         try
@@ -63,7 +63,7 @@ public sealed class TemplateCalibrationCharacterization(PostgresFixture fixture)
         }
         catch (Exception e)
         {
-            record["error"] = e.GetType().Name + ": " + e.Message;
+            record["error"] = e.GetType().Name; // the type only: messages may carry Docker output (delta security review nit 1)
         }
 
         record["finished"] = DateTimeOffset.UtcNow;
@@ -344,6 +344,12 @@ public sealed class TemplateCalibrationCharacterization(PostgresFixture fixture)
         };
     }
 
+    /// <summary>Numeric and duration settings are evidence; any other value is recorded as its key only.</summary>
+    private static Dictionary<string, string?> Redacted(Dictionary<string, string?> overrides) =>
+        overrides.ToDictionary(static kv => kv.Key, static kv =>
+            kv.Value is { } v && (long.TryParse(v, CultureInfo.InvariantCulture, out _) || double.TryParse(v, CultureInfo.InvariantCulture, out _)
+                || TimeSpan.TryParse(v, CultureInfo.InvariantCulture, out _)) ? v : (string?)"<redacted>");
+
     private static HttpContent Bytes(byte[] body) => TemplateKestrelKit.Bytes(body);
 
     private static Dictionary<string, string> Key() => new() { ["Idempotency-Key"] = $"t02-{Guid.NewGuid():N}" };
@@ -372,7 +378,7 @@ public sealed class TemplateCalibrationCharacterization(PostgresFixture fixture)
 
         public string Name { get; }
 
-        public Uri Address { get; }
+        public Uri Address { get; private set; }
 
         public string Outbound { get; }
 
@@ -430,28 +436,31 @@ public sealed class TemplateCalibrationCharacterization(PostgresFixture fixture)
                 settings[key] = value;
             }
 
+            // Secrets go through an env file in a 0700 temporary directory, never the docker command line (delta security review nit 1).
+            var envDirectory = Directory.CreateTempSubdirectory("t02cal-env-").FullName;
+            var envFile = Path.Combine(envDirectory, "api.env");
+            await File.WriteAllLinesAsync(envFile, settings.Select(static kv => $"{kv.Key.Replace(":", "__", StringComparison.Ordinal)}={kv.Value}"), Ct);
             var args = new List<string>
             {
                 "run", "-d", "--name", name, "--platform", "linux/arm64", "--memory", memory, "--memory-swap", memory,
-                "--add-host", "host.docker.internal:host-gateway", "-p", "127.0.0.1::8080",
+                "--add-host", "host.docker.internal:host-gateway", "-p", "127.0.0.1::8080", "--env-file", envFile,
                 "-v", $"{publish}:/app:ro", "-v", $"{hook}:/hook:ro", "-v", $"{keys}:/keys", "-v", $"{outbound}:/outbound", "-v", $"{samples}:/samples",
+                Image, "dotnet", "/app/DocRelay.Api.dll",
             };
-            foreach (var (key, value) in settings)
-            {
-                args.Add("-e");
-                args.Add($"{key.Replace(":", "__", StringComparison.Ordinal)}={value}");
-            }
 
-            args.AddRange([Image, "dotnet", "/app/DocRelay.Api.dll"]);
-            await Docker(args);
-            var port = (await Docker(["port", name, "8080"])).Trim().Split('\n')[0].Split(':').Last();
-            var container = new Container(db, name, new Uri($"http://127.0.0.1:{port}"), outbound, samples);
-            container._directories.AddRange([keys, outbound, samples]);
-            container.Describe["memoryLimit"] = memory;
-            container.Describe["imageId"] = (await Docker(["inspect", "-f", "{{.Image}}", name])).Trim();
-            container.Describe["platform"] = "linux/arm64 (Docker Desktop VM, native Arm64)";
+            // Cleanup is exception-safe from here on (delta security review Minor 1): a failure after docker run removes the
+            // container, the database and every directory.
+            var container = new Container(db, name, new Uri("http://127.0.0.1:1"), outbound, samples);
+            container._directories.AddRange([keys, outbound, samples, envDirectory]);
             try
             {
+                await Docker(args);
+                File.Delete(envFile);
+                var port = (await Docker(["port", name, "8080"])).Trim().Split('\n')[0].Split(':').Last();
+                container.Address = new Uri($"http://127.0.0.1:{port}");
+                container.Describe["memoryLimit"] = memory;
+                container.Describe["imageId"] = (await Docker(["inspect", "-f", "{{.Image}}", name])).Trim();
+                container.Describe["platform"] = "linux/arm64 (Docker Desktop VM, native Arm64)";
                 await container.ReadyAsync();
             }
             catch
@@ -508,7 +517,15 @@ public sealed class TemplateCalibrationCharacterization(PostgresFixture fixture)
                     // the container may be gone (out of memory): recorded by the final state
                 }
 
-                ReadGc();
+                try
+                {
+                    ReadGc();
+                }
+                catch (Exception error) when (error is IOException or System.Text.Json.JsonException)
+                {
+                    // a partial line is read again on the next pass
+                }
+
                 await Task.Delay(1000);
             }
         }
@@ -656,22 +673,44 @@ public sealed class TemplateCalibrationCharacterization(PostgresFixture fixture)
             return client;
         }
 
+        /// <summary>Each cleanup step runs even if an earlier one fails (delta security review Minor 1).</summary>
         public async ValueTask DisposeAsync()
         {
-            await _stop.CancelAsync();
-            if (_sampler is not null)
+            try
             {
-                await _sampler;
+                await _stop.CancelAsync();
+                if (_sampler is not null)
+                {
+                    await _sampler;
+                }
             }
-
-            await Docker(["rm", "-f", Name]);
-            await TestCleanup.DisposeAllAsync(Db);
-            foreach (var directory in _directories.Where(Directory.Exists))
+            catch (Exception)
             {
-                Directory.Delete(directory, recursive: true);
+                // a faulted sampler must not keep the container, the database or the keys alive
             }
+            finally
+            {
+                try
+                {
+                    await Docker(["rm", "-f", Name], allowStderr: true);
+                }
+                finally
+                {
+                    try
+                    {
+                        await TestCleanup.DisposeAllAsync(Db);
+                    }
+                    finally
+                    {
+                        foreach (var directory in _directories.Where(Directory.Exists))
+                        {
+                            Directory.Delete(directory, recursive: true);
+                        }
 
-            _stop.Dispose();
+                        _stop.Dispose();
+                    }
+                }
+            }
         }
 
         private static async Task<string> Docker(IReadOnlyList<string> args, bool allowStderr = false)

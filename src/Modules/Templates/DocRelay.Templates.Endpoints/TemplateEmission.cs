@@ -110,8 +110,8 @@ internal static partial class TemplateEmission
     [LoggerMessage(EventId = 7204, Level = LogLevel.Debug, Message = "Template response write ended by the client or the transport; connection aborted.")]
     private static partial void LogWriteFailure(ILogger logger);
 
-    [LoggerMessage(EventId = 7205, Level = LogLevel.Debug, Message = "A version page item changed between the passes; connection aborted.")]
-    private static partial void LogBetweenPasses(ILogger logger);
+    [LoggerMessage(EventId = 7205, Level = LogLevel.Debug, Message = "A version page item could not be emitted ({Code}: changed between the passes, slot refused or stored fault); connection aborted.")]
+    private static partial void LogBetweenPasses(ILogger logger, string code);
 
     private sealed class VersionResult(TemplateVersionDetails details, int status, string? location, TemplateAdmissionOptions options, ILogger logger)
         : IResult, IStatusCodeHttpResult
@@ -173,7 +173,7 @@ internal static partial class TemplateEmission
                     var item = await load(items[i], linked.Token).ConfigureAwait(false);
                     if (!item.IsSuccess)
                     {
-                        LogBetweenPasses(logger);
+                        LogBetweenPasses(logger, item.Error.Code);
                         httpContext.Abort();
                         return;
                     }
