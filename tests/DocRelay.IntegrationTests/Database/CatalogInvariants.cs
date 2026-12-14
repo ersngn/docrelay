@@ -137,6 +137,14 @@ internal static class CatalogInvariants
                 policiesOnTable = policiesOnTable.Where(p => p.Name != controlPolicy).ToList();
             }
 
+            if (TemplatesCatalogExpectation.RestrictivePolicies.TryGetValue(t.Name, out var restrictive))
+            {
+                // T02 design §6.4: reviewed RESTRICTIVE policies on top of the canonical tenant_scope policy. Only RESTRICTIVE
+                // policies with exactly these names are set aside here; their exact text is checked against the test-owned
+                // expectation (TemplatesCatalogExpectation.Policies), and a PERMISSIVE one can never be set aside.
+                policiesOnTable = policiesOnTable.Where(p => !(restrictive.Contains(p.Name) && !p.Permissive)).ToList();
+            }
+
             if (t.Rls || policiesOnTable.Count > 0)
             {
                 var expected = t.HasWorkspaceId ? tenantExpression : registryExpression;
@@ -685,6 +693,10 @@ internal static class CatalogInvariants
             MessagingCatalogExpectation.Columns, MessagingCatalogExpectation.Constraints, MessagingCatalogExpectation.Indexes));
         violations.AddRange(await AccessViolationsAsync(connection, transaction, MessagingCatalogExpectation.Schema,
             MessagingCatalogExpectation.Policies, MessagingCatalogExpectation.TableGrants, MessagingCatalogExpectation.ColumnGrants));
+        violations.AddRange(await StructureViolationsAsync(connection, transaction, TemplatesCatalogExpectation.Schema,
+            TemplatesCatalogExpectation.Columns, TemplatesCatalogExpectation.Constraints, TemplatesCatalogExpectation.Indexes));
+        violations.AddRange(await AccessViolationsAsync(connection, transaction, TemplatesCatalogExpectation.Schema,
+            TemplatesCatalogExpectation.Policies, TemplatesCatalogExpectation.TableGrants, TemplatesCatalogExpectation.ColumnGrants));
         violations.AddRange(await StructureViolationsAsync(connection, transaction, WorkspaceCatalogExpectation.Schema,
             WorkspaceCatalogExpectation.Columns, WorkspaceCatalogExpectation.Constraints, WorkspaceCatalogExpectation.Indexes));
         violations.AddRange(await AccessViolationsAsync(connection, transaction, WorkspaceCatalogExpectation.Schema,

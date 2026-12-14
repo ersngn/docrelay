@@ -1,0 +1,14 @@
+ALTER TABLE "templates"."templates" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "templates"."templates" FORCE ROW LEVEL SECURITY;
+CREATE POLICY "tenant_scope" ON "templates"."templates" USING ("workspace_id" = NULLIF(current_setting('app.workspace_id', true), '')::uuid) WITH CHECK ("workspace_id" = NULLIF(current_setting('app.workspace_id', true), '')::uuid);
+ALTER TABLE "templates"."template_versions" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "templates"."template_versions" FORCE ROW LEVEL SECURITY;
+CREATE POLICY "tenant_scope" ON "templates"."template_versions" USING ("workspace_id" = NULLIF(current_setting('app.workspace_id', true), '')::uuid) WITH CHECK ("workspace_id" = NULLIF(current_setting('app.workspace_id', true), '')::uuid);
+ALTER TABLE "templates"."template_fields" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "templates"."template_fields" FORCE ROW LEVEL SECURITY;
+CREATE POLICY "tenant_scope" ON "templates"."template_fields" USING ("workspace_id" = NULLIF(current_setting('app.workspace_id', true), '')::uuid) WITH CHECK ("workspace_id" = NULLIF(current_setting('app.workspace_id', true), '')::uuid);
+CREATE POLICY "template_insert_draft_only" ON "templates"."templates" AS RESTRICTIVE FOR INSERT WITH CHECK ("status" = 'draft' AND "current_published_version_id" IS NULL);
+CREATE POLICY "version_insert_draft_only" ON "templates"."template_versions" AS RESTRICTIVE FOR INSERT WITH CHECK ("status" = 'draft' AND "published_at" IS NULL);
+CREATE POLICY "version_update_draft_only" ON "templates"."template_versions" AS RESTRICTIVE FOR UPDATE USING ("status" = 'draft') WITH CHECK ("status" = 'draft');
+CREATE POLICY "fields_of_draft_only_insert" ON "templates"."template_fields" AS RESTRICTIVE FOR INSERT WITH CHECK (EXISTS (SELECT 1 FROM "templates"."template_versions" v WHERE v."workspace_id" = "template_fields"."workspace_id" AND v."id" = "template_fields"."template_version_id" AND v."status" = 'draft'));
+CREATE POLICY "fields_of_draft_only_delete" ON "templates"."template_fields" AS RESTRICTIVE FOR DELETE USING (EXISTS (SELECT 1 FROM "templates"."template_versions" v WHERE v."workspace_id" = "template_fields"."workspace_id" AND v."id" = "template_fields"."template_version_id" AND v."status" = 'draft'));

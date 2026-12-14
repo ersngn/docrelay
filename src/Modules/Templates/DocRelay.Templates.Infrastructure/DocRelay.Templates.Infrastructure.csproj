@@ -10,6 +10,8 @@
          OS-independent, Templates/Migrations/{migration id}/{script}. -->
     <EmbeddedResource Include="Persistence/Migrations/Sql/20261128213520_InitialSchema/*.sql"
                       LogicalName="Templates/Migrations/20261128213520_InitialSchema/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Persistence/Migrations/Sql/20261214084337_TemplateLibrary/*.sql"
+                      LogicalName="Templates/Migrations/20261214084337_TemplateLibrary/%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

@@ -1,0 +1,6 @@
+ALTER TABLE "templates"."templates" ADD CONSTRAINT "fk_templates_templates_workspace" FOREIGN KEY ("workspace_id") REFERENCES "workspace"."workspaces" ("id") ON DELETE RESTRICT;
+ALTER TABLE "templates"."template_versions" ADD CONSTRAINT "fk_templates_template_versions_workspace" FOREIGN KEY ("workspace_id") REFERENCES "workspace"."workspaces" ("id") ON DELETE RESTRICT;
+ALTER TABLE "templates"."template_versions" ADD CONSTRAINT "fk_templates_template_versions_template_id" FOREIGN KEY ("workspace_id", "template_id") REFERENCES "templates"."templates" ("workspace_id", "id") ON DELETE RESTRICT;
+ALTER TABLE "templates"."template_fields" ADD CONSTRAINT "fk_templates_template_fields_workspace" FOREIGN KEY ("workspace_id") REFERENCES "workspace"."workspaces" ("id") ON DELETE RESTRICT;
+ALTER TABLE "templates"."template_fields" ADD CONSTRAINT "fk_templates_template_fields_template_version_id" FOREIGN KEY ("workspace_id", "template_version_id") REFERENCES "templates"."template_versions" ("workspace_id", "id") ON DELETE RESTRICT;
+ALTER TABLE "templates"."templates" ADD CONSTRAINT "fk_templates_templates_current_published_version_id" FOREIGN KEY ("workspace_id", "id", "current_published_version_id") REFERENCES "templates"."template_versions" ("workspace_id", "template_id", "id") ON DELETE RESTRICT;
