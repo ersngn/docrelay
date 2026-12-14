@@ -27,7 +27,9 @@
 
 1. **Deferred digest slot.** `IdempotencyRequest` gains a second construction path: the operation, the key and a
    request-scoped `FingerprintSlot`. The eager path (operation, key and a 32-byte digest) is unchanged and remains the
-   path of every existing command.
+   path of every existing command. In slot mode the existing public `Fingerprint` property is not available (it
+   throws `InvalidOperationException`), and the record's generated `PrintMembers`/`ToString` are overridden so that
+   neither prints or reads the digest; no member of `IdempotencyRequest` returns memory over the slot's buffer (rev. 6).
 2. **Who fills it.** A command that uses the slot implements a marker interface exposing its `FingerprintSlot`. Its
    registered FluentValidation validator fills the slot. A registration test proves that every such command has exactly
    one filling validator. **The opt-in is limited to `createTemplate`**; `createTemplateDraft` (no body) keeps the eager
@@ -39,8 +41,9 @@
    - The state changes once: a fill claims the slot with an atomic compare-and-exchange Empty → Writing, copies the 32
      bytes, then publishes Filled with a release write; a reader accepts only Filled. A concurrent second fill therefore
      cannot interleave with the first, and no reader sees a partial digest. A second
-     `TryFill`, or a fill of a length other than 32, returns `false`; the validator treats that as a defect and fails
-     closed (500 `INTERNAL_ERROR`).
+     `TryFill`, or a fill of a length other than 32, returns `false`; the validator treats that as a defect: it throws
+     (`InvalidOperationException`), which the existing exception handling maps to 500 `INTERNAL_ERROR` (it is not a
+     FluentValidation failure, so it can never become a 400).
    - Reading never exposes the buffer: `TryCopyTo(Span<byte> destination)` copies the digest out; no member returns an
      array, `Memory<byte>` or `ReadOnlyMemory<byte>` backed by the slot's buffer (so `MemoryMarshal.TryGetArray` cannot
      reach it). `IdempotencyBehavior` copies the digest once and passes that copy to the store.
@@ -55,10 +58,10 @@
    | 1 | the ASCII tag `canonical-v1` | the ASCII tag `raw-v1` |
    | 2 | the operation `CreateTemplate` | the same |
    | 3 | the route resource | the same |
-   | 4 | the original `If-Match` value as received, or empty when absent (always empty for `createTemplate`; kept so the binding is explicit) | the same |
-   | 5 | the canonical `name` (after the OD-T02-14 policy) | the same (envelope members are valid on this path: an envelope problem is a 400, item 6) |
+   | 4 | the original `If-Match` exactly as the eager path normalizes it: `Preconditions.Read(request)?.IfMatch ?? ""` (multiple header values joined with `", "`, trimmed, a wildcard `*` read as empty). `createTemplate` has no `If-Match` filter, so a stray header is bound in this normalized form (a different stray value is a different request, 409) | the same |
+   | 5 | the canonical `name` (after the OD-T02-14 policy) | the same (envelope members are valid on this path: any envelope problem fails validation, decision 5) |
    | 6 | the canonical `description`; absent and `""` are both the empty field, because both store an omitted description | the same |
-   | 7 | the number of fields `n` as a 4-byte big-endian field | the exact received bytes of the `fields` member value, from its `[` through its `]`, read from the request buffer without re-encoding |
+   | 7 | the number of fields `n`: `AppendField` over its 4-byte big-endian encoding, that is the length prefix `00 00 00 04` followed by n in 4 bytes | the exact received bytes of the `fields` member value, from its `[` through its `]`, read from the request buffer without re-encoding |
    | 8 … 7 + n | the canonical field string of `fields[i]` for i = 0 … n − 1, **in array order** | – |
 
    - **Binding:** the operation, the route resource, the envelope and the original precondition are bound on **both**
@@ -78,11 +81,12 @@
      `GetByteCount` gives its length prefix, so hashing allocates nothing proportional to the payload and no copy of the
      canonical payload exists. The raw-v1 field 7 is hashed directly from the request buffer.
 5. **Status semantics (rev. 6).**
-   - **A 400 never reserves.** Envelope problems and codec `InvalidRequest` problems fail validation; the pipeline stops
-     before `TransactionBehavior`, so no unit of work, no reservation and no slot read exist. The validator does not
-     fill the slot on this path.
-   - **A 422 follows the approved reservation and rollback semantics.** Codec relation problems (raw-v1) and list-rule
-     problems (canonical-v1; they are found by the handler) reserve under the request's digest inside the tenant unit of
+   - **A validator failure never reserves.** Any problem the validator reports (envelope problems, codec
+     `InvalidRequest` problems, and any 422 the OD-T02-14 metadata policy may report for `name` or `description`)
+     fails validation; the pipeline stops before `TransactionBehavior`, so no unit of work, no reservation and no slot
+     read exist. The validator does not fill the slot on this path. In particular, a 400 never reserves.
+   - **Only handler-classified 422s reserve, then roll back.** Codec relation problems (raw-v1; the validator passes
+     them on so that 404 → 412 → 409 keep precedence) and list-rule problems (canonical-v1; found by the handler) reserve under the request's digest inside the tenant unit of
      work; the handler then returns the 422 failure after the 404 → 412 → 409 checks; `IdempotencyBehavior` abandons the
      reservation and `TransactionBehavior` rolls the unit of work back. No receipt is ever stored for a 422, so a
      corrected retry with the same key executes (IDM-4). Because a 422 never commits, a raw-v1 digest is never visible
@@ -140,9 +144,11 @@
     field 1 and the digests differ (the test asserts inequality for the corpus; it does not claim a proof);
   - slot: unfilled → 500 with no reservation; second fill → 500; a fill of the wrong length refused; the caller's array
     changed after the fill leaves the digest unchanged; a copy taken by a reader changed afterwards leaves the slot
-    unchanged; no public member exposes the buffer (API surface test, and `MemoryMarshal.TryGetArray` on every exposed
-    memory value fails); two concurrent fills: exactly one succeeds;
-  - status: a 400 leaves the reservation table untouched and the slot unread; a 422 (raw-v1 and canonical-v1) leaves no
+    unchanged; no public member of the slot or of `IdempotencyRequest` (including `ToString`/`PrintMembers` and the
+    slot-mode `Fingerprint`, which throws) exposes the buffer (API surface test, and `MemoryMarshal.TryGetArray` on
+    every exposed memory value fails); two concurrent fills: exactly one succeeds;
+  - `If-Match`: absent, a stray value, multiple values and `*` on `createTemplate` follow the decision 4 normalization;
+  - status: a 400 (and any validator 422) leaves the reservation table untouched and the slot unread; a 422 (raw-v1 and canonical-v1) leaves no
     reservation and no receipt after rollback; a corrected retry with the same key gives 201;
   - existing commands' digests unchanged (golden digests computed on `b0368ff` for fixed inputs);
   - `ParseList` called twice per fresh request and once per replay; no tenant unit of work active and no data-source
