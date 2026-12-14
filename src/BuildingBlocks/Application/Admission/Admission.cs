@@ -17,6 +17,14 @@ public readonly record struct AccountingKey(Guid? VerifiedWorkspace)
     public override string ToString() => IsUnattributed ? "U" : "workspace";
 }
 
+/// <summary>
+/// The largest reservation a module's gated routes can take from a pool (design §21.5 A, §22.10: R_top is the largest
+/// legitimate reservation of any gated route). Modules register one per pool they use; startup feasibility requires the
+/// pool's R_top to cover it (FEAS-1), so a configuration in which a maximal legitimate request could never be admitted
+/// does not start.
+/// </summary>
+public sealed record AdmissionPoolDemand(string Pool, string Module, long LargestReservationBytes);
+
 /// <summary>A byte reservation request (design §10.8): the pool, the authenticated principal's digest, its key and the bytes.</summary>
 public readonly record struct AdmissionRequest(string Pool, string PrincipalKey, AccountingKey Key, long Bytes);
 

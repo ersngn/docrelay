@@ -169,7 +169,19 @@ public sealed class TemplateVersionLoader(ITemplateStore store, IRequirementFiel
             return null;
         }
 
-        return reservation.TryGrow(needed - reservation.Bytes) switch
+        AdmissionOutcome outcome;
+        try
+        {
+            outcome = reservation.TryGrow(needed - reservation.Bytes);
+        }
+#pragma warning disable CA1031 // I-11: any failure of the gate inside TryGrow is a failed growth (503, fail closed), never a 500
+        catch (Exception error) when (error is not OutOfMemoryException)
+#pragma warning restore CA1031
+        {
+            return Unavailable; // nothing was charged; the reservation is still released once at the end of the request
+        }
+
+        return outcome switch
         {
             AdmissionOutcome.Granted => null,
             AdmissionOutcome.RejectedOwnCap => RateLimited,
@@ -531,7 +543,11 @@ public sealed class MeasureTemplateVersionHandler(ITemplateStore store, Template
 
         if (measure is null)
         {
-            return Error.NotFound;
+            // createTemplateDraft: a visible template without a published version is the handler's 409, measured as nothing, so
+            // the endpoint keys it to the authorized workspace; NotFound stays the authorizer's or a missing template's (§21.6).
+            return query.Purpose == VersionPurpose.LatestPublished && await store.FindTemplateAsync(query.TemplateId, cancellationToken).ConfigureAwait(false) is not null
+                ? VersionMeasure.None(query.TemplateId)
+                : Error.NotFound;
         }
 
         if (query.Purpose == VersionPurpose.ById && measure.IsDraft && !await authorizer.MayWriteAsync(query.WorkspaceId, cancellationToken).ConfigureAwait(false))
@@ -600,7 +616,8 @@ public sealed class ListTemplateVersionMeasuresHandler(ITemplateStore store, ICu
             return TemplateVersionLoader.Unavailable;
         }
 
-        if (rows.Any(r => r.Size > options.MaxVersionBytes))
+        // Only this page's items: the look-ahead row decides nextCursor, its size is the next page's (§21.6; code review Minor 1).
+        if (rows.Take(query.Page.Limit).Any(r => r.Size > options.MaxVersionBytes))
         {
             return TemplateVersionLoader.StoredFault;
         }

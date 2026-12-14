@@ -1,3 +1,4 @@
+using DocRelay.BuildingBlocks.Application.Admission;
 using Microsoft.Extensions.Options;
 
 namespace DocRelay.BuildingBlocks.Infrastructure.Admission;
@@ -125,10 +126,15 @@ public sealed class AdmissionOptions
 /// Startup feasibility (design §21.5 A, §22.10; FEAS-1, -2, -4, -7, -8 and FEAS-C1 to C4): an infeasible configuration does
 /// not start (fail closed). H is the runtime's GC available memory (R3: 75 % of the container limit by default).
 /// </summary>
-public sealed class AdmissionOptionsValidator(Func<long> availableHeapBytes) : IValidateOptions<AdmissionOptions>
+public sealed class AdmissionOptionsValidator(IEnumerable<AdmissionPoolDemand> demands, Func<long> availableHeapBytes) : IValidateOptions<AdmissionOptions>
 {
-    public AdmissionOptionsValidator()
-        : this(static () => GC.GetGCMemoryInfo().TotalAvailableMemoryBytes)
+    public AdmissionOptionsValidator(IEnumerable<AdmissionPoolDemand> demands)
+        : this(demands, static () => GC.GetGCMemoryInfo().TotalAvailableMemoryBytes)
+    {
+    }
+
+    public AdmissionOptionsValidator(Func<long> availableHeapBytes)
+        : this([], availableHeapBytes)
     {
     }
 
@@ -144,6 +150,16 @@ public sealed class AdmissionOptionsValidator(Func<long> availableHeapBytes) : I
             SlotRules(pool, p, failures);
             MetadataRules(pool, p, failures);
             QueueRules(pool, p, failures);
+        }
+
+        foreach (var demand in demands)
+        {
+            // An unconfigured pool fails closed at the route (503); a configured one must admit the module's maximum.
+            if (options.Pools.TryGetValue(demand.Pool, out var p))
+            {
+                Require(failures, demand.LargestReservationBytes <= p.LargestReservationBytes,
+                    $"{demand.Pool}: FEAS-1 R_top >= the largest reservation of {demand.Module} ({demand.LargestReservationBytes} bytes)");
+            }
         }
 
         LookupRules(options.Lookup, failures);

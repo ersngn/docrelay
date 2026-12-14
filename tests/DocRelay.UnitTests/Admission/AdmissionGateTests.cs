@@ -399,4 +399,83 @@ public sealed class AdmissionGateTests
         fill.ForEach(static r => r.Dispose());
         AssertQuiescent(gate);
     }
+
+    // ---------- review findings (2026-12-14): growth and the large-reservation count; growth racing release ----------
+
+    [Fact]
+    public async Task GROW_F3_a_reservation_grown_past_the_large_threshold_counts_as_large()
+    {
+        // Code review M-2 (§21.4 rule 4, F-3): at most 2 concurrent reservations above the threshold, including grown ones.
+        var (gate, _, _) = Gate(Options(static o =>
+        {
+            o.BudgetBytes = 1000;
+            o.LargestReservationBytes = 200;
+            o.PrincipalBytes = 200;
+            o.PrincipalUnattributedBytes = 200;
+            o.WorkspaceBytes = 400;
+            o.UnattributedBytes = 400;
+            o.LargeReservationThresholdBytes = 10;
+        }));
+        var held = new List<IAdmissionReservation>();
+        for (var i = 0; i < 3; i++)
+        {
+            held.Add((await Bytes(gate, "a", Ws(W), 5)).Reservation!); // small: not large
+        }
+
+        Assert.Equal(AdmissionOutcome.Granted, held[0].TryGrow(20));
+        Assert.Equal(AdmissionOutcome.Granted, held[1].TryGrow(20));
+        Assert.Equal(AdmissionOutcome.RejectedOwnCap, held[2].TryGrow(20)); // a third large one: 429
+        Assert.Equal(AdmissionOutcome.RejectedOwnCap, (await Bytes(gate, "a", Ws(W), 20)).Outcome); // and no new large one
+        Assert.Equal(AdmissionOutcome.Granted, held[2].TryGrow(5)); // still at the threshold: not large
+        held[0].Dispose(); // a grown large reservation returns its large count with its bytes
+        Assert.Equal(AdmissionOutcome.Granted, held[2].TryGrow(20));
+        held[1].Dispose();
+        held[2].Dispose();
+        AssertQuiescent(gate);
+    }
+
+    [Fact]
+    public async Task GROW_growth_racing_release_never_leaks_bytes()
+    {
+        // Security review MN-1 (SR-m1 "exactly once"): a growth that races the reservation's release is either released with
+        // it or refused; the pool always returns to empty.
+        var (gate, _, _) = Gate(Options(static o =>
+        {
+            o.BudgetBytes = 1_000_000;
+            o.LargestReservationBytes = 100_000;
+            o.PrincipalBytes = 100_000;
+            o.PrincipalUnattributedBytes = 100_000;
+            o.WorkspaceBytes = 400_000;
+            o.UnattributedBytes = 400_000;
+        }));
+        for (var i = 0; i < 2_000; i++)
+        {
+            var r = (await Bytes(gate, "a", Ws(W), 10)).Reservation!;
+            using var go = new ManualResetEventSlim();
+            var grow = Task.Run(() =>
+            {
+                go.Wait(Ct);
+                for (var g = 0; g < 4; g++)
+                {
+                    try
+                    {
+                        r.TryGrow(1);
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        // released first: refused
+                    }
+                }
+            }, Ct);
+            var release = Task.Run(() =>
+            {
+                go.Wait(Ct);
+                r.Dispose();
+            }, Ct);
+            go.Set();
+            await Task.WhenAll(grow, release);
+            var s = gate.Snapshot(Pool);
+            Assert.True(s.Bytes == 0 && s.PrincipalEntries == 0 && s.WorkspaceEntries == 0, $"iteration {i}: {s.Bytes} bytes left after release");
+        }
+    }
 }

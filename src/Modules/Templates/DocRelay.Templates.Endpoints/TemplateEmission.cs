@@ -31,11 +31,18 @@ internal static partial class TemplateEmission
         TemplateAdmissionOptions options, ILogger logger) =>
         new PageResult(items, nextCursor, load, options, logger);
 
-    private static long SizeOf(TemplateVersionDetails details) => details.CanonicalFields.Sum(static f => (long)f.Length * 3) + 256;
+    /// <summary>
+    /// The exact UTF-8 bytes a version emits: its canonical field strings (written verbatim), their separators and the fixed
+    /// envelope (ids, revision, flags; at most 256 bytes). The deadline formula (§10.4, §21.5 D) is on these bytes (code review
+    /// Minor 3: an upper bound of three bytes per character tripled the deadline).
+    /// </summary>
+    private static long SizeOf(TemplateVersionDetails details) =>
+        details.CanonicalFields.Sum(static f => (long)Encoding.UTF8.GetByteCount(f) + 1) + 256;
 
     private static void Prepare(HttpContext http, TemplateAdmissionOptions options)
     {
-        if (http.Features.Get<IHttpMinResponseDataRateFeature>() is { } rate)
+        // HTTP/1.1 only (not supported on HTTP/2 and HTTP/3 streams; the response deadline is the bound there).
+        if (HttpProtocol.IsHttp11(http.Request.Protocol) && http.Features.Get<IHttpMinResponseDataRateFeature>() is { } rate)
         {
             rate.MinDataRate = new KestrelMinDataRate(options.MinimumBytesPerSecond, TimeSpan.FromSeconds(10));
         }
@@ -151,8 +158,11 @@ internal static partial class TemplateEmission
             ArgumentNullException.ThrowIfNull(httpContext);
             Prepare(httpContext, options);
             httpContext.Response.StatusCode = StatusCodes.Status200OK;
-            var total = items.Sum(static m => m.Size) * 3 + 256;
-            using var deadline = new CancellationTokenSource(options.ResponseDeadline(total));
+            // min(30 s + summed page bytes ÷ 64 KiB/s, T_resp_max) on the bytes actually emitted: the deadline starts at the
+            // grace and is extended by each version's exact bytes when it is loaded, never past T_resp_max from the start.
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            long emitted = 256;
+            using var deadline = new CancellationTokenSource(options.ResponseDeadline(emitted));
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(httpContext.RequestAborted, deadline.Token);
             var writer = httpContext.Response.BodyWriter;
             try
@@ -173,6 +183,9 @@ internal static partial class TemplateEmission
                         Write(writer, ",");
                     }
 
+                    emitted += SizeOf(item.Value);
+                    var remaining = options.ResponseDeadline(emitted) - clock.Elapsed;
+                    deadline.CancelAfter(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
                     await WriteVersionAsync(writer, item.Value, linked.Token).ConfigureAwait(false);
                     await FlushAsync(writer, linked.Token).ConfigureAwait(false); // back-pressure before the next load
                 }

@@ -182,6 +182,12 @@ public sealed class TemplateAdmissionOptions
         }
     }
 
+    /// <summary>
+    /// R_top of the Templates routes (design §21.5 A): the largest of R(C-9), the unknown-length R_max and R(S_max). Registered
+    /// as the pool demand that startup feasibility checks (FEAS-1, code review M-1).
+    /// </summary>
+    public long LargestReservationBytes => Math.Max(MaxReservationBytes, Math.Max(WriteReservation(C9Bytes), ReadReservation(MaxVersionBytes)));
+
     /// <summary>The <c>Retry-After</c> of a 429 or 503 from admission: the bounded wait rounded up (2 s, provisional).</summary>
     public int RetryAfterSeconds { get; set; } = 2;
 

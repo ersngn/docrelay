@@ -303,4 +303,16 @@ public sealed class AdmissionSlotAndFeasibilityTests
         joiners.Lookup.MaxJoiners = 271;
         Assert.Contains(new AdmissionOptionsValidator(static () => 1000).Validate(null, joiners).Failures!, f => f.Contains("J_max", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void FEAS_T_R_top_must_cover_the_largest_reservation_a_module_declares_for_the_pool()
+    {
+        // Code review M-1 (§21.5 A, §22.10 FEAS-1): the pool's R_top is checked against the routes' real maximum.
+        var demand = new[] { new AdmissionPoolDemand(Pool, "Templates", 21) };
+        var refused = new AdmissionOptionsValidator(demand, static () => 1000).Validate(null, Feasible());
+        Assert.True(refused.Failed);
+        Assert.Contains(refused.Failures!, f => f.Contains("FEAS-1", StringComparison.Ordinal) && f.Contains("Templates", StringComparison.Ordinal));
+        Assert.True(new AdmissionOptionsValidator([new AdmissionPoolDemand(Pool, "Templates", 20)], static () => 1000).Validate(null, Feasible()).Succeeded);
+        Assert.True(new AdmissionOptionsValidator([new AdmissionPoolDemand("unconfigured", "Other", 1_000_000)], static () => 1000).Validate(null, Feasible()).Succeeded);
+    }
 }

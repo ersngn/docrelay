@@ -104,7 +104,7 @@ public sealed class TemplatesEndpoints : IEndpointModule
             return ApiProblem.Result(mediaType);
         }
 
-        var body = await TemplateBodies.ReadMetadataBodyAsync(http, TemplateGate.Logger(http)).ConfigureAwait(false);
+        var body = await TemplateBodies.ReadMetadataBodyAsync(http, http.RequestServices.GetRequiredService<TemplateAdmissionOptions>(), TemplateGate.Logger(http)).ConfigureAwait(false);
         if (body.Aborted)
         {
             return Results.Empty;
@@ -212,19 +212,24 @@ public sealed class TemplatesEndpoints : IEndpointModule
         var key = await gate.LookupAsync(workspaceId).ConfigureAwait(false);
         var measure = await gate.WithSlotAsync(key, SlotKind.Metadata,
             ct => dispatcher.QueryAsync(new MeasureTemplateVersionQuery(workspaceId, templateId, VersionPurpose.LatestPublished, null), ct)).ConfigureAwait(false);
-        long size = 0;
-        var reservationKey = key;
+        long size;
         if (measure.IsSuccess)
         {
-            size = measure.Value.Size;
-            reservationKey = AccountingKey.Workspace(workspaceId); // confirmed by the authorized metadata query
+            size = measure.Value.Size; // 0 when the template has no published version (the handler's 409)
         }
-        else if (measure.Error.Code != ErrorCodes.NotFound)
+        else if (measure.Error.Code == ErrorCodes.InternalError)
         {
-            return TemplateGate.Problem(measure.Error); // 403, 429/503 (slot), 500 (above S_max)
+            // A source above S_max: the handler's 404 → 412 → 409 come first (§21.6, code review Minor 2); its own load refuses
+            // the source before materializing anything, so the minimum is reserved.
+            size = 0;
+        }
+        else
+        {
+            return TemplateGate.Problem(measure.Error); // 404 (authorizer or no template), 403, 429/503 (slot), 503 (timeout)
         }
 
-        // NotFound: no published version (409) or no template (404) is the handler's to decide; reserve the minimum.
+        // Authorized by the metadata query: keyed to the confirmed workspace (§22.4.1).
+        var reservationKey = AccountingKey.Workspace(workspaceId);
         if (await gate.ReserveAsync(reservationKey, gate.Options.ReadReservation(size)).ConfigureAwait(false) is { } refused)
         {
             return refused;
@@ -388,7 +393,9 @@ internal sealed class TemplateGate(
 
     /// <summary>The preliminary lookup (OD-T02-17): the accounting key only; never a status.</summary>
     public ValueTask<AccountingKey> LookupAsync(Guid workspaceId) =>
-        lookups.ResolveAsync(Principal, workspaceId, TemplateMembershipLookup.For(workspaceId), http.RequestAborted);
+        admission.IsConfigured(TemplateAdmissionOptions.Pool)
+            ? lookups.ResolveAsync(Principal, workspaceId, TemplateMembershipLookup.For(workspaceId), http.RequestAborted)
+            : ValueTask.FromResult(AccountingKey.Unattributed); // the route fails closed (503) without a control-plane query (code review nit)
 
     public async Task<IResult?> ReserveAsync(AccountingKey key, long bytes)
     {
@@ -419,6 +426,11 @@ internal sealed class TemplateGate(
         }
 
         var (outcome, slot) = await admission.AcquireTransactionSlotAsync(TemplateAdmissionOptions.Pool, Principal, key, kind, ct).ConfigureAwait(false);
+        if (outcome == AdmissionOutcome.Cancelled)
+        {
+            throw new OperationCanceledException(ct); // a gone client: no response, as a cancelled reservation wait (code review nit)
+        }
+
         if (outcome != AdmissionOutcome.Granted)
         {
             return Refusal(outcome);

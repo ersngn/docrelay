@@ -59,6 +59,9 @@ public enum VersionPurpose
 /// </summary>
 public sealed record VersionMeasure(Guid VersionId, Guid TemplateId, int Revision, bool IsDraft, long Counter, long Size, DateTimeOffset? PublishedAt)
 {
+    /// <summary>createTemplateDraft's measure of a visible template that has no published version (size 0; the handler answers 409).</summary>
+    public static VersionMeasure None(Guid templateId) => new(Guid.Empty, templateId, 0, false, 0, 0, null);
+
     public override string ToString() => $"{nameof(VersionMeasure)} {{ {VersionId} }}";
 }
 

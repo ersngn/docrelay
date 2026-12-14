@@ -17,7 +17,9 @@ public sealed class TemplatesDbContext(DbContextOptions<TemplatesDbContext> opti
     /// <summary>
     /// EF's own command-error, query-iteration and save-failure events are logged at Debug for this context: an expected statement timeout (PRE-TO, 503) and the
     /// open-draft 23505 (409) are results, not errors. Unexpected faults still propagate and are logged once by the exception
-    /// handler (T02 design §10.10).
+    /// handler (T02 design §10.10). Only those two outcomes may be caught in this module (SQLSTATE 57014 in the store's bounded
+    /// reads, 23505 of the open-draft index in <c>InsertDraftAsync</c>); catching anything else would hide it, because EF's own
+    /// event is no longer at Error (security review N-2; a denial's single Error event is pinned by DENY-1).
     /// </summary>
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
     {

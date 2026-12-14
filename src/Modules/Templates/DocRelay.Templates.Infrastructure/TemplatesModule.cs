@@ -37,6 +37,7 @@ public sealed class TemplatesModule : IModule
         var admission = ReadAdmissionOptions(configuration.GetSection(TemplateAdmissionOptions.Section));
         admission.EnsureFeasible();
         services.AddSingleton(admission);
+        services.AddSingleton(new AdmissionPoolDemand(TemplateAdmissionOptions.Pool, Name, admission.LargestReservationBytes));
         services.TryAddScoped<IAdmissionContext, AdmissionContext>();
 
         services.AddScoped<ITemplateStore, TemplateStore>();

@@ -40,7 +40,7 @@ internal sealed class TemplateKestrelKit : IAsyncDisposable
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    public static async Task<TemplateKestrelKit> CreateAsync(PostgresFixture fixture, string owner, IDictionary<string, string?>? overrides = null)
+    public static async Task<TemplateKestrelKit> CreateAsync(PostgresFixture fixture, string owner, IDictionary<string, string?>? overrides = null, bool http2Only = false)
     {
         var settings = TemplateTestKit.AdmissionSettings();
         foreach (var (key, value) in overrides ?? new Dictionary<string, string?>())
@@ -48,7 +48,7 @@ internal sealed class TemplateKestrelKit : IAsyncDisposable
             settings[key] = value;
         }
 
-        var host = await BodyLimitKestrelHost.StartAsync(fixture, owner, extraSettings: settings, afterComposition: static s => TemplateProbe.Install(s));
+        var host = await BodyLimitKestrelHost.StartAsync(fixture, owner, extraSettings: settings, afterComposition: static s => TemplateProbe.Install(s), http2Only: http2Only);
         try
         {
             var session = await SignedInAsync(host);
@@ -175,7 +175,7 @@ internal sealed class TemplateKestrelKit : IAsyncDisposable
             bool withCsrf = true, bool withCookies = true, CancellationToken? abort = null, bool headersOnly = false)
         {
             var id = headers?.GetValueOrDefault(BodyLimitKit.ProbeHeader) ?? Guid.NewGuid().ToString("N");
-            var request = new HttpRequestMessage(method, path) { Content = content };
+            var request = new HttpRequestMessage(method, path) { Content = content, Version = host.RequestVersion, VersionPolicy = HttpVersionPolicy.RequestVersionExact };
             request.Headers.Add(BodyLimitKit.ProbeHeader, id);
             request.Headers.Add("X-Forwarded-For", _peer);
             request.Headers.Add("X-Forwarded-Proto", "https");

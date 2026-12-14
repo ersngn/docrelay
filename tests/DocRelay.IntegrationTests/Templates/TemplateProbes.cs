@@ -5,6 +5,8 @@ using DocRelay.BuildingBlocks.Application.Pagination;
 using DocRelay.BuildingBlocks.Infrastructure.Admission;
 using DocRelay.Templates.Application.Templates;
 using DocRelay.Templates.Domain.Templates;
+using DocRelay.Templates.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -26,10 +28,19 @@ internal enum ProbePoint
     BeforeWrite,
 }
 
-/// <summary>One conditioned load as the probe saw it: what was materialized and what the reservation held at that moment.</summary>
-internal sealed record Materialization(Guid VersionId, long Counter, long MaterializedSize, long ReservationBytes, long RequiredReservation, bool ZeroRows)
+/// <summary>
+/// One conditioned load as the probe saw it: what was materialized and what the reservation held at that moment.
+/// <paramref name="RowBytes"/> is counted by a data-reader decorator at every row the statement returned (UTF-8 bytes of every
+/// text value read, design §21.7), independently of the size formula; <paramref name="MaterializedSize"/> is the size formula
+/// over the loaded fields. Covered: the reservation covers R(size), and the bytes actually read stay within the measured size
+/// plus one description (at most 2000 characters, read once; ReadC's constant covers it).
+/// </summary>
+internal sealed record Materialization(Guid VersionId, long Counter, long MaterializedSize, long ReservationBytes, long RequiredReservation, bool ZeroRows,
+    long RowBytes = 0, int Rows = 0)
 {
-    public bool Covered => ZeroRows || RequiredReservation <= ReservationBytes;
+    public const long DescriptionAllowance = 2000 * 4;
+
+    public bool Covered => ZeroRows || (RequiredReservation <= ReservationBytes && RowBytes <= MaterializedSize + DescriptionAllowance);
 }
 
 /// <summary>
@@ -71,6 +82,9 @@ internal sealed class TemplateProbe : IAdmissionGateObserver
     /// <summary>RBK-1: a write step (store method name) for which the store throws instead of writing.</summary>
     public Func<string, bool>? FailAt { get; set; }
 
+    /// <summary>Exception types the size statement threw (N-1: a cancellation is not a statement timeout).</summary>
+    public ConcurrentQueue<string> MeasureErrors { get; } = new();
+
     /// <summary>Write steps reached, by store method name, in order.</summary>
     public ConcurrentQueue<string> Steps { get; } = new();
 
@@ -88,6 +102,8 @@ internal sealed class TemplateProbe : IAdmissionGateObserver
         services.AddScoped<ITemplateStore>(sp => new ProbeStore(
             (ITemplateStore)ActivatorUtilities.CreateInstance(sp, store.ImplementationType!), probe,
             sp.GetRequiredService<IAdmissionContext>(), sp.GetRequiredService<TemplateAdmissionOptions>()));
+
+        services.ConfigureDbContext<TemplatesDbContext>(static (_, o) => o.AddInterceptors(new RowCountingInterceptor()));
 
         services.Replace(ServiceDescriptor.Singleton<IMembershipLookupCoalescer>(sp =>
             new ProbeCoalescer(sp.GetRequiredService<MembershipLookupCoalescer>(), probe)));
@@ -242,7 +258,17 @@ internal sealed class TemplateProbe : IAdmissionGateObserver
 
         public async Task<VersionMeasure?> MeasureAsync(Guid templateId, VersionPurpose purpose, Guid? versionId, CancellationToken cancellationToken)
         {
-            var measure = await inner.MeasureAsync(templateId, purpose, versionId, cancellationToken).ConfigureAwait(false);
+            VersionMeasure? measure;
+            try
+            {
+                measure = await inner.MeasureAsync(templateId, purpose, versionId, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception error)
+            {
+                probe.MeasureErrors.Enqueue(error.GetType().Name);
+                throw;
+            }
+
             probe.Measured();
             await probe.RunAsync(ProbePoint.AfterMeasure, measure?.VersionId ?? Guid.Empty, cancellationToken).ConfigureAwait(false);
             return measure;
@@ -251,9 +277,12 @@ internal sealed class TemplateProbe : IAdmissionGateObserver
         public async Task<LoadedTemplateVersion?> LoadIfCounterAsync(Guid templateId, Guid versionId, long counter, bool publishedOnly, CancellationToken cancellationToken)
         {
             await probe.RunAsync(ProbePoint.BeforeLoad, versionId, cancellationToken).ConfigureAwait(false);
+            var tally = RowTally.Begin();
             var loaded = await inner.LoadIfCounterAsync(templateId, versionId, counter, publishedOnly, cancellationToken).ConfigureAwait(false);
+            RowTally.End();
             var size = loaded is null ? 0 : EmittedSize(loaded);
-            probe.Record(new Materialization(versionId, counter, size, admission.Current?.Bytes ?? 0, options.ReadReservation(size), loaded is null));
+            probe.Record(new Materialization(versionId, counter, size, admission.Current?.Bytes ?? 0, options.ReadReservation(size), loaded is null,
+                tally.Bytes, tally.Rows));
             return loaded;
         }
 

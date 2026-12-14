@@ -299,6 +299,107 @@ public sealed class TemplateVbmTests(PostgresFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task VBM_11_bytes_read_at_every_row_stay_within_the_measured_size()
+    {
+        // Code review M-3 (§21.7): the reader-level probe counts every text value of every row the conditioned load returns;
+        // a column repeated per joined row (the version's description) must not escape the measured size.
+        var description = new string('ş', 2000);
+        var (id, _) = await kit.TemplateAsync("T", description, Large(100, help: 10));
+        var start = kit.Probe.Materializations.Count;
+        using (var draft = await kit.GetDraftAsync(kit.Owner.Browser, id))
+        {
+            Assert.Equal(HttpStatusCode.OK, draft.StatusCode);
+        }
+
+        var load = Assert.Single(Since(start), static m => !m.ZeroRows);
+        Assert.Equal(100, load.Rows);
+        Assert.True(load.RowBytes > 0, "the reader probe saw nothing");
+        Assert.True(load.Covered, $"read {load.RowBytes} bytes over {load.Rows} rows for a measured size of {load.MaterializedSize}");
+        await QuiescentAsync();
+    }
+
+    [Fact]
+    public async Task PAGE_SMAX_a_stored_fault_on_the_next_page_does_not_fail_this_page()
+    {
+        // Code review Minor 1 (§21.6): the look-ahead row decides only nextCursor; its size is the next page's business.
+        var (id, _) = await kit.TemplateAsync("T", null, Large(100, help: 10));
+        var (first, _, _) = await kit.DraftAsync(id);
+        await kit.PublishDraftAsync(id, first);
+        for (var i = 0; i < 2; i++)
+        {
+            using var view = await kit.GetAsync(kit.Owner.Browser, id);
+            using var created = await kit.CreateDraftAsync(kit.Owner.Browser, id, ETag(view));
+            Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+            await kit.PublishDraftAsync(id, (await JsonAsync(created)).GetProperty("id").GetGuid());
+        }
+
+        await Admin.ExecAsync(kit.Db, "UPDATE templates.template_fields SET help_text = repeat('ş', 2000) WHERE template_version_id = $1", first);
+        using (var page = await kit.ListVersionsAsync(kit.Owner.Browser, id, "?limit=2"))
+        {
+            Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+            var body = await JsonAsync(page);
+            Assert.Equal(2, body.GetProperty("items").GetArrayLength());
+            Assert.Equal(System.Text.Json.JsonValueKind.String, body.GetProperty("nextCursor").ValueKind);
+        }
+
+        using (var all = await kit.ListVersionsAsync(kit.Owner.Browser, id, "?limit=3"))
+        {
+            Assert.Equal(HttpStatusCode.InternalServerError, all.StatusCode); // the faulty version itself is on this page
+        }
+
+        await QuiescentAsync();
+    }
+
+    [Fact]
+    public async Task PRE_D_createTemplateDraft_precedence_404_412_409_before_a_stored_fault_and_keys_by_the_authorized_workspace()
+    {
+        // Code review Minor 2 (§21.6, §22.4.1).
+        var (id, _) = await kit.TemplateAsync("T", null, Large(100, help: 10));
+        var (draftId, _, _) = await kit.DraftAsync(id);
+        await kit.PublishDraftAsync(id, draftId);
+        await Admin.ExecAsync(kit.Db, "UPDATE templates.template_fields SET help_text = repeat('ş', 2000) WHERE template_version_id = $1", draftId);
+        using var view = await kit.GetAsync(kit.Owner.Browser, id);
+        using (var stale = await kit.CreateDraftAsync(kit.Owner.Browser, id, "\"stale\""))
+        {
+            Assert.Equal(HttpStatusCode.PreconditionFailed, stale.StatusCode); // 412 before the source's stored fault
+        }
+
+        using (var fault = await kit.CreateDraftAsync(kit.Owner.Browser, id, ETag(view)))
+        {
+            Assert.Equal(HttpStatusCode.InternalServerError, fault.StatusCode);
+        }
+
+        Assert.Equal(0, await Admin.ScalarAsync<long>(kit.Db, "SELECT count(*) FROM templates.template_versions WHERE template_id = $1 AND status = 'draft'", id));
+
+        // U full: a non-member gets its 404 without waiting on U; a member whose template has no published version is
+        // charged to the workspace the authorized metadata query confirmed (409), not to its lookup key (U → 503).
+        var holders = new[] { await kit.HoldAsync(120 * MiB, "u1", AccountingKey.Unattributed), await kit.HoldAsync(120 * MiB, "u2", AccountingKey.Unattributed) };
+        try
+        {
+            var outsider = await kit.Workspaces.SignedInUserAsync(kit.Host);
+            using (var notMember = await kit.CreateDraftAsync(outsider.Browser, id, ETag(view)))
+            {
+                Assert.Equal(HttpStatusCode.NotFound, notMember.StatusCode);
+            }
+
+            var (unpublished, _) = await kit.TemplateAsync("U", null, Field("a", 0));
+            using var unpublishedView = await kit.GetAsync(kit.Owner.Browser, unpublished);
+            kit.Probe.LookupOverride = static _ => MembershipLookupResult.NotMember;
+            using (var conflict = await kit.CreateDraftAsync(kit.Owner.Browser, unpublished, ETag(unpublishedView)))
+            {
+                Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
+            }
+        }
+        finally
+        {
+            kit.Probe.LookupOverride = null;
+            Array.ForEach(holders, static h => h.Dispose());
+        }
+
+        await QuiescentAsync();
+    }
+
+    [Fact]
     public async Task GROW_429_growth_refusals_own_cap_429_full_503_and_behind_a_waiter_503()
     {
         var (id, _) = await kit.TemplateAsync("T", null, Field("a", 0));

@@ -179,6 +179,7 @@ public sealed class TemplateCoverageTests(PostgresFixture fixture) : IAsyncLifet
 
     [Theory]
     [InlineData("Admission:Pools:templates:WorkspaceBytes", "100000000", "FEAS-1")]
+    [InlineData("Admission:Pools:templates:LargestReservationBytes", "67108864", "FEAS-1 R_top >= the largest reservation of Templates")] // R_max 112 MiB > 64 MiB (code review M-1)
     [InlineData("Admission:Pools:templates:UnattributedBytes", "200000000", "FEAS-8")]
     [InlineData("Admission:Pools:templates:WorkspaceSlots", "6", "FEAS-C1")]
     [InlineData("Admission:Lookup:MaxJoiners", "100", "FEAS-C4")]

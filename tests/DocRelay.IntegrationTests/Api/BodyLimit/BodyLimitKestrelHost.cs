@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using DocRelay.Api;
@@ -15,6 +16,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -56,6 +58,9 @@ internal sealed class BodyLimitKestrelHost : IAsyncDisposable
 
     public IServiceProvider Services => _app.Services;
 
+    /// <summary>The HTTP version clients of this host use (exact): 2.0 for the h2c host, 1.1 otherwise.</summary>
+    public Version RequestVersion { get; private init; } = HttpVersion.Version11;
+
     /// <summary>The outbound protection key directory (the identity harness reads queued verification mail with it).</summary>
     public string OutboundDirectory => _directories[1];
 
@@ -67,7 +72,7 @@ internal sealed class BodyLimitKestrelHost : IAsyncDisposable
     /// <param name="afterComposition">T02-T01: test seams installed after the production composition (for example the T02 probe).</param>
     public static async Task<BodyLimitKestrelHost> StartAsync(PostgresFixture fixture, string owner, bool debugLogs = false,
         IEnumerable<IEndpointModule>? extraModules = null, IDictionary<string, string?>? extraSettings = null,
-        Action<IServiceCollection>? afterComposition = null)
+        Action<IServiceCollection>? afterComposition = null, bool http2Only = false)
     {
         var db = await IsolatedDatabase.CreateAsync(fixture, owner);
         var keys = Directory.CreateTempSubdirectory("docrelay-secboot-keys-").FullName;
@@ -82,6 +87,12 @@ internal sealed class BodyLimitKestrelHost : IAsyncDisposable
                 ApplicationName = typeof(ApiEntryPoint).Assembly.GetName().Name,
             });
             builder.WebHost.UseKestrel().UseUrls("http://127.0.0.1:0");
+            if (http2Only)
+            {
+                // T02-T01: cleartext HTTP/2 with prior knowledge (h2c), the HTTP/2 transport rows.
+                builder.WebHost.ConfigureKestrel(static o => o.ConfigureEndpointDefaults(static l => l.Protocols = HttpProtocols.Http2));
+            }
+
             // The shipped API log levels (and allowed hosts), then this host's settings.
             builder.Configuration.AddJsonFile(Path.Combine(PostgresFixture.RepositoryRoot(), "src", "Hosts", "DocRelay.Api", "appsettings.json"), optional: false);
             var settings = new Dictionary<string, string?>
@@ -132,7 +143,7 @@ internal sealed class BodyLimitKestrelHost : IAsyncDisposable
             // NC-TestServer discriminator (§17.6): this fixture's server is Kestrel, never a TestServer.
             Assert.StartsWith("Microsoft.AspNetCore.Server.Kestrel.", server.GetType().FullName, StringComparison.Ordinal);
             var address = new Uri(server.Features.GetRequiredFeature<IServerAddressesFeature>().Addresses.Single());
-            return new BodyLimitKestrelHost(app, db, tokenKey, logs, address, [keys, outbound]);
+            return new BodyLimitKestrelHost(app, db, tokenKey, logs, address, [keys, outbound]) { RequestVersion = http2Only ? HttpVersion.Version20 : HttpVersion.Version11 };
         }
         catch
         {

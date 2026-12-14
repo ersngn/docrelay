@@ -218,6 +218,36 @@ public sealed class TemplateKestrelTests(PostgresFixture fixture)
         await kit.QuiescentAsync();
     }
 
+    [Fact]
+    public async Task PRE_TO_abort_a_client_abort_during_a_blocked_size_statement_ends_quietly_not_as_a_timeout_503()
+    {
+        // Security review N-1: Npgsql reports a cancellation as 57014 inside an OperationCanceledException; only a real
+        // statement timeout is a 503 (§10.10). A gone client gets no response and no Warning+ event.
+        await using var kit = await TemplateKestrelKit.CreateAsync(fixture, nameof(PRE_TO_abort_a_client_abort_during_a_blocked_size_statement_ends_quietly_not_as_a_timeout_503));
+        var (id, _, _) = await TemplateAsync(kit);
+        var start = kit.Host.Logs.Events.Count;
+        await using var admin = new Npgsql.NpgsqlConnection(kit.Host.Db.AdminConnectionString);
+        await admin.OpenAsync(Ct);
+        await using var tx = await admin.BeginTransactionAsync(Ct);
+        await using (var lockTable = new Npgsql.NpgsqlCommand("LOCK TABLE templates.template_versions IN ACCESS EXCLUSIVE MODE", admin, tx))
+        {
+            await lockTable.ExecuteNonQueryAsync(Ct);
+        }
+
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var probe = Guid.NewGuid().ToString("N");
+        var send = kit.Owner.SendAsync(HttpMethod.Get, $"{kit.Path}/{id:D}/draft", null, new Dictionary<string, string>().With(probe), abort: cancel.Token);
+        await TemplateLocks.BlockedAppPidAsync(kit.Host.Db);
+        await cancel.CancelAsync();
+        (await send).Dispose();
+        var server = await kit.Host.Recorder.WaitAsync(probe);
+        await tx.RollbackAsync(Ct);
+        Assert.Equal(["OperationCanceledException"], kit.Probe.MeasureErrors.Select(static e => e.Replace("TaskCanceledException", "OperationCanceledException", StringComparison.Ordinal)).ToList());
+        Assert.NotEqual(503, server.Status);
+        Assert.Empty(kit.WarningsSince(start));
+        await kit.QuiescentAsync();
+    }
+
     // ---------- helpers ----------
 
     private static (int, long) Server(Api.BodyLimit.BodyServerSide s) => (s.Status, s.AppRead);

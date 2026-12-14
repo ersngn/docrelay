@@ -135,6 +135,14 @@ public sealed class ResourceAdmissionGate : IResourceAdmission
 
         public long LargeThreshold => o.LargeReservationThresholdBytes;
 
+        public long Read(Reservation reservation)
+        {
+            lock (_lock)
+            {
+                return reservation.BytesLocked;
+            }
+        }
+
         public async ValueTask<(AdmissionOutcome, IAdmissionReservation?)> AcquireBytesAsync(AdmissionRequest request, CancellationToken ct)
         {
             ArgumentException.ThrowIfNullOrEmpty(request.PrincipalKey);
@@ -309,12 +317,22 @@ public sealed class ResourceAdmissionGate : IResourceAdmission
             return outcome == AdmissionOutcome.Granted ? (outcome, new Slot(this, principalKey, key, kind)) : (outcome, null);
         }
 
-        public AdmissionOutcome TryGrow(string principalKey, AccountingKey key, long additional)
+        /// <summary>
+        /// Grows a live reservation (design §21.4): its state changes under the pool lock, so a growth racing the reservation's
+        /// release is either refused or released with it (security review MN-1). A reservation that grows past the large
+        /// threshold counts towards the principal's large reservations from then on (§21.4 rule 4, F-3; code review M-2).
+        /// </summary>
+        public AdmissionOutcome TryGrow(Reservation reservation, long additional)
         {
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(additional);
             lock (_lock)
             {
-                if (OwnByteCapBlocks(principalKey, key, additional, growing: true))
+                ObjectDisposedException.ThrowIf(reservation.ReleasedLocked, reservation);
+                var principalKey = reservation.PrincipalKey;
+                var key = reservation.Key;
+                var becomesLarge = !reservation.LargeLocked && reservation.BytesLocked + additional > o.LargeReservationThresholdBytes;
+                if (OwnByteCapBlocks(principalKey, key, additional, growing: true)
+                    || (becomesLarge && (_principals.TryGetValue(principalKey, out var p) ? p.Large : 0) >= o.PrincipalLargeReservations))
                 {
                     return AdmissionOutcome.RejectedOwnCap;
                 }
@@ -324,35 +342,50 @@ public sealed class ResourceAdmissionGate : IResourceAdmission
                     return AdmissionOutcome.Insufficient; // never passes a queued waiter (no barging)
                 }
 
-                ChargeBytes(principalKey, key, additional, large: false);
+                ChargeBytes(principalKey, key, additional, large: becomesLarge);
+                reservation.BytesLocked += additional;
+                reservation.LargeLocked |= becomesLarge;
                 Notify();
                 return AdmissionOutcome.Granted;
             }
         }
 
-        public void ReleaseBytes(string principalKey, AccountingKey key, long bytes, bool large)
+        /// <summary>Releases a reservation, including any growth, exactly once (SR-m1, ADM-4), under the pool lock.</summary>
+        public void Release(Reservation reservation)
         {
             lock (_lock)
             {
-                _bytes -= bytes;
-                var principal = _principals[principalKey];
-                principal.Bytes -= bytes;
-                if (large)
+                if (reservation.ReleasedLocked)
                 {
-                    principal.Large--;
+                    return;
                 }
 
-                var state = KeyOf(key);
-                state.Bytes -= bytes;
-                if (key.IsUnattributed)
-                {
-                    principal.UnattributedBytes -= bytes;
-                }
-
-                Release(principalKey, key);
-                GrantWaiters();
-                Notify();
+                reservation.ReleasedLocked = true;
+                ReleaseBytes(reservation.PrincipalKey, reservation.Key, reservation.BytesLocked, reservation.LargeLocked);
             }
+        }
+
+        /// <summary>Under the pool lock (the caller holds it).</summary>
+        private void ReleaseBytes(string principalKey, AccountingKey key, long bytes, bool large)
+        {
+            _bytes -= bytes;
+            var principal = _principals[principalKey];
+            principal.Bytes -= bytes;
+            if (large)
+            {
+                principal.Large--;
+            }
+
+            var state = KeyOf(key);
+            state.Bytes -= bytes;
+            if (key.IsUnattributed)
+            {
+                principal.UnattributedBytes -= bytes;
+            }
+
+            Release(principalKey, key);
+            GrantWaiters();
+            Notify();
         }
 
         public void ReleaseSlot(string principalKey, AccountingKey key, SlotKind kind)
@@ -605,36 +638,25 @@ public sealed class ResourceAdmissionGate : IResourceAdmission
         }
     }
 
+    /// <summary>A byte reservation. Its mutable state is read and written only under its pool's lock (the *Locked members).</summary>
     private sealed class Reservation(Pool pool, string principalKey, AccountingKey key, long bytes) : IAdmissionReservation
     {
-        private readonly bool _large = bytes > pool.LargeThreshold;
-        private long _bytes = bytes;
-        private int _released;
-
-        public long Bytes => Interlocked.Read(ref _bytes);
+        public string PrincipalKey => principalKey;
 
         public AccountingKey Key => key;
 
-        public AdmissionOutcome TryGrow(long additionalBytes)
-        {
-            ObjectDisposedException.ThrowIf(Volatile.Read(ref _released) != 0, this);
-            var outcome = pool.TryGrow(principalKey, key, additionalBytes);
-            if (outcome == AdmissionOutcome.Granted)
-            {
-                Interlocked.Add(ref _bytes, additionalBytes);
-            }
+        public long BytesLocked { get; set; } = bytes;
 
-            return outcome;
-        }
+        public bool LargeLocked { get; set; } = bytes > pool.LargeThreshold;
+
+        public bool ReleasedLocked { get; set; }
+
+        public long Bytes => pool.Read(this);
+
+        public AdmissionOutcome TryGrow(long additionalBytes) => pool.TryGrow(this, additionalBytes);
 
         /// <summary>Releases the reservation, including any growth, exactly once (SR-m1, ADM-4).</summary>
-        public void Dispose()
-        {
-            if (Interlocked.Exchange(ref _released, 1) == 0)
-            {
-                pool.ReleaseBytes(principalKey, key, Interlocked.Read(ref _bytes), _large);
-            }
-        }
+        public void Dispose() => pool.Release(this);
     }
 
     private sealed class Slot(Pool pool, string principalKey, AccountingKey key, SlotKind kind) : IDisposable

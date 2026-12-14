@@ -298,6 +298,29 @@ public sealed class TemplateConcurrencyTests(PostgresFixture fixture) : IAsyncLi
     }
 
     [Fact]
+    public async Task DENY_1_a_privilege_denial_is_a_500_logged_once_at_Error_despite_the_Debug_EF_events()
+    {
+        // Security review N-2: EF's command-error events are Debug for this context; an unexpected failure (here 42501 on the
+        // runtime role) still reaches the exception handler, which logs it exactly once at Error.
+        var template = await TemplateFixtures.SeedTemplateAsync(kit.Db, kit.WorkspaceId);
+        var version = await TemplateFixtures.SeedVersionAsync(kit.Db, kit.WorkspaceId, template, 1, published: false);
+        await TemplateFixtures.SeedFieldAsync(kit.Db, kit.WorkspaceId, version, "a", 0);
+        await Admin.ExecAsync(kit.Db, "REVOKE SELECT ON templates.template_fields FROM docrelay_app");
+        try
+        {
+            var start = kit.Workspaces.Session.Logs.Events.Count;
+            using var response = await kit.GetDraftAsync(kit.Owner.Browser, template);
+            Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+            var errors = kit.Workspaces.Session.Logs.Events.Skip(start).Where(static e => e.Level >= LogLevel.Error).ToList();
+            Assert.True(errors.Count == 1, string.Join("\n", errors.Select(static e => $"{e.Category} {e.EventId}")));
+        }
+        finally
+        {
+            await Admin.ExecAsync(kit.Db, "GRANT SELECT ON templates.template_fields TO docrelay_app");
+        }
+    }
+
+    [Fact]
     public async Task VBM_8_a_request_waiting_for_bytes_holds_no_slot_transaction_or_lock()
     {
         var holders = new List<BuildingBlocks.Application.Admission.IAdmissionReservation>();

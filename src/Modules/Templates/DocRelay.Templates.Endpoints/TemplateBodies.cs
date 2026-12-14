@@ -68,7 +68,9 @@ internal static partial class TemplateBodies
         ArgumentNullException.ThrowIfNull(http);
         ArgumentNullException.ThrowIfNull(options);
         var declared = http.Request.ContentLength;
-        if (http.Features.Get<IHttpMinRequestBodyDataRateFeature>() is { } rate)
+        // A per-request minimum rate exists on HTTP/1.1 only (Kestrel throws NotSupportedException when it is set on an
+        // HTTP/2 or HTTP/3 stream); there the absolute deadline below is the bound (§10.7 "HTTP/2 deadline only").
+        if (HttpProtocol.IsHttp11(http.Request.Protocol) && http.Features.Get<IHttpMinRequestBodyDataRateFeature>() is { } rate)
         {
             rate.MinDataRate = new KestrelMinDataRate(options.MinimumBytesPerSecond, TimeSpan.FromSeconds(10));
         }
@@ -120,23 +122,27 @@ internal static partial class TemplateBodies
 
     /// <summary>
     /// The <c>updateTemplateMetadata</c> body (OD-T02-19 (a), accepted): at most 32 768 bytes, 400 <c>body</c> <c>TOO_LONG</c>
-    /// on a declared length above it or one byte past it while reading. Kestrel's default minimum rate bounds a slow body;
-    /// its 408 is caught here (§20.6).
+    /// on a declared length above it or one byte past it while reading. An absolute deadline for 32 768 bytes (as the field
+    /// reader's) bounds a slow body on every protocol (security review MN-2); on HTTP/1.1 Kestrel's default minimum rate
+    /// also applies and its 408 is caught here (§20.6).
     /// </summary>
-    public static async Task<BodyRead> ReadMetadataBodyAsync(HttpContext http, ILogger logger)
+    public static async Task<BodyRead> ReadMetadataBodyAsync(HttpContext http, TemplateAdmissionOptions options, ILogger logger)
     {
         ArgumentNullException.ThrowIfNull(http);
+        ArgumentNullException.ThrowIfNull(options);
         if (http.Request.ContentLength > TemplateAdmissionOptions.MetadataBodyBytes)
         {
             return BodyRead.Fail(MetadataTooLong);
         }
 
+        using var deadline = new CancellationTokenSource(options.BodyDeadline(TemplateAdmissionOptions.MetadataBodyBytes));
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(http.RequestAborted, deadline.Token);
         var buffer = new byte[TemplateAdmissionOptions.MetadataBodyBytes + 1];
         var length = 0;
         try
         {
             int read;
-            while ((read = await http.Request.Body.ReadAsync(buffer.AsMemory(length), http.RequestAborted).ConfigureAwait(false)) > 0)
+            while ((read = await http.Request.Body.ReadAsync(buffer.AsMemory(length), linked.Token).ConfigureAwait(false)) > 0)
             {
                 length += read;
                 if (length > TemplateAdmissionOptions.MetadataBodyBytes)
@@ -145,7 +151,7 @@ internal static partial class TemplateBodies
                 }
             }
         }
-        catch (Exception error) when (Transport(error, http, logger, CancellationToken.None) is { } outcome)
+        catch (Exception error) when (Transport(error, http, logger, deadline.Token) is { } outcome)
         {
             return outcome;
         }

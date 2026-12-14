@@ -237,7 +237,8 @@ internal sealed class TemplateStore(TemplatesDbContext db, IWorkspaceScope scope
         var workspaceId = WorkspaceId;
         var rows = await BoundedAsync(() => db.ExecuteInTenantTransactionAsync(ct => db.Database.SqlQuery<LoadRow>($"""
                 SELECT v.id AS "Id", v.workspace_id AS "WorkspaceId", v.template_id AS "TemplateId", v.revision AS "Revision",
-                       v.status AS "Status", v.published_at AS "PublishedAt", v.version AS "Version", v.description AS "Description",
+                       v.status AS "Status", v.published_at AS "PublishedAt", v.version AS "Version",
+                       CASE WHEN row_number() OVER (ORDER BY f.position) = 1 THEN v.description END AS "Description",
                        v.created_at AS "CreatedAt", v.configuration_version AS "ConfigurationVersion",
                        f.field_key AS "FieldKey", f.label AS "Label", f.help_text AS "HelpText", f.is_required AS "IsRequired",
                        f.position AS "Position", f.type AS "Type", f.config::text AS "Config"
@@ -331,10 +332,20 @@ internal sealed class TemplateStore(TemplatesDbContext db, IWorkspaceScope scope
         }
     }
 
+    /// <summary>
+    /// A server-side statement timeout (57014) only. Npgsql reports a cancellation it requested (the request was aborted) as
+    /// an <see cref="OperationCanceledException"/> carrying the same 57014; that is a gone client, not a timeout, and ends
+    /// quietly (security review N-1).
+    /// </summary>
     internal static bool IsStatementTimeout(Exception error)
     {
         for (var current = error; current is not null; current = current.InnerException)
         {
+            if (current is OperationCanceledException)
+            {
+                return false;
+            }
+
             if (current is PostgresException { SqlState: PostgresErrorCodes.QueryCanceled })
             {
                 return true;
@@ -406,7 +417,11 @@ internal sealed class TemplateStore(TemplatesDbContext db, IWorkspaceScope scope
 
         public string? PublishedDescription { get; init; }
 
-        /// <summary>Design §6.7: the open draft's description wins (a cleared one is omitted, never falling back).</summary>
+        /// <summary>
+        /// Design §6.7: the open draft's description wins (a cleared one is omitted, never falling back). Deliberately shown to
+        /// every reader of the template view, Viewers included: §6.7 decides it for the template-level description, and it is
+        /// not an exception to OD-T02-8, which governs draft field reads (security review N-3).
+        /// </summary>
         public TemplateDetails ToDetails() =>
             new(Id, Name, HasDraft ? DraftDescription : PublishedDescription, Status, LatestPublishedVersionId, Version, UpdatedAt);
     }
