@@ -6,6 +6,7 @@ using System.Text.Json;
 using DocRelay.BuildingBlocks.Infrastructure.Admission;
 using DocRelay.IntegrationTests.Database;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using static DocRelay.IntegrationTests.Templates.TemplateKestrelKit;
 
 namespace DocRelay.IntegrationTests.Templates;
@@ -36,15 +37,91 @@ public sealed class TemplateLookupCharacterization(PostgresFixture fixture)
         ["Templates:RateLimits:ListTemplates:PermitLimit"] = "1000000",
     };
 
+    /// <summary>
+    /// CAL-L and decision D: fallbacks by reason and the exact source of every 429, for two per-principal request schedules:
+    /// "burst" (a portal screen fires its four GETs at once, two of them gated) and "bounded" (the ungated GETs in parallel,
+    /// at most one gated read in flight per principal). A test-only decorator of the admission port counts every outcome by
+    /// kind (bytes, metadata slot, dispatch slot); statuses are counted per route.
+    /// </summary>
     [Fact]
     public async Task CAL_L_fallbacks_by_reason_under_portal_like_load()
     {
         Assert.SkipUnless(Output is { Length: > 0 }, "opt-in calibration (set T02_CALIBRATION_PATH)");
         var seconds = int.Parse(Environment.GetEnvironmentVariable("T02_CALIBRATION_SECONDS") ?? "60", CultureInfo.InvariantCulture);
-        await using var kit = await TemplateKestrelKit.CreateAsync(fixture, nameof(CAL_L_fallbacks_by_reason_under_portal_like_load), Unthrottled());
-        var coalescer = kit.Host.Services.GetRequiredService<MembershipLookupCoalescer>();
+        foreach (var schedule in new[] { "burst", "bounded" })
+        {
+            var outcomes = new ConcurrentDictionary<string, int>();
+            await using var kit = await TemplateKestrelKit.CreateAsync(fixture, nameof(CAL_L_fallbacks_by_reason_under_portal_like_load) + schedule, Unthrottled(),
+                afterComposition: s => CountingAdmission.Install(s, outcomes));
+            var coalescer = kit.Host.Services.GetRequiredService<MembershipLookupCoalescer>();
+            var actors = await ActorsAsync(kit);
+            outcomes.Clear();
+            var before = Enum.GetValues<LookupFallbackReason>().ToDictionary(static r => r, coalescer.FallbackCount);
+            var queriesBefore = coalescer.Snapshot().UnderlyingQueries;
+            var statuses = new ConcurrentDictionary<string, int>();
+            var requests = 0L;
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));
+            var clock = Stopwatch.StartNew();
 
-        // Two workspaces: kit's own and a second one; four members each, a published template with a draft in each.
+            async Task<Exchange> Send(Session session, string route, string path)
+            {
+                var exchange = await session.SendAsync(HttpMethod.Get, path, null);
+                var status = exchange.Response is null ? "transport" : ((int)exchange.Response.StatusCode).ToString(CultureInfo.InvariantCulture);
+                statuses.AddOrUpdate(route + ":" + status, 1, static (_, n) => n + 1);
+                Interlocked.Increment(ref requests);
+                return exchange;
+            }
+
+            await Task.WhenAll(actors.Select((a, index) => Task.Run(async () =>
+            {
+                var basePath = $"/api/v1/workspaces/{a.Workspace:D}/templates";
+                while (!stop.IsCancellationRequested)
+                {
+                    var ungated = new List<Task<Exchange>>
+                    {
+                        Send(a.Session, "getTemplate", $"{basePath}/{a.Template:D}"),
+                        Send(a.Session, "listTemplates", $"{basePath}?limit=20"),
+                    };
+                    if (index % 4 == 0)
+                    {
+                        ungated.Add(Send(a.Session, "listContacts", $"/api/v1/workspaces/{a.Workspace:D}/contacts?limit=50"));
+                    }
+
+                    var gated = new List<Exchange>();
+                    if (schedule == "burst")
+                    {
+                        gated.AddRange(await Task.WhenAll(
+                            Send(a.Session, "getTemplateDraft", $"{basePath}/{a.Template:D}/draft"),
+                            Send(a.Session, "listTemplateVersions", $"{basePath}/{a.Template:D}/versions?limit=10")));
+                    }
+                    else
+                    {
+                        gated.Add(await Send(a.Session, "getTemplateDraft", $"{basePath}/{a.Template:D}/draft"));
+                        gated.Add(await Send(a.Session, "listTemplateVersions", $"{basePath}/{a.Template:D}/versions?limit=10"));
+                    }
+
+                    foreach (var exchange in gated.Concat(await Task.WhenAll(ungated)))
+                    {
+                        exchange.Dispose();
+                    }
+                }
+            }, Ct)));
+
+            var record = new
+            {
+                row = "CAL-L", schedule, at = DateTimeOffset.UtcNow, seconds = clock.Elapsed.TotalSeconds, actors = actors.Count, requests,
+                statuses = new SortedDictionary<string, int>(statuses), admissionOutcomes = new SortedDictionary<string, int>(outcomes),
+                underlyingQueries = coalescer.Snapshot().UnderlyingQueries - queriesBefore,
+                fallbacks = Enum.GetValues<LookupFallbackReason>().ToDictionary(static r => r.ToString(), r => coalescer.FallbackCount(r) - before[r]),
+                settings = "test-only admission values (TemplateTestKit.AdmissionSettings); slot and lookup bounds at their provisional defaults",
+            };
+            await File.AppendAllTextAsync(Output!, JsonSerializer.Serialize(record) + "\n", Ct);
+        }
+    }
+
+    /// <summary>Two workspaces; an owner and three members each; a published template with an open draft per workspace.</summary>
+    private static async Task<List<(Session Session, Guid Workspace, Guid Template)>> ActorsAsync(TemplateKestrelKit kit)
+    {
         var actors = new List<(Session Session, Guid Workspace, Guid Template)>();
         var second = await SignedInAsync(kit.Host);
         Guid secondWorkspace;
@@ -66,49 +143,45 @@ public sealed class TemplateLookupCharacterization(PostgresFixture fixture)
             }
         }
 
-        var before = Enum.GetValues<LookupFallbackReason>().ToDictionary(static r => r, coalescer.FallbackCount);
-        var queriesBefore = coalescer.Snapshot().UnderlyingQueries;
-        var statuses = new ConcurrentDictionary<string, int>();
-        var requests = 0L;
-        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));
-        var clock = Stopwatch.StartNew();
-        await Task.WhenAll(actors.Select((a, index) => Task.Run(async () =>
+        return actors;
+    }
+
+    /// <summary>Test-only decorator of the admission port: counts every outcome by kind (never changes one).</summary>
+    internal sealed class CountingAdmission(ResourceAdmissionGate inner, ConcurrentDictionary<string, int> outcomes) : BuildingBlocks.Application.Admission.IResourceAdmission
+    {
+        public static void Install(IServiceCollection services, ConcurrentDictionary<string, int> outcomes) =>
+            services.Replace(ServiceDescriptor.Singleton<BuildingBlocks.Application.Admission.IResourceAdmission>(sp =>
+                new CountingAdmission(sp.GetRequiredService<ResourceAdmissionGate>(), outcomes)));
+
+        public bool IsConfigured(string pool) => inner.IsConfigured(pool);
+
+        public async ValueTask<(BuildingBlocks.Application.Admission.AdmissionOutcome Outcome, BuildingBlocks.Application.Admission.IAdmissionReservation? Reservation)> AcquireAsync(
+            BuildingBlocks.Application.Admission.AdmissionRequest request, CancellationToken cancellationToken)
         {
-            var basePath = $"/api/v1/workspaces/{a.Workspace:D}/templates";
-            while (!stop.IsCancellationRequested)
+            var result = await inner.AcquireAsync(request, cancellationToken).ConfigureAwait(false);
+            outcomes.AddOrUpdate($"bytes:{(request.Key.IsUnattributed ? "U" : "W")}:{result.Outcome}", 1, static (_, n) => n + 1);
+            return result;
+        }
+
+        public async ValueTask<(BuildingBlocks.Application.Admission.AdmissionOutcome Outcome, IDisposable? Slot)> AcquireTransactionSlotAsync(
+            string pool, string principalKey, BuildingBlocks.Application.Admission.AccountingKey key, BuildingBlocks.Application.Admission.SlotKind kind,
+            CancellationToken cancellationToken)
+        {
+            var before = inner.Snapshot(pool);
+            var result = await inner.AcquireTransactionSlotAsync(pool, principalKey, key, kind, cancellationToken).ConfigureAwait(false);
+            outcomes.AddOrUpdate($"slot:{kind}:{(key.IsUnattributed ? "U" : "W")}:{result.Outcome}", 1, static (_, n) => n + 1);
+            if (result.Outcome == BuildingBlocks.Application.Admission.AdmissionOutcome.RejectedOwnCap)
             {
-                // A portal screen: four parallel GETs, then (one actor in four) a Contacts list beside them.
-                var burst = new List<Task<Exchange>>
-                {
-                    a.Session.SendAsync(HttpMethod.Get, $"{basePath}/{a.Template:D}", null),
-                    a.Session.SendAsync(HttpMethod.Get, $"{basePath}/{a.Template:D}/draft", null),
-                    a.Session.SendAsync(HttpMethod.Get, $"{basePath}/{a.Template:D}/versions?limit=10", null),
-                    a.Session.SendAsync(HttpMethod.Get, $"{basePath}?limit=20", null),
-                };
-                if (index % 4 == 0)
-                {
-                    burst.Add(a.Session.SendAsync(HttpMethod.Get, $"/api/v1/workspaces/{a.Workspace:D}/contacts?limit=50", null));
-                }
-
-                foreach (var exchange in await Task.WhenAll(burst))
-                {
-                    using (exchange)
-                    {
-                        statuses.AddOrUpdate(exchange.Response is null ? "transport" : ((int)exchange.Response.StatusCode).ToString(CultureInfo.InvariantCulture), 1, static (_, n) => n + 1);
-                        Interlocked.Increment(ref requests);
-                    }
-                }
+                // The state just before the refused call (unlocked read: indicative): which own bound was at its limit.
+                var holdersAndWaiters = before.PrincipalSlotHoldersAndWaiters.GetValueOrDefault(principalKey);
+                var principalMetadata = before.PrincipalMetadataSlots.GetValueOrDefault(principalKey);
+                var workspaceMetadata = key.VerifiedWorkspace is { } w ? before.WorkspaceMetadataSlots.GetValueOrDefault(w) : -1;
+                outcomes.AddOrUpdate($"refused:{kind}:principalSlotsHeldOrWaiting={holdersAndWaiters}:principalMetadataHeld={principalMetadata}:workspaceMetadataHeld={workspaceMetadata}",
+                    1, static (_, n) => n + 1);
             }
-        }, Ct)));
 
-        var record = new
-        {
-            row = "CAL-L", at = DateTimeOffset.UtcNow, seconds = clock.Elapsed.TotalSeconds, actors = actors.Count, requests, statuses,
-            underlyingQueries = coalescer.Snapshot().UnderlyingQueries - queriesBefore,
-            fallbacks = Enum.GetValues<LookupFallbackReason>().ToDictionary(static r => r.ToString(), r => coalescer.FallbackCount(r) - before[r]),
-            settings = "test-only admission values (TemplateTestKit.AdmissionSettings); lookup bounds at their provisional defaults",
-        };
-        await File.AppendAllTextAsync(Output!, JsonSerializer.Serialize(record) + "\n", Ct);
+            return result;
+        }
     }
 
     [Fact]
