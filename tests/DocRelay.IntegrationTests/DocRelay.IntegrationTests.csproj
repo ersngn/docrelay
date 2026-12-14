@@ -20,6 +20,8 @@
   <ItemGroup>
     <!-- D01 test infrastructure reliability: bounded retry of one identified transient Docker failure. -->
     <Compile Include="..\Shared\TransientPortPublicationRetry.cs" Link="Shared\TransientPortPublicationRetry.cs" />
+    <!-- T02-T01 calibration (opt-in, skipped unless T02_CALIBRATION_PATH is set): the T01-T03 workload generators. -->
+    <Compile Include="..\DocRelay.Templates.MemoryCharacterization\Workloads.cs" Link="Templates\Calibration\Workloads.cs" />
   </ItemGroup>
 
 </Project>
