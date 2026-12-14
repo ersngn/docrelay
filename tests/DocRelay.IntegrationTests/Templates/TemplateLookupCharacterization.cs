@@ -241,6 +241,94 @@ public sealed class TemplateLookupCharacterization(PostgresFixture fixture)
         await File.AppendAllTextAsync(Output!, JsonSerializer.Serialize(record) + "\n", Ct);
     }
 
+    /// <summary>
+    /// RES-1 coordinated (design §22.13; owner closeout): k = 0, 9, 12, 16 non-member accounts continuously naming workspace X,
+    /// with U held by ⌊(U_cap − R_top) ÷ P_u⌋ + 1 = 2 principals (test-only values: U_cap 240, R_top 112, P_u 120 MiB), while
+    /// four of X's members read X's draft continuously: X's members' statuses, fallbacks by reason and latency; the
+    /// attackers' own latency (the lane timing signal). Characterization only; never a passing fairness assertion.
+    /// </summary>
+    [Fact]
+    public async Task RES_1_coordinated_accounts_naming_X_with_U_held()
+    {
+        Assert.SkipUnless(Output is { Length: > 0 }, "opt-in calibration (set T02_CALIBRATION_PATH)");
+        var seconds = int.Parse(Environment.GetEnvironmentVariable("T02_CALIBRATION_SECONDS") ?? "30", CultureInfo.InvariantCulture);
+        await using var kit = await TemplateKestrelKit.CreateAsync(fixture, nameof(RES_1_coordinated_accounts_naming_X_with_U_held), Unthrottled());
+        var coalescer = kit.Host.Services.GetRequiredService<MembershipLookupCoalescer>();
+        var template = await PublishedWithDraftAsync(kit, kit.Owner, kit.WorkspaceId);
+        var path = $"{kit.Path}/{template:D}/draft";
+        var members = new List<Session> { kit.Owner };
+        for (var i = 0; i < 3; i++)
+        {
+            var member = await SignedInAsync(kit.Host);
+            await Workspaces.WorkspaceFixtures.AddMemberAsync(kit.Host.Db, kit.WorkspaceId, member.UserId, "member");
+            members.Add(member);
+        }
+
+        var attackers = new List<Session>();
+        for (var i = 0; i < 16; i++)
+        {
+            attackers.Add(await SignedInAsync(kit.Host));
+        }
+
+        var admission = kit.Host.Services.GetRequiredService<BuildingBlocks.Application.Admission.IResourceAdmission>();
+        var holders = new List<IDisposable>();
+        for (var i = 0; i < 2; i++)
+        {
+            var (outcome, held) = await admission.AcquireAsync(new BuildingBlocks.Application.Admission.AdmissionRequest(
+                "templates", $"u-holder-{i}", BuildingBlocks.Application.Admission.AccountingKey.Unattributed, 120L << 20), Ct);
+            Assert.Equal(BuildingBlocks.Application.Admission.AdmissionOutcome.Granted, outcome);
+            holders.Add(held!);
+        }
+
+        try
+        {
+            foreach (var k in new[] { 0, 9, 12, 16 })
+            {
+                var before = Enum.GetValues<LookupFallbackReason>().ToDictionary(static r => r, coalescer.FallbackCount);
+                var memberMs = new ConcurrentQueue<double>();
+                var attackerMs = new ConcurrentQueue<double>();
+                var memberStatuses = new ConcurrentDictionary<int, int>();
+                var attackerStatuses = new ConcurrentDictionary<int, int>();
+                using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));
+
+                async Task Loop(Session session, ConcurrentQueue<double> ms, ConcurrentDictionary<int, int> statuses)
+                {
+                    while (!stop.IsCancellationRequested)
+                    {
+                        var clock = Stopwatch.StartNew();
+                        using var exchange = await session.SendAsync(HttpMethod.Get, path, null);
+                        ms.Enqueue(clock.Elapsed.TotalMilliseconds);
+                        statuses.AddOrUpdate(exchange.Response is null ? 0 : (int)exchange.Response.StatusCode, 1, static (_, n) => n + 1);
+                    }
+                }
+
+                await Task.WhenAll(members.Select(m => Task.Run(() => Loop(m, memberMs, memberStatuses), Ct))
+                    .Concat(attackers.Take(k).Select(a => Task.Run(() => Loop(a, attackerMs, attackerStatuses), Ct))));
+
+                static object Dist(IEnumerable<double> values)
+                {
+                    var v = values.Order().ToArray();
+                    double P(double q) => v.Length == 0 ? 0 : v[Math.Min(v.Length - 1, (int)(q * v.Length))];
+                    return new { n = v.Length, p50 = P(0.5), p90 = P(0.9), p95 = P(0.95), p99 = P(0.99), max = v.Length == 0 ? 0 : v[^1] };
+                }
+
+                var record = new
+                {
+                    row = "RES-1 coordinated", k, seconds, uHeldBy = 2, at = DateTimeOffset.UtcNow,
+                    members = new { statuses = new SortedDictionary<int, int>(memberStatuses), latencyMs = Dist(memberMs) },
+                    attackers = new { statuses = new SortedDictionary<int, int>(attackerStatuses), latencyMs = Dist(attackerMs) },
+                    fallbacks = Enum.GetValues<LookupFallbackReason>().ToDictionary(static r => r.ToString(), r => coalescer.FallbackCount(r) - before[r]),
+                    note = "in process, loopback; test-only admission values; characterization only (accepted development-only residual M-1/m-1)",
+                };
+                await File.AppendAllTextAsync(Output!, JsonSerializer.Serialize(record) + "\n", Ct);
+            }
+        }
+        finally
+        {
+            holders.ForEach(static h => h.Dispose());
+        }
+    }
+
     /// <summary>A template with 10 fields, its draft published, and a new open draft.</summary>
     private static async Task<Guid> PublishedWithDraftAsync(TemplateKestrelKit kit, Session owner, Guid workspace)
     {
