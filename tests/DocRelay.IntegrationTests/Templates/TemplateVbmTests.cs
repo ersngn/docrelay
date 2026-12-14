@@ -271,6 +271,34 @@ public sealed class TemplateVbmTests(PostgresFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task VBM_7b_growth_past_S_max_after_verification_is_a_500_from_the_loader_without_materializing()
+    {
+        // The measure handler's S_max check passed on the small version; the loader's own check must refuse the re-measured one.
+        var (id, _) = await kit.TemplateAsync("T", null, Field("a", 0));
+        var (_, draftTag, _) = await kit.DraftAsync(id);
+        var start = kit.Probe.Materializations.Count;
+        var parked = kit.Probe.Park(ProbePoint.BeforeLoad);
+        var reader = kit.GetDraftAsync(kit.Owner.Browser, id);
+        await parked.Reached.WaitAsync(Ct);
+
+        var writer = await kit.MemberAsync("admin");
+        using (var grown = await kit.ReplaceAsync(writer.Browser, id, FieldsBody(Large(100, unit: "ş")), draftTag))
+        {
+            Assert.Equal(HttpStatusCode.OK, grown.StatusCode);
+        }
+
+        parked.Release();
+        using (var response = await reader)
+        {
+            Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+            Assert.DoesNotContain("fieldKey", await response.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+        }
+
+        Assert.All(Since(start), static m => Assert.True(m.ZeroRows, $"materialized {m.MaterializedSize} bytes past S_max"));
+        await QuiescentAsync();
+    }
+
+    [Fact]
     public async Task GROW_429_growth_refusals_own_cap_429_full_503_and_behind_a_waiter_503()
     {
         var (id, _) = await kit.TemplateAsync("T", null, Field("a", 0));
