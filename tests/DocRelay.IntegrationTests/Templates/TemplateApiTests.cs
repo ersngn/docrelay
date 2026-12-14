@@ -299,6 +299,52 @@ public sealed class TemplateApiTests(PostgresFixture fixture) : IAsyncLifetime
         Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
     }
 
+    /// <summary>
+    /// SRCH-1 (owner closeout, decision F): pins the current <c>search</c> semantics. Contract: a string of 1–160 characters
+    /// (openapi.yaml, JSON Schema counts code points); no matching rule is specified by the contract or the design. Current:
+    /// an ASCII case-folded substring of the template name, the term matched as received (no Unicode folding or
+    /// normalization), bound into the cursor digest.
+    /// </summary>
+    [Fact]
+    public async Task SRCH_1_search_is_an_ascii_case_folded_substring_of_the_name_within_the_contract_limits()
+    {
+        await kit.TemplateAsync("Çağrı onboarding");
+        await kit.TemplateAsync("Tax forms");
+        async Task<List<string?>> Names(string query)
+        {
+            using var r = await kit.ListAsync(kit.Owner.Browser, query);
+            Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+            return [.. (await JsonAsync(r)).GetProperty("items").EnumerateArray().Select(static i => i.GetProperty("name").GetString())];
+        }
+
+        Assert.Equal(["Çağrı onboarding"], await Names("?search=BOARD")); // ASCII letters fold
+        Assert.Equal(["Çağrı onboarding"], await Names("?search=%C3%87a%C4%9F")); // "Çağ" exact
+        Assert.Empty(await Names("?search=%C3%A7a%C4%9F")); // "çağ": non-ASCII letters do not fold (differs from the Contacts D07 fold)
+        Assert.Empty(await Names("?search=Cagri")); // no diacritic folding
+        Assert.Empty(await Names("?search=C%CC%A7a%C4%9F")); // decomposed "Ç" is not normalized to the stored NFC form
+        Assert.Equal(["Tax forms"], await Names("?search=x%20f")); // a substring, spaces included
+
+        var astral160 = string.Concat(Enumerable.Repeat("\U0001F600", 160)); // 160 code points, 320 UTF-16 units
+        Assert.Empty(await Names("?search=" + Uri.EscapeDataString(astral160)));
+        using (var tooLong = await kit.ListAsync(kit.Owner.Browser, "?search=" + Uri.EscapeDataString(astral160 + "a")))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, tooLong.StatusCode); // 161 code points
+        }
+
+        using (var empty = await kit.ListAsync(kit.Owner.Browser, "?search="))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, empty.StatusCode); // minLength 1
+        }
+
+        // The term is bound into the cursor: a cursor of one search is not valid for another.
+        await kit.TemplateAsync("Tax two");
+        using var first = await kit.ListAsync(kit.Owner.Browser, "?search=tax&limit=1");
+        var cursor = (await JsonAsync(first)).GetProperty("nextCursor").GetString();
+        using var other = await kit.ListAsync(kit.Owner.Browser, "?search=two&limit=1&cursor=" + Uri.EscapeDataString(cursor!));
+        Assert.Equal(HttpStatusCode.BadRequest, other.StatusCode);
+        Assert.Equal("INVALID_CURSOR", await CodeAsync(other));
+    }
+
     [Fact]
     public async Task CAP_1_at_most_ten_problems_name_first()
     {
