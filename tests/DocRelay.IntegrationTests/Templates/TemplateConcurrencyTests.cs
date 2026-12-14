@@ -321,6 +321,52 @@ public sealed class TemplateConcurrencyTests(PostgresFixture fixture) : IAsyncLi
     }
 
     [Fact]
+    public async Task DENY_2_an_integrity_fault_is_a_500_logged_once_at_Error_without_content()
+    {
+        // Owner closeout, decision F: an unexpected integrity fault (23514 from a constraint added out of band) stays observable
+        // (exactly one Error event, from the exception handler) and the event carries no template content.
+        const string Name = "Deny2 synthetic secret name";
+        await Admin.ExecAsync(kit.Db, $"ALTER TABLE templates.templates ADD CONSTRAINT t02_deny2 CHECK (name <> '{Name}') NOT VALID");
+        try
+        {
+            var start = kit.Workspaces.Session.Logs.Events.Count;
+            using var response = await kit.CreateAsync(kit.Owner.Browser, CreateBody(Name, null, Field("a", 0)), NewKey());
+            Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+            var errors = kit.Workspaces.Session.Logs.Events.Skip(start).Where(static e => e.Level >= LogLevel.Error).ToList();
+            Assert.True(errors.Count == 1, string.Join("\n", errors.Select(static e => $"{e.Category} {e.EventId}")));
+            Assert.All(errors, static e => Assert.DoesNotContain("secret name", e.Message + e.Exception, StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain("secret name", await response.Content.ReadAsStringAsync(Ct), StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            await Admin.ExecAsync(kit.Db, "ALTER TABLE templates.templates DROP CONSTRAINT t02_deny2");
+        }
+    }
+
+    [Fact]
+    public async Task DENY_3_a_connection_fault_is_observable_at_Error_and_not_flooded()
+    {
+        // Owner closeout, decision F: an unexpected connection fault (new connections refused for this database only) is visible at
+        // Error (bounded, not one event per retry) and the request fails 5xx; the database is restored afterwards.
+        var (id, _) = await kit.TemplateAsync("T", null, Field("a", 0));
+        var database = kit.Db.Name;
+        await Admin.ExecAsync(kit.Db, $"ALTER DATABASE \"{database}\" CONNECTION LIMIT 0");
+        try
+        {
+            await Admin.ExecAsync(kit.Db, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND usename IN ('docrelay_app', 'docrelay_control') AND pid <> pg_backend_pid()");
+            var start = kit.Workspaces.Session.Logs.Events.Count;
+            using var response = await kit.GetDraftAsync(kit.Owner.Browser, id);
+            Assert.True((int)response.StatusCode >= 500, $"{(int)response.StatusCode}");
+            var errors = kit.Workspaces.Session.Logs.Events.Skip(start).Where(static e => e.Level >= LogLevel.Error).ToList();
+            Assert.InRange(errors.Count, 1, 3);
+        }
+        finally
+        {
+            await Admin.ExecAsync(kit.Db, $"ALTER DATABASE \"{database}\" CONNECTION LIMIT -1");
+        }
+    }
+
+    [Fact]
     public async Task VBM_8_a_request_waiting_for_bytes_holds_no_slot_transaction_or_lock()
     {
         var holders = new List<BuildingBlocks.Application.Admission.IAdmissionReservation>();
