@@ -41,6 +41,15 @@ public sealed class WorkspaceRegistryMigrationTests(PostgresFixture db)
                 Assert.Equal([initial], await contacts.Database.GetAppliedMigrationsAsync(Ct));
             }
 
+            // T02: the templates tables reference the registry too, so Templates returns to its schema-only initial migration
+            // as well; this exercises the TemplateLibrary Down on a disposable database.
+            await using (var templates = Module(migrator, "Templates"))
+            {
+                var initial = templates.Database.GetMigrations().First();
+                await templates.GetService<IMigrator>().MigrateAsync(initial, cancellationToken: Ct);
+                Assert.Equal([initial], await templates.Database.GetAppliedMigrationsAsync(Ct));
+            }
+
             // Messaging (F04) references the registry with ON DELETE RESTRICT FKs, so it is rolled back first,
             // in reverse migration order.
             await using (var messaging = Module(migrator, "Messaging"))
