@@ -148,7 +148,6 @@ public sealed class ListTemplatesQueryValidator : AbstractValidator<ListTemplate
     public ListTemplatesQueryValidator()
     {
         RuleFor(static q => q.Status).Must(static s => s is null || TemplateStatus.IsKnown(s)).WithErrorCode(FieldErrorCodes.InvalidFormat);
-        RuleFor(static q => q.Search).Must(static s => s is null || s.Length > 0).WithErrorCode(FieldErrorCodes.TooShort)
-            .Must(static s => s is null || RequirementFieldRules.CodePoints(s) <= TemplateMetadataPolicy.NameMaxCodePoints).WithErrorCode(FieldErrorCodes.TooLong);
+        RuleFor(static q => q.Search).Must(static s => s is null || TemplateMetadataPolicy.IsSearchTermWithinLimits(s)).WithErrorCode(FieldErrorCodes.Invalid);
     }
 }

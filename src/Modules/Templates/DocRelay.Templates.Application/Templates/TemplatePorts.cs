@@ -164,6 +164,12 @@ public sealed class TemplateAdmissionOptions
         }
     }
 
+    /// <summary>The <c>Retry-After</c> of a 429 or 503 from admission: the bounded wait rounded up (2 s, provisional).</summary>
+    public int RetryAfterSeconds { get; set; } = 2;
+
+    /// <summary>R(Content-Length), or R_max when the length is unknown (no growth top-ups, §10.3).</summary>
+    public long WriteReservationFor(long? declaredLength) => declaredLength is { } n ? WriteReservation(n) : MaxReservationBytes;
+
     public long WriteReservation(long bytes) => Math.Min((long)Math.Ceiling(WriteK * bytes) + WriteC, MaxReservationBytes);
 
     public long ReadReservation(long size) => Math.Min((long)Math.Ceiling(ReadK * size) + ReadC, MaxReservationBytes);

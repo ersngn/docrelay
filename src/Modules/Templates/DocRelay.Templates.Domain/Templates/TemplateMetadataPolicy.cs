@@ -25,4 +25,8 @@ public static class TemplateMetadataPolicy
     /// </summary>
     public static FieldViolation CheckDescription(string received, out string canonical) =>
         RequirementFieldRules.CheckText(TextMember.HelpText, received, out canonical);
+
+    /// <summary>The <c>listTemplates</c> search term: 1–160 code points (openapi.yaml), matched as received.</summary>
+    public static bool IsSearchTermWithinLimits(string term) =>
+        term is { Length: > 0 } && RequirementFieldRules.CodePoints(term) <= NameMaxCodePoints;
 }
