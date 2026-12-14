@@ -72,7 +72,7 @@ internal sealed class BodyLimitKestrelHost : IAsyncDisposable
     /// <param name="afterComposition">T02-T01: test seams installed after the production composition (for example the T02 probe).</param>
     public static async Task<BodyLimitKestrelHost> StartAsync(PostgresFixture fixture, string owner, bool debugLogs = false,
         IEnumerable<IEndpointModule>? extraModules = null, IDictionary<string, string?>? extraSettings = null,
-        Action<IServiceCollection>? afterComposition = null, bool http2Only = false)
+        Action<IServiceCollection>? afterComposition = null, bool http2Only = false, Action<KestrelServerOptions>? kestrel = null)
     {
         var db = await IsolatedDatabase.CreateAsync(fixture, owner);
         var keys = Directory.CreateTempSubdirectory("docrelay-secboot-keys-").FullName;
@@ -91,6 +91,11 @@ internal sealed class BodyLimitKestrelHost : IAsyncDisposable
             {
                 // T02-T01: cleartext HTTP/2 with prior knowledge (h2c), the HTTP/2 transport rows.
                 builder.WebHost.ConfigureKestrel(static o => o.ConfigureEndpointDefaults(static l => l.Protocols = HttpProtocols.Http2));
+            }
+
+            if (kestrel is not null)
+            {
+                builder.WebHost.ConfigureKestrel(kestrel); // T02-T01: server limits a deployment may change (for example H2-2)
             }
 
             // The shipped API log levels (and allowed hosts), then this host's settings.

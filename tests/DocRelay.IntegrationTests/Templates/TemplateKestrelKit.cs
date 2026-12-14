@@ -40,7 +40,8 @@ internal sealed class TemplateKestrelKit : IAsyncDisposable
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    public static async Task<TemplateKestrelKit> CreateAsync(PostgresFixture fixture, string owner, IDictionary<string, string?>? overrides = null, bool http2Only = false)
+    public static async Task<TemplateKestrelKit> CreateAsync(PostgresFixture fixture, string owner, IDictionary<string, string?>? overrides = null, bool http2Only = false,
+        Action<Microsoft.AspNetCore.Server.Kestrel.Core.KestrelServerOptions>? kestrel = null)
     {
         var settings = TemplateTestKit.AdmissionSettings();
         foreach (var (key, value) in overrides ?? new Dictionary<string, string?>())
@@ -48,7 +49,7 @@ internal sealed class TemplateKestrelKit : IAsyncDisposable
             settings[key] = value;
         }
 
-        var host = await BodyLimitKestrelHost.StartAsync(fixture, owner, extraSettings: settings, afterComposition: static s => TemplateProbe.Install(s), http2Only: http2Only);
+        var host = await BodyLimitKestrelHost.StartAsync(fixture, owner, extraSettings: settings, afterComposition: static s => TemplateProbe.Install(s), http2Only: http2Only, kestrel: kestrel);
         try
         {
             var session = await SignedInAsync(host);

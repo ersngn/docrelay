@@ -54,7 +54,10 @@ public sealed class TemplateKestrelHttp2Tests(PostgresFixture fixture)
     [Fact]
     public async Task H2_2_stalled_field_and_metadata_bodies_end_within_their_own_deadlines_quietly()
     {
-        await using var kit = await TemplateKestrelKit.CreateAsync(fixture, nameof(H2_2_stalled_field_and_metadata_bodies_end_within_their_own_deadlines_quietly), Scaled, http2Only: true);
+        // Kestrel's server-wide default minimum body rate (240 B/s after 5 s) would also end a stalled stream; it is disabled
+        // here, as a deployment may, so only the readers' own absolute deadlines can end it (security review MN-2).
+        await using var kit = await TemplateKestrelKit.CreateAsync(fixture, nameof(H2_2_stalled_field_and_metadata_bodies_end_within_their_own_deadlines_quietly), Scaled,
+            http2Only: true, kestrel: static o => o.Limits.MinRequestBodyDataRate = null);
         var (id, templateTag, _) = await TemplateAsync(kit);
         var start = kit.Host.Logs.Events.Count;
         foreach (var (method, path, headers, size) in new (HttpMethod, string, Dictionary<string, string>, int)[]
