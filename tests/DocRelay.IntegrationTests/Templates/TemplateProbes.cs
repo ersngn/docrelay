@@ -82,6 +82,12 @@ internal sealed class TemplateProbe : IAdmissionGateObserver
     /// <summary>RBK-1: a write step (store method name) for which the store throws instead of writing.</summary>
     public Func<string, bool>? FailAt { get; set; }
 
+    /// <summary>CO-4b: <see cref="System.Diagnostics.Stopwatch"/> timestamps at which an underlying lookup (the provider) completed.</summary>
+    public ConcurrentQueue<long> LookupCompletions { get; } = new();
+
+    /// <summary>CO-4b: exception types an underlying lookup ended with (type/inner/inner-inner).</summary>
+    public ConcurrentQueue<string> LookupErrors { get; } = new();
+
     /// <summary>Exception types the size statement threw (N-1: a cancellation is not a statement timeout).</summary>
     public ConcurrentQueue<string> MeasureErrors { get; } = new();
 
@@ -297,9 +303,21 @@ internal sealed class TemplateProbe : IAdmissionGateObserver
             inner.ResolveAsync(principalKey, workspaceId, async (services, ct) =>
             {
                 probe.LookupStarted();
-                await probe.RunAsync(ProbePoint.Lookup, workspaceId, ct).ConfigureAwait(false);
-                var result = await lookup(services, ct).ConfigureAwait(false);
-                return probe.LookupOverride?.Invoke(workspaceId) ?? result;
+                try
+                {
+                    await probe.RunAsync(ProbePoint.Lookup, workspaceId, ct).ConfigureAwait(false);
+                    var result = await lookup(services, ct).ConfigureAwait(false);
+                    return probe.LookupOverride?.Invoke(workspaceId) ?? result;
+                }
+                catch (Exception error)
+                {
+                    probe.LookupErrors.Enqueue(error.GetType().Name + "/" + error.InnerException?.GetType().Name + "/" + (error.InnerException?.InnerException?.GetType().Name ?? ""));
+                    throw;
+                }
+                finally
+                {
+                    probe.LookupCompletions.Enqueue(System.Diagnostics.Stopwatch.GetTimestamp()); // CO-4b: the provider's actual completion
+                }
             }, cancellationToken);
     }
 }

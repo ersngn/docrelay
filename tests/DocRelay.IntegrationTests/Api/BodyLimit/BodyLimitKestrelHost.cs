@@ -72,7 +72,8 @@ internal sealed class BodyLimitKestrelHost : IAsyncDisposable
     /// <param name="afterComposition">T02-T01: test seams installed after the production composition (for example the T02 probe).</param>
     public static async Task<BodyLimitKestrelHost> StartAsync(PostgresFixture fixture, string owner, bool debugLogs = false,
         IEnumerable<IEndpointModule>? extraModules = null, IDictionary<string, string?>? extraSettings = null,
-        Action<IServiceCollection>? afterComposition = null, bool http2Only = false, Action<KestrelServerOptions>? kestrel = null)
+        Action<IServiceCollection>? afterComposition = null, bool http2Only = false, Action<KestrelServerOptions>? kestrel = null,
+        Func<IsolatedDatabase, IDictionary<string, string?>>? databaseSettings = null)
     {
         var db = await IsolatedDatabase.CreateAsync(fixture, owner);
         var keys = Directory.CreateTempSubdirectory("docrelay-secboot-keys-").FullName;
@@ -128,6 +129,12 @@ internal sealed class BodyLimitKestrelHost : IAsyncDisposable
             }
 
             foreach (var (key, value) in extraSettings ?? new Dictionary<string, string?>())
+            {
+                settings[key] = value;
+            }
+
+            // T02-T01 CO-4b: settings that need the isolated database (for example a control-plane connection through a proxy).
+            foreach (var (key, value) in databaseSettings?.Invoke(db) ?? new Dictionary<string, string?>())
             {
                 settings[key] = value;
             }
