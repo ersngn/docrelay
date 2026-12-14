@@ -8,7 +8,18 @@ using DocRelay.BuildingBlocks.Application.Transactions;
 
 namespace DocRelay.BuildingBlocks.Application.Idempotency;
 
-/// <summary>The client's key plus a digest of the canonical request (route resource, payload, original If-Match).</summary>
+/// <summary>
+/// The client's key plus a digest of the canonical request (route resource, payload, original If-Match). Two modes:
+/// <list type="bullet">
+/// <item><b>Eager</b> (every command except those opted in by ADR-021): the 32-byte digest is given at construction and
+/// is unchanged by ADR-021 (decision 8).</item>
+/// <item><b>Deferred</b> (ADR-021, accepted 2026-12-14; <c>createTemplate</c> only): a write-once
+/// <see cref="FingerprintSlot"/> filled by the command's validator. <see cref="Fingerprint"/> is not available in this
+/// mode (it throws); <see cref="IdempotencyBehavior{TRequest,TResult}"/> copies the digest out with
+/// <see cref="TryCopyFingerprint"/>, and an unfilled slot fails closed.</item>
+/// </list>
+/// <see cref="ToString"/> prints the operation only: neither the key nor any digest.
+/// </summary>
 public sealed record IdempotencyRequest
 {
     public const int MinKeyLength = 16;
@@ -35,14 +46,71 @@ public sealed record IdempotencyRequest
 
         Operation = operation;
         Key = key;
-        Fingerprint = fingerprint;
+        _fingerprint = fingerprint;
     }
+
+    /// <summary>ADR-021 decision 1: the deferred path; the digest is written later into <paramref name="slot"/>.</summary>
+    public IdempotencyRequest(string operation, string key, FingerprintSlot slot)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(operation);
+        if (operation.Length > MaxOperationLength)
+        {
+            throw new ArgumentException("Operation name is too long.", nameof(operation));
+        }
+
+        if (!IsValidKey(key))
+        {
+            throw new ArgumentException("Idempotency key must be 16–120 visible ASCII characters.", nameof(key));
+        }
+
+        Operation = operation;
+        Key = key;
+        _slot = slot ?? throw new ArgumentNullException(nameof(slot));
+    }
+
+    private readonly ReadOnlyMemory<byte> _fingerprint;
+    private readonly FingerprintSlot? _slot;
 
     public string Operation { get; }
 
     public string Key { get; }
 
-    public ReadOnlyMemory<byte> Fingerprint { get; }
+    /// <summary>True for the ADR-021 deferred mode.</summary>
+    public bool IsDeferred => _slot is not null;
+
+    /// <summary>The eager digest. In the deferred mode there is none: reading it is a defect and throws (ADR-021 decision 1).</summary>
+    public ReadOnlyMemory<byte> Fingerprint => _slot is null
+        ? _fingerprint
+        : throw new InvalidOperationException("A deferred idempotency request has no eager fingerprint; use TryCopyFingerprint.");
+
+    /// <summary>
+    /// A fresh copy of the 32-byte digest: the eager one, or the deferred slot's once filled. False only for an unfilled
+    /// slot (fail closed, ADR-021 decision 7). Never returns memory over the slot's buffer.
+    /// </summary>
+    public bool TryCopyFingerprint(out byte[] digest)
+    {
+        if (_slot is null)
+        {
+            digest = _fingerprint.ToArray();
+            return true;
+        }
+
+        var copy = new byte[FingerprintSlot.Length];
+        if (_slot.TryCopyTo(copy))
+        {
+            digest = copy;
+            return true;
+        }
+
+        digest = [];
+        return false;
+    }
+
+    private bool PrintMembers(StringBuilder builder)
+    {
+        builder.Append(nameof(Operation)).Append(" = ").Append(Operation);
+        return true;
+    }
 
     /// <summary>OpenAPI: 16–120 characters. Restricted to visible ASCII so keys are safe to store and compare.</summary>
     public static bool IsValidKey(string? key) =>
@@ -204,7 +272,13 @@ public sealed class IdempotencyBehavior<TRequest, TResult>(
         var key = idempotent.Idempotency;
         var scope = new IdempotencyScope(workspaceId, IdempotencyScope.DigestActor(actor), key.Operation, key.Key);
 
-        var reservation = await store.ReserveAsync(scope, key.Fingerprint, clock.GetUtcNow() + options.ReplayWindow, cancellationToken)
+        // ADR-021 decision 7: a deferred request whose slot was never filled fails closed, before any reservation.
+        if (!key.TryCopyFingerprint(out var fingerprint))
+        {
+            return new Error(ErrorCodes.InternalError);
+        }
+
+        var reservation = await store.ReserveAsync(scope, fingerprint, clock.GetUtcNow() + options.ReplayWindow, cancellationToken)
             .ConfigureAwait(false);
 
         switch (reservation.Status)
