@@ -1,9 +1,11 @@
 # ADR-021: Deferred canonical idempotency fingerprint for field-carrying creates
 
-- **Status:** Proposed. Revision 6 of the text (T02 design revision 6, 2026-12-14). On 2026-12-14 the owner selected
-  option B′ (OD-T02-5) and accepted the architectural direction and the shared-primitive change **subject to the
-  clarifications** marked "(rev. 6)" below. The ADR stays **Proposed** until the owner explicitly accepts this corrected
-  text; nothing is implemented before that.
+- **Status:** **Accepted** (owner, 2026-12-14): the corrected revision-6 text and option B′ (OD-T02-5), on the reviewed
+  T02 design `f8b0c35b6337bb3fcde249c8ec57d89d39cab42e` and the verified `main` baseline
+  `b0368ffa551465ed3f0f7cd124aaed2a9ca7d390` (automatic push CI run 49106803505). Recorded in the local T02 design
+  branch (`task/T02-template-library-design-r7`) together with an editorial alignment of two summary statements with
+  decision 5 (no behaviour change). **Implemented only as part of the authorized T02 implementation (T02-T01), never
+  independently;** until then nothing is implemented. History: Proposed in T02 design revisions 4–6.
 - **Story:** T02 (O-T02-5, `createTemplate`). Any later use (for example K01) needs its own owner decision.
 - **Amends (on acceptance):** ADR-014 decision 4, the fingerprint input of the idempotency primitive only. The behavior
   order, the store (F04-T04), the scope, the outcomes, replay semantics and the `IIdempotentHandler` contract are
@@ -122,7 +124,7 @@
 | Authorization before replay | unchanged: `IdempotencyBehavior` runs after `AuthorizationBehavior`; a replay also runs the in-transaction membership guard (C01 §5.5) |
 | Canonical numeric and property-order equivalence | the digest covers the codec's canonical strings (ADR-020 C-1, C-2 canonical numbers; canonical member order) |
 | Stable fingerprint scope and request binding | the scope is unchanged (audience, actor digest, authorized workspace, operation, key); on both paths the digest binds the operation, route resource, envelope and original `If-Match`, and the fields canonically (canonical-v1) or byte-exactly (raw-v1); exact inputs in decision 4 |
-| Validation and error precedence | unchanged: 400 before any reservation (no slot read); 422 (raw-v1 or canonical-v1 digest) reserves, then the handler fails, the reservation is abandoned and the unit of work rolls back; no receipt (decision 5) |
+| Validation and error precedence | unchanged (decision 5): any validator failure, a 400 or a validator-classified 422, never reserves and leaves the slot unread; only handler-classified 422s (codec relation problems with the raw-v1 digest, list-rule problems with the canonical-v1 digest) reserve, then the reservation is abandoned and the unit of work rolls back; no receipt |
 | Stale preconditions and replay | the original `If-Match` is in the digest; an identical retry after the ETag advanced replays the receipt's resource in its current state; a different `If-Match` is a different fingerprint (409) |
 | Atomic reservation, effect, receipt, outbox | unchanged (F04-T04): reservation, business rows, receipt and outbox rows share the tenant transaction |
 | Validator outcome non-retention | unchanged; MEM-1 weak-reference test, with a control that retains the outcome |
@@ -148,7 +150,8 @@
     slot-mode `Fingerprint`, which throws) exposes the buffer (API surface test, and `MemoryMarshal.TryGetArray` on
     every exposed memory value fails); two concurrent fills: exactly one succeeds;
   - `If-Match`: absent, a stray value, multiple values and `*` on `createTemplate` follow the decision 4 normalization;
-  - status: a 400 (and any validator 422) leaves the reservation table untouched and the slot unread; a 422 (raw-v1 and canonical-v1) leaves no
+  - status: any validator failure (a 400 or a validator-classified 422) leaves the reservation table untouched and the
+    slot unread; a handler-classified 422 (raw-v1 and canonical-v1) leaves no
     reservation and no receipt after rollback; a corrected retry with the same key gives 201;
   - existing commands' digests unchanged (golden digests computed on `b0368ff` for fixed inputs);
   - `ParseList` called twice per fresh request and once per replay; no tenant unit of work active and no data-source

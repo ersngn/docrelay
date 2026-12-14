@@ -8,6 +8,9 @@
     only, and **F04-T04** is the durable PostgreSQL implementation.
   - **The dependency plan** this ADR refers to is governed by ADR-015 (**Accepted** 2026-11-29, gate
     `GATE-ADR015`).
+- **Amended by ADR-021 (accepted 2026-12-14):** decision 4's fingerprint input for the opted-in `createTemplate`
+  command only (deferred canonical digest from the validator); every other command keeps the eager fingerprint, and the
+  behaviour order, store, scope, outcomes and replay semantics are unchanged. Effective with the T02 implementation.
 - **Date:** 2026-11-29
 - **Owner:** product/engineering owner
 - **Story:** F03 — API pipeline ve sözleşme (F03-T01..T03)
