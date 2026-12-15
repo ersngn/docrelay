@@ -57,8 +57,12 @@ public sealed class TemplateIdempotencyParseTests(PostgresFixture fixture) : IAs
         Assert.False(calls[0].UnitOfWorkActive, "the validator's parse (the fill follows it) ran inside a unit of work");
         Assert.True(calls[1].UnitOfWorkActive, "positive control: the handler's parse runs inside the unit of work");
 
-        // The runtime pool: the pool whose connection the handler's unit of work holds (positive control: at least one in use).
-        var runtime = calls[1].UsedByPool.Where(static p => p.Value > 0 && p.Key.Contains("docrelay_app", StringComparison.Ordinal)).Select(static p => p.Key).ToList();
+        // The runtime pool: this test's own database's pool whose connection the handler's unit of work holds (positive control:
+        // at least one in use). Npgsql's metrics are process-wide, so pools of tests running in parallel against their own
+        // isolated databases are excluded by the database name (CI 49526048189: a parallel test's runtime pool was in use).
+        var database = $"Database={kit.Db.Name}";
+        var runtime = calls[1].UsedByPool.Where(p => p.Value > 0 && p.Key.Contains("docrelay_app", StringComparison.Ordinal)
+            && p.Key.Split(';').Any(part => string.Equals(part.Trim(), database, StringComparison.OrdinalIgnoreCase))).Select(static p => p.Key).ToList();
         Assert.True(runtime.Count >= 1, "positive control: no runtime-pool connection in use during the handler's parse; pools: "
             + string.Join("; ", calls[1].UsedByPool.Select(static p => $"{Redact(p.Key)}={p.Value}")));
         Assert.All(runtime, pool => Assert.Equal(0, calls[0].UsedByPool.GetValueOrDefault(pool)));
