@@ -142,10 +142,13 @@ public sealed class TemplateCalibrationCharacterization(PostgresFixture fixture)
             return list;
         }
 
+        // Holders per workspace: 4 at read k 4 (12 × 42 MiB requested, 11 fit M); 3 at read k 5 (9 × 52 MiB fit M, and
+        // W_cap = 192 MiB admits 3 per workspace, so every holder is limited by M, not by its workspace).
+        var perWorkspace = int.Parse(Environment.GetEnvironmentVariable("T02_SAT_HOLDERS_PER_WS") ?? "4", CultureInfo.InvariantCulture);
         var holders = new List<(Client Client, Guid Workspace, Guid Template)>();
         for (var w = 0; w < 3; w++)
         {
-            holders.AddRange(await Workspace(4));
+            holders.AddRange(await Workspace(perWorkspace));
         }
 
         var probes = new List<List<(Client Client, Guid Workspace, Guid Template)>>();
@@ -171,7 +174,7 @@ public sealed class TemplateCalibrationCharacterization(PostgresFixture fixture)
 
         // A: before saturation a maximal read is admitted (full client speed), once per holder workspace.
         var markA = run.Mark();
-        foreach (var w in new[] { 0, 4, 8 })
+        foreach (var w in new[] { 0, perWorkspace, 2 * perWorkspace })
         {
             await Row("A-before", holders[w].Client.StreamAsync(HttpMethod.Get, Draft(holders[w].Workspace, holders[w].Template), Rate.Unlimited));
         }
@@ -332,6 +335,33 @@ public sealed class TemplateCalibrationCharacterization(PostgresFixture fixture)
             }
         }
 
+        // Option 2 verification (T02_ADM_MIX=1): the two workloads that exceeded the option-1 factors (escape-heavy write,
+        // k 8.71; ASCII read, k 4.78) run under the same contention: two escape-heavy writers and two ASCII-compact draft
+        // readers, each a workspace owner of its own workspace.
+        var mix = Environment.GetEnvironmentVariable("T02_ADM_MIX") == "1";
+        var escapeBody = mix ? EscapeHeavyBody() : [];
+        var escapeWriters = new List<(Client Client, Guid Workspace, Guid Template, string Tag)>();
+        var asciiReaders = new List<(Client Client, Guid Workspace, Guid Template)>();
+        if (mix)
+        {
+            for (var i = 0; i < 2; i++)
+            {
+                var (c, ws) = await run.WorkspaceClientAsync();
+                var (t, tag) = await c.TemplateAsync(ws);
+                escapeWriters.Add((c, ws, t, tag));
+            }
+
+            var ascii = Workloads.Build("ascii-compact");
+            for (var i = 0; i < 2; i++)
+            {
+                var (c, ws) = await run.WorkspaceClientAsync();
+                var (t, tag) = await c.TemplateAsync(ws);
+                var put = await c.SendAsync(HttpMethod.Put, Draft(ws, t), TemplateKestrelKit.Bytes(ascii), new() { ["If-Match"] = tag });
+                Assert.Equal(200, put.Status);
+                asciiReaders.Add((c, ws, t));
+            }
+        }
+
         var contacts = new List<(Client Client, Guid Workspace)>();
         for (var i = 0; i < 4; i++)
         {
@@ -375,6 +405,42 @@ public sealed class TemplateCalibrationCharacterization(PostgresFixture fixture)
             }));
         }
 
+        for (var w = 0; w < escapeWriters.Count; w++)
+        {
+            var index = w;
+            load.Add(Task.Run(async () =>
+            {
+                var (client, ws, t, tag) = escapeWriters[index];
+                while (!done.IsCancellationRequested)
+                {
+                    try
+                    {
+                        Guard();
+                    }
+                    catch (CalibrationStopException)
+                    {
+                        Interlocked.Exchange(ref writeStop, 1);
+                        return;
+                    }
+
+                    var r = await client.SendAsync(HttpMethod.Put, Draft(ws, t), TemplateKestrelKit.Bytes(escapeBody), new() { ["If-Match"] = tag });
+                    stats.Add("escape-heavy-write", r);
+                    tag = r.Status == 200 ? r.ETag ?? tag : tag;
+                }
+            }));
+        }
+
+        foreach (var (client, ws, t) in asciiReaders)
+        {
+            load.Add(Task.Run(async () =>
+            {
+                while (!done.IsCancellationRequested)
+                {
+                    stats.Add("ascii-read", await client.SendAsync(HttpMethod.Get, Draft(ws, t), null));
+                }
+            }));
+        }
+
         foreach (var (client, ws) in contacts)
         {
             load.Add(Task.Run(async () =>
@@ -408,13 +474,24 @@ public sealed class TemplateCalibrationCharacterization(PostgresFixture fixture)
 
         // Recovery: a maximal write and a maximal page at full speed are admitted once the load stops.
         await Task.Delay(1000, Ct);
-        var (rc, rws, rt, rtag) = writers[0];
-        var recoveryWrite = await rc.SendAsync(HttpMethod.Put, Draft(rws, rt), TemplateKestrelKit.Bytes(body), new() { ["If-Match"] = rtag });
+        // The draft's current tag is read first (the writers' last tags are local to their loops).
+        var (rc, rws, rt, _) = writers[0];
+        var current = await rc.SendAsync(HttpMethod.Get, Draft(rws, rt), null);
+        var recoveryWrite = await rc.SendAsync(HttpMethod.Put, Draft(rws, rt), TemplateKestrelKit.Bytes(body), new() { ["If-Match"] = current.ETag! });
+        object? recoveryEscapeWrite = null;
+        if (mix)
+        {
+            var (ec, ews, et, _) = escapeWriters[0];
+            var escapeCurrent = await ec.SendAsync(HttpMethod.Get, Draft(ews, et), null);
+            var r = await ec.SendAsync(HttpMethod.Put, Draft(ews, et), TemplateKestrelKit.Bytes(escapeBody), new() { ["If-Match"] = escapeCurrent.ETag! });
+            recoveryEscapeWrite = new { r.Status, Code = CodeOf(r.Text) };
+        }
+
         var recoveryPage = await pageA.StreamAsync(HttpMethod.Get, pagePath, Rate.Unlimited);
         return new
         {
-            pages = pageResults, window, stats = stats.Report(), writersStoppedByDiskGuard = writeStop == 1,
-            recoveryWrite = new { recoveryWrite.Status, Code = CodeOf(recoveryWrite.Text) }, recoveryPage,
+            mix, pages = pageResults, window, stats = stats.Report(), writersStoppedByDiskGuard = writeStop == 1,
+            recoveryWrite = new { recoveryWrite.Status, Code = CodeOf(recoveryWrite.Text) }, recoveryEscapeWrite, recoveryPage,
         };
     }
 
@@ -630,6 +707,33 @@ public sealed class TemplateCalibrationCharacterization(PostgresFixture fixture)
             Assert.Equal(200, put.Status);
             readers.Add((await run.MemberAsync(ws, "member"), ws, id));
             readers.Add((await run.MemberAsync(ws, "admin"), ws, id));
+        }
+
+        // Option 2 verification (T02_ADM_MIX=1): the two workloads that exceeded the option-1 factors (escape-heavy write,
+        // k 8.71; ASCII read, k 4.78) run under the same contention: two escape-heavy writers and two ASCII-compact draft
+        // readers, each a workspace owner of its own workspace.
+        var mix = Environment.GetEnvironmentVariable("T02_ADM_MIX") == "1";
+        var escapeBody = mix ? EscapeHeavyBody() : [];
+        var escapeWriters = new List<(Client Client, Guid Workspace, Guid Template, string Tag)>();
+        var asciiReaders = new List<(Client Client, Guid Workspace, Guid Template)>();
+        if (mix)
+        {
+            for (var i = 0; i < 2; i++)
+            {
+                var (c, ws) = await run.WorkspaceClientAsync();
+                var (t, tag) = await c.TemplateAsync(ws);
+                escapeWriters.Add((c, ws, t, tag));
+            }
+
+            var ascii = Workloads.Build("ascii-compact");
+            for (var i = 0; i < 2; i++)
+            {
+                var (c, ws) = await run.WorkspaceClientAsync();
+                var (t, tag) = await c.TemplateAsync(ws);
+                var put = await c.SendAsync(HttpMethod.Put, Draft(ws, t), TemplateKestrelKit.Bytes(ascii), new() { ["If-Match"] = tag });
+                Assert.Equal(200, put.Status);
+                asciiReaders.Add((c, ws, t));
+            }
         }
 
         var contacts = new List<(Client Client, Guid Workspace)>();
@@ -1061,6 +1165,25 @@ public sealed class TemplateCalibrationCharacterization(PostgresFixture fixture)
             }
 
             await File.WriteAllLinesAsync(stem + "-cgroup.jsonl", _cgroup.Select(static c => JsonSerializer.Serialize(new { c.Ms, c.Current, c.Peak, c.Rss, c.Stat })), Ct);
+
+            // The API's warning, error and critical log entries (console format: a level line, then indented lines),
+            // so that any 5xx of a run can be attributed afterwards. Synthetic data only.
+            var keep = false;
+            var entries = new List<string>();
+            foreach (var line in (await Docker(["logs", Name], allowStderr: true)).Split('\n'))
+            {
+                if (line.Length >= 5 && line[4] == ':' && line[..4] is "info" or "dbug" or "trce" or "warn" or "fail" or "crit")
+                {
+                    keep = line[..4] is "warn" or "fail" or "crit";
+                }
+
+                if (keep)
+                {
+                    entries.Add(line);
+                }
+            }
+
+            await File.WriteAllLinesAsync(stem + "-api-warnings.log", entries, Ct);
             return Path.GetFileName(stem);
         }
 
