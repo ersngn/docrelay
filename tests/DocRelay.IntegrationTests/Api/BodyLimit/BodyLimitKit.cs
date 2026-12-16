@@ -327,13 +327,30 @@ internal readonly record struct BodyServerSide(int Status, long AppRead, string?
 internal sealed class BodyRecorder
 {
     private readonly ConcurrentDictionary<string, TaskCompletionSource<BodyServerSide>> _results = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, TaskCompletionSource> _closed = new(StringComparer.Ordinal);
 
     public void Record(string id, BodyServerSide result) => Slot(id).TrySetResult(result);
 
     public Task<BodyServerSide> WaitAsync(string id) => Slot(id).Task.WaitAsync(TimeSpan.FromSeconds(60), BodyLimitKit.Ct);
 
+    /// <summary>
+    /// Records that the server's transport closed a connection (Kestrel's <c>ConnectionContext.ConnectionClosed</c>, which
+    /// fires once the socket has been shut down). Only the Kestrel host installs the connection recorder that calls it.
+    /// </summary>
+    public void RecordClosed(string connectionId) => Closed(connectionId).TrySetResult();
+
+    /// <summary>True when the server closes <paramref name="connectionId"/> within <paramref name="bound"/> (it waits for the event; no sleep).</summary>
+    public async Task<bool> ClosedWithinAsync(string connectionId, TimeSpan bound)
+    {
+        var closed = Closed(connectionId).Task;
+        return await Task.WhenAny(closed, Task.Delay(bound, BodyLimitKit.Ct)) == closed;
+    }
+
     private TaskCompletionSource<BodyServerSide> Slot(string id) =>
         _results.GetOrAdd(id, static _ => new TaskCompletionSource<BodyServerSide>(TaskCreationOptions.RunContinuationsAsynchronously));
+
+    private TaskCompletionSource Closed(string connectionId) =>
+        _closed.GetOrAdd(connectionId, static _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
 }
 
 /// <summary>

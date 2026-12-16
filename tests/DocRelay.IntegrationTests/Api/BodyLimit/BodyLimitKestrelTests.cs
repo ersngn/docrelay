@@ -548,6 +548,12 @@ public sealed class BodyLimitKestrelTests(PostgresFixture fixture) : IAsyncLifet
         Assert.Equal(small1.Server.ConnectionId, small2.Server.ConnectionId);
 
         var large = await client.SendAsync(route.Path, PiecesBody.Large(Opening(route), 1_000_000, "@example.test\"}"), withToken: false);
+
+        // The server closes the oversized request's connection instead of draining it. Wait (bounded) for that close before
+        // the next request: the 403 carries no "Connection: close", so the client may otherwise reuse the pooled connection
+        // before it has seen the close, and that request would be lost with it (TEST-STABILITY-01, T02-T01 evidence §20.6).
+        Assert.True(await _host.Recorder.ClosedWithinAsync(large.Server.ConnectionId, TimeSpan.FromSeconds(30)),
+            $"T-B23 {name}: the server did not close the oversized request's connection {large.Server.ConnectionId} within 30 s");
         var next = await client.SendAsync(route.Path, PiecesBody.Of(Legit(route)), withToken: false);
         Report($"T-B23 {name} 1 MB: {large}; connection {large.Server.ConnectionId}, next request on {next.Server.ConnectionId}");
         Assert.Equal(403, large.Server.Status);

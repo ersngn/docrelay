@@ -11,6 +11,7 @@ using DocRelay.Identity.Infrastructure.Verification;
 using DocRelay.IntegrationTests.Database;
 using DocRelay.IntegrationTests.Identity;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
@@ -110,7 +111,16 @@ internal sealed class BodyLimitKestrelHost : IAsyncDisposable
             ApiHost.ConfigureServices(builder);
             Identity.PasswordHashStatementGuard.Install(builder.Services);
             DispatchCounter.Install(builder.Services);
-            builder.Services.AddSingleton<BodyRecorder>();
+            var recorder = new BodyRecorder();
+            builder.Services.AddSingleton(recorder);
+            // Test-only connection recorder: each connection's transport close (T-B23 waits for it). The production host
+            // configures no Kestrel endpoint defaults, so this replaces none.
+            builder.WebHost.ConfigureKestrel(options => options.ConfigureEndpointDefaults(listen => listen.Use(next => connection =>
+            {
+                var connectionId = connection.ConnectionId;
+                connection.ConnectionClosed.Register(() => recorder.RecordClosed(connectionId));
+                return next(connection);
+            })));
             builder.Services.AddSingleton<BodyLimitProbe>();
             builder.Services.AddSingleton<IStartupFilter, BodyRecorderStartupFilter>();
             builder.Services.AddSingleton<IStartupFilter, BodySeamStartupFilter>();

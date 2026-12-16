@@ -178,14 +178,26 @@ public sealed class RequirementFieldCheckTextAllocationTests
 /// </summary>
 public sealed class RequirementFieldPathAllocationTests
 {
+    /// <summary>
+    /// The minimum of five warmed measurements. A parse rents buffers from the process-wide <c>ArrayPool</c>; another thread
+    /// (or pool trimming) can take them between measurements and make one call allocate a fresh buffer (TEST-STABILITY-01,
+    /// T02-T01 evidence §20.6). Such misses only add bytes to some calls, while a prefix-dependent path string adds bytes to
+    /// every call, so the minimum keeps the exact comparison's sensitivity.
+    /// </summary>
     private static long Allocated(string prefix, byte[] input)
     {
         _ = RequirementFieldTestData.Codec.ParseList(input, prefix, 10);
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        var outcome = RequirementFieldTestData.Codec.ParseList(input, prefix, 10);
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-        Assert.True(outcome.Succeeded);
-        return allocated;
+        var minimum = long.MaxValue;
+        for (var i = 0; i < 5; i++)
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var outcome = RequirementFieldTestData.Codec.ParseList(input, prefix, 10);
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.True(outcome.Succeeded);
+            minimum = Math.Min(minimum, allocated);
+        }
+
+        return minimum;
     }
 
     [Fact]
