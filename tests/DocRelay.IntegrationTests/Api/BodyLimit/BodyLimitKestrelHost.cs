@@ -89,12 +89,6 @@ internal sealed class BodyLimitKestrelHost : IAsyncDisposable
                 ApplicationName = typeof(ApiEntryPoint).Assembly.GetName().Name,
             });
             builder.WebHost.UseKestrel().UseUrls("http://127.0.0.1:0");
-            if (http2Only)
-            {
-                // T02-T01: cleartext HTTP/2 with prior knowledge (h2c), the HTTP/2 transport rows.
-                builder.WebHost.ConfigureKestrel(static o => o.ConfigureEndpointDefaults(static l => l.Protocols = HttpProtocols.Http2));
-            }
-
             if (kestrel is not null)
             {
                 builder.WebHost.ConfigureKestrel(kestrel); // T02-T01: server limits a deployment may change (for example H2-2)
@@ -150,25 +144,35 @@ internal sealed class BodyLimitKestrelHost : IAsyncDisposable
             builder.Services.AddSingleton(recorder);
             // Test-only connection recorder (T-B23): each connection's close, and whether the server initiated it (its HTTP
             // processing ended before it observed any end from the client). The production host configures no Kestrel
-            // endpoint defaults, so this replaces none.
-            builder.WebHost.ConfigureKestrel(options => options.ConfigureEndpointDefaults(listen => listen.Use(next => async connection =>
+            // endpoint defaults, so this replaces none. Kestrel keeps only the last ConfigureEndpointDefaults action, so every
+            // endpoint default of this host is set here, in the one action: T02-T01's cleartext HTTP/2 with prior knowledge
+            // (h2c) for the HTTP/2 transport rows, then the recorder.
+            builder.WebHost.ConfigureKestrel(options => options.ConfigureEndpointDefaults(listen =>
             {
-                var connectionId = connection.ConnectionId;
-                var input = new ClientEndObservingReader(connection.Transport.Input);
-                connection.Transport = new DuplexPipe(input, connection.Transport.Output);
-                var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                connection.ConnectionClosed.Register(static state => ((TaskCompletionSource)state!).TrySetResult(), closed);
-                try
+                if (http2Only)
                 {
-                    await next(connection);
+                    listen.Protocols = HttpProtocols.Http2;
                 }
-                finally
+
+                listen.Use(next => async connection =>
                 {
-                    var serverInitiated = !input.ClientEndObserved;
-                    _ = closed.Task.ContinueWith(_ => recorder.RecordClosed(connectionId, serverInitiated), CancellationToken.None,
-                        TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-                }
-            })));
+                    var connectionId = connection.ConnectionId;
+                    var input = new ClientEndObservingReader(connection.Transport.Input);
+                    connection.Transport = new DuplexPipe(input, connection.Transport.Output);
+                    var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    connection.ConnectionClosed.Register(static state => ((TaskCompletionSource)state!).TrySetResult(), closed);
+                    try
+                    {
+                        await next(connection);
+                    }
+                    finally
+                    {
+                        var serverInitiated = !input.ClientEndObserved;
+                        _ = closed.Task.ContinueWith(_ => recorder.RecordClosed(connectionId, serverInitiated), CancellationToken.None,
+                            TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                    }
+                });
+            }));
             builder.Services.AddSingleton<BodyLimitProbe>();
             builder.Services.AddSingleton<IStartupFilter, BodyRecorderStartupFilter>();
             builder.Services.AddSingleton<IStartupFilter, BodySeamStartupFilter>();
