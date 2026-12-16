@@ -113,13 +113,26 @@ internal sealed class BodyLimitKestrelHost : IAsyncDisposable
             DispatchCounter.Install(builder.Services);
             var recorder = new BodyRecorder();
             builder.Services.AddSingleton(recorder);
-            // Test-only connection recorder: each connection's transport close (T-B23 waits for it). The production host
-            // configures no Kestrel endpoint defaults, so this replaces none.
-            builder.WebHost.ConfigureKestrel(options => options.ConfigureEndpointDefaults(listen => listen.Use(next => connection =>
+            // Test-only connection recorder (T-B23): each connection's close, and whether the server initiated it (its HTTP
+            // processing ended before it observed any end from the client). The production host configures no Kestrel
+            // endpoint defaults, so this replaces none.
+            builder.WebHost.ConfigureKestrel(options => options.ConfigureEndpointDefaults(listen => listen.Use(next => async connection =>
             {
                 var connectionId = connection.ConnectionId;
-                connection.ConnectionClosed.Register(() => recorder.RecordClosed(connectionId));
-                return next(connection);
+                var input = new ClientEndObservingReader(connection.Transport.Input);
+                connection.Transport = new DuplexPipe(input, connection.Transport.Output);
+                var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                connection.ConnectionClosed.Register(static state => ((TaskCompletionSource)state!).TrySetResult(), closed);
+                try
+                {
+                    await next(connection);
+                }
+                finally
+                {
+                    var serverInitiated = !input.ClientEndObserved;
+                    _ = closed.Task.ContinueWith(_ => recorder.RecordClosed(connectionId, serverInitiated), CancellationToken.None,
+                        TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                }
             })));
             builder.Services.AddSingleton<BodyLimitProbe>();
             builder.Services.AddSingleton<IStartupFilter, BodyRecorderStartupFilter>();

@@ -548,16 +548,26 @@ public sealed class BodyLimitKestrelTests(PostgresFixture fixture) : IAsyncLifet
         Assert.Equal(small1.Server.ConnectionId, small2.Server.ConnectionId);
 
         var large = await client.SendAsync(route.Path, PiecesBody.Large(Opening(route), 1_000_000, "@example.test\"}"), withToken: false);
-
-        // The server closes the oversized request's connection instead of draining it. Wait (bounded) for that close before
-        // the next request: the 403 carries no "Connection: close", so the client may otherwise reuse the pooled connection
-        // before it has seen the close, and that request would be lost with it (TEST-STABILITY-01, T02-T01 evidence §20.6).
-        Assert.True(await _host.Recorder.ClosedWithinAsync(large.Server.ConnectionId, TimeSpan.FromSeconds(30)),
-            $"T-B23 {name}: the server did not close the oversized request's connection {large.Server.ConnectionId} within 30 s");
-        var next = await client.SendAsync(route.Path, PiecesBody.Of(Legit(route)), withToken: false);
-        Report($"T-B23 {name} 1 MB: {large}; connection {large.Server.ConnectionId}, next request on {next.Server.ConnectionId}");
         Assert.Equal(403, large.Server.Status);
         Assert.Equal(0, large.Server.AppRead);
+
+        // The server closes the oversized request's connection instead of draining it: the close is observed (bounded wait)
+        // and attributed to the server, which ended the connection before it saw any end (FIN or reset) from the client. The
+        // first client stays undisposed until the end of the test, so its disposal cannot cause the close.
+        var closedByServer = await _host.Recorder.ClosedWithinAsync(large.Server.ConnectionId, TimeSpan.FromSeconds(30));
+        Assert.True(closedByServer is not null,
+            $"T-B23 {name}: the server did not close the oversized request's connection {large.Server.ConnectionId} within 30 s");
+        Assert.True(closedByServer == true,
+            $"T-B23 {name}: the oversized request's connection {large.Server.ConnectionId} was ended by the client, not closed by the server");
+
+        // The server then still serves: a follow-up request through a fresh, independent client (its own connection pool).
+        // This verifies the server's close and its subsequent availability. It deliberately does not test when the first
+        // client's pool evicts the closed connection: the 403 carries no "Connection: close", so that client can reuse the
+        // connection before it has seen the close and lose the request (TEST-STABILITY-01; T02-T01 evidence §20.6).
+        using var fresh = await _host.ClientAsync();
+        var next = await fresh.SendAsync(route.Path, PiecesBody.Of(Legit(route)), withToken: false);
+        Report($"T-B23 {name} 1 MB: {large}; connection {large.Server.ConnectionId} closed by the server, next request on {next.Server.ConnectionId}");
+        Assert.Equal(403, next.Server.Status);
         Assert.NotEqual(large.Server.ConnectionId, next.Server.ConnectionId);
     }
 
