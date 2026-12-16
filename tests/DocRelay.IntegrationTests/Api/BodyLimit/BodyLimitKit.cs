@@ -327,13 +327,110 @@ internal readonly record struct BodyServerSide(int Status, long AppRead, string?
 internal sealed class BodyRecorder
 {
     private readonly ConcurrentDictionary<string, TaskCompletionSource<BodyServerSide>> _results = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<bool>> _closed = new(StringComparer.Ordinal);
 
     public void Record(string id, BodyServerSide result) => Slot(id).TrySetResult(result);
 
     public Task<BodyServerSide> WaitAsync(string id) => Slot(id).Task.WaitAsync(TimeSpan.FromSeconds(60), BodyLimitKit.Ct);
 
+    /// <summary>
+    /// Records a closed connection: the server's HTTP processing of it ended and its transport closed (Kestrel's
+    /// <c>ConnectionContext.ConnectionClosed</c>). <paramref name="serverInitiated"/>: the server ended it before it had
+    /// observed any end (FIN or reset) from the client. Only the Kestrel host installs the connection recorder that calls it.
+    /// </summary>
+    public void RecordClosed(string connectionId, bool serverInitiated) => Closed(connectionId).TrySetResult(serverInitiated);
+
+    /// <summary>
+    /// Waits (bounded; no sleep) for <paramref name="connectionId"/> to close. Null when it did not close within
+    /// <paramref name="bound"/>; otherwise whether the server initiated the close.
+    /// </summary>
+    public async Task<bool?> ClosedWithinAsync(string connectionId, TimeSpan bound)
+    {
+        try
+        {
+            return await Closed(connectionId).Task.WaitAsync(bound, BodyLimitKit.Ct);
+        }
+        catch (TimeoutException)
+        {
+            return null;
+        }
+    }
+
     private TaskCompletionSource<BodyServerSide> Slot(string id) =>
         _results.GetOrAdd(id, static _ => new TaskCompletionSource<BodyServerSide>(TaskCreationOptions.RunContinuationsAsynchronously));
+
+    private TaskCompletionSource<bool> Closed(string connectionId) =>
+        _closed.GetOrAdd(connectionId, static _ => new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously));
+}
+
+/// <summary>
+/// The server's view of one connection's input: whether the server observed the client's end of it (FIN: a completed read;
+/// reset: <see cref="Microsoft.AspNetCore.Connections.ConnectionResetException"/>). Everything else passes through unchanged.
+/// </summary>
+internal sealed class ClientEndObservingReader(System.IO.Pipelines.PipeReader inner) : System.IO.Pipelines.PipeReader
+{
+    private volatile bool _observed;
+
+    public bool ClientEndObserved => _observed;
+
+    public override async ValueTask<System.IO.Pipelines.ReadResult> ReadAsync(CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return Observe(await inner.ReadAsync(cancellationToken));
+        }
+        catch (Microsoft.AspNetCore.Connections.ConnectionResetException)
+        {
+            _observed = true;
+            throw;
+        }
+    }
+
+    public override bool TryRead(out System.IO.Pipelines.ReadResult result)
+    {
+        try
+        {
+            if (!inner.TryRead(out result))
+            {
+                return false;
+            }
+
+            Observe(result);
+            return true;
+        }
+        catch (Microsoft.AspNetCore.Connections.ConnectionResetException)
+        {
+            _observed = true;
+            throw;
+        }
+    }
+
+    public override void AdvanceTo(SequencePosition consumed) => inner.AdvanceTo(consumed);
+
+    public override void AdvanceTo(SequencePosition consumed, SequencePosition examined) => inner.AdvanceTo(consumed, examined);
+
+    public override void CancelPendingRead() => inner.CancelPendingRead();
+
+    public override void Complete(Exception? exception = null) => inner.Complete(exception);
+
+    public override ValueTask CompleteAsync(Exception? exception = null) => inner.CompleteAsync(exception);
+
+    private System.IO.Pipelines.ReadResult Observe(System.IO.Pipelines.ReadResult result)
+    {
+        if (result.IsCompleted)
+        {
+            _observed = true;
+        }
+
+        return result;
+    }
+}
+
+internal sealed class DuplexPipe(System.IO.Pipelines.PipeReader input, System.IO.Pipelines.PipeWriter output) : System.IO.Pipelines.IDuplexPipe
+{
+    public System.IO.Pipelines.PipeReader Input => input;
+
+    public System.IO.Pipelines.PipeWriter Output => output;
 }
 
 /// <summary>
