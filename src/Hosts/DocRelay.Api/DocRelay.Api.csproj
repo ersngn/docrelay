@@ -6,6 +6,12 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- T02-T01: the approved development configuration (option 2, 1.5 GiB reference) is never published. A published host
+         has no Templates admission pool, so its Templates routes fail closed (503). -->
+    <Content Update="appsettings.Development.json" CopyToPublishDirectory="Never" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../../BuildingBlocks/Infrastructure/DocRelay.BuildingBlocks.Infrastructure.csproj" />
     <ProjectReference Include="../../BuildingBlocks/Endpoints/DocRelay.BuildingBlocks.Endpoints.csproj" />
     <ProjectReference Include="../../Modules/Identity/DocRelay.Identity.Infrastructure/DocRelay.Identity.Infrastructure.csproj" />

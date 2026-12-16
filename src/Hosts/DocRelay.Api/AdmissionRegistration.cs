@@ -11,8 +11,9 @@ namespace DocRelay.Api;
 /// <summary>
 /// The API host's admission services (T02 design §10.8; OD-T02-16): one process-local gate and one lookup coalescer, the
 /// request-scoped <see cref="IAdmissionContext"/>, and startup feasibility (FEAS-1, -2, -4, -7, -8, C1–C4) that refuses an
-/// infeasible configuration. No pool is configured by default: every number is provisional until the T02-T01 calibration
-/// gate, so production configuration ships none, and a route whose pool is missing fails closed (503).
+/// infeasible configuration. No pool is configured by default and no production value is approved, so the shipped
+/// configuration has none and a route whose pool is missing fails closed (503). The approved development configuration
+/// (T02-T01 option 2, 1.5 GiB reference container) is <c>appsettings.Development.json</c>, which is never published.
 /// </summary>
 public static class AdmissionRegistration
 {

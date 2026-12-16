@@ -108,8 +108,9 @@ public interface ITemplateStore
 }
 
 /// <summary>
-/// The Templates admission policy (design §10.3, §21.4, §22.16): reservation functions and S_max. Every value is
-/// provisional until the T02-T01 calibration gate; test-only values are used before it.
+/// The Templates admission policy (design §10.3, §21.4, §22.16): reservation functions and S_max. The defaults below are
+/// provisional test values. The owner-approved development configuration (option 2, T02-T01 closeout 2026-12-16) is the
+/// API's <c>appsettings.Development.json</c>; no production value is approved.
 /// </summary>
 public sealed class TemplateAdmissionOptions
 {
