@@ -1,227 +1,224 @@
 # TEST-STABILITY-01 — Inherited test stabilization (T_B23, path-allocation test)
 
-- **Kind:** owner-authorized work package. Authorized by the owner directive "T02-T01 Closeout and Feature-First MVP
-  Development" (2026-12-16), §3. Not a backlog item and not a plan change; it gets no `progress.json` entry. It
-  implements the two proposals in `docs/evidence/T02-T01.md` §20.7, which is on the PR #70 branch, unmerged.
+- **Kind:** owner-authorized work package, not a backlog item. It gets no `progress.json` entry.
+  - Authorized by "T02-T01 Closeout and Feature-First MVP Development" (2026-12-16) §3.
+  - Revised by "TEST-STABILITY-01 Final Closeout" (2026-12-16) §1.
+  - It implements the proposals in `docs/evidence/T02-T01.md` §20.6–§20.7, which are on the PR #70 branch.
 - **Base:** `main` `b0368ffa551465ed3f0f7cd124aaed2a9ca7d390` (PR #69 merge). Automatic push run 49106803505 `CI gate`
   succeeded on it. The manual baseline run 49550228299 failed on T_B23; the diagnosis is in T02-T01 §20.6.
 - **Branch:** `task/TEST-STABILITY-01-inherited-test-stabilization`.
-- **Risk: MEDIUM** (§2: test-infrastructure change). T_B23 guards SEC-BOOTSTRAP-01's resource-protection invariant, so
-  `security-reviewer` runs as well as `code-reviewer`. No assertion is removed, loosened or skipped, and one is added.
-- **Single writer:** T02-T01 (PR #70, draft, head `f9ba719`) is paused while this package is active (directive §3). It
-  resumes after this PR is merged and automatic main CI is green.
+- **Risk: MEDIUM** (test-infrastructure change). T_B23 guards SEC-BOOTSTRAP-01's resource-protection invariant, so
+  `security-reviewer` runs as well as `code-reviewer`.
+- **Single writer:** T02-T01 (PR #70, draft, head `f9ba719`) is paused while this package is active. It resumes after
+  this PR is merged and automatic main CI is green.
 
-## 1. Plan
+## 1. Scope and acceptance criteria
 
-**Scope** (test code only):
+**Scope** (test code only; no file under `src/` changes):
 - `tests/DocRelay.IntegrationTests/Api/BodyLimit/BodyLimitKestrelHost.cs`;
-- `tests/DocRelay.IntegrationTests/Api/BodyLimit/BodyLimitKit.cs` (`BodyRecorder`);
+- `tests/DocRelay.IntegrationTests/Api/BodyLimit/BodyLimitKit.cs` (`BodyRecorder`, connection observation);
 - `tests/DocRelay.IntegrationTests/Api/BodyLimit/BodyLimitKestrelTests.cs` (T_B23 only);
-- `tests/DocRelay.UnitTests/Templates/RequirementFieldTrimCharacterizationTests.cs` (`RequirementFieldPathAllocationTests`
-  only);
+- `tests/DocRelay.UnitTests/Templates/RequirementFieldTrimCharacterizationTests.cs`
+  (`RequirementFieldPathAllocationTests` only);
 - this file.
 
-**Acceptance criteria** (directive §3):
+**T_B23** (final closeout directive §1):
 
 | # | Criterion |
 |---|---|
-| AC-1 | T_B23 records the server's actual connection-close event |
-| AC-2 | T_B23 asserts that the oversized request's connection is closed |
-| AC-3 | T_B23 waits for that event with a bounded wait before the follow-up request |
-| AC-4 | Every existing T_B23 security assertion is kept (403, 0 bytes read by the application, a different connection for the follow-up) |
-| AC-5 | No arbitrary sleeps, no retries, no increased test timeout, no skipped tests, no production middleware or server behaviour changes |
-| AC-6 | The allocation test takes the minimum of five warmed measurements per prefix and keeps exact equality |
-| AC-7 | The deterministic pooled-buffer interference reproduction is verified |
-| AC-8 | The eager path-string negative control is still detected |
-| AC-9 | §20.7 bounded verification: T_B23 diagnostic loop ≥ 1 000 iterations with and without CPU load, 0 failures; the T_B23 negative control (a host that drains and keeps the connection alive) fails on AC-2; independent review |
-| AC-10 | The verification campaign runs once; a failure is reported, not investigated open-endedly or retried |
+| R-1 | Separate the server connection-close check deterministically from client connection-pool reuse (no `Socket.Poll` synchronization) |
+| R-2 | Keep the small-body same-connection reuse control |
+| R-3 | Keep the oversized request's server-side 403 and 0 application bytes read |
+| R-4 | Keep the explicit server connection-close assertion |
+| R-5 | The close is attributable to the server, not to the client's disposal |
+| R-6 | After the server close, the follow-up goes through a fresh, independent connection pool |
+| R-7 | Keep the follow-up request and the different-connection assertion |
+| R-8 | Document that this verifies the server's close and subsequent availability, not the original pool's eviction timing |
+| R-9 | No production change, arbitrary sleep, automatic retry, increased timeout, skipped test or weakened security assertion |
+| R-10 | One campaign: 1 000 iterations without and 1 000 with CPU load, with zero lost requests and the failed request recorded; the server-drain negative control; SEC-BOOTSTRAP-01 NC1 and NC7 targeted at T_B23; an independent review of the final delta. A failure stops the package |
 
-**Non-goals:**
-- the missing `Connection: close` on SEC-BOOTSTRAP-01's 403 (production behaviour; recorded as deferred in T02-T01);
-- other flaky or environment failures (for example the Playwright apt 403 in `BrowserCorsTests`);
-- any other test-infrastructure improvement;
+**Allocation test** (first directive §3; unchanged since the first round, and its campaign is not repeated):
+
+| # | Criterion |
+|---|---|
+| A-1 | Minimum of five warmed measurements per prefix; exact equality kept |
+| A-2 | The deterministic pooled-buffer interference reproduction is verified |
+| A-3 | The eager path-string negative control is still detected |
+
+**Non-goals:** these stay deferred, with their existing obligations open:
+- the production `Connection: close` on SEC-BOOTSTRAP-01's 403;
+- the Npgsql client timeout mapping;
+- GC or memory work;
+- test-infrastructure redesign;
+- further calibration;
+- the `BrowserCorsTests` environment failures;
 - PR #70.
 
-**Test list:**
-- T_B23 (4 routes);
-- the `BodyLimitKestrelTests` class;
-- `RequirementFieldPathAllocationTests`;
-- the temporary verification diagnostics and mutations in §3 (never committed);
-- the full backend suite through the automatic PR CI.
+## 2. Changes (final head; T_B23 revision commit `67b99ff`)
 
-## 2. Changes
+**T_B23 — what it verifies.** T_B23 checks that the server closes the oversized request's connection and then still
+serves new connections. It deliberately does not check when the original client's pool evicts the closed connection.
 
-**T_B23.**
-- The Kestrel test host installs a test-only connection middleware through
-  `ConfigureKestrel(o => o.ConfigureEndpointDefaults(listen => listen.Use(...)))`. For each connection it registers on
-  the transport's `ConnectionContext.ConnectionClosed` token and records the connection id in `BodyRecorder`.
-  - That token fires once the transport has shut the socket down. This is later than the return of the HTTP connection
-    loop, so the close has already been sent to the client.
-  - The production host configures no Kestrel endpoint defaults (`grep` over `src/` and `tests/` finds none before this
-    change), so the call replaces nothing.
-- `BodyRecorder.ClosedWithinAsync(connectionId, bound)` waits for that record. It uses `Task.WhenAny` with a
-  `Task.Delay` bound and is cancelled with the test; it does not sleep.
-- T_B23 asserts `ClosedWithinAsync(large.Server.ConnectionId, 30 s)` before it sends the follow-up request. The existing
-  assertions are unchanged.
-  - The 30 s bound is new. It is not an increase of any existing timeout: the recorder's 60 s wait and the client's
-    90 s are unchanged.
-  - The connection id is `HttpContext.Connection.Id`, which the recorder already stores per request. The passing run in
-    §3 shows it equals the transport's `ConnectionContext.ConnectionId`.
+The 403 carries no `Connection: close` (deferred production behaviour). A keep-alive client can therefore reuse the
+connection before it has seen the close and lose that request. That race made the previous test flaky: about 2.5 % per
+sequence locally, and 3 of 4 routes in CI run 49622067061.
 
-**Allocation test.** `Allocated` warms up once as before, then takes five measurements and returns the minimum. Every
-measured parse must still succeed, and the assertion is still exact equality between the two prefixes.
+**T_B23 — the sequence:**
+1. Two small unread bodies on one client must share a connection (the reuse control, unchanged).
+2. The 1 MB body: server status 403 and 0 bytes read by the application (unchanged; now asserted first).
+3. A bounded wait of 30 s for the server-side close record of that connection.
+   - It asserts that the connection closed ("did not close … within 30 s" otherwise).
+   - It asserts that the server initiated the close ("ended by the client, not closed by the server" otherwise).
+   - The first client is not disposed until the test ends.
+4. A follow-up request through a new client (`_host.ClientAsync()` creates its own `SocketsHttpHandler`, so its own pool).
+   - Server status 403 (an added assertion).
+   - A different connection from the oversized request (kept for continuity; with a fresh pool it no longer carries the
+     invariant, which the close assertions now carry).
 
-No production file changed (`git diff --name-only b0368ff...HEAD -- src` is empty).
+**Close recording and attribution** (test host only):
+- A Kestrel connection middleware is installed with `ConfigureEndpointDefaults`. The production host configures no
+  endpoint defaults, so it replaces nothing.
+- It wraps each connection's transport input in `ClientEndObservingReader`. That reader notes whether the server ever
+  observed the client's end of the connection: a completed read (FIN) or a `ConnectionResetException` (reset).
+- When the server's HTTP processing of the connection ends, the middleware fixes `serverInitiated` = "no client end
+  observed". When the transport's `ConnectionClosed` fires, it records the close with that flag in `BodyRecorder`.
+- `ClosedWithinAsync` waits with `Task.WaitAsync(bound, Ct)`. It returns null on timeout and cancels its timer.
 
-## 3. Verification (run once)
+**Allocation test** (commit `954cb46`, unchanged since): `Allocated` warms up once, takes five measurements and returns
+the minimum. Every parse must still succeed, and the two prefixes must still be exactly equal.
 
-Implementation commit `954cb462dfdb343a660619510be2b7326c2f57bb` (tests only). SDK 10.0.405, macOS arm64 (8 cores),
-Docker 29.3.1, Testcontainers PostgreSQL. The temporary diagnostics and mutations below were never committed. The
-mutations were restored with `git checkout` after each run, and the working tree was clean afterwards. Raw outputs are
-in the session scratchpad (`ts01/`).
+## 3. Verification of the final revision (one campaign, head `67b99ff`)
 
-**Result: the campaign FAILED on AC-9.** The T_B23 loop had 6 failures in 2 000 iterations (the criterion is 0). Per
-directive §3 it was not re-run or investigated further.
+Environment: SDK 10.0.405, macOS arm64 (8 cores), Docker 29.3.1, Testcontainers PostgreSQL.
+- Temporary diagnostics and mutations were never committed.
+- Each mutation was built fresh, with exit code 0 checked, and then restored with `git checkout`. Afterwards there were
+  no tracked changes.
+- Raw outputs are in the session scratchpad (`ts01/tb23-loop-rev2.jsonl`, `ts01/tb23-controls-rev2.txt`).
+
+**Result: every criterion passed.**
 
 | # | Check | Result |
 |---|---|---|
-| V-1 | `dotnet build` of both test projects | 0 warnings, 0 errors |
-| V-2 | `BodyLimitKestrelTests` class (T_B23 × 4 routes and the rest of the class) | 168 / 168 passed |
-| V-3 | `RequirementFieldPathAllocationTests` | 1 / 1 passed |
-| V-4 | T_B23 loop, no load: the stabilized sequence (two small unread bodies, the 1 MB body, the bounded close wait, the follow-up), 1 000 iterations, fresh client each, routes rotating | **998 passed, 2 failed** |
-| V-5 | the same, 16 busy threads | **996 passed, 4 failed** |
-| V-6 | T_B23 negative control: Kestrel drains the oversized body and keeps the connection alive | **detected**: all 4 routes fail on the new assertion ("the server did not close the oversized request's connection … within 30 s", after 30.2–30.5 s), with 4 oversized bodies drained. Mutation: after the pipeline, the recorder lifts an unread oversized body's `MaxRequestBodySize`, so Kestrel drains it itself |
-| V-7 | AC-7 reproduction on the former single measurement: another thread drains the shared 512-byte pool buffers before the measurement | fails with **expected 12 032, actual 11 496**, the exact CI values |
-| V-8 | AC-7 on the new minimum of five, with the same drain before measurement 3 of prefix `"f"` | passes. Prefix `"f"` measured 11 496, 11 496, **12 032**, 11 496, 11 496; the 190-character prefix 11 496 five times |
-| V-9 | AC-8: the codec builds an eager path string (`new ProblemPath(pathPrefix, index).Of("label")`) per field in the success path | **detected**: fails with expected 11 656, actual 13 160 |
+| F-1 | Build of both test projects | 0 warnings, 0 errors |
+| F-2 | `DocRelay.IntegrationTests.Api.BodyLimit` (210 tests, including T_B23 × 4 routes) | 210 / 210 passed |
+| F-3 | `RequirementFieldPathAllocationTests` | 1 / 1 passed |
+| F-4 | Loop, no load: the revised T_B23 sequence 1 000 times, fresh clients, routes rotating; each failure recorded by stage | **1 000 / 1 000 passed**: 0 lost requests, 0 "not server-initiated", 0 close timeouts (122 s) |
+| F-5 | The same, 16 busy threads | **1 000 / 1 000 passed**, 0 failures of any kind (957 s) |
+| F-6 | Server-drain negative control: the recorder lifts an unread oversized body's limit, so Kestrel drains it and keeps the connection alive | detected: 4 / 4 routes fail with "did not close … within 30 s" |
+| F-7 | SEC-BOOTSTRAP-01 NC1, once per route: that route's `WithRequestBodyLimit` marker removed | detected: only that route fails, on "did not close … within 30 s" (register, verify, resend, session); the other 3 pass each time |
+| F-8 | SEC-BOOTSTRAP-01 NC7: a middleware after routing and before CSRF buffers the body | detected: 4 / 4 routes fail on the large request's status (expected 403, actual 413) |
+| F-9 | Attribution control (both reviews' request): the F-6 drain, plus the test disposes the first client before the close wait | detected: 4 / 4 routes fail with "ended by the client, not closed by the server" |
 
-**V-4 and V-5 in detail.**
-- Every failure is the same kind: one of the iteration's four requests never reached the server, so the recorder's
-  60 s wait timed out. The diagnostic did not record which request it was. Per directive §3 that was not re-run to
-  find out.
-- No failure was a false pass. No iteration found the follow-up on the oversized request's connection, saw the close
-  wait time out, or saw a status or bytes-read deviation. The server-side invariant (403, 0 bytes read by the
-  application) held in all 2 000 iterations.
-- What the client saw for the oversized request: a complete 403 in 271 (no load) and 676 (load) iterations, and a
-  transport error while still uploading in the rest.
-- For comparison, the unchanged test on the baseline (T02-T01 §20.6) failed 5 in 200 without load and 3 in 200 under
-  load. The change lowers the observed rate from 1.5–2.5 % to 0.2–0.4 % per run of the sequence. It does not remove the
-  race.
-- Probable cause, consistent with both reviewers' findings (§4), but not verified here: Kestrel's
-  `ConnectionContext.ConnectionClosed` fires when the server's receive loop ends. That need not be after the FIN has
-  reached the client, so a client can still reuse the pooled connection after the event.
+- **What the client saw for the oversized request in F-4 and F-5:** a complete 403 in 125 and 691 iterations, and a
+  transport error while still uploading in 875 and 309. Both paths passed every time.
+- **`dotnet format whitespace --verify-no-changes`** on the changed files reports three whitespace issues on lines
+  outside this change (`BodyLimitKestrelTests.cs:596` and `BodyLimitKit.cs:111`, from SEC-BOOTSTRAP-01 commit `26fe229`).
+  They were left untouched. CI does not run `dotnet format`.
 
-**Harness defects in my own verification tooling.** These produced no results and are not counted as runs:
-- the first loop attempt did not compile (my diagnostic violated analyzer xUnit1051);
-- the first allocation-control attempt passed an option the test platform rejects, so 0 tests ran (exit code 5);
-- mutation V-8 twice failed to build because of a string literal in my control script. The stale binary that then ran
-  was discarded; V-8 counts only from a build with exit code 0;
-- the first V-6 mutation drained the body by hand (`CopyToAsync`) and hung after the first oversized request. It was
-  stopped, the file restored, and replaced by V-6 as recorded.
+**Allocation test (first round, on `954cb46`; the implementation is unchanged, so these are not repeated):**
+- **A-2, the reproduction:** another thread drains the shared 512-byte pool buffers before the former single
+  measurement. It fails with 12 032 vs 11 496, the exact CI values.
+- **A-2, the new test under the same interference:** with the drain before one of the five measurements it passes.
+  Prefix `"f"` measured 11 496, 11 496, 12 032, 11 496, 11 496, and the long prefix 11 496 five times.
+- **A-3:** an eager path string in the codec's success path is detected (11 656 vs 13 160).
 
 **Acceptance criteria:**
 
-| AC | Status |
-|---|---|
-| AC-1 | met in substance. The recorded event is the server transport's observation that the connection closed; it does not attribute who closed it (security review Minor-1) |
-| AC-2, AC-3, AC-4, AC-6 | met (§2; both reviews) |
-| AC-5 | met. No sleep, retry, timeout increase or skip; no file under `src/` changed |
-| AC-7 | met (V-7, V-8) |
-| AC-8 | met (V-9) |
-| AC-9 | **not met**: 6 / 2 000 loop failures. The negative control is detected (V-6). Independent review: done |
-| AC-10 | met. One campaign; the failure is reported and nothing was re-run |
+| # | Status | Evidence |
+|---|---|---|
+| R-1 | met | §2; F-4, F-5 |
+| R-2, R-3, R-4 | met | §2; F-2; F-6 – F-8 |
+| R-5 | met | F-9 shows the attribution check fails when the client ends the connection; F-4 and F-5 never attributed a close to the client |
+| R-6, R-7 | met | §2; F-2 |
+| R-8 | met | `BodyLimitKestrelTests.cs` comment at the follow-up; §2 |
+| R-9 | met | no `src/` change (`git diff --name-only b0368ff...HEAD -- src` is empty); no sleep, retry or skip; the recorder's 60 s and the client's 90 s are unchanged; the 30 s close bound is new |
+| R-10 | met | F-4 – F-9; §4 |
+| A-1, A-2, A-3 | met | first round (above) |
 
 ## 4. Reviews
 
-Both reviews ran on the immutable head `954cb46`, in a clean detached checkout, with the diff file
-`TEST-STABILITY-01-954cb46.diff`. Neither reviewer ran anything.
+**Final delta** (`954cb46..67b99ff`, plus the full test diff from `main`): reviewed on the immutable head `67b99ff` in a
+clean detached checkout. Neither reviewer ran anything.
 
-**`code-reviewer` (Sonnet): no Blocker or Major.**
-- Minor: the server's close event does not prove the client has seen the FIN, so the flake is narrowed, not provably
-  eliminated. V-4 and V-5 confirm this.
-- Minor: `ClosedWithinAsync` never cancels its delay timer. Optional to fix.
-- Nit: nothing enforces the comment that the host replaces no production endpoint defaults.
+**`code-reviewer`:**
+- **Major, conditional on the loop:** the attribution could report a false "ended by the client" if the client's reaction
+  reached the server before its HTTP processing ended. **Cleared by F-4 and F-5:** 0 of 2 000.
+- **Minor:** the attribution means "no client end observed before the server's processing ended". That is the
+  definition used in §2. Its negative control was requested and is F-9.
+- **Minor:** a server abort that completes the input could be counted as a client end. That would produce a false
+  failure, never a false pass, and it did not occur in F-4 and F-5.
+- **Minor:** the evidence was stale. This file is the fix.
+- **Nits:** the different-connection assertion is near-tautological (noted in §2); `_closed` grows per connection.
 
-**`security-reviewer` (session model): no Blocker or Major.**
-- Minor-1: `ConnectionClosed` fires when the receive loop ends, whoever closes. The comments and AC-1 claim more than
-  that.
-- Minor-2: `ConfigureEndpointDefaults` replaces any earlier defaults instead of chaining them. It suggests `Listen(...)`
-  or a guard test.
-- Minor-3: the AC-7 to AC-10 evidence was not in the revision it reviewed (this section is it). The SEC-BOOTSTRAP-01
-  NC1 and NC7 rows that list T_B23 now describe the old test.
-- Minor-4: the same residual race as the code review's first Minor.
-- Nits: a cancelled run reports a misleading "did not close"; `_closed` grows per connection; the minimum of five
-  lowers but does not remove the allocation flake.
+**`security-reviewer`:** no Blocker or Major.
+- **Minor-1:** the attribution branch needed a negative control (F-9).
+- **Minor-2:** stale evidence (this file).
+- **Minor-3:** SEC-BOOTSTRAP-01's T-B23, NC1 and NC7 rows describe the old test. Deferred: that record is not edited
+  here. The revised T-B23 and its NC1 and NC7 results are recorded in §2 and in F-7 and F-8.
+- **Nits:**
+  - the different-connection assertion is near-tautological;
+  - `ConfigureEndpointDefaults` replaces rather than chains (none exist in `src/`);
+  - `_closed` grows per connection.
+- **Pre-existing gap, for tracking:** neither the old nor the revised T_B23 detects a server that drains the whole body
+  and then closes. Kestrel's own drain bypasses the application byte counter. Not a regression. A fix needs separate
+  authorization.
 
-**Reproduction requests:**
-- Run: the code review's 1–4 and the security review's R3 and R5 (first two items) are V-4 to V-9.
-- Not run:
-  - R1 and R2 (re-running SEC-BOOTSTRAP-01's NC1 and NC7 against T_B23);
-  - R4 (attributing the close through Debug logs);
-  - R5's third item (a drain before all five measurements, expected to fail).
+**Reproduction requests:** all were run (F-4 to F-9).
 
-  They go beyond the §20.7 campaign the owner authorized, and the campaign had already failed. They are listed for the
-  owner.
+**First round (`954cb46`):** neither review found a Blocker or Major. Both identified the residual client-pool race that
+the first campaign then measured (§5).
 
-The Minors were not fixed: AC-9 failed, so the approach itself needs the owner's decision first (§7).
+**Deferred non-blocking items** (Minor and Nit, no code change):
+- the SEC-BOOTSTRAP-01 evidence note (Minor-3);
+- `ConfigureEndpointDefaults` chaining;
+- the growth of `_closed`;
+- the near-tautological different-connection assertion;
+- the pre-existing drain-then-close gap.
 
-## 5. CI
+## 5. History: first revision (`954cb46`) and its failed campaign
 
-Not run. The branch was not pushed and no PR was opened, because the verification campaign failed AC-9 (§3, §7).
+The first design waited for the server's close event and then reused the original client.
+- **Loop:** 998 / 1 000 passed with no load and 996 / 1 000 with load. Each failure was a request that never reached the
+  server. The race was narrowed (baseline: 5 / 200 and 3 / 200) but not removed, so the package stopped and was
+  reported.
+- **What held:** the drain negative control was detected, and the allocation criteria passed.
+- **Not counted as runs:** harness defects in my verification tooling. They were a diagnostic compile error, an
+  unsupported test-platform option, a control that failed to build twice, and a hand-written drain control that hung.
+  None produced a result.
+- **Owner's response:** the revision in §2.
 
-## 6. Owner directive record (2026-12-16)
+## 6. CI
 
-The directive is recorded here because this is the first package it authorizes. Its T02-T01 decisions (§1, §2, §4) are
-recorded in `docs/evidence/T02-T01.md` on the PR #70 branch when T02-T01 resumes. Summary:
-- **§1 calibration decisions:**
-  - Option 2 is approved as the development configuration, with a 1.5 GiB (1 536 MiB) API reference container.
-  - The values: M 480 MiB; write k 10; read k 5; c 1 MiB; R_max and R_top 80 MiB; P_cap/P_u/W_cap/U_cap 96/96/192/192
-    MiB; S_max 11 534 336 bytes; statement timeout 15 s; T_pre_max 120 s; T_resp_max 300 s. All other settings are
-    unchanged.
-  - Committing these development defaults is authorized within T02-T01. The ~12 s pre-header margin is accepted for
-    development. The calibration campaign is closed.
-- **§2:** a list of deferred production-readiness findings to record in T02-T01. The Npgsql timeout mapping is not
-  changed.
+The automatic change-aware PR run on the head commit is the gate; its result is reported in the PR description (recording it here would need another commit and another run). No manual run is needed: the change is backend tests and documentation only.
+
+## 7. Owner directives recorded (2026-12-16)
+
+**"T02-T01 Closeout and Feature-First MVP Development".** Its T02-T01 decisions are recorded in
+`docs/evidence/T02-T01.md` when T02-T01 resumes.
+- **§1:** Option 2 is approved as the development configuration, with a 1.5 GiB (1 536 MiB) API reference container.
+  - Values: M 480 MiB; write k 10; read k 5; c 1 MiB; R_max and R_top 80 MiB; P_cap/P_u/W_cap/U_cap 96/96/192/192 MiB;
+    S_max 11 534 336 bytes; statement timeout 15 s; T_pre_max 120 s; T_resp_max 300 s. Everything else is unchanged.
+  - Committing these development defaults is authorized within T02-T01.
+  - The ~12 s pre-header margin is accepted for development.
+  - Calibration is closed.
+- **§2:** deferred production-readiness findings to record in T02-T01. The Npgsql timeout mapping is unchanged.
 - **§3:** this package.
-- **§4:** completing PR #70 after this package merges.
-- **§5–§7:** the feature-first engineering policy, the delivery sequence (T02-T01 closeout → T02-T02 → T02-T03 → T02
-  completion → T03 → W02 → D01-T04) and the reporting format.
-- No deployment, merge, completion-record fabrication or human-gate closure is authorized.
+- **§4:** completing PR #70 after it.
+- **§5–§7:** the feature-first policy, the delivery sequence and the reporting format.
 
-**Proposed minimum canonical workflow update** (directive §7). This is not made here; it needs the owner's approval as
-a separate documentation change. Add a short section to `docs/development/DEVELOPMENT_WORKFLOW.md`, "Delivery
-priorities", that states:
-- the priority order of directive §5 (working functionality, acceptance criteria, security and tenant isolation, data
-  integrity and truthful outcomes, contract compatibility, required tests and CI, maintainability, optional performance);
-- that unsolicited foundation remediation, redesigns, broad refactoring, benchmark or stress campaigns, extra mutation
-  campaigns beyond mandatory invariant checks, and speculative scale work are not started without an owner instruction;
-- that a performance finding interrupts a task only when it violates an applicable mandatory requirement or creates a
+**"TEST-STABILITY-01 Final Closeout":**
+- the T_B23 revision (§1–§3 here);
+- the allocation test kept unchanged, with no separate PR;
+- the deferred items listed in §1 non-goals;
+- the Delivery Priorities proposal kept in the evidence only;
+- submission for owner merge approval, without merge.
+- The delivery sequence is T02-T01 → T02-T02 → T02-T03 → T02 completion → T03.
+
+**Proposed Delivery Priorities section** (not applied; a separate documentation change would need the owner's
+approval). Add to `docs/development/DEVELOPMENT_WORKFLOW.md`:
+- the priority order of the feature-first directive §5;
+- no unsolicited foundation, redesign, refactoring, benchmark, stress, extra mutation or speculative-scale work without
+  an owner instruction;
+- a performance finding interrupts a task only when it violates an applicable mandatory requirement or creates a
   material risk;
-- that non-blocking Minor and Nit findings are deferred with a traceable record.
-
-The existing §2 risk table, §6 merge criteria and §7 stop rules already cover the rest of directive §5.
-
-## 7. Owner decision required (stop point)
-
-AC-9 failed, so the package stops here, unpushed: nothing was pushed and no PR was opened. Commit `954cb46` and this
-evidence stay local on the branch. PR #70 remains paused.
-
-**Allocation test.** It met every criterion (V-3, V-7 to V-9). It could go forward alone if the owner wants it
-separated.
-
-**T_B23 options:**
-1. **(Recommended) A client-side wait, test-only.**
-   - Keep the server close assertion. In addition, the test client captures its socket through
-     `SocketsHttpHandler.ConnectCallback`.
-   - Before the follow-up, it waits with `Socket.Poll(bound, SelectRead)` until the client's own socket has received
-     the server's FIN. That is a kernel event wait, not a sleep. A socket the client already discarded counts as
-     closed.
-   - After that, the pool's reuse check sees EOF synchronously and cannot reuse the connection, which removes the race
-     rather than narrowing it.
-   - It deviates from §20.7, so it needs authorization. The same campaign would then run once: ≥ 1 000 iterations with
-     and without load, the drain negative control, and a review.
-2. **Production change (out of this package's scope).** Send `Connection: close` on a response after which the server
-   will close an unread oversized body's connection. That fixes every keep-alive client, but it changes SEC-BOOTSTRAP-01
-   behaviour and needs its own authorized package.
-3. **Accept as is.** The change lowers the local rate (V-4, V-5), but CI runners failed T_B23 much more often (3 of 4
-   routes in run 49622067061), so automatic CI would probably stay intermittently red.
+- non-blocking Minor and Nit findings are deferred with a traceable record.
