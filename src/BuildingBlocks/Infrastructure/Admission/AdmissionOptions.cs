@@ -4,8 +4,9 @@ using Microsoft.Extensions.Options;
 namespace DocRelay.BuildingBlocks.Infrastructure.Admission;
 
 /// <summary>
-/// One admission pool (design §10.3, §21.5 B, §22.4.2). Every number is <b>provisional</b> until the T02-T01 calibration
-/// gate (§10.9); the defaults below are the design's proposed shares and counts, never approved production values. Byte
+/// One admission pool (design §10.3, §21.5 B, §22.4.2). The defaults below are the design's proposed shares and counts,
+/// never approved production values; the only approved pool is the development configuration (T02-T01 option 2, the API's
+/// <c>appsettings.Development.json</c>). Byte
 /// values are absolute; the illustrative shares (P 20 %, W 40 %, U 40 % of M) are applied by configuration.
 /// </summary>
 public sealed class AdmissionPoolOptions

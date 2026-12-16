@@ -1,3 +1,4 @@
+using System.Xml.Linq;
 using DocRelay.Api;
 using DocRelay.BuildingBlocks.Application.Admission;
 using DocRelay.BuildingBlocks.Infrastructure.Admission;
@@ -90,6 +91,44 @@ public sealed class DevelopmentAdmissionConfigurationTests
         var small = new AdmissionOptionsValidator(demands, () => HeapAt(512 * MiB)).Validate(null, admission);
         Assert.True(small.Failed);
         Assert.Contains(small.Failures!, f => f.Contains("FEAS-4", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Development_file_holds_exactly_the_approved_keys_and_nothing_else()
+    {
+        // "Everything else unchanged": any further key (slots, queues, lookup bounds, K, rates) fails here, so every other
+        // setting keeps its class default.
+        var expected = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Admission:BaselineHeapBytes"] = "100663296",
+            ["Admission:HeadroomShare"] = "0.25",
+            ["Admission:Pools:templates:BudgetBytes"] = "503316480",
+            ["Admission:Pools:templates:LargestReservationBytes"] = "83886080",
+            ["Admission:Pools:templates:PrincipalBytes"] = "100663296",
+            ["Admission:Pools:templates:PrincipalUnattributedBytes"] = "100663296",
+            ["Admission:Pools:templates:WorkspaceBytes"] = "201326592",
+            ["Admission:Pools:templates:UnattributedBytes"] = "201326592",
+            ["Templates:Admission:WriteK"] = "10",
+            ["Templates:Admission:WriteC"] = "1048576",
+            ["Templates:Admission:ReadK"] = "5",
+            ["Templates:Admission:ReadC"] = "1048576",
+            ["Templates:Admission:MaxReservationBytes"] = "83886080",
+            ["Templates:Admission:MaxVersionBytes"] = "11534336",
+            ["Templates:Admission:PreHeaderDeadline"] = "00:02:00",
+            ["Templates:Admission:ResponseDeadlineMax"] = "00:05:00",
+        };
+        var file = new ConfigurationBuilder().AddJsonFile(Path.Combine(ApiContentRoot, "appsettings.Development.json")).Build();
+        var actual = file.AsEnumerable().Where(static e => e.Value is not null).ToDictionary(static e => e.Key, static e => e.Value!, StringComparer.Ordinal);
+        Assert.Equal(expected.OrderBy(static e => e.Key, StringComparer.Ordinal), actual.OrderBy(static e => e.Key, StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void Development_file_is_never_published()
+    {
+        // Second safeguard next to the environment name: a published host never contains the development configuration.
+        var project = XDocument.Load(Path.Combine(ApiContentRoot, "DocRelay.Api.csproj"));
+        Assert.Contains(project.Descendants("Content"), static c =>
+            (string?)c.Attribute("Update") == "appsettings.Development.json" && (string?)c.Attribute("CopyToPublishDirectory") == "Never");
     }
 
     [Fact]

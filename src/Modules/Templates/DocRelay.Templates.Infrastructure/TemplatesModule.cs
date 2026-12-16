@@ -18,8 +18,9 @@ namespace DocRelay.Templates.Infrastructure;
 
 /// <summary>
 /// Composition of the Templates module (T02-T01): the codec (T01), the tenant context and store, the nine operations with
-/// the T02 authorizer and validators, the version loader (VBM) and the admission policy. The policy's numbers are provisional
-/// until the calibration gate; FEAS-6 is checked here at startup.
+/// the T02 authorizer and validators, the version loader (VBM) and the admission policy. The policy's class defaults are
+/// provisional test values; the approved development configuration is the API's <c>appsettings.Development.json</c> and no
+/// production value is approved. FEAS-6 is checked here at startup.
 /// </summary>
 public sealed class TemplatesModule : IModule
 {
@@ -77,7 +78,7 @@ public sealed class TemplatesModule : IModule
         services.AddRequestAuthorizer<ListTemplateVersionMeasuresQuery, TemplateAuthorizer>();
     }
 
-    /// <summary>The provisional policy, overridable by configuration (test-only values before the calibration gate).</summary>
+    /// <summary>The policy: provisional class defaults, overridden by configuration (development: option 2, T02-T01 §21).</summary>
     internal static TemplateAdmissionOptions ReadAdmissionOptions(IConfigurationSection section)
     {
         var o = new TemplateAdmissionOptions();

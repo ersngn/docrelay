@@ -232,7 +232,9 @@ The focus is usable end-to-end MVP workflows.
 7. maintainability;
 8. optional performance.
 
-This order never lowers a gate. The risk levels (§2), the flow per level (§3), the review severity and merge criteria (§6),
+The order allocates effort; it never resolves a conflict. Where functionality conflicts with security, tenant
+isolation, data integrity or truthful outcomes, the safer option applies or the owner decides. This order never lowers a
+gate. The risk levels (§2), the flow per level (§3), the review severity and merge criteria (§6),
 the stop rules (§7) and every CLAUDE.md invariant apply unchanged. A Blocker or Major, an unmet mandatory acceptance
 criterion, and a failed required CI check still block, whatever their place in the list.
 
@@ -241,6 +243,9 @@ criterion, and a failed required CI check still block, whatever their place in t
   refactoring, benchmark or stress campaigns, mutation campaigns beyond the mandatory invariant checks, micro-optimizations
   or speculative scale work.
 - **Performance.** A performance finding interrupts a task only when it violates an applicable mandatory requirement or
-  creates a material risk.
-- **Non-blocking findings.** Minor and Nit findings are deferred with a traceable record (the evidence file, the PR, or
-  a tracked issue). §6 still applies: in HIGH work, a Minor that touches a stated invariant is fixed or listed for the owner.
+  creates a material risk. Resource-exhaustion and availability bounds (for example request-body limits, admission
+  budgets, connection or memory exhaustion) are security findings, not optional performance.
+- **Non-blocking findings.** Minor and Nit findings that are not fixed may be deferred, as §6 allows: a Minor with a
+  tracked follow-up (a tracked issue, or an open item in the evidence file that the owner sees), a Nit with a record in the
+  evidence file or the PR. §6 still applies: in HIGH work, a Minor that touches a stated invariant is fixed or listed for
+  the owner.

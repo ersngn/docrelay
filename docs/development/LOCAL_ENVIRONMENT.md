@@ -359,11 +359,17 @@ The Templates routes run only when a `templates` admission pool is configured. W
 - **Reference container:** 1.5 GiB (1 536 MiB) for the API.
   - Startup feasibility (FEAS-4) uses the runtime's default GC limit, 75 % of the container limit:
     480 MiB ≤ (1 152 − 96) × 0.75 = 792 MiB.
-  - 1 GiB starts, but was not reliable under the combined maximal load. 512 MiB is refused at startup.
+  - The startup check does not enforce the reference: it admits any container of about 981 MiB or more
+    (480 ≤ (0.75 · C − 96) × 0.75).
+  - 1 GiB therefore starts, but was not reliable under the combined maximal load. 512 MiB is refused at startup.
   - Without a container limit, the machine's memory applies.
   - Do not set GC limits for this.
-- **Elsewhere** (`Testing`, `Production`, any published host): no pool. The file is never published
-  (`CopyToPublishDirectory="Never"`) and no production value is approved.
+- **Any environment other than `Development`, and any published host:** no pool.
+  - The file is never published (`CopyToPublishDirectory="Never"`, guarded by a unit test), and no production value is
+    approved.
+  - Build outputs do contain it, including the test projects' through their project reference. A host started as
+    `Development` from such an output loads it. For example, the Worker hosts that tests start as `Development` read its
+    `Templates:Admission` values.
 - Changing any value needs a new owner decision.
 
 ### Timing characterization (I01-T03, ADR-015 A4.13)
