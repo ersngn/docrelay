@@ -67,7 +67,7 @@ public sealed class ApiHostTests(WebApplicationFactory<ApiEntryPoint> factory) :
     /// scheme (sign-in is I02); every route is anonymous, rate limited and CSRF-protected (no exemption).
     /// </summary>
     [Fact]
-    public async Task Production_host_has_only_the_business_session_scheme_and_maps_only_the_identity_workspaces_and_contacts_routes()
+    public async Task Production_host_has_only_the_business_session_scheme_and_maps_only_the_identity_workspaces_contacts_and_templates_routes()
     {
         var schemes = (await factory.Services.GetRequiredService<Microsoft.AspNetCore.Authentication.IAuthenticationSchemeProvider>().GetAllSchemesAsync()).ToList();
         var defaultScheme = await factory.Services.GetRequiredService<Microsoft.AspNetCore.Authentication.IAuthenticationSchemeProvider>().GetDefaultAuthenticateSchemeAsync();
@@ -82,16 +82,33 @@ public sealed class ApiHostTests(WebApplicationFactory<ApiEntryPoint> factory) :
         Assert.Equal([global::DocRelay.Identity.Endpoints.Sessions.BusinessSessionAuthenticationHandler.SchemeName], schemes.Select(s => s.Name));
         Assert.Equal(global::DocRelay.Identity.Endpoints.Sessions.BusinessSessionAuthenticationHandler.SchemeName, defaultScheme?.Name);
         Assert.Equal(
-            // W01 adds the three Workspaces operations and C01 the six Contacts operations (authenticated: none is in the
-            // anonymous list below). Ordinal order.
-            ["DELETE /api/v1/auth/session", "GET /api/v1/auth/csrf", "GET /api/v1/auth/session", "GET /api/v1/workspaces/",
-             "GET /api/v1/workspaces/{workspaceId:guid}", "GET /api/v1/workspaces/{workspaceId:guid}/contacts/",
+            // W01 adds the three Workspaces operations, C01 the six Contacts operations and T02 the nine Templates operations
+            // (authenticated: none is in the anonymous list below). Ordinal order.
+            ["DELETE /api/v1/auth/session",
+             "GET /api/v1/auth/csrf",
+             "GET /api/v1/auth/session",
+             "GET /api/v1/workspaces/",
+             "GET /api/v1/workspaces/{workspaceId:guid}",
+             "GET /api/v1/workspaces/{workspaceId:guid}/contacts/",
              "GET /api/v1/workspaces/{workspaceId:guid}/contacts/{contactId:guid}",
-             "PATCH /api/v1/workspaces/{workspaceId:guid}/contacts/{contactId:guid}", "POST /api/v1/auth/email/resend",
-             "POST /api/v1/auth/email/verify", "POST /api/v1/auth/register", "POST /api/v1/auth/session", "POST /api/v1/workspaces/",
+             "GET /api/v1/workspaces/{workspaceId:guid}/templates/",
+             "GET /api/v1/workspaces/{workspaceId:guid}/templates/{templateId:guid}",
+             "GET /api/v1/workspaces/{workspaceId:guid}/templates/{templateId:guid}/draft",
+             "GET /api/v1/workspaces/{workspaceId:guid}/templates/{templateId:guid}/versions",
+             "GET /api/v1/workspaces/{workspaceId:guid}/templates/{templateId:guid}/versions/{templateVersionId:guid}",
+             "PATCH /api/v1/workspaces/{workspaceId:guid}/contacts/{contactId:guid}",
+             "PATCH /api/v1/workspaces/{workspaceId:guid}/templates/{templateId:guid}",
+             "POST /api/v1/auth/email/resend",
+             "POST /api/v1/auth/email/verify",
+             "POST /api/v1/auth/register",
+             "POST /api/v1/auth/session",
+             "POST /api/v1/workspaces/",
              "POST /api/v1/workspaces/{workspaceId:guid}/contacts/",
              "POST /api/v1/workspaces/{workspaceId:guid}/contacts/{contactId:guid}/archive",
-             "POST /api/v1/workspaces/{workspaceId:guid}/contacts/{contactId:guid}/restore"],
+             "POST /api/v1/workspaces/{workspaceId:guid}/contacts/{contactId:guid}/restore",
+             "POST /api/v1/workspaces/{workspaceId:guid}/templates/",
+             "POST /api/v1/workspaces/{workspaceId:guid}/templates/{templateId:guid}/draft",
+             "PUT /api/v1/workspaces/{workspaceId:guid}/templates/{templateId:guid}/draft"],
             endpoints.Select(Route).Order(StringComparer.Ordinal));
         Assert.All(endpoints, e =>
         {

@@ -42,6 +42,9 @@ public sealed class MigrationHistoryTests
         ["DocRelay.Workspaces.Infrastructure.Persistence.Migrations.WorkspaceOnboarding"] = "a27a6d7f8f7851211c0a2c450100fbe1598cd6b17fc59cfa70c691681531537c",
         // C01-T01 (design §5.2): contacts.contacts, its indexes, and the frozen RLS, grant and registry-FK scripts.
         ["DocRelay.Contacts.Infrastructure.Persistence.Migrations.ContactDirectory"] = "9e7827fc0f5046cf5b43a69e0c1830e54ef9d9115beeeb0ead7a0569d4df7b50",
+        // T02-T01 (design §6.1–§6.4): the three templates tables, their keys and indexes, and the frozen RLS, restrictive
+        // policy, grant and foreign-key scripts.
+        ["DocRelay.Templates.Infrastructure.Persistence.Migrations.TemplateLibrary"] = "19dc5644717940d5d4c127d2daa1880da71f8ed3aed945838c73d9024fe6ae63",
         ["DocRelay.Workspaces.Infrastructure.Persistence.Migrations.WorkspaceRegistry"] = "7535ad09fae070a2710bde3e8d85d027a4bdbb9da7fad12691b7333babf6376c",
     };
 
@@ -78,6 +81,7 @@ public sealed class MigrationHistoryTests
             "20261208133838_BusinessSessions",
             "20261209170844_WorkspaceOnboarding",
             "20261210120103_ContactDirectory",
+            "20261214084337_TemplateLibrary",
         ], ids);
     }
 

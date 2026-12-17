@@ -32,6 +32,8 @@ public static class ApiHost
         // closed (503) when no tenant unit of work is active.
         builder.Services.AddDocRelayMessaging(builder.Configuration, durableIdempotency: true);
         builder.Services.AddDocRelayApi(builder.Configuration);
+        // T02: the process-local admission gate and lookup coalescer (OD-T02-16); no pool ships before calibration.
+        builder.Services.AddDocRelayAdmission(builder.Configuration);
         // The business session scheme (I02, ADR-015 A8.1): the API's default authentication scheme.
         builder.Services.AddBusinessSessionAuthentication();
         builder.Services.AddHealthChecks();

@@ -216,3 +216,36 @@ Per task, in the evidence file:
 - CI job minutes, using the `gh api` method recorded in `docs/evidence/DEV-OPT-01.md`.
 
 Results from single tasks are anecdotal.
+
+## 11. Delivery priorities
+
+Owner directive of 2026-12-16; evidence in `docs/evidence/TEST-STABILITY-01.md` §7 and `docs/evidence/T02-T01.md` §21.
+The focus is usable end-to-end MVP workflows.
+
+**Priority order when choosing what to do inside an authorized task:**
+1. working functionality;
+2. acceptance criteria;
+3. security, tenant isolation and authorization;
+4. data integrity and truthful outcomes;
+5. contract compatibility;
+6. required tests and CI;
+7. maintainability;
+8. optional performance.
+
+The order allocates effort; it never resolves a conflict. Where functionality conflicts with security, tenant
+isolation, data integrity or truthful outcomes, the safer option applies or the owner decides. This order never lowers a
+gate. The risk levels (§2), the flow per level (§3), the review severity and merge criteria (§6),
+the stop rules (§7) and every CLAUDE.md invariant apply unchanged. A Blocker or Major, an unmet mandatory acceptance
+criterion, and a failed required CI check still block, whatever their place in the list.
+
+**Scope rules:**
+- **No unsolicited work.** Without an owner instruction, do not start foundation remediation, redesigns, broad
+  refactoring, benchmark or stress campaigns, mutation campaigns beyond the mandatory invariant checks, micro-optimizations
+  or speculative scale work.
+- **Performance.** A performance finding interrupts a task only when it violates an applicable mandatory requirement or
+  creates a material risk. Resource-exhaustion and availability bounds (for example request-body limits, admission
+  budgets, connection or memory exhaustion) are security findings, not optional performance.
+- **Non-blocking findings.** Minor and Nit findings that are not fixed may be deferred, as §6 allows: a Minor with a
+  tracked follow-up (a tracked issue, or an open item in the evidence file that the owner sees), a Nit with a record in the
+  evidence file or the PR. §6 still applies: in HIGH work, a Minor that touches a stated invariant is fixed or listed for
+  the owner.

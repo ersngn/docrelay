@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using DocRelay.Api;
@@ -16,6 +17,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -57,12 +59,22 @@ internal sealed class BodyLimitKestrelHost : IAsyncDisposable
 
     public IServiceProvider Services => _app.Services;
 
+    /// <summary>The HTTP version clients of this host use (exact): 2.0 for the h2c host, 1.1 otherwise.</summary>
+    public Version RequestVersion { get; private init; } = HttpVersion.Version11;
+
+    /// <summary>The outbound protection key directory (the identity harness reads queued verification mail with it).</summary>
+    public string OutboundDirectory => _directories[1];
+
     public BodyRecorder Recorder => _app.Services.GetRequiredService<BodyRecorder>();
 
     public int Dispatched => _app.Services.GetRequiredService<DispatchCounter>().Count;
 
+    /// <param name="extraSettings">T02-T01: additional configuration applied last (for example test-only admission pools).</param>
+    /// <param name="afterComposition">T02-T01: test seams installed after the production composition (for example the T02 probe).</param>
     public static async Task<BodyLimitKestrelHost> StartAsync(PostgresFixture fixture, string owner, bool debugLogs = false,
-        IEnumerable<IEndpointModule>? extraModules = null)
+        IEnumerable<IEndpointModule>? extraModules = null, IDictionary<string, string?>? extraSettings = null,
+        Action<IServiceCollection>? afterComposition = null, bool http2Only = false, Action<KestrelServerOptions>? kestrel = null,
+        Func<IsolatedDatabase, IDictionary<string, string?>>? databaseSettings = null)
     {
         var db = await IsolatedDatabase.CreateAsync(fixture, owner);
         var keys = Directory.CreateTempSubdirectory("docrelay-secboot-keys-").FullName;
@@ -77,6 +89,11 @@ internal sealed class BodyLimitKestrelHost : IAsyncDisposable
                 ApplicationName = typeof(ApiEntryPoint).Assembly.GetName().Name,
             });
             builder.WebHost.UseKestrel().UseUrls("http://127.0.0.1:0");
+            if (kestrel is not null)
+            {
+                builder.WebHost.ConfigureKestrel(kestrel); // T02-T01: server limits a deployment may change (for example H2-2)
+            }
+
             // The shipped API log levels (and allowed hosts), then this host's settings.
             builder.Configuration.AddJsonFile(Path.Combine(PostgresFixture.RepositoryRoot(), "src", "Hosts", "DocRelay.Api", "appsettings.json"), optional: false);
             var settings = new Dictionary<string, string?>
@@ -106,34 +123,56 @@ internal sealed class BodyLimitKestrelHost : IAsyncDisposable
                 settings["Logging:LogLevel:Microsoft"] = "Debug";
             }
 
+            foreach (var (key, value) in extraSettings ?? new Dictionary<string, string?>())
+            {
+                settings[key] = value;
+            }
+
+            // T02-T01 CO-4b: settings that need the isolated database (for example a control-plane connection through a proxy).
+            foreach (var (key, value) in databaseSettings?.Invoke(db) ?? new Dictionary<string, string?>())
+            {
+                settings[key] = value;
+            }
+
             builder.Configuration.AddInMemoryCollection(settings);
             builder.Logging.AddProvider(logs);
             ApiHost.ConfigureServices(builder);
             Identity.PasswordHashStatementGuard.Install(builder.Services);
+            afterComposition?.Invoke(builder.Services);
             DispatchCounter.Install(builder.Services);
             var recorder = new BodyRecorder();
             builder.Services.AddSingleton(recorder);
             // Test-only connection recorder (T-B23): each connection's close, and whether the server initiated it (its HTTP
             // processing ended before it observed any end from the client). The production host configures no Kestrel
-            // endpoint defaults, so this replaces none.
-            builder.WebHost.ConfigureKestrel(options => options.ConfigureEndpointDefaults(listen => listen.Use(next => async connection =>
+            // endpoint defaults, so this replaces none. Kestrel keeps only the last ConfigureEndpointDefaults action, so every
+            // endpoint default of this host is set here, in the one action: T02-T01's cleartext HTTP/2 with prior knowledge
+            // (h2c) for the HTTP/2 transport rows, then the recorder.
+            builder.WebHost.ConfigureKestrel(options => options.ConfigureEndpointDefaults(listen =>
             {
-                var connectionId = connection.ConnectionId;
-                var input = new ClientEndObservingReader(connection.Transport.Input);
-                connection.Transport = new DuplexPipe(input, connection.Transport.Output);
-                var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                connection.ConnectionClosed.Register(static state => ((TaskCompletionSource)state!).TrySetResult(), closed);
-                try
+                if (http2Only)
                 {
-                    await next(connection);
+                    listen.Protocols = HttpProtocols.Http2;
                 }
-                finally
+
+                listen.Use(next => async connection =>
                 {
-                    var serverInitiated = !input.ClientEndObserved;
-                    _ = closed.Task.ContinueWith(_ => recorder.RecordClosed(connectionId, serverInitiated), CancellationToken.None,
-                        TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-                }
-            })));
+                    var connectionId = connection.ConnectionId;
+                    var input = new ClientEndObservingReader(connection.Transport.Input);
+                    connection.Transport = new DuplexPipe(input, connection.Transport.Output);
+                    var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    connection.ConnectionClosed.Register(static state => ((TaskCompletionSource)state!).TrySetResult(), closed);
+                    try
+                    {
+                        await next(connection);
+                    }
+                    finally
+                    {
+                        var serverInitiated = !input.ClientEndObserved;
+                        _ = closed.Task.ContinueWith(_ => recorder.RecordClosed(connectionId, serverInitiated), CancellationToken.None,
+                            TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                    }
+                });
+            }));
             builder.Services.AddSingleton<BodyLimitProbe>();
             builder.Services.AddSingleton<IStartupFilter, BodyRecorderStartupFilter>();
             builder.Services.AddSingleton<IStartupFilter, BodySeamStartupFilter>();
@@ -143,7 +182,7 @@ internal sealed class BodyLimitKestrelHost : IAsyncDisposable
             // NC-TestServer discriminator (§17.6): this fixture's server is Kestrel, never a TestServer.
             Assert.StartsWith("Microsoft.AspNetCore.Server.Kestrel.", server.GetType().FullName, StringComparison.Ordinal);
             var address = new Uri(server.Features.GetRequiredFeature<IServerAddressesFeature>().Addresses.Single());
-            return new BodyLimitKestrelHost(app, db, tokenKey, logs, address, [keys, outbound]);
+            return new BodyLimitKestrelHost(app, db, tokenKey, logs, address, [keys, outbound]) { RequestVersion = http2Only ? HttpVersion.Version20 : HttpVersion.Version11 };
         }
         catch
         {

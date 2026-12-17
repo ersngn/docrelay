@@ -72,6 +72,11 @@ public sealed class MigrationScriptTests
         ["Reporting/Migrations/20261128213529_InitialSchema/010_module_schema.up.sql"] = "779ccefb537775bd92b3529615b9177dfabb4123e8d97b30f9525acff4e4ac02",
         ["Templates/Migrations/20261128213520_InitialSchema/010_module_schema.down.sql"] = "8f8f22d4fcccb07492d922524a1a6284533221299b6a2ebcf075c6fbf6dc650f",
         ["Templates/Migrations/20261128213520_InitialSchema/010_module_schema.up.sql"] = "bb21828af60a757e224fc57af53f0e2e4b257f055b07033bc3154bb8c217f9a0",
+        // T02-T01 (design §6.1–§6.4): tenant_scope and the five restrictive policies, the least-privilege grants, and the
+        // registry, composite and three-column pointer foreign keys.
+        ["Templates/Migrations/20261214084337_TemplateLibrary/010_row_level_security.up.sql"] = "aa06cdd2dabcc2502a022984e02d5ea0609ee469f09c5e0ee3ceeb83ff5e9064",
+        ["Templates/Migrations/20261214084337_TemplateLibrary/011_grants.up.sql"] = "bcafbf5280fc49e45d6490ba5ef90ee9f97df9a9a640633e569a61b08e20309e",
+        ["Templates/Migrations/20261214084337_TemplateLibrary/012_foreign_keys.up.sql"] = "7fa2e0c50568110aaa95641f41257d4e655e29b31c59ba85671ed59362bd905a",
         ["Workspaces/Migrations/20261128213517_InitialSchema/010_module_schema.down.sql"] = "9198ad0b90889167c82ed3ec4940fb7fea8931cab15fe916aae9d47320ac96dc",
         ["Workspaces/Migrations/20261128213517_InitialSchema/010_module_schema.up.sql"] = "d49853eb70d954849227a12287ea9b502a1aac097ef407fd64d6b597989de62d",
         ["Workspaces/Migrations/20261129121732_WorkspaceRegistry/010_registry_row_level_security.up.sql"] = "b9056e31709c3ecec9352b94031dda4395170b6857867f232d48fc4cd0e9491d",
