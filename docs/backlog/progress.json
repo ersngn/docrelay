@@ -120,6 +120,24 @@
       ],
       "verification": "Post-merge main push runs: 48836277719 on f893bd9 (T01-T01; .NET 2878 total, 0 failed), 48864155475 attempt 3 on 9e4f85c (T01-T02; attempts 1-2 Docker Hub timeouts), 48971888519 on 947342e (T01-T03), 48980373645 on 07d4dfb (T01-CLOSEOUT; .NET 3155 total, 0 failed, 5 skipped; visual matrix 782 passed). Each merge tree equals its reviewed head (ac97094, e05a37a, 345b1e3, fd5e510). Closeout PR runs 48978035646 and 48978602062 green on fd5e510. Native Linux x64 TM-81 confirmation: diagnostic run 48959496821 (630 samples, none above bound).",
       "laterNote": "Not closed by T01: every T01.md §12 consumer obligation (O-T02-*, O-T03-*, O-K01-*, O-K03-1, O-K05-1, O-A03-1, O-D02-1, O-R03-1, O-ALL-*), including the binding SR-m1/SR-m2 for O-T02-4/O-K01-3 and production resilience verification of the observed OOM and post-OOM ~100% CPU behaviour; AT-01; production persistence and readiness. Accepted limitations (T01.md §19.4): development-only memory, NC-B 18/21, TM-56 element writes, TM-57 hand-applied [CompilerGenerated] trust (a test-detection limitation only, not permission to put logic in Contracts), golden-corpus finite equivalence, raw evidence outside git. Issue #58 and OD-6 open; diagnostic/t01-t03-native-x64-calibration is never merged."
+    },
+    "T02": {
+      "evidence": "docs/evidence/T02.md",
+      "pr": "#70, #72, #73",
+      "mergedCommit": "1e33f8d2bd188963b357d3c5df7994c46c3c34f8",
+      "taskPrs": {
+        "T02-T01": "#70 043ca83c36f8b0d93eef159d860aff00986e2d9b",
+        "T02-T02": "#72 062cfedd738105edd6da9792325aae719028fe86",
+        "T02-T03": "#73 1e33f8d2bd188963b357d3c5df7994c46c3c34f8"
+      },
+      "scope": "Owner-approved T02 design (revision 9, 2026-12-14, 4614246; ADR-021 Accepted): the nine Templates operations (listTemplates, createTemplate, getTemplate, updateTemplateMetadata, listTemplateVersions, getTemplateVersion, createTemplateDraft, getTemplateDraft, replaceTemplateFields), the templates tables with RLS, grants and policies, idempotency (ADR-021 B'), admission and resource lifetime, the portal gateway transport, BUS-11 and BUS-12 with owner decisions D1-D3, and real-API verification. T03 (publish, archive, duplicate) and K01 are not part of T02. Admission configuration is the owner-approved development configuration only (option 2, 1.5 GiB reference); no production value.",
+      "criteria": [
+        "Draft kaydedilip yeniden açılır — PER-1, ETG-4, ETG-5, CNC-2, RBK-1/2; builder load/save tests; real-API journeys TJ1 (create, reopen in a second session), TJ2, TJ5, TJ7",
+        "Field key/position benzersiz — KEY-1, KEY-2, KEY-FK, PAR-1, CAP-1; requirement-field-list tests; journeys TJ2, TJ3 (the API's 422 on its card, nothing stored)",
+        "Yetki ve stale version denetlenir — ISO-1/2, AUZ-1, ETG-1/2/3, PRE-1, CNC-1/3/4, IDM-1..6; gateway tests; journeys TJ4 (412), TJ5 (partial save, PATCH 412), TJ6 (Viewer 403, cross-tenant 404, nothing changed), TJ7 (idempotent replay), TJ9"
+      ],
+      "verification": "Post-merge main push runs: 50017115130 on 043ca83 (T02-T01), 50314845845 on 062cfed (T02-T02), 50343819793 on 1e33f8d (T02-T03), CI gate success. Each merge tree equals its reviewed head (7a4ab33, 40a5171, 4b9dffa). PR CI: #70 49905795867 attempt 3 and 49932777551; #72 50302033723 and 50303677579; #73 50329250083 and 50331178341 (the nine Templates journeys ran in identity-e2e, 45 passed). Negative controls: T02-T01 as recorded in T02-T01.md, T02-T02 20/20, T02-T03 18/18.",
+      "laterNote": "Not closed by T02: production readiness (T02.md §22.16 and T02-T01.md §21.3: GW-1 transport-level abort propagation for the portal gateway and the production edge (O-1 accepted dev-only), M-1 and m-1 residuals, SR-m2 item 6, HTTP/2, HTTP/3 and proxy residuals, production sizing, Npgsql client timeout classification, pre-header headroom, heap pressure, missing Connection: close, resilience); before production release: unsaved-changes protection for browser Back navigation (R-4 accepted dev-only); T02-T02 residuals R-3, R-5, R-6; search fold alignment with Contacts D07 before MVP release; T03 and K01 obligations (T02.md §23.5). PR #73's MEDIUM risk is a package-specific exception, not a change to the CI-workflow risk classification."
     }
   },
   "blocked": {},
