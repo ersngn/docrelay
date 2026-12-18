@@ -5,6 +5,7 @@ complement, not replace, GitHub's own workflow validation (and actionlint when a
 """
 
 import importlib.util
+import json
 import re
 import sys
 import unittest
@@ -190,6 +191,35 @@ class WorkflowTestPreservationTests(unittest.TestCase):
         self.assertIn("FULL_MATRIX: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}",
                       JOBS["ui-components"])
 
+    def test_identity_e2e_admission_is_exactly_the_approved_development_configuration(self):
+        # T02-T03: the real Templates journeys need the admission pool; the job may only repeat the owner-approved
+        # development values (the API's appsettings.Development.json), never tune or extend them.
+        def flatten(node, prefix=""):
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    yield from flatten(value, f"{prefix}__{key}" if prefix else key)
+            else:
+                yield prefix, str(node)
+
+        api = ROOT / "src" / "Hosts" / "DocRelay.Api"
+        settings = json.loads((api / "appsettings.Development.json").read_text(encoding="utf-8"))
+        expected = dict(flatten({"Admission": settings["Admission"], "Templates": settings["Templates"]}))
+        job = JOBS["identity-e2e"]
+        # Every mention anywhere in the workflow, in any form (step env, job env, a write to $GITHUB_ENV, another job):
+        # exactly the expected keys, each once.
+        # .NET configuration keys are case-insensitive and also accept ":" (environment, $GITHUB_ENV or command line).
+        mentioned = re.findall(r"(?:admission|templates)(?:(?:__|:)[a-z0-9]+(?:_[a-z0-9]+)*)+", WORKFLOW, flags=re.I)
+        self.assertEqual(sorted(expected), sorted(mentioned))
+        step = job.split("      - name: Start the API\n", 1)[1].split("\n      - name: ", 1)[0]
+        found = {key: value.strip().strip('"').strip("'") for key, value in re.findall(r"^\s+((?:Admission|Templates)__[A-Za-z0-9_]+):(.*)$", step, flags=re.M)}
+        self.assertEqual(expected, found)
+        # The API keeps the Production environment (no appsettings.Development.json, no development behaviour).
+        job_env = job.split("\n    steps:\n", 1)[0]
+        for variable in ("ASPNETCORE_ENVIRONMENT", "DOTNET_ENVIRONMENT"):
+            self.assertNotIn(variable, step)
+            self.assertNotIn(variable, job_env)
+        self.assertNotIn("ASPNETCORE_ENVIRONMENT", WORKFLOW)
+        self.assertNotRegex(job, r"DOTNET_ENVIRONMENT=[^\n]*GITHUB_ENV")
 
 if __name__ == "__main__":
     unittest.main()

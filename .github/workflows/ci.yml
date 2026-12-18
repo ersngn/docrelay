@@ -413,9 +413,28 @@ jobs:
         env:
           PGPASSFILE: ${{ runner.temp }}/e2e.pgpass
         run: dotnet run --project src/Hosts/DocRelay.Migrator -c Release --no-build
+      # T02-T03: the Templates admission pool, exactly the owner-approved development configuration (option 2, the API's
+      # appsettings.Development.json; T02-T01 evidence §21). Without it the field-carrying Templates routes fail closed
+      # (503) and the real Templates journeys cannot run. Test configuration only; not a production value.
       - name: Start the API
         env:
           PGPASSFILE: ${{ runner.temp }}/e2e.pgpass
+          Admission__BaselineHeapBytes: "100663296"
+          Admission__HeadroomShare: "0.25"
+          Admission__Pools__templates__BudgetBytes: "503316480"
+          Admission__Pools__templates__LargestReservationBytes: "83886080"
+          Admission__Pools__templates__PrincipalBytes: "100663296"
+          Admission__Pools__templates__PrincipalUnattributedBytes: "100663296"
+          Admission__Pools__templates__WorkspaceBytes: "201326592"
+          Admission__Pools__templates__UnattributedBytes: "201326592"
+          Templates__Admission__WriteK: "10"
+          Templates__Admission__WriteC: "1048576"
+          Templates__Admission__ReadK: "5"
+          Templates__Admission__ReadC: "1048576"
+          Templates__Admission__MaxReservationBytes: "83886080"
+          Templates__Admission__MaxVersionBytes: "11534336"
+          Templates__Admission__PreHeaderDeadline: "00:02:00"
+          Templates__Admission__ResponseDeadlineMax: "00:05:00"
         run: |
           set -euo pipefail
           nohup dotnet run --project src/Hosts/DocRelay.Api -c Release --no-build > "$RUNNER_TEMP/api.log" 2>&1 &
