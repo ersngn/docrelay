@@ -267,7 +267,10 @@ test("TJ6 [en] authorization: a Viewer reads the library but cannot open the bui
   expect(refused.map((r) => r.status)).toEqual([403, 403, 403, 403]);
   expect(refused.every((r) => r.body?.code === "FORBIDDEN")).toBe(true);
   expect((await gateway(viewer.page, "GET", `${base}/${templateId}`)).status).toBe(200);
+  // Nothing changed: the draft, the template and the template count are as before the refused writes.
   expect((await storedDraft(page, workspaceId, templateId)).etag).toBe(draft.etag);
+  expect((await storedTemplate(page, workspaceId, templateId)).etag).toBe(template.etag);
+  expect(((await gateway(page, "GET", base)).body!.items as unknown[]).length).toBe(1);
 
   // Another tenant: neither its pages nor this workspace's template ids are reachable.
   const strangerContext = await browser.newContext();
@@ -277,6 +280,16 @@ test("TJ6 [en] authorization: a Viewer reads the library but cannot open the bui
   expect((await gateway(stranger, "GET", `${base}/${templateId}`)).status).toBe(404);
   expect((await gateway(stranger, "GET", `${templatesPath(elsewhere.workspaceId)}/${templateId}`)).status).toBe(404);
   expect((await stranger.goto(`/en/w/${workspaceId}/templates`))?.status()).toBe(404);
+  // Cross-tenant writes with the victim's real ETags, through the victim's workspace and the stranger's own: 404, unchanged.
+  for (const workspace of [workspaceId, elsewhere.workspaceId]) {
+    const crossed = [
+      await gateway(stranger, "PUT", `${templatesPath(workspace)}/${templateId}/draft`, { body: { fields: [] }, ifMatch: draft.etag }),
+      await gateway(stranger, "PATCH", `${templatesPath(workspace)}/${templateId}`, { body: { name: "Taken" }, ifMatch: template.etag }),
+    ];
+    expect(crossed.map((r) => r.status)).toEqual([404, 404]);
+  }
+  expect((await storedDraft(page, workspaceId, templateId)).etag).toBe(draft.etag);
+  expect((await storedTemplate(page, workspaceId, templateId)).etag).toBe(template.etag);
   await stranger.goto(`/en/w/${elsewhere.workspaceId}/templates/${templateId}/edit`);
   await expect(stranger.getByText(t.failures.notFound)).toBeVisible();
   await Promise.all([viewer.context.close(), strangerContext.close()]);

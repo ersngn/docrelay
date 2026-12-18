@@ -207,7 +207,8 @@ class WorkflowTestPreservationTests(unittest.TestCase):
         job = JOBS["identity-e2e"]
         # Every mention anywhere in the workflow, in any form (step env, job env, a write to $GITHUB_ENV, another job):
         # exactly the expected keys, each once.
-        mentioned = re.findall(r"(?:Admission|Templates)__[A-Za-z0-9_]+", WORKFLOW)
+        # .NET configuration keys are case-insensitive and also accept ":" (environment, $GITHUB_ENV or command line).
+        mentioned = re.findall(r"(?:admission|templates)(?:(?:__|:)[a-z0-9]+(?:_[a-z0-9]+)*)+", WORKFLOW, flags=re.I)
         self.assertEqual(sorted(expected), sorted(mentioned))
         step = job.split("      - name: Start the API\n", 1)[1].split("\n      - name: ", 1)[0]
         found = {key: value.strip().strip('"').strip("'") for key, value in re.findall(r"^\s+((?:Admission|Templates)__[A-Za-z0-9_]+):(.*)$", step, flags=re.M)}
@@ -218,6 +219,7 @@ class WorkflowTestPreservationTests(unittest.TestCase):
             self.assertNotIn(variable, step)
             self.assertNotIn(variable, job_env)
         self.assertNotIn("ASPNETCORE_ENVIRONMENT", WORKFLOW)
+        self.assertNotRegex(job, r"DOTNET_ENVIRONMENT=[^\n]*GITHUB_ENV")
 
 if __name__ == "__main__":
     unittest.main()
