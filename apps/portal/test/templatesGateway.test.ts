@@ -5,7 +5,7 @@ import { gatedReadsInFlight } from "../lib/api/templateTransport.ts";
 import { forwardWorkspacesRequest, workspaceOperation, workspaceResponseHeaders } from "../lib/api/workspacesGateway.ts";
 
 /*
- * T02-T02 gateway units: the nine Templates operations on the allow-list, and the route-specific transport
+ * T02-T02 gateway units: the Templates operations on the allow-list (nine; twelve with T03-T02), and the route-specific transport
  * (lib/api/templateTransport.ts). GW-1 and GW-2 are the T02 revision-7 rows (T02-T02.md §5); every stream here is
  * synthetic and generated lazily, so a test can tell how much the gateway pulled.
  */
@@ -69,7 +69,7 @@ function recorder(answer: (init: RequestInit) => Response | Promise<Response>) {
 const forward = (request: Request, send: typeof fetch, deadlines = FAST) =>
   forwardWorkspacesRequest(request, segments(request.url), { apiOrigin: API, fetch: send, templateDeadlines: deadlines });
 
-test("exactly the nine Templates operations are allow-listed, with their documented query shapes", () => {
+test("exactly the twelve Templates operations are allow-listed, with their documented query shapes", () => {
   const op = (method: string, url: string) => workspaceOperation(method, segments(url), new URL(url).searchParams)?.kind ?? null;
   assert.equal(op("GET", `${base}?limit=25&search=tedarik%C3%A7i&status=archived&cursor=abc_-1`), "templates.list");
   assert.equal(op("POST", base), "templates.create");
@@ -80,6 +80,9 @@ test("exactly the nine Templates operations are allow-listed, with their documen
   assert.equal(op("POST", `${base}/${T}/draft`), "templates.createDraft");
   assert.equal(op("GET", `${base}/${T}/draft`), "templates.draft");
   assert.equal(op("PUT", `${base}/${T}/draft`), "templates.replaceFields");
+  assert.equal(op("POST", `${base}/${T}/draft/publish`), "templates.publish");
+  assert.equal(op("POST", `${base}/${T}/archive`), "templates.archive");
+  assert.equal(op("POST", `${base}/${T}/duplicate`), "templates.duplicate");
   for (const [method, url] of [
     ["GET", `${base}?status=deleted`],
     ["GET", `${base}?category=x`],
@@ -90,9 +93,20 @@ test("exactly the nine Templates operations are allow-listed, with their documen
     ["POST", `${base}?x=1`],
     ["DELETE", `${base}/${T}`],
     ["PUT", `${base}/${T}`],
-    ["POST", `${base}/${T}/draft/publish`],
-    ["POST", `${base}/${T}/archive`],
-    ["POST", `${base}/${T}/duplicate`],
+    ["GET", `${base}/${T}/draft/publish`],
+    ["PUT", `${base}/${T}/draft/publish`],
+    ["POST", `${base}/${T}/draft/publish?x=1`],
+    ["POST", `${base}/${T}/publish`],
+    ["POST", `${base}/${T}/versions/${V}/publish`],
+    ["GET", `${base}/${T}/archive`],
+    ["POST", `${base}/${T}/archive?x=1`],
+    ["POST", `${base}/${T}/restore`],
+    ["POST", `${base}/${T}/unarchive`],
+    ["DELETE", `${base}/${T}/archive`],
+    ["GET", `${base}/${T}/duplicate`],
+    ["POST", `${base}/${T}/duplicate/x`],
+    ["POST", `${base}/not-a-uuid/archive`],
+    ["POST", `${base}/not-a-uuid/draft/publish`],
     ["GET", `${base}/not-a-uuid`],
     ["GET", `${base}/${T}/versions/not-a-uuid`],
     ["PATCH", `${base}/${T}/draft`],
@@ -127,6 +141,62 @@ test("writes forward only a well-formed key and a single strong If-Match; Locati
   const weak = recorder(() => new Response("{}", { status: 200 }));
   await forward(new Request(`${base}/${T}`, { method: "PATCH", body: "{}", headers: { "content-type": "application/json", "if-match": 'W/"x", "y"' } }), weak.send);
   assert.equal(new Headers(weak.sent[0]!.init.headers).get("if-match"), null); // the API answers 428 itself
+});
+
+test("T03-T02: X-Template-If-Match is forwarded for publish only, as one strong tag; never through the shared headers", async () => {
+  const DRAFT = '"ver-3"';
+  const upstream = recorder(() => new Response("{}", { status: 200, headers: { etag: DRAFT, "content-type": "application/json" } }));
+  const send = (path: string, headers: Record<string, string>) =>
+    forward(new Request(`${base}/${T}${path}`, { method: "POST", headers: { "idempotency-key": KEY, "content-type": "application/json", ...headers } }), upstream.send);
+
+  await send("/draft/publish", { "if-match": DRAFT, "x-template-if-match": TAG });
+  const publish = new Headers(upstream.sent[0]!.init.headers);
+  assert.equal(upstream.sent[0]!.url, `${API}/api/v1/workspaces/${W}/templates/${T}/draft/publish`);
+  assert.equal(upstream.sent[0]!.init.method, "POST");
+  assert.equal(publish.get("if-match"), DRAFT);
+  assert.equal(publish.get("x-template-if-match"), TAG);
+  assert.equal(publish.get("idempotency-key"), KEY);
+  assert.equal(publish.get("content-type"), null);
+  assert.equal(upstream.sent[0]!.init.body, undefined);
+
+  // A wildcard, a weak tag or a list is dropped, so the API answers 428 itself (never "any version").
+  for (const bad of ["*", 'W/"tpl-7"', '"a", "b"', "tpl-7"]) {
+    await send("/draft/publish", { "if-match": DRAFT, "x-template-if-match": bad });
+    assert.equal(new Headers(upstream.sent.at(-1)!.init.headers).get("x-template-if-match"), null, bad);
+  }
+
+  // Archive takes the template tag as If-Match; neither archive nor duplicate (nor any other operation) forwards the header.
+  await send("/archive", { "if-match": TAG, "x-template-if-match": TAG });
+  const archive = new Headers(upstream.sent.at(-1)!.init.headers);
+  assert.equal(upstream.sent.at(-1)!.url, `${API}/api/v1/workspaces/${W}/templates/${T}/archive`);
+  assert.equal(archive.get("if-match"), TAG);
+  assert.equal(archive.get("x-template-if-match"), null);
+  await send("/duplicate", { "if-match": TAG, "x-template-if-match": TAG });
+  const duplicate = new Headers(upstream.sent.at(-1)!.init.headers);
+  assert.equal(upstream.sent.at(-1)!.url, `${API}/api/v1/workspaces/${W}/templates/${T}/duplicate`);
+  assert.equal(duplicate.get("if-match"), null);
+  assert.equal(duplicate.get("x-template-if-match"), null);
+  await forward(new Request(`${base}/${T}/draft`, { method: "POST", headers: { "idempotency-key": KEY, "if-match": DRAFT, "x-template-if-match": TAG } }), upstream.send);
+  assert.equal(new Headers(upstream.sent.at(-1)!.init.headers).get("x-template-if-match"), null);
+
+  // All three need a well-formed Idempotency-Key; without one nothing is sent.
+  const before = upstream.sent.length;
+  for (const path of ["/draft/publish", "/archive", "/duplicate"]) {
+    const answer = await forward(new Request(`${base}/${T}${path}`, { method: "POST", headers: { "if-match": DRAFT, "x-template-if-match": TAG } }), upstream.send);
+    assert.equal(answer.status, 400, path);
+  }
+  assert.equal(upstream.sent.length, before);
+});
+
+test("T03-T02: duplicate may return the new template's Location; publish and archive return none", () => {
+  const created = `/api/v1/workspaces/${W}/templates/${V}`;
+  const at = (kind: "templates.publish" | "templates.archive" | "templates.duplicate", location: string) =>
+    workspaceResponseHeaders(new Headers({ location }), { kind, workspaceId: W, templateId: T }).get("location");
+  assert.equal(at("templates.duplicate", created), created);
+  assert.equal(at("templates.duplicate", `/api/v1/workspaces/${V}/templates/${T}`), null);
+  assert.equal(at("templates.duplicate", `https://evil.test${created}`), null);
+  assert.equal(at("templates.publish", created), null);
+  assert.equal(at("templates.archive", created), null);
 });
 
 test("GW-1: a version page is streamed with back-pressure, never buffered by the gateway", async () => {

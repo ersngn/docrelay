@@ -18,13 +18,13 @@ export const dynamic = "force-dynamic";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-type Props = { params: Promise<{ locale: string; workspaceId: string; templateId: string }> };
+type Props = { params: Promise<{ locale: string; workspaceId: string; templateId: string }>; searchParams?: Promise<Record<string, string | string[] | undefined>> };
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   return { title: getMessages(localeParam((await params).locale)).templates.editDocumentTitle };
 }
 
-export default async function EditTemplatePage({ params }: Props) {
+export default async function EditTemplatePage({ params, searchParams }: Props) {
   const { locale: rawLocale, workspaceId, templateId } = await params;
   const locale = localeParam(rawLocale);
   if (!UUID.test(templateId)) notFound();
@@ -36,5 +36,16 @@ export default async function EditTemplatePage({ params }: Props) {
   }
   if (!canEditTemplates(decision.workspace.role)) return <AccessState locale={locale} surface="business" reason="forbidden" embedded />;
   const id = decision.workspace.workspaceId;
-  return <TemplateBuilder key={`${id}:${templateId}`} locale={locale} workspaceId={id} templateId={templateId.toLowerCase()} copy={getMessages(locale).templates} />;
+  // T03-T02: a copy opens here after duplicateTemplate with `?copied=1` (a fixed flag; nothing else is read from the query).
+  const copied = (await searchParams)?.copied === "1";
+  return (
+    <TemplateBuilder
+      key={`${id}:${templateId}`}
+      locale={locale}
+      workspaceId={id}
+      templateId={templateId.toLowerCase()}
+      copy={getMessages(locale).templates}
+      initialNotice={copied ? "duplicated" : undefined}
+    />
+  );
 }

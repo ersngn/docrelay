@@ -58,7 +58,10 @@ export type WorkspaceOperation =
   | { kind: "templates.version"; workspaceId: string; templateId: string; versionId: string }
   | { kind: "templates.createDraft"; workspaceId: string; templateId: string }
   | { kind: "templates.draft"; workspaceId: string; templateId: string }
-  | { kind: "templates.replaceFields"; workspaceId: string; templateId: string };
+  | { kind: "templates.replaceFields"; workspaceId: string; templateId: string }
+  | { kind: "templates.publish"; workspaceId: string; templateId: string }
+  | { kind: "templates.archive"; workspaceId: string; templateId: string }
+  | { kind: "templates.duplicate"; workspaceId: string; templateId: string };
 
 type TemplateKind = Extract<WorkspaceOperation["kind"], `templates.${string}`>;
 
@@ -127,6 +130,10 @@ function templateOperation(upper: string, workspaceId: string, rest: readonly st
     if (upper === "POST") return { kind: "templates.createDraft", ...ids };
     if (upper === "PUT") return { kind: "templates.replaceFields", ...ids };
   }
+  // T03 (ADR-022): publish, archive and duplicate; POST only, no body forwarded.
+  if (rest.length === 4 && rest[2] === "draft" && rest[3] === "publish" && upper === "POST") return { kind: "templates.publish", ...ids };
+  if (rest.length === 3 && rest[2] === "archive" && upper === "POST") return { kind: "templates.archive", ...ids };
+  if (rest.length === 3 && rest[2] === "duplicate" && upper === "POST") return { kind: "templates.duplicate", ...ids };
   const versionId = rest[3];
   if (rest.length === 4 && rest[2] === "versions" && upper === "GET" && versionId !== undefined && UUID.test(versionId)) {
     return { kind: "templates.version", ...ids, versionId: versionId.toLowerCase() };
@@ -185,6 +192,12 @@ function upstreamPath(operation: WorkspaceOperation): string {
     case "templates.draft":
     case "templates.replaceFields":
       return `/api/v1/workspaces/${operation.workspaceId}/templates/${operation.templateId}/draft`;
+    case "templates.publish":
+      return `/api/v1/workspaces/${operation.workspaceId}/templates/${operation.templateId}/draft/publish`;
+    case "templates.archive":
+      return `/api/v1/workspaces/${operation.workspaceId}/templates/${operation.templateId}/archive`;
+    case "templates.duplicate":
+      return `/api/v1/workspaces/${operation.workspaceId}/templates/${operation.templateId}/duplicate`;
   }
 }
 
@@ -207,13 +220,18 @@ const METHOD: Record<WorkspaceOperation["kind"], string> = {
   "templates.createDraft": "POST",
   "templates.draft": "GET",
   "templates.replaceFields": "PUT",
+  "templates.publish": "POST",
+  "templates.archive": "POST",
+  "templates.duplicate": "POST",
 };
 
 /** The `Location` an operation may return: only the concrete URI of what it created, under the requested workspace. */
 function locationPattern(operation: WorkspaceOperation | null): RegExp | null {
   if (operation === null || operation.kind === "create") return WORKSPACE_LOCATION;
   if (operation.kind === "contacts.create") return new RegExp(`^/api/v1/workspaces/${operation.workspaceId}/contacts/${UUID_TEXT}$`);
-  if (operation.kind === "templates.create") return new RegExp(`^/api/v1/workspaces/${operation.workspaceId}/templates/${UUID_TEXT}$`);
+  if (operation.kind === "templates.create" || operation.kind === "templates.duplicate") {
+    return new RegExp(`^/api/v1/workspaces/${operation.workspaceId}/templates/${UUID_TEXT}$`);
+  }
   if (operation.kind === "templates.createDraft") return new RegExp(`^/api/v1/workspaces/${operation.workspaceId}/templates/${operation.templateId}/draft$`);
   return null;
 }
@@ -238,9 +256,13 @@ export interface WorkspacesGatewayOptions {
   templateDeadlines?: TemplateDeadlines;
 }
 
-const NEEDS_KEY: ReadonlySet<WorkspaceOperation["kind"]> = new Set(["create", "contacts.create", "contacts.archive", "contacts.restore", "templates.create", "templates.createDraft"]);
+const NEEDS_KEY: ReadonlySet<WorkspaceOperation["kind"]> = new Set([
+  "create", "contacts.create", "contacts.archive", "contacts.restore", "templates.create", "templates.createDraft",
+  "templates.publish", "templates.archive", "templates.duplicate",
+]);
 const TAKES_IF_MATCH: ReadonlySet<WorkspaceOperation["kind"]> = new Set([
   "contacts.update", "contacts.archive", "contacts.restore", "templates.update", "templates.createDraft", "templates.replaceFields",
+  "templates.publish", "templates.archive",
 ]);
 const HAS_BODY: ReadonlySet<WorkspaceOperation["kind"]> = new Set(["create", "contacts.create", "contacts.update", "templates.create", "templates.update", "templates.replaceFields"]);
 /** Field-list writes: a declared body above the API's C-9 limit is refused here with the contract's 413. */
@@ -279,6 +301,12 @@ export async function forwardWorkspacesRequest(
   if (TAKES_IF_MATCH.has(operation.kind)) {
     const tag = request.headers.get("if-match");
     if (tag !== null && STRONG_ETAG.test(tag)) headers.set("if-match", tag);
+  }
+  // ADR-022: the template precondition is forwarded for publishTemplate only (never through the shared header list), as a
+  // single strong tag like If-Match; anything else is dropped and the API answers 428.
+  if (operation.kind === "templates.publish") {
+    const tag = request.headers.get("x-template-if-match");
+    if (tag !== null && STRONG_ETAG.test(tag)) headers.set("x-template-if-match", tag);
   }
 
   if (isTemplate(operation)) return forwardTemplate(request, operation, headers, origin, send, templateDeadlines);
