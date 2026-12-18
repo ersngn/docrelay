@@ -1,8 +1,9 @@
 # ADR-022: Publish-only template metadata precondition
 
-- **Status:** **Proposed** (T03 design revision 5, 2026-12-18), for owner acceptance together with the T03-T01 design
-  (`docs/evidence/T03.md` §14). Nothing is implemented. Implemented only as part of the authorized T03-T01
-  implementation, never independently.
+- **Status:** **Accepted** (owner, 2026-12-18) with the T03 design revision 5
+  (`998ef896f6090554ab3a1e667f9e9ff29fbf97c9`, baseline `main` `8b54b59`): the header, the atomic validation of both
+  ETags, the idempotency binding of both original preconditions, CR-T03-01 and the removal of CR-W01-01. Implemented only
+  as part of T03-T01. History: Proposed in T03 design revision 5.
 - **Story:** T03 (OD-T03-1, owner decision of 2026-12-18: "Do not waive metadata concurrency protection … propose any
   necessary narrow API or ADR amendment explicitly").
 - **Amends (on acceptance):**
@@ -22,7 +23,7 @@
   body reading, a media type and admission to a body-less operation.
 - `publishTemplate` has never been implemented and has no client (the portal gateway does not forward it).
 
-## Decision (proposed)
+## Decision
 
 1. **Header.** `publishTemplate` requires `X-Template-If-Match`: the strong template tag (`EntityTag` kind `template`, as
    returned by `getTemplate`, `createTemplate`, `updateTemplateMetadata`, `archiveTemplate`). String 1–200; missing,
