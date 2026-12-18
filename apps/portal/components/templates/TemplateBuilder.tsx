@@ -11,8 +11,9 @@ import type { FieldDraft } from "@docrelay/ui/requirement-field-draft";
 import { REQUIREMENT_LIST_EDITOR_MESSAGES, RequirementListEditor } from "@docrelay/ui/requirement-list-editor";
 import { Textarea } from "@docrelay/ui/textarea";
 import { TextField } from "@docrelay/ui/text-field";
-import { ArrowLeft, Save } from "lucide-react";
+import { Archive, ArrowLeft, Copy, Save, Send } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { OperationKeys } from "../../lib/contacts/operationKeys.ts";
@@ -24,6 +25,8 @@ import {
 } from "../../lib/templates/builder.ts";
 import { templateFailureText } from "../../lib/templates/failureText.ts";
 import { createTemplateApi, isAmbiguous, type Loaded, type TemplateFailure, type TemplateVersionView, type TemplateView } from "../../lib/templates/templateApi.ts";
+import type { ActionOutcome, TemplateAction } from "../../lib/templates/actions.ts";
+import { TemplateActionDialog } from "./TemplateActionDialog.tsx";
 import { useUnsavedChanges } from "./useUnsavedChanges.tsx";
 
 /*
@@ -37,6 +40,10 @@ import { useUnsavedChanges } from "./useUnsavedChanges.tsx";
  *    exactly what was saved (lib/templates/builder.ts).
  *  - 412: a non-destructive banner; the local content stays until the user reloads. 400/422 problems are shown on their
  *    card or field and summarized without claiming the list is complete. Unsaved changes are guarded.
+ *  - T03-T02: publish (ready), duplicate and archive (any loaded, non-archived state; duplicate also when archived) open a
+ *    confirmation of what the user sees (TemplateActionDialog); with unsaved changes the user saves first, so the confirmed
+ *    tags are those of the shown content. After a publish or an archive the template is reloaded; a copy opens in its own
+ *    builder with a notice.
  */
 type Phase =
   | { kind: "loading" }
@@ -49,8 +56,11 @@ type Notice = { tone: "success" | "info" | "warning" | "error"; title?: string; 
 
 const EMPTY: Saved = { details: { name: "", description: "" }, drafts: [] };
 
-export function TemplateBuilder({ locale, workspaceId, templateId: initialId, copy }: { locale: Locale; workspaceId: string; templateId: string | null; copy: TemplateMessages }) {
+export function TemplateBuilder({
+  locale, workspaceId, templateId: initialId, copy, initialNotice,
+}: { locale: Locale; workspaceId: string; templateId: string | null; copy: TemplateMessages; initialNotice?: "duplicated" }) {
   const [api] = useState(() => createTemplateApi(workspaceId));
+  const router = useRouter();
   const [keys] = useState(() => new OperationKeys());
   const [templateId, setTemplateId] = useState(initialId);
   const [phase, setPhase] = useState<Phase>(initialId === null ? { kind: "ready" } : { kind: "loading" });
@@ -65,6 +75,7 @@ export function TemplateBuilder({ locale, workspaceId, templateId: initialId, co
   const [busy, setBusy] = useState(false);
   const noticeRef = useRef<HTMLDivElement>(null);
   const [noticeTick, setNoticeTick] = useState(0);
+  const [action, setAction] = useState<TemplateAction | null>(null);
 
   const base = `/${locale}/w/${workspaceId}/templates`;
   const dirty = phase.kind === "ready" && isDirty(details, drafts, saved ?? EMPTY);
@@ -128,9 +139,11 @@ export function TemplateBuilder({ locale, workspaceId, templateId: initialId, co
     const abort = new AbortController();
     // Loading on mount is the effect's purpose; its state updates are the asynchronous results.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    void load(initialId, abort.signal);
+    void load(initialId, abort.signal).then(() => {
+      if (!abort.signal.aborted && initialNotice === "duplicated") show({ tone: "info", text: copy.actions.duplicatedNotice });
+    });
     return () => abort.abort();
-  }, [initialId, load]);
+  }, [initialId, load, initialNotice, show, copy.actions.duplicatedNotice]);
 
   function fail(failure: TemplateFailure, context: "create" | "save" | "createDraft", submittedKeys: readonly string[], title?: string) {
     const fromServer = serverProblems(failure, submittedKeys);
@@ -241,6 +254,34 @@ export function TemplateBuilder({ locale, workspaceId, templateId: initialId, co
     void load(templateId);
   }
 
+  /** T03-T02: opens the confirmation of what is shown; unsaved changes must be saved first (never a tag the user did not see). */
+  function startAction(next: TemplateAction) {
+    if (busy || template === null) return;
+    if (dirty) {
+      show({ tone: "warning", text: copy.actions.saveFirst });
+      return;
+    }
+    setAction(next);
+  }
+
+  async function actionDone(outcome: Extract<ActionOutcome, { kind: "published" | "archived" | "duplicated" }>) {
+    setAction(null);
+    if (outcome.kind === "duplicated") {
+      guard.release();
+      router.push(`${base}/${outcome.copy.value.id}/edit?copied=1`);
+      return;
+    }
+    if (templateId === null) return;
+    guard.release();
+    await load(templateId);
+    show({ tone: "success", text: outcome.kind === "published" ? copy.actions.published : copy.actions.archived });
+  }
+
+  function actionStale() {
+    setAction(null);
+    reload();
+  }
+
   const detailError = (member: "name" | "description") => {
     const code = problems.details[member];
     if (code === undefined) return undefined;
@@ -269,7 +310,19 @@ export function TemplateBuilder({ locale, workspaceId, templateId: initialId, co
       />
     );
   } else if (phase.kind === "archived") {
-    body = <Banner tone="info" title={copy.builder.archivedTitle}>{copy.builder.archivedBody}</Banner>;
+    body = (
+      <Banner
+        tone="info"
+        title={copy.builder.archivedTitle}
+        action={
+          <Button type="button" intent="secondary" iconStart={<Copy aria-hidden />} onClick={() => startAction("duplicate")} data-template-action="duplicate">
+            {copy.actions.duplicate}
+          </Button>
+        }
+      >
+        {copy.builder.archivedBody}
+      </Banner>
+    );
   } else if (phase.kind === "noDraft") {
     body = (
       <Banner
@@ -350,10 +403,29 @@ export function TemplateBuilder({ locale, workspaceId, templateId: initialId, co
         title={title}
         description={copy.builder.intro}
         actions={
-          ready ? (
-            <Button type="button" iconStart={<Save aria-hidden />} loading={busy} onClick={() => void save()} data-save>
-              {templateId === null ? copy.builder.create : copy.builder.save}
-            </Button>
+          ready || phase.kind === "noDraft" ? (
+            <div className="flex flex-wrap gap-2" role="group" aria-label={copy.actions.actionsLabel}>
+              {ready && (
+                <Button type="button" iconStart={<Save aria-hidden />} loading={busy} onClick={() => void save()} data-save>
+                  {templateId === null ? copy.builder.create : copy.builder.save}
+                </Button>
+              )}
+              {ready && templateId !== null && (
+                <Button type="button" intent="secondary" iconStart={<Send aria-hidden />} disabled={busy} onClick={() => startAction("publish")} data-template-action="publish">
+                  {copy.actions.publish}
+                </Button>
+              )}
+              {templateId !== null && template !== null && (
+                <>
+                  <Button type="button" intent="secondary" iconStart={<Copy aria-hidden />} disabled={busy} onClick={() => startAction("duplicate")} data-template-action="duplicate">
+                    {copy.actions.duplicate}
+                  </Button>
+                  <Button type="button" intent="secondary" iconStart={<Archive aria-hidden />} disabled={busy} onClick={() => startAction("archive")} data-template-action="archive">
+                    {copy.actions.archive}
+                  </Button>
+                </>
+              )}
+            </div>
           ) : undefined
         }
       />
@@ -380,6 +452,16 @@ export function TemplateBuilder({ locale, workspaceId, templateId: initialId, co
       )}
       {body}
       {guard.dialog}
+      <TemplateActionDialog
+        action={action}
+        reviewed={action === null || template === null ? null : { template, draftTag: action === "publish" ? draft?.etag : undefined }}
+        api={api}
+        locale={locale}
+        copy={copy}
+        onClose={() => setAction(null)}
+        onDone={(outcome) => void actionDone(outcome)}
+        onStale={actionStale}
+      />
     </div>
   );
 }

@@ -281,6 +281,25 @@ export function createTemplateApi(workspaceId: string, send: typeof fetch = (...
     replaceFields(templateId: string, fields: FieldInput[], ifMatch: string, locale: Locale): Promise<TemplateResult<Loaded<TemplateVersionView>>> {
       return mutate(locale, (token) => client.PUT("/workspaces/{workspaceId}/templates/{templateId}/draft", { params: { path: ids(templateId), header: { ...header(locale), "X-CSRF-Token": token, "If-Match": ifMatch } }, body: { fields } }), 200, isVersionView);
     },
+
+    /** T03 (ADR-022): both original preconditions, the draft tag and the template tag the user reviewed. */
+    publish(templateId: string, draftTag: string, templateTag: string, idempotencyKey: string, locale: Locale): Promise<TemplateResult<Loaded<TemplateVersionView>>> {
+      return mutate(locale, (token) => client.POST("/workspaces/{workspaceId}/templates/{templateId}/draft/publish", {
+        params: { path: ids(templateId), header: { ...header(locale), "X-CSRF-Token": token, "If-Match": draftTag, "X-Template-If-Match": templateTag, "Idempotency-Key": idempotencyKey } },
+      }), 200, isVersionView);
+    },
+
+    archive(templateId: string, templateTag: string, idempotencyKey: string, locale: Locale): Promise<TemplateResult<Loaded<TemplateView>>> {
+      return mutate(locale, (token) => client.POST("/workspaces/{workspaceId}/templates/{templateId}/archive", {
+        params: { path: ids(templateId), header: { ...header(locale), "X-CSRF-Token": token, "If-Match": templateTag, "Idempotency-Key": idempotencyKey } },
+      }), 200, isTemplateView);
+    },
+
+    duplicate(templateId: string, idempotencyKey: string, locale: Locale): Promise<TemplateResult<Loaded<TemplateView>>> {
+      return mutate(locale, (token) => client.POST("/workspaces/{workspaceId}/templates/{templateId}/duplicate", {
+        params: { path: ids(templateId), header: { ...header(locale), "X-CSRF-Token": token, "Idempotency-Key": idempotencyKey } },
+      }), 201, isTemplateView);
+    },
   };
 }
 
