@@ -60,23 +60,32 @@ test("TJ1 [tr] a template created with requirements is stored and reopens unchan
   await page.locator("[data-template-description-input]").fill("Yeni müşteriler için belgeler");
   await addRequirement(page, "tr", "Vergi levhası", "file");
   await addRequirement(page, "tr", "İletişim adı");
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().includes("/templates") && request.method() !== "GET" && !request.headers()["x-e2e-direct"]) writes.push(request.method());
+  });
   await save(page);
   await expectNotice(page, "success", t.builder.created);
   const templateId = await createdId(page);
+  expect(writes, "one createTemplate carries the initial fields; nothing else is written").toEqual(["POST"]);
 
-  // Stored as sent: one createTemplate with the initial fields; positions 0…n−1.
+  // Stored as sent: positions 0…n−1.
   const draft = await storedDraft(page, workspaceId, templateId);
   expect(draft.body.fields.map((f) => [f.position, f.type, f.label])).toEqual([[0, "file", "Vergi levhası"], [1, "short_text", "İletişim adı"]]);
   expect((await storedTemplate(page, workspaceId, templateId)).body).toMatchObject({ name: "Müşteri kabul paketi", description: "Yeni müşteriler için belgeler", status: "draft" });
 
-  // The library lists it with its status and description; the name search finds it.
+  // The library lists it with its status and description; the name search finds it and hides a non-matching one.
+  await seedTemplate(page, workspaceId, "Tedarikçi dosyası", ["Sözleşme"]);
   await page.goto(`/tr/w/${workspaceId}/templates`);
+  await expect(page.locator("[data-template-card]")).toHaveCount(2);
   const listed = page.locator("[data-template-card]").filter({ hasText: "Müşteri kabul paketi" });
   await expect(listed).toContainText(t.status.draft);
   await expect(listed).toContainText("Yeni müşteriler için belgeler");
+  const searched = page.waitForResponse((r) => r.request().method() === "GET" && new URL(r.url()).searchParams.get("search") === "kabul");
   await page.locator("input[data-template-search]").fill("kabul");
-  await page.locator("input[data-template-search]").press("Enter");
+  expect((await searched).status()).toBe(200);
   await expect(page.locator("[data-template-card]")).toHaveCount(1);
+  await expect(page.locator("[data-template-card] [data-template-name]")).toHaveText("Müşteri kabul paketi");
   await shot(page, testInfo, "tr-library");
 
   // A later, independent session reopens the same draft unchanged.
@@ -108,7 +117,7 @@ test("TJ2 [en] reorder by keyboard, duplicate and remove: keys stay unique, posi
   await card(page, "Contact name").getByRole("button", { name: list.duplicate("Contact name") }).click();
   await card(page, "Bank letter").getByRole("button", { name: list.remove("Bank letter") }).click();
   await page.locator("[data-requirement-remove-confirm]").click();
-  expect(await cardLabels(page)).toEqual(["Trade licence", "Contact name", "Contact name"]);
+  await expect.poll(() => cardLabels(page)).toEqual(["Trade licence", "Contact name", "Contact name"]);
   await save(page);
   await expectNotice(page, "success", t.builder.saved);
 
@@ -175,7 +184,9 @@ test("TJ4 [tr] two people edit one draft: the stale save gets 412, keeps the loc
 
   // The Owner's draft ETag is now stale: 412, the local edit stays visible, nothing overwrites the Member's version.
   await addRequirement(page, "tr", "Kefil bilgisi");
+  const stale = page.waitForResponse((r) => r.request().method() === "PUT" && /\/draft$/.test(r.url()));
   await save(page);
+  expect((await stale).status(), "the stale If-Match is refused with 412 (not 428)").toBe(412);
   await expectNotice(page, "warning", t.failures.versionMismatch);
   expect(await cardLabels(page)).toEqual(["Kimlik", "Adres", "Kefil bilgisi"]);
   expect((await storedDraft(page, workspaceId, templateId)).body.fields.map((f) => f.label)).toEqual(["Kimlik", "Adres", "Maaş bordrosu"]);
@@ -207,7 +218,11 @@ test("TJ5 [en] a partial save: the fields are saved, the stale name is refused (
   // This session changes both: the fields go first and are saved; the name meets 412 and is kept locally.
   await addRequirement(page, "en", "Invoices");
   await page.locator("[data-template-name-input]").fill("Audit pack (EN)");
+  const fieldsSaved = page.waitForResponse((r) => r.request().method() === "PUT" && /\/draft$/.test(r.url()));
+  const metadataRefused = page.waitForResponse((r) => r.request().method() === "PATCH");
   await save(page);
+  expect((await fieldsSaved).status()).toBe(200);
+  expect((await metadataRefused).status(), "the stale template If-Match is refused with 412").toBe(412);
   await expectNotice(page, "warning", t.failures.partialTitle);
   await expect(page.locator("[data-notice]")).toContainText(t.failures.partial);
   await expect(page.locator("[data-template-name-input]")).toHaveValue("Audit pack (EN)");
@@ -262,7 +277,7 @@ test("TJ6 [en] authorization: a Viewer reads the library but cannot open the bui
   expect((await gateway(stranger, "GET", `${base}/${templateId}`)).status).toBe(404);
   expect((await gateway(stranger, "GET", `${templatesPath(elsewhere.workspaceId)}/${templateId}`)).status).toBe(404);
   expect((await stranger.goto(`/en/w/${workspaceId}/templates`))?.status()).toBe(404);
-  await openTemplate(stranger, "en", elsewhere.workspaceId, templateId).catch(() => undefined);
+  await stranger.goto(`/en/w/${elsewhere.workspaceId}/templates/${templateId}/edit`);
   await expect(stranger.getByText(t.failures.notFound)).toBeVisible();
   await Promise.all([viewer.context.close(), strangerContext.close()]);
 });
@@ -362,6 +377,8 @@ test("TJ9 [en] bodies the UI never sends (wrong media type, metadata one byte ov
   const template = await storedTemplate(page, workspaceId, templateId);
   const draft = await storedDraft(page, workspaceId, templateId);
 
+  // R-3 (T02-T02 §10): such bodies could also surface as the gateway's 400 or a 503 depending on undici timing; locally
+  // 30 of 30 runs gave the API's answer. The codes below come only from the API. Never loosen this to accept a 2xx.
   const wrongType = await rawGateway(page, "PUT", `${base}/${templateId}/draft`, { body: JSON.stringify({ fields: [] }), contentType: "text/plain", ifMatch: draft.etag });
   expect(wrongType.status).toBe(400);
   expect(JSON.stringify(wrongType.body)).toContain("INVALID_FORMAT");

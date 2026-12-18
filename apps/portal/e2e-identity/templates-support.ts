@@ -43,7 +43,9 @@ export async function addRequirement(page: Page, locale: Locale, label: string, 
 /** The requirement cards' visible labels, in order. */
 export const cardLabels = (page: Page) => page.locator("[data-requirement] [data-control=select] bdi").allInnerTexts();
 
-export const card = (page: Page, label: string): Locator => page.locator("[data-requirement]").filter({ has: page.locator("[data-control=select] bdi", { hasText: new RegExp(`^${label}$`) }) });
+const exactly = (text: string) => new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
+
+export const card = (page: Page, label: string): Locator => page.locator("[data-requirement]").filter({ has: page.locator("[data-control=select] bdi", { hasText: exactly(label) }) });
 
 export async function save(page: Page) {
   await page.locator("[data-save]").click();

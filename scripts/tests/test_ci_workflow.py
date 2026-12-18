@@ -205,10 +205,19 @@ class WorkflowTestPreservationTests(unittest.TestCase):
         settings = json.loads((api / "appsettings.Development.json").read_text(encoding="utf-8"))
         expected = dict(flatten({"Admission": settings["Admission"], "Templates": settings["Templates"]}))
         job = JOBS["identity-e2e"]
-        found = dict(re.findall(r'^\s+((?:Admission|Templates)__[A-Za-z_]+): "([^"]*)"$', job, flags=re.M))
+        # Every mention anywhere in the workflow, in any form (step env, job env, a write to $GITHUB_ENV, another job):
+        # exactly the expected keys, each once.
+        mentioned = re.findall(r"(?:Admission|Templates)__[A-Za-z0-9_]+", WORKFLOW)
+        self.assertEqual(sorted(expected), sorted(mentioned))
+        step = job.split("      - name: Start the API\n", 1)[1].split("\n      - name: ", 1)[0]
+        found = {key: value.strip().strip('"').strip("'") for key, value in re.findall(r"^\s+((?:Admission|Templates)__[A-Za-z0-9_]+):(.*)$", step, flags=re.M)}
         self.assertEqual(expected, found)
-        self.assertNotIn("ASPNETCORE_ENVIRONMENT", job)
-
+        # The API keeps the Production environment (no appsettings.Development.json, no development behaviour).
+        job_env = job.split("\n    steps:\n", 1)[0]
+        for variable in ("ASPNETCORE_ENVIRONMENT", "DOTNET_ENVIRONMENT"):
+            self.assertNotIn(variable, step)
+            self.assertNotIn(variable, job_env)
+        self.assertNotIn("ASPNETCORE_ENVIRONMENT", WORKFLOW)
 
 if __name__ == "__main__":
     unittest.main()
