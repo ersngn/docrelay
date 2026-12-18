@@ -46,6 +46,11 @@ export function TemplateLibrary({ locale, workspaceId, canWrite, copy }: { local
   const [pending, setPending] = useState<{ action: TemplateAction; reviewed: Reviewed } | null>(null);
   const [notice, setNotice] = useState<{ tone: "success" | "warning" | "error"; text: string } | null>(null);
   const [opening, setOpening] = useState<string | null>(null);
+  const noticeRef = useRef<HTMLDivElement>(null);
+  // An action's outcome takes focus once shown: the card or the dialog that had it may be gone (code review m-3).
+  useEffect(() => {
+    if (notice !== null) noticeRef.current?.focus();
+  }, [notice]);
   const stateRef = useRef(state);
   useEffect(() => {
     stateRef.current = state;
@@ -158,7 +163,7 @@ export function TemplateLibrary({ locale, workspaceId, canWrite, copy }: { local
         }
       />
       {notice !== null && (
-        <div data-library-notice={notice.tone}>
+        <div ref={noticeRef} tabIndex={-1} className="focus:outline-none" data-library-notice={notice.tone}>
           <Banner tone={notice.tone} title={notice.text} live={notice.tone === "success" ? "polite" : "assertive"} />
         </div>
       )}

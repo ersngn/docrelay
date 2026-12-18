@@ -115,8 +115,9 @@ function ActionBody({
       return;
     }
 
-    // The request went out unless the pre-check stopped it; only an ambiguous answer keeps the same operation open.
-    sent.current = result.kind === "failed" && result.ambiguous;
+    // Only an ambiguous answer to the action request itself keeps the same operation open (a resend without the
+    // pre-check). A failed pre-check read sent nothing: the next attempt checks the reviewed tags again (code review m-1).
+    sent.current = result.kind === "failed" && result.ambiguous && result.sent;
     setOutcome(result);
   }
 
@@ -182,7 +183,7 @@ export function outcomeText(outcome: ActionOutcome, action: TemplateAction, copy
   if (outcome.kind === "changed") return a.changed;
   if (outcome.kind !== "failed") return "";
   const failure = outcome.failure;
-  if (outcome.ambiguous) return action === "publish" ? a.ambiguousPublish : action === "archive" ? a.ambiguousArchive : a.ambiguousDuplicate;
+  if (outcome.ambiguous && outcome.sent) return action === "publish" ? a.ambiguousPublish : action === "archive" ? a.ambiguousArchive : a.ambiguousDuplicate;
   if (failure.kind === "domain" && action === "publish") return a.needsRequired;
   if (failure.kind === "stateConflict") return a.archivedConflict;
   return templateFailureText(failure, "load", copy.failures);

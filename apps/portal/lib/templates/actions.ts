@@ -26,7 +26,11 @@ export type ActionOutcome =
   | { kind: "duplicated"; copy: Loaded<TemplateView> }
   /** The reviewed content is no longer current (pre-check, 412, 428, a missing draft or template): reload and review. */
   | { kind: "changed" }
-  | { kind: "failed"; failure: TemplateFailure; ambiguous: boolean };
+  /**
+   * `ambiguous`: retrying may succeed (no answer, 503, cut off, in progress). `sent`: the action request itself went out
+   * (false when a pre-check read failed), so only then is the outcome of the operation unknown and a retry a resend.
+   */
+  | { kind: "failed"; failure: TemplateFailure; ambiguous: boolean; sent: boolean };
 
 /** The idempotency scope and fingerprint of one confirmed action (never shown or logged). */
 export function actionKey(action: TemplateAction, reviewed: Reviewed): { scope: string; fingerprint: string } {
@@ -47,16 +51,16 @@ export async function runTemplateAction(api: TemplateApi, action: TemplateAction
     if (draftTag === undefined) return { kind: "changed" };
     if (!resend) {
       const current = await api.get(id, locale);
-      if (!current.ok) return stale(current.failure) ? { kind: "changed" } : failed(current.failure);
+      if (!current.ok) return stale(current.failure) ? { kind: "changed" } : failed(current.failure, false);
       const draft = await api.draft(id, locale);
-      if (!draft.ok) return stale(draft.failure) ? { kind: "changed" } : failed(draft.failure);
+      if (!draft.ok) return stale(draft.failure) ? { kind: "changed" } : failed(draft.failure, false);
       if (current.value.etag !== reviewed.template.etag || draft.value.etag !== draftTag) return { kind: "changed" };
     }
     const { scope, fingerprint } = actionKey(action, reviewed);
     const result = await api.publish(id, draftTag, reviewed.template.etag, keys.keyFor(scope, fingerprint), locale);
     if (result.ok || !isAmbiguous(result.failure)) keys.settle();
     if (result.ok) return { kind: "published", version: result.value };
-    return stale(result.failure) ? { kind: "changed" } : failed(result.failure);
+    return stale(result.failure) ? { kind: "changed" } : failed(result.failure, true);
   }
 
   const { scope, fingerprint } = actionKey(action, reviewed);
@@ -64,7 +68,7 @@ export async function runTemplateAction(api: TemplateApi, action: TemplateAction
   const result = action === "archive" ? await api.archive(id, reviewed.template.etag, key, locale) : await api.duplicate(id, key, locale);
   if (result.ok || !isAmbiguous(result.failure)) keys.settle();
   if (result.ok) return action === "archive" ? { kind: "archived", template: result.value } : { kind: "duplicated", copy: result.value };
-  return stale(result.failure) ? { kind: "changed" } : failed(result.failure);
+  return stale(result.failure) ? { kind: "changed" } : failed(result.failure, true);
 }
 
 /**
@@ -73,7 +77,7 @@ export async function runTemplateAction(api: TemplateApi, action: TemplateAction
  */
 export async function reviewListed(api: TemplateApi, listed: TemplateView, locale: Locale): Promise<{ ok: true; reviewed: Reviewed } | { ok: false; outcome: ActionOutcome }> {
   const current = await api.get(listed.id, locale);
-  if (!current.ok) return { ok: false, outcome: stale(current.failure) ? { kind: "changed" } : failed(current.failure) };
+  if (!current.ok) return { ok: false, outcome: stale(current.failure) ? { kind: "changed" } : failed(current.failure, false) };
   return current.value.value.version === listed.version ? { ok: true, reviewed: { template: current.value } } : { ok: false, outcome: { kind: "changed" } };
 }
 
@@ -81,6 +85,6 @@ function stale(failure: TemplateFailure): boolean {
   return failure.kind === "versionMismatch" || failure.kind === "preconditionRequired" || failure.kind === "notFound";
 }
 
-function failed(failure: TemplateFailure): ActionOutcome {
-  return { kind: "failed", failure, ambiguous: isAmbiguous(failure) };
+function failed(failure: TemplateFailure, sent: boolean): ActionOutcome {
+  return { kind: "failed", failure, ambiguous: isAmbiguous(failure), sent };
 }

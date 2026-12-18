@@ -103,7 +103,7 @@ test("after an ambiguous outcome 'Try again' resends the identical request (same
   // The first attempt is checked against the reviewed tags (here: equal), sent, and its outcome is unknown.
   const sameState = server(() => problem(503, "SERVICE_UNAVAILABLE"));
   const ambiguous = await runTemplateAction(sameState.api, "publish", reviewed, k, "en", false);
-  assert.deepEqual(ambiguous.kind === "failed" && ambiguous.ambiguous, true);
+  assert.deepEqual(ambiguous.kind === "failed" && ambiguous.ambiguous && ambiguous.sent, true);
   // The retry must not re-check: the first request may have published, so the current tags may already differ.
   const retried = await runTemplateAction(api, "publish", reviewed, k, "en", true);
   assert.equal(retried.kind, "failed");
@@ -116,6 +116,21 @@ test("after an ambiguous outcome 'Try again' resends the identical request (same
     assert.equal(c.headers.get("if-match"), DRAFT);
     assert.equal(c.headers.get("x-template-if-match"), TPL);
   }
+});
+
+test("a failed pre-check read sent nothing: it is not a resend, and the next attempt checks the reviewed tags again", async () => {
+  let reads = 0;
+  const { api, calls } = fake((call) => {
+    if (call.method === "GET" && call.path === P) return ++reads === 1 ? problem(503, "SERVICE_UNAVAILABLE") : json(200, template(), { etag: '"tpl-4"' });
+    if (call.method === "GET") return json(200, version(), { etag: DRAFT });
+    return assert.fail("no publish may be sent");
+  });
+  const first = await runTemplateAction(api, "publish", reviewed, keys(), "en", false);
+  assert.ok(first.kind === "failed" && first.ambiguous && !first.sent);
+  // The dialog resends only when the action request itself went out; here it checks again and finds the change.
+  const second = await runTemplateAction(api, "publish", reviewed, keys(), "en", first.kind === "failed" && first.ambiguous && first.sent);
+  assert.equal(second.kind, "changed");
+  assert.ok(calls.every((c) => c.method === "GET"));
 });
 
 test("the key fingerprint binds both reviewed tags: either changing gives a new key", () => {

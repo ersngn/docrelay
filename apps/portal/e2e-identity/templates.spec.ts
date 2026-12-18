@@ -683,19 +683,21 @@ test("TJ16 [en] authorization: a Viewer gets no actions and is refused (403); an
 
   const template = await storedTemplate(page, workspaceId, templateId);
   const draft = await storedDraft(page, workspaceId, templateId);
-  const attempt = async (as: Page, workspace: string) => [
-    (await publishDirect(as, workspace, templateId, { draft: draft.etag, template: template.etag })).status,
-    (await gateway(as, "POST", `${templatesPath(workspace)}/${templateId}/archive`, { key: `t03t02-${randomUUID()}`, ifMatch: template.etag })).status,
-    (await gateway(as, "POST", `${templatesPath(workspace)}/${templateId}/duplicate`, { key: `t03t02-${randomUUID()}` })).status,
-  ];
-  expect(await attempt(viewer.page, workspaceId)).toEqual([403, 403, 403]);
+  // Status and the API's problem code: the decision is the server's (not a CSRF or gateway refusal; security review L-1).
+  const attempt = async (as: Page, workspace: string) =>
+    [
+      await publishDirect(as, workspace, templateId, { draft: draft.etag, template: template.etag }),
+      await gateway(as, "POST", `${templatesPath(workspace)}/${templateId}/archive`, { key: `t03t02-${randomUUID()}`, ifMatch: template.etag }),
+      await gateway(as, "POST", `${templatesPath(workspace)}/${templateId}/duplicate`, { key: `t03t02-${randomUUID()}` }),
+    ].map((r) => `${r.status} ${String(r.body?.code)}`);
+  expect(await attempt(viewer.page, workspaceId)).toEqual(["403 FORBIDDEN", "403 FORBIDDEN", "403 FORBIDDEN"]);
 
   const strangerContext = await browser.newContext();
   await asClient(strangerContext, testInfo, "stranger");
   const stranger = await strangerContext.newPage();
   const elsewhere = await ownerWithWorkspace(stranger, "en", "Elsewhere Inc");
-  expect(await attempt(stranger, workspaceId)).toEqual([404, 404, 404]);
-  expect(await attempt(stranger, elsewhere.workspaceId)).toEqual([404, 404, 404]);
+  expect(await attempt(stranger, workspaceId)).toEqual(["404 NOT_FOUND", "404 NOT_FOUND", "404 NOT_FOUND"]);
+  expect(await attempt(stranger, elsewhere.workspaceId)).toEqual(["404 NOT_FOUND", "404 NOT_FOUND", "404 NOT_FOUND"]);
 
   expect((await storedTemplate(page, workspaceId, templateId)).etag).toBe(template.etag);
   expect((await storedDraft(page, workspaceId, templateId)).etag).toBe(draft.etag);
