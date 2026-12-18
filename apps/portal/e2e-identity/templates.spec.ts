@@ -1,0 +1,378 @@
+// T02-T03 real journeys: the template library and builder (BUS-11, BUS-12) against the real API, PostgreSQL and the portal
+// gateway (the identity-e2e stack; the job gives the API the approved development admission configuration). Story T02
+// criteria 1–3 end to end, and the T02-T02 deferrals R-1 (bodies the UI never sends) and R-2 (the guard and the component
+// flows that need a verified session). Every response the UI handles comes from the real API: where a journey needs a
+// state the UI cannot produce (a duplicate key, a cut-off answer), the browser rewrites the UI's own request or truncates
+// the real answer after the API has done its work (Playwright route), never invents one.
+import { expect, test, type Browser, type TestInfo } from "@playwright/test";
+
+import { access } from "../lib/i18n/messages/access.ts";
+import { NEEDS_STACK, activatedAccount, asClient, fixture, gateway, noOverflow, ownerWithWorkspace, shot, signIn, type Locale } from "./contacts-support.ts";
+import {
+  addRequirement,
+  card,
+  cardLabels,
+  copyOf,
+  createdId,
+  cutNextAnswer,
+  expectNotice,
+  openNewTemplate,
+  openTemplate,
+  rawGateway,
+  save,
+  seedTemplate,
+  storedDraft,
+  storedTemplate,
+  templatesPath,
+} from "./templates-support.ts";
+
+test.skip(NEEDS_STACK, "needs the identity-e2e job's API, Worker, Mailpit and fixtures tool");
+test.use({ timezoneId: "Europe/Istanbul" });
+
+/** A second signed-in person in the same workspace, in their own browser context (their own session). */
+async function colleague(browser: Browser, testInfo: TestInfo, workspaceId: string, role: "member" | "viewer", locale: Locale) {
+  const context = await browser.newContext();
+  await asClient(context, testInfo, role);
+  const page = await context.newPage();
+  const address = await activatedAccount(page, locale);
+  expect(fixture("add-member", address, workspaceId, role)).toBe("1");
+  await signIn(page, locale, address);
+  await page.waitForURL(new RegExp(`/${locale}/(w/|workspaces)`));
+  return { context, page };
+}
+
+/** The same account signed in again in a new browser context: a second, independent session. */
+async function secondSession(browser: Browser, testInfo: TestInfo, address: string, locale: Locale) {
+  const context = await browser.newContext();
+  await asClient(context, testInfo, "second-session");
+  const page = await context.newPage();
+  await signIn(page, locale, address);
+  await page.waitForURL(new RegExp(`/${locale}/(w/|workspaces)`));
+  return { context, page };
+}
+
+test("TJ1 [tr] a template created with requirements is stored and reopens unchanged in a later session (criterion 1)", async ({ page, context, browser }, testInfo) => {
+  await asClient(context, testInfo);
+  const { address, workspaceId } = await ownerWithWorkspace(page, "tr", "Şablon Atölyesi");
+  const { t } = copyOf("tr");
+  await openNewTemplate(page, "tr", workspaceId);
+  await page.locator("[data-template-name-input]").fill("Müşteri kabul paketi");
+  await page.locator("[data-template-description-input]").fill("Yeni müşteriler için belgeler");
+  await addRequirement(page, "tr", "Vergi levhası", "file");
+  await addRequirement(page, "tr", "İletişim adı");
+  await save(page);
+  await expectNotice(page, "success", t.builder.created);
+  const templateId = await createdId(page);
+
+  // Stored as sent: one createTemplate with the initial fields; positions 0…n−1.
+  const draft = await storedDraft(page, workspaceId, templateId);
+  expect(draft.body.fields.map((f) => [f.position, f.type, f.label])).toEqual([[0, "file", "Vergi levhası"], [1, "short_text", "İletişim adı"]]);
+  expect((await storedTemplate(page, workspaceId, templateId)).body).toMatchObject({ name: "Müşteri kabul paketi", description: "Yeni müşteriler için belgeler", status: "draft" });
+
+  // The library lists it with its status and description; the name search finds it.
+  await page.goto(`/tr/w/${workspaceId}/templates`);
+  const listed = page.locator("[data-template-card]").filter({ hasText: "Müşteri kabul paketi" });
+  await expect(listed).toContainText(t.status.draft);
+  await expect(listed).toContainText("Yeni müşteriler için belgeler");
+  await page.locator("input[data-template-search]").fill("kabul");
+  await page.locator("input[data-template-search]").press("Enter");
+  await expect(page.locator("[data-template-card]")).toHaveCount(1);
+  await shot(page, testInfo, "tr-library");
+
+  // A later, independent session reopens the same draft unchanged.
+  const later = await secondSession(browser, testInfo, address, "tr");
+  await later.page.goto(`/tr/w/${workspaceId}/templates`);
+  await later.page.locator("[data-template-card]").filter({ hasText: "Müşteri kabul paketi" }).locator("[data-template-edit]").click();
+  await expect(later.page.locator("[data-template-name-input]")).toHaveValue("Müşteri kabul paketi");
+  await expect(later.page.locator("[data-template-description-input]")).toHaveValue("Yeni müşteriler için belgeler");
+  expect(await cardLabels(later.page)).toEqual(["Vergi levhası", "İletişim adı"]);
+  await shot(later.page, testInfo, "tr-builder");
+  await later.context.close();
+});
+
+test("TJ2 [en] reorder by keyboard, duplicate and remove: keys stay unique, positions contiguous, the order persists (criteria 1, 2)", async ({ page, context }, testInfo) => {
+  await asClient(context, testInfo);
+  const { workspaceId } = await ownerWithWorkspace(page, "en", "Ordering Studio");
+  const { t, list } = copyOf("en");
+  const templateId = await seedTemplate(page, workspaceId, "Supplier onboarding", ["Trade licence", "Bank letter", "Contact name"]);
+  const before = await storedDraft(page, workspaceId, templateId);
+  await openTemplate(page, "en", workspaceId, templateId);
+
+  // Keyboard only: focus "Move down" on the first card and press Enter; the move is announced and focus stays on the card.
+  await card(page, "Trade licence").getByRole("button", { name: list.moveDown("Trade licence") }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("[data-requirement-announcement]")).toHaveText(list.announceMoved(2, 3));
+  await expect(card(page, "Trade licence").locator(":focus")).toHaveCount(1);
+  expect(await cardLabels(page)).toEqual(["Bank letter", "Trade licence", "Contact name"]);
+
+  await card(page, "Contact name").getByRole("button", { name: list.duplicate("Contact name") }).click();
+  await card(page, "Bank letter").getByRole("button", { name: list.remove("Bank letter") }).click();
+  await page.locator("[data-requirement-remove-confirm]").click();
+  expect(await cardLabels(page)).toEqual(["Trade licence", "Contact name", "Contact name"]);
+  await save(page);
+  await expectNotice(page, "success", t.builder.saved);
+
+  const after = await storedDraft(page, workspaceId, templateId);
+  expect(after.body.fields.map((f) => [f.position, f.label])).toEqual([[0, "Trade licence"], [1, "Contact name"], [2, "Contact name"]]);
+  const keys = after.body.fields.map((f) => f.fieldKey);
+  expect(new Set(keys).size).toBe(3);
+  const originalKey = (label: string) => before.body.fields.find((f) => f.label === label)!.fieldKey;
+  expect(keys.slice(0, 2)).toEqual([originalKey("Trade licence"), originalKey("Contact name")]);
+  expect(keys).not.toContain(originalKey("Bank letter"));
+  expect(after.etag).not.toBe(before.etag);
+
+  await page.reload();
+  await expect.poll(() => cardLabels(page)).toEqual(["Trade licence", "Contact name", "Contact name"]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await noOverflow(page)).toBe(true);
+  await shot(page, testInfo, "en-builder-390");
+});
+
+test("TJ3 [en] a duplicate field key reaches the real API and its 422 is shown on the card; nothing is stored (criterion 2)", async ({ page, context }, testInfo) => {
+  await asClient(context, testInfo);
+  const { workspaceId } = await ownerWithWorkspace(page, "en", "Keys Ltd");
+  const { t, list } = copyOf("en");
+  const templateId = await seedTemplate(page, workspaceId, "Key check", ["First", "Second"]);
+  const before = await storedDraft(page, workspaceId, templateId);
+  await openTemplate(page, "en", workspaceId, templateId);
+  await page.locator("[data-template-name-input]").fill("Key check renamed");
+
+  // The UI never sends a duplicate key (duplicates get a new key); the test rewrites the UI's own PUT so the second field
+  // repeats the first key. The 422 comes from the API.
+  await page.route(/\/templates\/[0-9a-f-]+\/draft$/, async (route) => {
+    if (route.request().method() !== "PUT" || route.request().headers()["x-e2e-direct"]) return route.fallback();
+    const body = route.request().postDataJSON() as { fields: { fieldKey: string }[] };
+    body.fields[1]!.fieldKey = body.fields[0]!.fieldKey;
+    await route.continue({ postData: JSON.stringify(body) });
+  });
+  await card(page, "Second").getByRole("button", { name: list.moveUp("Second") }).click();
+  await save(page);
+  await expectNotice(page, "error", t.problems.requirements);
+  await expect(page.locator("[data-requirement]").nth(1)).toContainText(list.hasProblems);
+
+  // Nothing was stored: neither the fields (the 422) nor the name (metadata is sent only after the fields succeed).
+  const after = await storedDraft(page, workspaceId, templateId);
+  expect(after.etag).toBe(before.etag);
+  expect(after.body.fields.map((f) => f.label)).toEqual(["First", "Second"]);
+  expect((await storedTemplate(page, workspaceId, templateId)).body.name).toBe("Key check");
+  await shot(page, testInfo, "en-builder-422");
+});
+
+test("TJ4 [tr] two people edit one draft: the stale save gets 412, keeps the local copy and reloads the newer version (criterion 3)", async ({ page, context, browser }, testInfo) => {
+  await asClient(context, testInfo, "owner");
+  const { workspaceId } = await ownerWithWorkspace(page, "tr", "Ortak Şablonlar");
+  const { t } = copyOf("tr");
+  const templateId = await seedTemplate(page, workspaceId, "Kira sözleşmesi", ["Kimlik", "Adres"]);
+  const member = await colleague(browser, testInfo, workspaceId, "member", "tr");
+
+  await openTemplate(page, "tr", workspaceId, templateId);
+  await openTemplate(member.page, "tr", workspaceId, templateId);
+
+  // The Member (templates.write) saves first.
+  await addRequirement(member.page, "tr", "Maaş bordrosu");
+  await save(member.page);
+  await expectNotice(member.page, "success", t.builder.saved);
+
+  // The Owner's draft ETag is now stale: 412, the local edit stays visible, nothing overwrites the Member's version.
+  await addRequirement(page, "tr", "Kefil bilgisi");
+  await save(page);
+  await expectNotice(page, "warning", t.failures.versionMismatch);
+  expect(await cardLabels(page)).toEqual(["Kimlik", "Adres", "Kefil bilgisi"]);
+  expect((await storedDraft(page, workspaceId, templateId)).body.fields.map((f) => f.label)).toEqual(["Kimlik", "Adres", "Maaş bordrosu"]);
+  await shot(page, testInfo, "tr-builder-412");
+
+  await page.locator("[data-reload]").click();
+  await expect.poll(() => cardLabels(page)).toEqual(["Kimlik", "Adres", "Maaş bordrosu"]);
+  await addRequirement(page, "tr", "Kefil bilgisi");
+  await save(page);
+  await expectNotice(page, "success", t.builder.saved);
+  expect((await storedDraft(page, workspaceId, templateId)).body.fields.map((f) => f.label)).toEqual(["Kimlik", "Adres", "Maaş bordrosu", "Kefil bilgisi"]);
+  await member.context.close();
+});
+
+test("TJ5 [en] a partial save: the fields are saved, the stale name is refused (412) and reported exactly (criterion 3)", async ({ page, context, browser }, testInfo) => {
+  await asClient(context, testInfo);
+  const { address, workspaceId } = await ownerWithWorkspace(page, "en", "Partial Co");
+  const { t } = copyOf("en");
+  const templateId = await seedTemplate(page, workspaceId, "Audit pack", ["Ledger"]);
+  await openTemplate(page, "en", workspaceId, templateId);
+
+  // Another session renames the template (the template ETag changes; the draft ETag does not).
+  const other = await secondSession(browser, testInfo, address, "en");
+  await openTemplate(other.page, "en", workspaceId, templateId);
+  await other.page.locator("[data-template-name-input]").fill("Audit pack 2027");
+  await save(other.page);
+  await expectNotice(other.page, "success", t.builder.saved);
+
+  // This session changes both: the fields go first and are saved; the name meets 412 and is kept locally.
+  await addRequirement(page, "en", "Invoices");
+  await page.locator("[data-template-name-input]").fill("Audit pack (EN)");
+  await save(page);
+  await expectNotice(page, "warning", t.failures.partialTitle);
+  await expect(page.locator("[data-notice]")).toContainText(t.failures.partial);
+  await expect(page.locator("[data-template-name-input]")).toHaveValue("Audit pack (EN)");
+  expect((await storedDraft(page, workspaceId, templateId)).body.fields.map((f) => f.label)).toEqual(["Ledger", "Invoices"]);
+  expect((await storedTemplate(page, workspaceId, templateId)).body.name).toBe("Audit pack 2027");
+  await shot(page, testInfo, "en-builder-partial");
+
+  // Reload shows the stored state; the requirements are not lost.
+  await page.locator("[data-reload]").click();
+  await expect(page.locator("[data-template-name-input]")).toHaveValue("Audit pack 2027");
+  await expect.poll(() => cardLabels(page)).toEqual(["Ledger", "Invoices"]);
+  await other.context.close();
+});
+
+test("TJ6 [en] authorization: a Viewer reads the library but cannot open the builder or write; other workspaces are not found (criterion 3)", async ({ page, context, browser }, testInfo) => {
+  await asClient(context, testInfo, "owner");
+  const { workspaceId } = await ownerWithWorkspace(page, "en", "Readers Ltd");
+  const { t } = copyOf("en");
+  const templateId = await seedTemplate(page, workspaceId, "Read-only pack", ["Passport copy"]);
+  const viewer = await colleague(browser, testInfo, workspaceId, "viewer", "en");
+
+  await viewer.page.goto(`/en/w/${workspaceId}/templates`);
+  await expect(viewer.page.locator("[data-template-card]").filter({ hasText: "Read-only pack" })).toBeVisible();
+  await expect(viewer.page.locator("[data-new-template], [data-template-edit]")).toHaveCount(0);
+  await shot(viewer.page, testInfo, "en-library-viewer");
+  for (const path of [`/en/w/${workspaceId}/templates/new`, `/en/w/${workspaceId}/templates/${templateId}/edit`]) {
+    await viewer.page.goto(path);
+    await expect(viewer.page.getByRole("heading", { level: 1, name: access.en.denied.business.forbidden.title })).toBeVisible();
+    await expect(viewer.page.locator("[data-template-builder]")).toHaveCount(0);
+  }
+
+  // Hiding is not the guarantee: the API refuses every write and the draft read (templates.write) to a Viewer.
+  const base = templatesPath(workspaceId);
+  const template = await storedTemplate(page, workspaceId, templateId);
+  const draft = await storedDraft(page, workspaceId, templateId);
+  const refused = [
+    await gateway(viewer.page, "POST", base, { body: { name: "Nope", fields: [] }, key: `t02t03-viewer-${templateId}` }),
+    await gateway(viewer.page, "PATCH", `${base}/${templateId}`, { body: { name: "Nope" }, ifMatch: template.etag }),
+    await gateway(viewer.page, "PUT", `${base}/${templateId}/draft`, { body: { fields: [] }, ifMatch: draft.etag }),
+    await gateway(viewer.page, "GET", `${base}/${templateId}/draft`),
+  ];
+  expect(refused.map((r) => r.status)).toEqual([403, 403, 403, 403]);
+  expect(refused.every((r) => r.body?.code === "FORBIDDEN")).toBe(true);
+  expect((await gateway(viewer.page, "GET", `${base}/${templateId}`)).status).toBe(200);
+  expect((await storedDraft(page, workspaceId, templateId)).etag).toBe(draft.etag);
+
+  // Another tenant: neither its pages nor this workspace's template ids are reachable.
+  const strangerContext = await browser.newContext();
+  await asClient(strangerContext, testInfo, "stranger");
+  const stranger = await strangerContext.newPage();
+  const elsewhere = await ownerWithWorkspace(stranger, "en", "Elsewhere Inc");
+  expect((await gateway(stranger, "GET", `${base}/${templateId}`)).status).toBe(404);
+  expect((await gateway(stranger, "GET", `${templatesPath(elsewhere.workspaceId)}/${templateId}`)).status).toBe(404);
+  expect((await stranger.goto(`/en/w/${workspaceId}/templates`))?.status()).toBe(404);
+  await openTemplate(stranger, "en", elsewhere.workspaceId, templateId).catch(() => undefined);
+  await expect(stranger.getByText(t.failures.notFound)).toBeVisible();
+  await Promise.all([viewer.context.close(), strangerContext.close()]);
+});
+
+test("TJ7 [tr] cut-off answers are never success: a load offers a retry, a save asks for a reload, a create is not repeated", async ({ page, context }, testInfo) => {
+  await asClient(context, testInfo);
+  const { workspaceId } = await ownerWithWorkspace(page, "tr", "Kesik Yanıt A.Ş.");
+  const { t } = copyOf("tr");
+  const draftUrl = /\/api\/v1\/workspaces\/[0-9a-f-]+\/templates\/[0-9a-f-]+\/draft$/;
+
+  // Create: the API creates the template but the answer is cut off. The UI does not claim success; the same request
+  // (same Idempotency-Key) sent again replays the first result, so exactly one template exists.
+  const cutCreate = await cutNextAnswer(page, /\/api\/v1\/workspaces\/[0-9a-f-]+\/templates$/, "POST");
+  await openNewTemplate(page, "tr", workspaceId);
+  await page.locator("[data-template-name-input]").fill("Tek şablon");
+  await addRequirement(page, "tr", "Ruhsat");
+  await save(page);
+  await expectNotice(page, "error", t.failures.ambiguousCreate);
+  expect(cutCreate()).toBe(true);
+  expect(page.url()).toMatch(/\/templates\/new$/);
+  await save(page);
+  await expectNotice(page, "success", t.builder.created);
+  const templateId = await createdId(page);
+  const listed = await gateway(page, "GET", templatesPath(workspaceId));
+  expect((listed.body!.items as { id: string }[]).map((i) => i.id)).toEqual([templateId]);
+
+  // Load: the draft's answer is cut off; the builder says so and offers a retry, which loads the stored draft.
+  const cutLoad = await cutNextAnswer(page, draftUrl, "GET");
+  await page.reload();
+  await expect(page.getByText(t.failures.incomplete)).toBeVisible();
+  await expect(page.locator("[data-template-name-input]")).toHaveCount(0);
+  expect(cutLoad()).toBe(true);
+  await page.locator("[data-retry]").click();
+  await expect.poll(() => cardLabels(page)).toEqual(["Ruhsat"]);
+
+  // Save: the API stores the fields but the answer is cut off. The UI does not claim success; saving again meets 412
+  // (the draft changed) and a reload shows what was stored.
+  const cutSave = await cutNextAnswer(page, draftUrl, "PUT");
+  await addRequirement(page, "tr", "İmza sirküleri");
+  await save(page);
+  await expectNotice(page, "error", t.failures.ambiguousSave);
+  expect(cutSave()).toBe(true);
+  expect((await storedDraft(page, workspaceId, templateId)).body.fields.map((f) => f.label)).toEqual(["Ruhsat", "İmza sirküleri"]);
+  await save(page);
+  await expectNotice(page, "warning", t.failures.versionMismatch);
+  await page.locator("[data-reload]").click();
+  await expect.poll(() => cardLabels(page)).toEqual(["Ruhsat", "İmza sirküleri"]);
+  await expect(page.locator("[data-notice]")).toHaveCount(0);
+});
+
+test("TJ8 [en] unsaved changes: leaving through a link asks first, closing asks the browser, a saved builder leaves freely (R-2)", async ({ page, context }, testInfo) => {
+  await asClient(context, testInfo);
+  const { workspaceId } = await ownerWithWorkspace(page, "en", "Guarded Ltd");
+  const { t } = copyOf("en");
+  const templateId = await seedTemplate(page, workspaceId, "Guarded pack", ["Licence"]);
+  await openTemplate(page, "en", workspaceId, templateId);
+  await page.locator("[data-template-name-input]").fill("Guarded pack (edited)");
+
+  await page.locator("[data-back]").click();
+  const dialog = page.getByRole("dialog", { name: t.builder.unsavedTitle });
+  await expect(dialog).toBeVisible();
+  await shot(page, testInfo, "en-unsaved-dialog");
+  await page.locator("[data-unsaved-stay]").click();
+  await expect(dialog).toHaveCount(0);
+  expect(page.url()).toMatch(/\/edit$/);
+  await expect(page.locator("[data-template-name-input]")).toHaveValue("Guarded pack (edited)");
+
+  // Closing the tab: the browser's own confirmation (beforeunload); dismissing it keeps the page and the edit.
+  const asked = page.waitForEvent("dialog").then(async (prompt) => {
+    expect(prompt.type()).toBe("beforeunload");
+    await prompt.dismiss();
+  });
+  await page.close({ runBeforeUnload: true });
+  await asked;
+  expect(page.isClosed()).toBe(false);
+  await expect(page.locator("[data-template-name-input]")).toHaveValue("Guarded pack (edited)");
+
+  await page.locator("[data-back]").click();
+  await page.locator("[data-unsaved-leave]").click();
+  await page.waitForURL(new RegExp(`/en/w/${workspaceId}/templates$`));
+  expect((await storedTemplate(page, workspaceId, templateId)).body.name).toBe("Guarded pack");
+
+  // Saved: no prompt.
+  await openTemplate(page, "en", workspaceId, templateId);
+  await page.locator("[data-template-name-input]").fill("Guarded pack 2");
+  await save(page);
+  await expectNotice(page, "success", t.builder.saved);
+  await page.locator("[data-back]").click();
+  await page.waitForURL(new RegExp(`/en/w/${workspaceId}/templates$`));
+});
+
+test("TJ9 [en] bodies the UI never sends (wrong media type, metadata one byte over its bound) are refused by the API through the portal (R-1)", async ({ page, context }, testInfo) => {
+  await asClient(context, testInfo);
+  const { workspaceId } = await ownerWithWorkspace(page, "en", "Bodies Ltd");
+  const templateId = await seedTemplate(page, workspaceId, "Body checks", ["One"]);
+  const base = templatesPath(workspaceId);
+  const template = await storedTemplate(page, workspaceId, templateId);
+  const draft = await storedDraft(page, workspaceId, templateId);
+
+  const wrongType = await rawGateway(page, "PUT", `${base}/${templateId}/draft`, { body: JSON.stringify({ fields: [] }), contentType: "text/plain", ifMatch: draft.etag });
+  expect(wrongType.status).toBe(400);
+  expect(JSON.stringify(wrongType.body)).toContain("INVALID_FORMAT");
+  expect(wrongType.cacheControl).toContain("no-store");
+  // One byte past the 32 768-byte metadata bound (OD-T02-19 (a)): 400 TOO_LONG from the API's bounded reader.
+  const padding = 32_768 + 1 - JSON.stringify({ name: "x", description: "" }).length;
+  const oversized = await rawGateway(page, "PATCH", `${base}/${templateId}`, { body: JSON.stringify({ name: "x", description: "y".repeat(padding) }), contentType: "application/json", ifMatch: template.etag });
+  expect(oversized.status).toBe(400);
+  expect(JSON.stringify(oversized.body)).toContain("TOO_LONG");
+  expect(oversized.cacheControl).toContain("no-store");
+
+  expect((await storedDraft(page, workspaceId, templateId)).etag).toBe(draft.etag);
+  expect((await storedTemplate(page, workspaceId, templateId)).etag).toBe(template.etag);
+});

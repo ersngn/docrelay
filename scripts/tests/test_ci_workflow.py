@@ -5,6 +5,7 @@ complement, not replace, GitHub's own workflow validation (and actionlint when a
 """
 
 import importlib.util
+import json
 import re
 import sys
 import unittest
@@ -189,6 +190,24 @@ class WorkflowTestPreservationTests(unittest.TestCase):
     def test_visual_tiers_are_unchanged(self):
         self.assertIn("FULL_MATRIX: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}",
                       JOBS["ui-components"])
+
+    def test_identity_e2e_admission_is_exactly_the_approved_development_configuration(self):
+        # T02-T03: the real Templates journeys need the admission pool; the job may only repeat the owner-approved
+        # development values (the API's appsettings.Development.json), never tune or extend them.
+        def flatten(node, prefix=""):
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    yield from flatten(value, f"{prefix}__{key}" if prefix else key)
+            else:
+                yield prefix, str(node)
+
+        api = ROOT / "src" / "Hosts" / "DocRelay.Api"
+        settings = json.loads((api / "appsettings.Development.json").read_text(encoding="utf-8"))
+        expected = dict(flatten({"Admission": settings["Admission"], "Templates": settings["Templates"]}))
+        job = JOBS["identity-e2e"]
+        found = dict(re.findall(r'^\s+((?:Admission|Templates)__[A-Za-z_]+): "([^"]*)"$', job, flags=re.M))
+        self.assertEqual(expected, found)
+        self.assertNotIn("ASPNETCORE_ENVIRONMENT", job)
 
 
 if __name__ == "__main__":
