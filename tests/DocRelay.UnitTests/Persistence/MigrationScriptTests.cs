@@ -77,6 +77,9 @@ public sealed class MigrationScriptTests
         ["Templates/Migrations/20261214084337_TemplateLibrary/010_row_level_security.up.sql"] = "aa06cdd2dabcc2502a022984e02d5ea0609ee469f09c5e0ee3ceeb83ff5e9064",
         ["Templates/Migrations/20261214084337_TemplateLibrary/011_grants.up.sql"] = "bcafbf5280fc49e45d6490ba5ef90ee9f97df9a9a640633e569a61b08e20309e",
         ["Templates/Migrations/20261214084337_TemplateLibrary/012_foreign_keys.up.sql"] = "7fa2e0c50568110aaa95641f41257d4e655e29b31c59ba85671ed59362bd905a",
+        // T03-T01 (design T03 §5.2-§5.4): publish-aware policies, grants and the two guard triggers; Down for development only.
+        ["Templates/Migrations/20261218185644_TemplatePublishing/010_publishing_security.down.sql"] = "4bee6f6e01e1dd315b8808b0e8d86add6c94d27e8ecdc6146dd947e2c00b9468",
+        ["Templates/Migrations/20261218185644_TemplatePublishing/010_publishing_security.up.sql"] = "891d3f4a49ffc3464ad9948e77a571398c247fe121fd57a07a9b7689c24a8ccd",
         ["Workspaces/Migrations/20261128213517_InitialSchema/010_module_schema.down.sql"] = "9198ad0b90889167c82ed3ec4940fb7fea8931cab15fe916aae9d47320ac96dc",
         ["Workspaces/Migrations/20261128213517_InitialSchema/010_module_schema.up.sql"] = "d49853eb70d954849227a12287ea9b502a1aac097ef407fd64d6b597989de62d",
         ["Workspaces/Migrations/20261129121732_WorkspaceRegistry/010_registry_row_level_security.up.sql"] = "b9056e31709c3ecec9352b94031dda4395170b6857867f232d48fc4cd0e9491d",

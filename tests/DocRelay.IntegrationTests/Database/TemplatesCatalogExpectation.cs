@@ -10,6 +10,11 @@ namespace DocRelay.IntegrationTests.Database;
 /// five restrictive draft-only policies of §6.4; the runtime grants of §6.3 with column-level UPDATE only (OD-T02-13 M1:
 /// <c>description</c> on <c>template_versions</c>), DELETE on fields only, no TRUNCATE. A deliberate change edits this file
 /// in the same reviewed change as the migration.
+/// <para>T03-T01 (design T03 §5, captured after migrating <c>20261218185644_TemplatePublishing</c> and reviewed against the
+/// design): the version name snapshot column; <c>ck_template_versions_state</c> replacing
+/// <c>ck_template_versions_published_at</c>; <c>ck_templates_pointer_state</c>; <c>version_update_from_draft</c> replacing
+/// <c>version_update_draft_only</c>; <c>template_pointer_published</c>; the T03 column grants; the two guard triggers
+/// (<see cref="Triggers"/>, <see cref="TriggerFunctions"/>).</para>
 /// </summary>
 internal static class TemplatesCatalogExpectation
 {
@@ -18,8 +23,8 @@ internal static class TemplatesCatalogExpectation
     /// <summary>The RESTRICTIVE policies set aside by the one-policy rule (their exact text is in <see cref="Policies"/>).</summary>
     public static IReadOnlyDictionary<string, IReadOnlySet<string>> RestrictivePolicies { get; } = new Dictionary<string, IReadOnlySet<string>>(StringComparer.Ordinal)
     {
-        ["templates.templates"] = new HashSet<string>(StringComparer.Ordinal) { "template_insert_draft_only" },
-        ["templates.template_versions"] = new HashSet<string>(StringComparer.Ordinal) { "version_insert_draft_only", "version_update_draft_only" },
+        ["templates.templates"] = new HashSet<string>(StringComparer.Ordinal) { "template_insert_draft_only", "template_pointer_published" },
+        ["templates.template_versions"] = new HashSet<string>(StringComparer.Ordinal) { "version_insert_draft_only", "version_update_from_draft" },
         ["templates.template_fields"] = new HashSet<string>(StringComparer.Ordinal) { "fields_of_draft_only_insert", "fields_of_draft_only_delete" },
     };
 
@@ -47,6 +52,7 @@ internal static class TemplatesCatalogExpectation
         "template_versions|7|configuration_version|smallint|t|1",
         "template_versions|8|version|bigint|t|1",
         "template_versions|9|description|character varying(2000)|f|",
+        "template_versions|11|name|character varying(160)|f|",
         "templates|1|id|uuid|t|",
         "templates|2|workspace_id|uuid|t|",
         "templates|3|name|character varying(160)|t|",
@@ -70,7 +76,7 @@ internal static class TemplatesCatalogExpectation
         "template_fields|uq_templates_template_fields_position|UNIQUE (workspace_id, template_version_id, \"position\")",
         "template_fields|uq_templates_template_fields_workspace_id|UNIQUE (workspace_id, id)",
         "template_versions|ck_template_versions_configuration_version|CHECK ((configuration_version = 1))",
-        "template_versions|ck_template_versions_published_at|CHECK ((((status)::text = 'draft'::text) = (published_at IS NULL)))",
+        "template_versions|ck_template_versions_state|CHECK (((((status)::text = 'draft'::text) AND (published_at IS NULL) AND (name IS NULL)) OR (((status)::text = 'published'::text) AND (published_at IS NOT NULL) AND (name IS NOT NULL))))",
         "template_versions|ck_template_versions_revision|CHECK ((revision > 0))",
         "template_versions|ck_template_versions_status|CHECK (((status)::text = ANY ((ARRAY['draft'::character varying, 'published'::character varying, 'archived'::character varying])::text[])))",
         "template_versions|ck_template_versions_version|CHECK ((version > 0))",
@@ -82,6 +88,7 @@ internal static class TemplatesCatalogExpectation
         "template_versions|uq_templates_template_versions_workspace_id|UNIQUE (workspace_id, id)",
         "templates|ck_templates_status|CHECK (((status)::text = ANY ((ARRAY['draft'::character varying, 'published'::character varying, 'archived'::character varying])::text[])))",
         "templates|ck_templates_version|CHECK ((version > 0))",
+        "templates|ck_templates_pointer_state|CHECK (((((status)::text = 'draft'::text) AND (current_published_version_id IS NULL)) OR (((status)::text = 'published'::text) AND (current_published_version_id IS NOT NULL)) OR ((status)::text = 'archived'::text)))",
         "templates|fk_templates_templates_current_published_version_id|FOREIGN KEY (workspace_id, id, current_published_version_id) REFERENCES templates.template_versions(workspace_id, template_id, id) ON DELETE RESTRICT",
         "templates|fk_templates_templates_workspace|FOREIGN KEY (workspace_id) REFERENCES workspace.workspaces(id) ON DELETE RESTRICT",
         "templates|pk_templates|PRIMARY KEY (id)",
@@ -114,8 +121,9 @@ internal static class TemplatesCatalogExpectation
         "template_fields|tenant_scope|true|*|public|using=(workspace_id = (NULLIF(current_setting('app.workspace_id'::text, true), ''::text))::uuid)|check=(workspace_id = (NULLIF(current_setting('app.workspace_id'::text, true), ''::text))::uuid)",
         "template_versions|tenant_scope|true|*|public|using=(workspace_id = (NULLIF(current_setting('app.workspace_id'::text, true), ''::text))::uuid)|check=(workspace_id = (NULLIF(current_setting('app.workspace_id'::text, true), ''::text))::uuid)",
         "template_versions|version_insert_draft_only|false|a|public|using=<null>|check=(((status)::text = 'draft'::text) AND (published_at IS NULL))",
-        "template_versions|version_update_draft_only|false|w|public|using=((status)::text = 'draft'::text)|check=((status)::text = 'draft'::text)",
+        "template_versions|version_update_from_draft|false|w|public|using=((status)::text = 'draft'::text)|check=((((status)::text = 'draft'::text) AND (published_at IS NULL) AND (name IS NULL)) OR (((status)::text = 'published'::text) AND (published_at IS NOT NULL) AND (name IS NOT NULL)))",
         "templates|template_insert_draft_only|false|a|public|using=<null>|check=(((status)::text = 'draft'::text) AND (current_published_version_id IS NULL))",
+        "templates|template_pointer_published|false|w|public|using=true|check=((current_published_version_id IS NULL) OR (EXISTS ( SELECT 1\n   FROM templates.template_versions v\n  WHERE ((v.workspace_id = templates.workspace_id) AND (v.template_id = templates.id) AND (v.id = templates.current_published_version_id) AND ((v.status)::text = 'published'::text)))))",
         "templates|tenant_scope|true|*|public|using=(workspace_id = (NULLIF(current_setting('app.workspace_id'::text, true), ''::text))::uuid)|check=(workspace_id = (NULLIF(current_setting('app.workspace_id'::text, true), ''::text))::uuid)",
     };
 
@@ -135,9 +143,31 @@ internal static class TemplatesCatalogExpectation
     public static IReadOnlySet<string> ColumnGrants { get; } = new HashSet<string>(StringComparer.Ordinal)
     {
         "template_versions|description|docrelay_app|UPDATE",
+        "template_versions|name|docrelay_app|UPDATE",
+        "template_versions|published_at|docrelay_app|UPDATE",
+        "template_versions|status|docrelay_app|UPDATE",
         "template_versions|version|docrelay_app|UPDATE",
+        "templates|current_published_version_id|docrelay_app|UPDATE",
         "templates|name|docrelay_app|UPDATE",
+        "templates|status|docrelay_app|UPDATE",
         "templates|updated_at|docrelay_app|UPDATE",
         "templates|version|docrelay_app|UPDATE",
+    };
+
+    /// <summary>T03: every non-internal trigger of the schema: <c>table|definition|enabled</c> (<c>A</c> = ENABLE ALWAYS).</summary>
+    public static IReadOnlySet<string> Triggers { get; } = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "template_fields|CREATE TRIGGER guard_field_write BEFORE INSERT OR DELETE ON templates.template_fields FOR EACH ROW EXECUTE FUNCTION templates.guard_field_write()|A",
+        "templates|CREATE TRIGGER guard_template_transition BEFORE UPDATE ON templates.templates FOR EACH ROW EXECUTE FUNCTION templates.guard_template_transition()|A",
+    };
+
+    /// <summary>
+    /// T03: every function of the schema: <c>name|security definer|config|md5(source)|application roles with EXECUTE</c>. The
+    /// digests pin the reviewed bodies of the frozen script (design T03 §5.3, §5.4).
+    /// </summary>
+    public static IReadOnlySet<string> TriggerFunctions { get; } = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "guard_field_write|false|search_path=pg_catalog|66305645eaaee68f24ab0bca990e5c9b|",
+        "guard_template_transition|false|search_path=pg_catalog|19cc58061eede243b15650c653d9cb5b|",
     };
 }

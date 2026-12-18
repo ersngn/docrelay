@@ -12,6 +12,8 @@
                       LogicalName="Templates/Migrations/20261128213520_InitialSchema/%(Filename)%(Extension)" />
     <EmbeddedResource Include="Persistence/Migrations/Sql/20261214084337_TemplateLibrary/*.sql"
                       LogicalName="Templates/Migrations/20261214084337_TemplateLibrary/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Persistence/Migrations/Sql/20261218185644_TemplatePublishing/*.sql"
+                      LogicalName="Templates/Migrations/20261218185644_TemplatePublishing/%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

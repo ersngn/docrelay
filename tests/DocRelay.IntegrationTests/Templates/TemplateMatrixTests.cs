@@ -487,7 +487,7 @@ public sealed class TemplateMatrixTests(PostgresFixture fixture) : IAsyncLifetim
     {
         var endpoints = kit.Host.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>()
             .Where(static e => e.RoutePattern.RawText?.Contains("/workspaces/{workspaceId:guid}/templates", StringComparison.Ordinal) == true).ToList();
-        Assert.Equal(9, endpoints.Count);
+        Assert.Equal(12, endpoints.Count); // T02's nine plus T03's publish, archive and duplicate
         Assert.All(endpoints, static e =>
         {
             Assert.Empty(e.Metadata.GetOrderedMetadata<IRequestSizeLimitMetadata>());

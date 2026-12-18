@@ -51,6 +51,15 @@ public enum VersionPurpose
 
     /// <summary>createTemplateDraft before dispatch: the latest published version (the pointer); <c>templates.write</c>.</summary>
     LatestPublished,
+
+    /// <summary>
+    /// T03 publishTemplate before dispatch: the open draft, like <see cref="Draft"/>, but a visible template without an open
+    /// draft measures as nothing (design T03 §7, MAJOR-1), so the handler's 404 and the idempotent replay are reached.
+    /// </summary>
+    PublishDraft,
+
+    /// <summary>T03 duplicateTemplate (OD-T03-2): the latest revision: the open draft, else the current published version.</summary>
+    LatestRevision,
 }
 
 /// <summary>
@@ -145,6 +154,41 @@ public sealed record CreateTemplateDraftCommand(Guid WorkspaceId, Guid TemplateI
     : ICommand<TemplateVersionDetails>, IIdempotentCommand
 {
     public override string ToString() => $"{nameof(CreateTemplateDraftCommand)} {{ redacted }}";
+}
+
+/// <summary>
+/// PublishTemplate (POST draft/publish, <c>templates.write</c>; Idempotency-Key; no body). Two preconditions (ADR-022): the
+/// draft tag (<see cref="IfMatch"/>) binds the fields, the template tag (<see cref="TemplateIfMatch"/>,
+/// <c>X-Template-If-Match</c>) binds the name and description; both are compared under the template and draft locks.
+/// </summary>
+public sealed record PublishTemplateCommand(Guid WorkspaceId, Guid TemplateId, Precondition IfMatch, Precondition TemplateIfMatch, IdempotencyRequest Idempotency)
+    : ICommand<TemplateVersionDetails>, IIdempotentCommand
+{
+    public const string Operation = "PublishTemplate";
+
+    public override string ToString() => $"{nameof(PublishTemplateCommand)} {{ redacted }}";
+}
+
+/// <summary>ArchiveTemplate (POST archive, <c>templates.write</c>; template If-Match; Idempotency-Key; no body).</summary>
+public sealed record ArchiveTemplateCommand(Guid WorkspaceId, Guid TemplateId, Precondition IfMatch, IdempotencyRequest Idempotency)
+    : ICommand<TemplateDetails>, IIdempotentCommand
+{
+    public const string Operation = "ArchiveTemplate";
+
+    public override string ToString() => $"{nameof(ArchiveTemplateCommand)} {{ redacted }}";
+}
+
+/// <summary>
+/// DuplicateTemplate (POST duplicate, <c>templates.write</c>; Idempotency-Key; no body, no If-Match). <see cref="Verified"/> is
+/// the pre-dispatch measure of the source's latest revision V (OD-T03-2), or null when the endpoint reserved the minimum
+/// (a stored fault above S_max is then the handler's own 500); the copy is one committed state of V.
+/// </summary>
+public sealed record DuplicateTemplateCommand(Guid WorkspaceId, Guid TemplateId, VersionMeasure? Verified, IdempotencyRequest Idempotency)
+    : ICommand<TemplateDetails>, IIdempotentCommand
+{
+    public const string Operation = "DuplicateTemplate";
+
+    public override string ToString() => $"{nameof(DuplicateTemplateCommand)} {{ redacted }}";
 }
 
 /// <summary>The authorized metadata query of a gated read (design §10.3): the size statement, before admission.</summary>

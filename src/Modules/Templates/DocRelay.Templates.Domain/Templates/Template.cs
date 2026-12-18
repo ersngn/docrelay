@@ -81,6 +81,31 @@ public sealed class Template
     public Template Touched(DateTimeOffset now) =>
         new(Id, WorkspaceId, Name, Status, CurrentPublishedVersionId, Version, CreatedAt, now);
 
+    /// <summary>
+    /// T03 publish (design T03 §6, I-2, I-3): the template becomes <c>published</c> and points at the promoted version; its
+    /// representation changes, so <c>version + 1</c>. Never from <c>archived</c>.
+    /// </summary>
+    public Template Published(Guid versionId, DateTimeOffset now)
+    {
+        if (IsArchived || versionId == Guid.Empty)
+        {
+            throw new InvalidOperationException("An archived template cannot be published.");
+        }
+
+        return new Template(Id, WorkspaceId, Name, TemplateStatus.Published, versionId, checked(Version + 1), CreatedAt, now);
+    }
+
+    /// <summary>T03 archive (I-4): terminal; the pointer is kept; <c>version + 1</c>.</summary>
+    public Template Archived(DateTimeOffset now)
+    {
+        if (IsArchived)
+        {
+            throw new InvalidOperationException("The template is already archived.");
+        }
+
+        return new Template(Id, WorkspaceId, Name, TemplateStatus.Archived, CurrentPublishedVersionId, checked(Version + 1), CreatedAt, now);
+    }
+
     public override string ToString() => $"{nameof(Template)} {{ {Id} }}";
 
     private static void RequireIds(Guid id, Guid workspaceId)
@@ -112,6 +137,20 @@ public sealed record TemplateRevision(
     public bool IsDraft => Status == TemplateStatus.Draft;
 
     public bool IsPublished => Status == TemplateStatus.Published;
+
+    /// <summary>
+    /// T03 publish (I-2): the open draft is promoted in place; its representation (<c>published</c>) changes, so
+    /// <c>version + 1</c> (VBM rule 1). The name snapshot is stored with the row by the store.
+    /// </summary>
+    public TemplateRevision Promoted(DateTimeOffset now)
+    {
+        if (!IsDraft)
+        {
+            throw new InvalidOperationException("Only the open draft can be published.");
+        }
+
+        return this with { Status = TemplateStatus.Published, PublishedAt = now, Version = checked(Version + 1) };
+    }
 
     public override string ToString() => $"{nameof(TemplateRevision)} {{ {Id} }}";
 }

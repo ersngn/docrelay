@@ -793,7 +793,7 @@ Routes relative to `/api/v1`. W = `/workspaces/{workspaceId}` is not used in thi
 
 - Phase: MVP; Screen: BUS-12; Success: 200; Request: none; Response: TemplateVersionView.
 - Auth: business; permission: `templates.write` (Owner, Admin, Member scoped); CQRS: `PublishTemplateCommand`; Validator: `PublishTemplateCommandValidator`.
-- Filters: none; If-Match: /workspaces/{workspaceId}/templates/{templateId}/draft; Idempotency-Key: True; step-up: False; Location: none.
+- Filters: none; If-Match: /workspaces/{workspaceId}/templates/{templateId}/draft; X-Template-If-Match: /workspaces/{workspaceId}/templates/{templateId} (ADR-022; CR-T03-01; both preconditions compared atomically, a stale one is 412 VERSION_MISMATCH, a missing or `*` one 428); Idempotency-Key: True (the fingerprint binds both original preconditions); step-up: False; Location: none.
 - Rule: At least one required item; published immutable; snapshot remains untouched.
 - Tables (not direct CRUD contract): templates.template_versions, templates.templates.
 - Errors: VALIDATION_FAILED, AUTH_REQUIRED, CSRF_INVALID, FORBIDDEN, NOT_FOUND, IDEMPOTENCY_CONFLICT, OPERATION_IN_PROGRESS, STATE_CONFLICT, VERSION_MISMATCH, DOMAIN_VALIDATION_FAILED, PRECONDITION_REQUIRED, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.

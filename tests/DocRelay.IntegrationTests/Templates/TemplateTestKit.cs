@@ -171,6 +171,44 @@ internal sealed class TemplateTestKit : IAsyncDisposable
     public Task<HttpResponseMessage> ListVersionsAsync(SessionBrowser browser, Guid templateId, string query = "", Guid? workspaceId = null) =>
         browser.SendAsync(HttpMethod.Get, $"{Path(workspaceId)}/{templateId:D}/versions{query}", null);
 
+    /// <summary>T03 publishTemplate: <c>If-Match</c> (draft tag) and <c>X-Template-If-Match</c> (template tag); null omits a header.</summary>
+    public Task<HttpResponseMessage> PublishAsync(SessionBrowser browser, Guid templateId, string? draftTag, string? templateTag, string? key = null, Guid? workspaceId = null)
+    {
+        var headers = Headers(draftTag, key ?? NewKey());
+        if (templateTag is not null)
+        {
+            headers["X-Template-If-Match"] = templateTag;
+        }
+
+        return browser.SendAsync(HttpMethod.Post, $"{Path(workspaceId)}/{templateId:D}/draft/publish", null, headers: headers);
+    }
+
+    /// <summary>T03 archiveTemplate: template <c>If-Match</c>.</summary>
+    public Task<HttpResponseMessage> ArchiveAsync(SessionBrowser browser, Guid templateId, string? ifMatch, string? key = null, Guid? workspaceId = null) =>
+        browser.SendAsync(HttpMethod.Post, $"{Path(workspaceId)}/{templateId:D}/archive", null, headers: Headers(ifMatch, key ?? NewKey()));
+
+    /// <summary>T03 duplicateTemplate: no <c>If-Match</c>.</summary>
+    public Task<HttpResponseMessage> DuplicateAsync(SessionBrowser browser, Guid templateId, string? key = null, Guid? workspaceId = null) =>
+        browser.SendAsync(HttpMethod.Post, $"{Path(workspaceId)}/{templateId:D}/duplicate", null, headers: Headers(null, key ?? NewKey()));
+
+    /// <summary>T03: the current template and draft tags, then a real publish as the owner; returns the published version id and its tag.</summary>
+    public async Task<(Guid VersionId, string VersionTag)> PublishOwnerAsync(Guid templateId)
+    {
+        using var template = await GetAsync(Owner.Browser, templateId);
+        var (draftId, draftTag, _) = await DraftAsync(templateId);
+        using var published = await PublishAsync(Owner.Browser, templateId, draftTag, ETag(template));
+        Assert.Equal(HttpStatusCode.OK, published.StatusCode);
+        return (draftId, ETag(published));
+    }
+
+    /// <summary>T03: the current template tag.</summary>
+    public async Task<string> TemplateTagAsync(Guid templateId)
+    {
+        using var template = await GetAsync(Owner.Browser, templateId);
+        Assert.Equal(HttpStatusCode.OK, template.StatusCode);
+        return ETag(template);
+    }
+
     private static Dictionary<string, string> Headers(string? ifMatch, string? key)
     {
         var headers = new Dictionary<string, string>();
@@ -204,11 +242,13 @@ internal sealed class TemplateTestKit : IAsyncDisposable
         return (body.GetProperty("id").GetGuid(), ETag(response), body);
     }
 
-    /// <summary>Test-only publish simulation (OD-T02-7): the draft becomes published through the administrator connection.</summary>
+    /// <summary>
+    /// Test-only publish simulation (OD-T02-7): the draft becomes published through the administrator connection, with the
+    /// name snapshot T03 requires. Kept for the T02 tests that need a published version without exercising publishTemplate.
+    /// </summary>
     public async Task PublishDraftAsync(Guid templateId, Guid draftId)
     {
-        await Admin.ExecAsync(Db, "UPDATE templates.template_versions SET status = 'published', published_at = now() WHERE id = $1", draftId);
-        await Admin.ExecAsync(Db, "UPDATE templates.templates SET status = 'published', current_published_version_id = $2 WHERE id = $1", templateId, draftId);
+        await TemplateFixtures.PromoteAsync(Db, templateId, draftId); // T03: with the name snapshot
     }
 
     public static string ETag(HttpResponseMessage response) =>

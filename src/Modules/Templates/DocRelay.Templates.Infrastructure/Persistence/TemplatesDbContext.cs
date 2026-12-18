@@ -57,6 +57,9 @@ public sealed class TemplatesDbContext(DbContextOptions<TemplatesDbContext> opti
             {
                 t.HasCheckConstraint("ck_templates_status", "status IN ('draft', 'published', 'archived')");
                 t.HasCheckConstraint("ck_templates_version", "version > 0");
+                // T03 (I-3): never published ⇔ no pointer; published ⇒ a pointer; archived keeps whatever it had.
+                t.HasCheckConstraint("ck_templates_pointer_state",
+                    "(status = 'draft' AND current_published_version_id IS NULL) OR (status = 'published' AND current_published_version_id IS NOT NULL) OR status = 'archived'");
             });
 
             e.HasKey(x => x.Id).HasName("pk_templates");
@@ -80,7 +83,10 @@ public sealed class TemplatesDbContext(DbContextOptions<TemplatesDbContext> opti
             {
                 t.HasCheckConstraint("ck_template_versions_revision", "revision > 0");
                 t.HasCheckConstraint("ck_template_versions_status", "status IN ('draft', 'published', 'archived')");
-                t.HasCheckConstraint("ck_template_versions_published_at", "(status = 'draft') = (published_at IS NULL)");
+                // T03 (I-2): a draft has neither a publish time nor a name snapshot; a published version has both. Versions are
+                // never archived (template archive is template-level only), so ck_template_versions_status's 'archived' is unreachable.
+                t.HasCheckConstraint("ck_template_versions_state",
+                    "(status = 'draft' AND published_at IS NULL AND name IS NULL) OR (status = 'published' AND published_at IS NOT NULL AND name IS NOT NULL)");
                 t.HasCheckConstraint("ck_template_versions_configuration_version", "configuration_version = 1");
                 t.HasCheckConstraint("ck_template_versions_version", "version > 0");
             });
@@ -94,6 +100,7 @@ public sealed class TemplatesDbContext(DbContextOptions<TemplatesDbContext> opti
             e.Property(x => x.ConfigurationVersion).HasColumnName("configuration_version").HasDefaultValue((short)1).ValueGeneratedNever();
             e.Property(x => x.Version).HasColumnName("version").HasDefaultValue(1L).ValueGeneratedNever().IsConcurrencyToken();
             e.Property(x => x.Description).HasColumnName("description").HasMaxLength(2000);
+            e.Property(x => x.Name).HasColumnName("name").HasMaxLength(160);
             e.Property(x => x.CreatedAt).HasColumnName("created_at").ValueGeneratedNever();
 
             e.HasAlternateKey(x => new { x.WorkspaceId, x.Id }).HasName("uq_templates_template_versions_workspace_id");
@@ -176,6 +183,9 @@ public sealed class TemplateVersionRow : ITenantRow
     public long Version { get; set; }
 
     public string? Description { get; set; }
+
+    /// <summary>T03: the name snapshot of a published version (OD-T02-6); null for a draft.</summary>
+    public string? Name { get; set; }
 
     public DateTimeOffset CreatedAt { get; set; }
 

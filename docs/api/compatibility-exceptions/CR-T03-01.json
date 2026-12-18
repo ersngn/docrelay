@@ -1,0 +1,16 @@
+{
+  "id": "CR-T03-01",
+  "story": "T03",
+  "pullRequest": 0,
+  "approvedBy": "owner (T03 design revision 5 approval, 2026-12-18: \"I explicitly accept ... The narrowly scoped CR-T03-01 compatibility exception and removal of CR-W01-01\"; ADR-022 decision 4)",
+  "approvedOn": "2026-12-18",
+  "reason": "publishTemplate requires the template precondition X-Template-If-Match in addition to If-Match (ADR-022, owner decision OD-T03-1: metadata concurrency protection is not waived). The operation has never been implemented and has no client; the portal gateway does not forward it. No other operation changes.",
+  "baseRef": "8b54b598203fc1bd295f113c1510314d43a89179",
+  "baseSpecSha256": "b45592192e93a5cc6ed77cabd893c23497ca87bf017fde3aae09781d87ac34e0",
+  "candidateSpecSha256": "b884dcfc3ba3cc4f40e6017c025014d6872b92046d1ca5909d31cab002f1fab8",
+  "allowedErrors": [
+    "POST /workspaces/{workspaceId}/templates/{templateId}/draft/publish added the new required `header` request parameter `X-Template-If-Match`"
+  ],
+  "knownWarnings": [],
+  "lifecycle": "Applies only while the base spec equals main at baseRef and the candidate spec equals the reviewed T03-T01 pull request content. Any further change to docs/api/openapi.yaml in the PR, or any change to it on main before the merge, makes it inapplicable (the check then fails until re-pinned and re-approved by the owner). After the T03-T01 pull request merges the base differs, so it can never apply again; remove this file in the next change to the API contract."
+}

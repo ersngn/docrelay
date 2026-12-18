@@ -13245,6 +13245,15 @@ paths:
           maxLength: 200
         description: Strong opaque resource tag from GET /workspaces/{workspaceId}/templates/{templateId}/draft;
           wildcard rejected.
+      - name: X-Template-If-Match
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 200
+        description: Strong opaque resource tag from GET /workspaces/{workspaceId}/templates/{templateId}; wildcard
+          rejected. Binds the name and description that publish snapshots (ADR-022; both preconditions are compared atomically).
       - name: Idempotency-Key
         in: header
         required: true

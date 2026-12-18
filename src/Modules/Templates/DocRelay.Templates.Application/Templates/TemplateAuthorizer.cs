@@ -14,7 +14,8 @@ public sealed class TemplateAuthorizer(IWorkspaceAccessQuery access)
     : IRequestAuthorizer<ListTemplatesQuery>, IRequestAuthorizer<GetTemplateQuery>, IRequestAuthorizer<CreateTemplateCommand>,
       IRequestAuthorizer<UpdateTemplateMetadataCommand>, IRequestAuthorizer<ReplaceTemplateFieldsCommand>,
       IRequestAuthorizer<CreateTemplateDraftCommand>, IRequestAuthorizer<MeasureTemplateVersionQuery>,
-      IRequestAuthorizer<LoadTemplateVersionQuery>, IRequestAuthorizer<ListTemplateVersionMeasuresQuery>
+      IRequestAuthorizer<LoadTemplateVersionQuery>, IRequestAuthorizer<ListTemplateVersionMeasuresQuery>,
+      IRequestAuthorizer<PublishTemplateCommand>, IRequestAuthorizer<ArchiveTemplateCommand>, IRequestAuthorizer<DuplicateTemplateCommand>
 {
     public Task<AuthorizationDecision> AuthorizeAsync(ListTemplatesQuery request, ICurrentActor actor, CancellationToken cancellationToken) =>
         DecideAsync(request?.WorkspaceId, write: false, cancellationToken);
@@ -34,8 +35,20 @@ public sealed class TemplateAuthorizer(IWorkspaceAccessQuery access)
     public Task<AuthorizationDecision> AuthorizeAsync(CreateTemplateDraftCommand request, ICurrentActor actor, CancellationToken cancellationToken) =>
         DecideAsync(request?.WorkspaceId, write: true, cancellationToken);
 
+    public Task<AuthorizationDecision> AuthorizeAsync(PublishTemplateCommand request, ICurrentActor actor, CancellationToken cancellationToken) =>
+        DecideAsync(request?.WorkspaceId, write: true, cancellationToken);
+
+    public Task<AuthorizationDecision> AuthorizeAsync(ArchiveTemplateCommand request, ICurrentActor actor, CancellationToken cancellationToken) =>
+        DecideAsync(request?.WorkspaceId, write: true, cancellationToken);
+
+    public Task<AuthorizationDecision> AuthorizeAsync(DuplicateTemplateCommand request, ICurrentActor actor, CancellationToken cancellationToken) =>
+        DecideAsync(request?.WorkspaceId, write: true, cancellationToken);
+
+    /// <summary>The write purposes (T02 draft and latest published; T03 publish and duplicate) need <c>templates.write</c> before any reservation.</summary>
     public Task<AuthorizationDecision> AuthorizeAsync(MeasureTemplateVersionQuery request, ICurrentActor actor, CancellationToken cancellationToken) =>
-        DecideAsync(request?.WorkspaceId, write: request?.Purpose is VersionPurpose.Draft or VersionPurpose.LatestPublished, cancellationToken);
+        DecideAsync(request?.WorkspaceId,
+            write: request?.Purpose is VersionPurpose.Draft or VersionPurpose.LatestPublished or VersionPurpose.PublishDraft or VersionPurpose.LatestRevision,
+            cancellationToken);
 
     public Task<AuthorizationDecision> AuthorizeAsync(LoadTemplateVersionQuery request, ICurrentActor actor, CancellationToken cancellationToken) =>
         DecideAsync(request?.WorkspaceId, write: request?.Purpose == VersionPurpose.Draft, cancellationToken);

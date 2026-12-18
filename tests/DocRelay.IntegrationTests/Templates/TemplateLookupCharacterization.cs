@@ -343,7 +343,7 @@ public sealed class TemplateLookupCharacterization(PostgresFixture fixture)
         }
 
         var draft = await Identity.Admin.ScalarAsync<Guid>(kit.Host.Db, "SELECT id FROM templates.template_versions WHERE template_id = $1 AND status = 'draft'", id);
-        await Identity.Admin.ExecAsync(kit.Host.Db, "UPDATE templates.template_versions SET status = 'published', published_at = now() WHERE id = $1", draft);
+        await Identity.Admin.ExecAsync(kit.Host.Db, "UPDATE templates.template_versions SET status = 'published', published_at = now(), name = (SELECT t.name FROM templates.templates t WHERE t.id = template_id) WHERE id = $1", draft);
         await Identity.Admin.ExecAsync(kit.Host.Db, "UPDATE templates.templates SET status = 'published', current_published_version_id = $2 WHERE id = $1", id, draft);
         using var view = await owner.SendAsync(HttpMethod.Get, $"{basePath}/{id:D}", null);
         using var next = await owner.SendAsync(HttpMethod.Post, $"{basePath}/{id:D}/draft", null,

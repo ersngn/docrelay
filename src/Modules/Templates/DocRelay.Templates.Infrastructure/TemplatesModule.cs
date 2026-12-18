@@ -68,6 +68,15 @@ public sealed class TemplatesModule : IModule
         services.AddCommandHandler<CreateTemplateDraftCommand, TemplateVersionDetails, CreateTemplateDraftHandler>();
         services.AddRequestAuthorizer<CreateTemplateDraftCommand, TemplateAuthorizer>();
 
+        services.AddCommandHandler<PublishTemplateCommand, TemplateVersionDetails, PublishTemplateHandler>();
+        services.AddRequestAuthorizer<PublishTemplateCommand, TemplateAuthorizer>();
+
+        services.AddCommandHandler<ArchiveTemplateCommand, TemplateDetails, ArchiveTemplateHandler>();
+        services.AddRequestAuthorizer<ArchiveTemplateCommand, TemplateAuthorizer>();
+
+        services.AddCommandHandler<DuplicateTemplateCommand, TemplateDetails, DuplicateTemplateHandler>();
+        services.AddRequestAuthorizer<DuplicateTemplateCommand, TemplateAuthorizer>();
+
         services.AddQueryHandler<MeasureTemplateVersionQuery, VersionMeasure, MeasureTemplateVersionHandler>();
         services.AddRequestAuthorizer<MeasureTemplateVersionQuery, TemplateAuthorizer>();
 

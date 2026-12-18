@@ -50,7 +50,7 @@ public sealed class TemplateKestrelHttp2Tests(PostgresFixture fixture)
 
         // createTemplateDraft (201 emission) and listTemplateVersions (the two-pass page) over HTTP/2 (delta security review nit 3).
         var draftId = await Admin.ScalarAsync<Guid>(kit.Host.Db, "SELECT id FROM templates.template_versions WHERE template_id = $1 AND status = 'draft'", id);
-        await Admin.ExecAsync(kit.Host.Db, "UPDATE templates.template_versions SET status = 'published', published_at = now() WHERE id = $1", draftId);
+        await Admin.ExecAsync(kit.Host.Db, "UPDATE templates.template_versions SET status = 'published', published_at = now(), name = (SELECT t.name FROM templates.templates t WHERE t.id = template_id) WHERE id = $1", draftId);
         await Admin.ExecAsync(kit.Host.Db, "UPDATE templates.templates SET status = 'published', current_published_version_id = $2 WHERE id = $1", id, draftId);
         using (var view = await kit.Owner.SendAsync(HttpMethod.Get, $"{kit.Path}/{id:D}", null))
         using (var created = await kit.Owner.SendAsync(HttpMethod.Post, $"{kit.Path}/{id:D}/draft", null,

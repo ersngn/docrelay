@@ -134,8 +134,9 @@ public sealed class TemplateVbmTests(PostgresFixture fixture) : IAsyncLifetime
         var request = kit.CreateDraftAsync(kit.Owner.Browser, id, templateTag, key);
         await parked.Reached.WaitAsync(Ct);
 
-        var larger = await TemplateFixtures.SeedVersionAsync(kit.Db, kit.WorkspaceId, id, 2, published: true);
+        var larger = await TemplateFixtures.SeedVersionAsync(kit.Db, kit.WorkspaceId, id, 2, published: false);
         await SeedLargeFieldsAsync(larger, 100);
+        await TemplateFixtures.PromoteAsync(kit.Db, id, larger); // T03: fields before promotion (field-write guard)
         var holders = await FillAsync(leave: MiB / 2);
         parked.Release();
         using (var refused = await request)

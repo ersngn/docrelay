@@ -164,7 +164,7 @@ public sealed class TemplateConcurrencyTests(PostgresFixture fixture) : IAsyncLi
         await using var gate = await GateAsync(kit, "SELECT 1 FROM templates.templates WHERE id = $1 FOR UPDATE", id);
         var replace = kit.ReplaceAsync(kit.Owner.Browser, id, FieldsBody(Field("b", 0)), tag);
         await WaitBlockedByAsync(kit.Db, await BlockedAppPidAsync(kit.Db), await gate.PidAsync()); // at RS-40
-        await gate.ExecAsync("UPDATE templates.template_versions SET status = 'published', published_at = now() WHERE id = $1", draftId);
+        await gate.ExecAsync("UPDATE templates.template_versions SET status = 'published', published_at = now(), name = (SELECT t.name FROM templates.templates t WHERE t.id = template_id) WHERE id = $1", draftId);
         await gate.ExecAsync("UPDATE templates.templates SET status = 'published', current_published_version_id = $2 WHERE id = $1", id, draftId);
         await gate.CommitAsync();
         using var response = await replace;

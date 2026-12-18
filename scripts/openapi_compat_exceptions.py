@@ -32,19 +32,8 @@ MAX_ALLOWED_ERRORS = 3
 # Owner-approved exemptions from the limit. Each is bound to ONE manifest: its id, the exact base and candidate spec
 # fingerprints and its exact findings, in order; any difference (another manifest, another comparison, one more, one fewer
 # or another finding) falls back to the limit. Remove an entry together with its manifest.
-# CR-W01-01 (W01, owner approval 2026-12-09): the four ListWorkspaces list-item properties the directory grant cannot read.
-LIMIT_EXEMPTIONS = {
-    'CR-W01-01': (
-        'd398f07095200f1791f6ee76527613973c8f8c22af1cd18bafed7ac7c1eb4ca8',
-        'e25c4460be0e9ce7d59e19f8b577b814387b153e3f95c71fcf0d9efeb1f791b8',
-        (
-            'GET /workspaces removed the required property `items/items/billingCountry` from the response with the `200` status',
-            'GET /workspaces removed the required property `items/items/currency` from the response with the `200` status',
-            'GET /workspaces removed the required property `items/items/timeZone` from the response with the `200` status',
-            'GET /workspaces removed the required property `items/items/version` from the response with the `200` status',
-        ),
-    ),
-}
+# CR-W01-01 (W01) was removed with its manifest by the next contract change (T03-T01, owner approval 2026-12-18).
+LIMIT_EXEMPTIONS: dict[str, tuple[str, str, tuple[str, ...]]] = {}
 
 
 class ExceptionError(Exception):

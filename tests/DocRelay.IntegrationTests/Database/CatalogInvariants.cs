@@ -697,6 +697,23 @@ internal static class CatalogInvariants
             TemplatesCatalogExpectation.Columns, TemplatesCatalogExpectation.Constraints, TemplatesCatalogExpectation.Indexes));
         violations.AddRange(await AccessViolationsAsync(connection, transaction, TemplatesCatalogExpectation.Schema,
             TemplatesCatalogExpectation.Policies, TemplatesCatalogExpectation.TableGrants, TemplatesCatalogExpectation.ColumnGrants));
+        // T03 (design T03 §5.3, §5.4; CAT-1): exactly the two guard triggers, ENABLE ALWAYS, and their functions (invoker, pinned
+        // search_path, reviewed bodies by digest, no application role may execute them).
+        violations.AddRange(Diff(TemplatesCatalogExpectation.Schema, "trigger", TemplatesCatalogExpectation.Triggers,
+            await ReadStringsAsync(connection, transaction, TemplatesCatalogExpectation.Schema, """
+                SELECT c.relname || '|' || pg_get_triggerdef(g.oid) || '|' || g.tgenabled::text
+                FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = $1 AND NOT g.tgisinternal
+                """)));
+        violations.AddRange(Diff(TemplatesCatalogExpectation.Schema, "function", TemplatesCatalogExpectation.TriggerFunctions,
+            await ReadStringsAsync(connection, transaction, TemplatesCatalogExpectation.Schema, """
+                SELECT p.proname || '|' || p.prosecdef::text || '|' || coalesce(array_to_string(p.proconfig, ','), '') || '|' || md5(p.prosrc) || '|'
+                       || coalesce((SELECT string_agg(r.rolname, ',' ORDER BY r.rolname) FROM pg_roles r
+                                    WHERE r.rolname IN ('docrelay_app', 'docrelay_control', 'docrelay_mailer', 'docrelay_scheduler')
+                                      AND has_function_privilege(r.oid, p.oid, 'EXECUTE')), '')
+                FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                WHERE n.nspname = $1
+                """)));
         violations.AddRange(await StructureViolationsAsync(connection, transaction, WorkspaceCatalogExpectation.Schema,
             WorkspaceCatalogExpectation.Columns, WorkspaceCatalogExpectation.Constraints, WorkspaceCatalogExpectation.Indexes));
         violations.AddRange(await AccessViolationsAsync(connection, transaction, WorkspaceCatalogExpectation.Schema,

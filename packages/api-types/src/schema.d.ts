@@ -15497,6 +15497,8 @@ export interface operations {
                 "X-CSRF-Token": string;
                 /** @description Strong opaque resource tag from GET /workspaces/{workspaceId}/templates/{templateId}/draft; wildcard rejected. */
                 "If-Match": string;
+                /** @description Strong opaque resource tag from GET /workspaces/{workspaceId}/templates/{templateId}; wildcard rejected. Binds the name and description that publish snapshots (ADR-022; both preconditions are compared atomically). */
+                "X-Template-If-Match": string;
                 /** @description Unique per logical operation; reuse only on retry of same payload. */
                 "Idempotency-Key": string;
             };
