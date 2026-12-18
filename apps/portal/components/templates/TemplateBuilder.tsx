@@ -20,7 +20,7 @@ import { expiredSignInUrl, goToSignIn } from "../../lib/contacts/text.ts";
 import type { Locale } from "../../lib/i18n/locales.ts";
 import type { TemplateMessages } from "../../lib/i18n/messages/templates.ts";
 import {
-  createTemplate, draftsFrom, isDirty, noProblems, planSave, saveTemplate, savedFrom, serverProblems, type Details, type Problems, type Saved,
+  afterEdit, createTemplate, draftsFrom, isDirty, noProblems, planSave, saveTemplate, savedFrom, serverProblems, type Details, type Problems, type Saved,
 } from "../../lib/templates/builder.ts";
 import { templateFailureText } from "../../lib/templates/failureText.ts";
 import { createTemplateApi, isAmbiguous, type Loaded, type TemplateFailure, type TemplateVersionView, type TemplateView } from "../../lib/templates/templateApi.ts";
@@ -132,8 +132,8 @@ export function TemplateBuilder({ locale, workspaceId, templateId: initialId, co
     return () => abort.abort();
   }, [initialId, load]);
 
-  function fail(failure: TemplateFailure, context: "create" | "save", submittedCount: number, title?: string) {
-    const fromServer = serverProblems(failure, submittedCount);
+  function fail(failure: TemplateFailure, context: "create" | "save" | "createDraft", submittedKeys: readonly string[], title?: string) {
+    const fromServer = serverProblems(failure, submittedKeys);
     if (fromServer !== null) {
       setProblems(fromServer);
       setShowValidation(true);
@@ -142,6 +142,12 @@ export function TemplateBuilder({ locale, workspaceId, templateId: initialId, co
     }
     if (failure.kind === "versionMismatch" || failure.kind === "preconditionRequired") {
       show({ tone: "warning", title: title ?? copy.failures.versionMismatchTitle, text: copy.failures.versionMismatch, reload: true });
+      return;
+    }
+    if (context === "createDraft") {
+      // A draft may have been created meanwhile (another tab) or the outcome is unknown: reloading shows which.
+      const text = failure.kind === "stateConflict" ? copy.failures.draftConflict : isAmbiguous(failure) ? copy.failures.ambiguousDraft : templateFailureText(failure, "save", copy.failures);
+      show({ tone: "warning", text, reload: failure.kind === "stateConflict" || isAmbiguous(failure) });
       return;
     }
     const signIn = failure.kind === "sessionExpired" || failure.kind === "unauthenticated";
@@ -163,10 +169,10 @@ export function TemplateBuilder({ locale, workspaceId, templateId: initialId, co
     }
     setBusy(true);
     try {
-      if (templateId === null || template === null || draft === null) {
+      if (templateId === null) {
         const created = await createTemplate(api, details, plan.all, keys, locale);
         if (!created.ok) {
-          fail(created.failure, "create", plan.all.length);
+          fail(created.failure, "create", plan.all.map((f) => f.fieldKey));
           return;
         }
         const id = created.value.value.id;
@@ -174,15 +180,17 @@ export function TemplateBuilder({ locale, workspaceId, templateId: initialId, co
         window.history.replaceState(null, "", `${base}/${id}/edit`);
         const loadedDraft = await api.draft(id, locale);
         if (!loadedDraft.ok) {
-          // The template exists; only its draft could not be read now. Never claim more than that.
+          // The template exists (say so, so it is not created again); only its draft could not be read now.
           setTemplate(created.value);
           setPhase({ kind: "loadFailed", failure: loadedDraft.failure });
+          show({ tone: "success", text: copy.builder.createdNotLoaded });
           return;
         }
         accept(created.value, loadedDraft.value);
         show({ tone: "success", text: copy.builder.created });
         return;
       }
+      if (template === null || draft === null) return; // not reachable while the phase is "ready"
       const outcome = await saveTemplate(api, templateId, plan, template, draft, locale);
       if (outcome.kind === "saved") {
         accept(outcome.template, outcome.draft);
@@ -193,12 +201,17 @@ export function TemplateBuilder({ locale, workspaceId, templateId: initialId, co
         setDraft(outcome.draft);
         setSaved((current) => ({ details: current?.details ?? EMPTY.details, drafts: savedDrafts }));
         setDrafts(savedDrafts);
-        const fromServer = serverProblems(outcome.failure, 0);
+        const fromServer = serverProblems(outcome.failure, []);
         if (fromServer !== null) setProblems({ ...noProblems(), details: fromServer.details });
-        const reason = fromServer !== null ? problemSummary(fromServer, copy) : templateFailureText(outcome.failure, "save", copy.failures);
-        show({ tone: "warning", title: copy.failures.partialTitle, text: `${copy.failures.partial} ${reason}`, reload: outcome.failure.kind === "versionMismatch" });
+        if (isAmbiguous(outcome.failure)) {
+          // Whether the name or description were applied is unknown: never claim they were not (review m-1).
+          show({ tone: "warning", title: copy.failures.partialUnknownTitle, text: copy.failures.partialUnknown, reload: true });
+        } else {
+          const reason = fromServer !== null ? problemSummary(fromServer, copy) : templateFailureText(outcome.failure, "save", copy.failures);
+          show({ tone: "warning", title: copy.failures.partialTitle, text: `${copy.failures.partial} ${reason}`, reload: outcome.failure.kind === "versionMismatch" });
+        }
       } else {
-        fail(outcome.failure, "save", plan.all.length);
+        fail(outcome.failure, "save", plan.all.map((f) => f.fieldKey));
       }
     } finally {
       setBusy(false);
@@ -216,7 +229,7 @@ export function TemplateBuilder({ locale, workspaceId, templateId: initialId, co
         accept(current, created.value);
         return;
       }
-      fail(created.failure, "create", 0);
+      fail(created.failure, "createDraft", []);
     } finally {
       setBusy(false);
     }
@@ -275,10 +288,13 @@ export function TemplateBuilder({ locale, workspaceId, templateId: initialId, co
     body = (
       <RequirementListEditor
         fields={drafts}
-        onChange={(next) => setDrafts(next)}
+        onChange={(next) => {
+          setProblems((current) => afterEdit(current, { details, drafts }, { details, drafts: next }));
+          setDrafts(next);
+        }}
         messages={REQUIREMENT_LIST_EDITOR_MESSAGES[locale]}
         editorMessages={FIELD_CONFIG_EDITOR_MESSAGES[locale]}
-        problems={problems.byField}
+        problems={problems.byKey}
         showValidation={showValidation}
         disabled={busy}
         detailsTitle={copy.builder.detailsTitle}
@@ -292,7 +308,11 @@ export function TemplateBuilder({ locale, workspaceId, templateId: initialId, co
               value={details.name}
               error={detailError("name")}
               disabled={busy}
-              onChange={(event) => setDetails((current) => ({ ...current, name: event.target.value }))}
+              onChange={(event) => {
+                const next = { ...details, name: event.target.value };
+                setProblems((current) => afterEdit(current, { details, drafts }, { details: next, drafts }));
+                setDetails(next);
+              }}
               data-template-name-input
             />
             <Textarea
@@ -303,7 +323,11 @@ export function TemplateBuilder({ locale, workspaceId, templateId: initialId, co
               value={details.description}
               error={detailError("description")}
               disabled={busy}
-              onChange={(event) => setDetails((current) => ({ ...current, description: event.target.value }))}
+              onChange={(event) => {
+                const next = { ...details, description: event.target.value };
+                setProblems((current) => afterEdit(current, { details, drafts }, { details: next, drafts }));
+                setDetails(next);
+              }}
               data-template-description-input
             />
           </div>
@@ -340,7 +364,7 @@ export function TemplateBuilder({ locale, workspaceId, templateId: initialId, co
             title={notice.title}
             action={
               notice.reload ? (
-                <Button type="button" intent="secondary" onClick={reload} data-reload>
+                <Button type="button" intent="secondary" onClick={reload} disabled={busy} data-reload>
                   {copy.failures.reload}
                 </Button>
               ) : notice.signIn ? (
@@ -365,9 +389,9 @@ function problemSummary(problems: Problems, copy: TemplateMessages): string {
   if (problems.details.name !== undefined) parts.push(copy.builder.name);
   if (problems.details.description !== undefined) parts.push(copy.builder.descriptionLabel);
   const lines = parts.length > 0 ? [parts.join(", ")] : [];
-  if (problems.byField.size > 0) lines.push(copy.problems.requirements);
+  if (problems.byKey.size > 0 || problems.fieldsInvalid) lines.push(copy.problems.requirements);
   if (problems.list.length > 0) lines.push(copy.problems.list);
   if (problems.other.length > 0) lines.push(copy.failures.unexpected);
-  lines.push(copy.problems.more);
+  if (problems.mayHaveMore) lines.push(copy.problems.more);
   return lines.join(" ");
 }

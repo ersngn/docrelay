@@ -100,21 +100,21 @@ export function gatewayProblem(
 }
 
 /**
- * The request body as received, up to `maxBytes` (default MAX_BODY_BYTES, 8 KiB); null when it is larger. A declared larger length is refused
+ * The request body as received, up to MAX_BODY_BYTES; null when it is larger. A declared larger length is refused
  * before anything is read, and a streamed body is cancelled as soon as it passes the limit, so the portal never holds
  * more than the limit (plus one chunk) of a request in memory. The bytes are forwarded unchanged (never re-encoded).
  * Under the Node server the cancellation may end the connection instead of letting the 413 reach the client; either
  * way nothing is forwarded.
  */
-export async function readLimitedBody(request: Request, maxBytes: number = MAX_BODY_BYTES): Promise<Uint8Array<ArrayBuffer> | null> {
-  if (Number(request.headers.get("content-length") ?? "0") > maxBytes) return null;
+export async function readLimitedBody(request: Request): Promise<Uint8Array<ArrayBuffer> | null> {
+  if (Number(request.headers.get("content-length") ?? "0") > MAX_BODY_BYTES) return null;
   if (request.body === null) return new Uint8Array(0);
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
   for (let next = await reader.read(); !next.done; next = await reader.read()) {
     size += next.value.byteLength;
-    if (size > maxBytes) {
+    if (size > MAX_BODY_BYTES) {
       await reader.cancel();
       return null;
     }

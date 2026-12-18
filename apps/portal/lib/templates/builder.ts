@@ -59,13 +59,47 @@ export function isDirty(details: Details, drafts: readonly FieldDraft[], saved: 
   return details.name !== saved.details.name || details.description !== saved.details.description || !same(drafts, saved.drafts);
 }
 
-export interface Problems extends ListProblems {
+export type FieldProblemList = ListProblems["list"];
+
+export interface Problems {
+  /** Server problems per card, keyed by the fieldKey that was at index i of the submitted list (stable across moves). */
+  byKey: Map<string, FieldProblemList>;
+  /** Some cards break the UI rules (shown live by the editor; not stored here, so they never go stale). */
+  fieldsInvalid: boolean;
+  list: ListProblems["list"];
+  other: ListProblems["other"];
   details: DetailProblems;
-  /** At most 10 problems were reported and more may exist (CF-12: never claimed as complete). */
+  /** Ten problems were reported, so more may exist (CF-12: never claimed as complete). */
   mayHaveMore: boolean;
 }
 
-export const noProblems = (): Problems => ({ byField: new Map(), list: [], other: [], details: {}, mayHaveMore: false });
+export const noProblems = (): Problems => ({ byKey: new Map(), fieldsInvalid: false, list: [], other: [], details: {}, mayHaveMore: false });
+
+function byKey(grouped: ListProblems, keys: readonly string[]): Map<string, FieldProblemList> {
+  const map = new Map<string, FieldProblemList>();
+  for (const [index, problems] of grouped.byField) {
+    const key = keys[index];
+    if (key !== undefined) map.set(key, [...(map.get(key) ?? []), ...problems]);
+  }
+  return map;
+}
+
+/**
+ * The problems that still apply after an edit: a card's server problems go when that card changes or leaves, a detail's
+ * problem goes when its input changes. Local rule problems are recomputed by the editor, so nothing stale remains.
+ */
+export function afterEdit(problems: Problems, before: { details: Details; drafts: readonly FieldDraft[] }, after: { details: Details; drafts: readonly FieldDraft[] }): Problems {
+  const previous = new Map(before.drafts.map((d) => [d.fieldKey, d]));
+  const kept = new Map([...problems.byKey].filter(([key]) => {
+    const now = after.drafts.find((d) => d.fieldKey === key);
+    return now !== undefined && previous.get(key) === now;
+  }));
+  const details: DetailProblems = { ...problems.details };
+  if (before.details.name !== after.details.name) delete details.name;
+  if (before.details.description !== after.details.description) delete details.description;
+  const listChanged = before.drafts.length !== after.drafts.length;
+  return { ...problems, byKey: kept, details, list: listChanged ? [] : problems.list };
+}
 
 export type SavePlan =
   | { kind: "invalid"; problems: Problems }
@@ -78,7 +112,10 @@ export function planSave(details: Details, drafts: readonly FieldDraft[], saved:
   const detail = detailProblems(details);
   if (!list.ok || Object.keys(detail).length > 0) {
     const grouped = groupProblems(list.ok ? [] : list.errors, drafts.length);
-    return { kind: "invalid", problems: { ...grouped, details: detail, mayHaveMore: !list.ok && (list.truncated || list.errors.length >= 10) } };
+    return {
+      kind: "invalid",
+      problems: { byKey: new Map(), fieldsInvalid: grouped.byField.size > 0, list: grouped.list, other: grouped.other, details: detail, mayHaveMore: !list.ok && (list.truncated || list.errors.length >= 10) },
+    };
   }
   if (saved === null) return { kind: "save", fields: list.value, metadata: null, all: list.value };
   const metadata: MetadataChange = {};
@@ -90,10 +127,10 @@ export function planSave(details: Details, drafts: readonly FieldDraft[], saved:
   return { kind: "save", fields, metadata: hasMetadata ? metadata : null, all: list.value };
 }
 
-/** Server validation problems (400 / 422 `errors[]`) for display; `fields[i]` is the card at index i of what was sent. */
-export function serverProblems(failure: TemplateFailure, submittedCount: number): Problems | null {
+/** Server validation problems (400 / 422 `errors[]`); `fields[i]` is the card whose key was at index i of what was sent. */
+export function serverProblems(failure: TemplateFailure, submittedKeys: readonly string[]): Problems | null {
   if (failure.kind !== "validation" && failure.kind !== "domain") return null;
-  const grouped = groupProblems(failure.fields.map((f) => ({ path: f.field, code: f.code })), submittedCount);
+  const grouped = groupProblems(failure.fields.map((f) => ({ path: f.field, code: f.code })), submittedKeys.length);
   const details: DetailProblems = {};
   const other = grouped.other.filter((p) => {
     if (p.path === "name" || p.path === "description") {
@@ -102,7 +139,7 @@ export function serverProblems(failure: TemplateFailure, submittedCount: number)
     }
     return true;
   });
-  return { ...grouped, other, details, mayHaveMore: failure.fields.length >= 10 };
+  return { byKey: byKey(grouped, submittedKeys), fieldsInvalid: false, list: grouped.list, other, details, mayHaveMore: failure.fields.length >= 10 };
 }
 
 export type CreateOutcome = TemplateResult<Loaded<TemplateView>>;

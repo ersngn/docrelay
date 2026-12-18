@@ -116,9 +116,11 @@ test("writes forward only a well-formed key and a single strong If-Match; Locati
 
   const noKey = new Request(base, { method: "POST", body: "{}", headers: { "content-type": "application/json" } });
   assert.equal((await forward(noKey, upstream.send)).status, 400);
-  const wrongType = new Request(base, { method: "POST", body: "{}", headers: { "content-type": "text/plain", "idempotency-key": KEY } });
-  assert.equal((await forward(wrongType, upstream.send)).status, 415);
   assert.equal(upstream.sent.length, 1);
+  // The Templates operations declare no 415: another media type goes to the API, which answers 400 `body` itself.
+  const wrongType = new Request(base, { method: "POST", body: "{}", headers: { "content-type": "text/plain", "idempotency-key": KEY } });
+  await forward(wrongType, upstream.send);
+  assert.equal(new Headers(upstream.sent[1]!.init.headers).get("content-type"), "text/plain");
 
   const foreign = workspaceResponseHeaders(new Headers({ location: `/api/v1/workspaces/${W}/templates/${T}` }), { kind: "templates.createDraft", workspaceId: W, templateId: T });
   assert.equal(foreign.get("location"), null);
@@ -239,12 +241,62 @@ test("GW-2: a field-list body above 16 MiB is refused (declared: before reading;
   assert.ok(big.state.pulls <= (16 * MiB) / CHUNK + 1);
 });
 
-test("the metadata body is read up to 32 KiB only", async () => {
-  const upstream = recorder(() => new Response("{}", { status: 200 }));
-  const patch = (bytes: number) => new Request(`${base}/${T}`, { method: "PATCH", body: "x".repeat(bytes), headers: { "content-type": "application/json", "if-match": TAG } });
-  assert.equal((await forward(patch(32 * 1024), upstream.send)).status, 200);
-  assert.equal((await forward(patch(32 * 1024 + 1), upstream.send)).status, 413);
-  assert.equal(upstream.sent.length, 1);
+test("M-1: every Templates body is streamed with the browser's declared length, so the API reserves for that size", async () => {
+  const upstream = recorder(async (init) => {
+    await new Response(init.body as ReadableStream).arrayBuffer();
+    return new Response("{}", { status: 200 });
+  });
+  for (const [method, url, extra] of [
+    ["POST", base, { "idempotency-key": KEY }],
+    ["PUT", `${base}/${T}/draft`, { "if-match": TAG }],
+    ["PATCH", `${base}/${T}`, { "if-match": TAG }],
+  ] as const) {
+    const body = '{"name":"Tedarikçi kaydı","fields":[]}';
+    const bytes = new TextEncoder().encode(body).byteLength;
+    await forward(new Request(url, { method, body, headers: { "content-type": "application/json", "content-length": String(bytes), ...extra } }), upstream.send);
+    const sent = upstream.sent.at(-1)!;
+    assert.equal(new Headers(sent.init.headers).get("content-length"), String(bytes), `${method} ${url}`);
+    assert.ok(sent.init.body instanceof ReadableStream, "streamed, never buffered");
+  }
+  // The metadata rule (32 KiB) stays the API's: a larger body is forwarded and answered by the API (400 TOO_LONG), no 413.
+  const large = "x".repeat(40 * 1024);
+  const answer = await forward(new Request(`${base}/${T}`, { method: "PATCH", body: large, headers: { "content-type": "application/json", "content-length": String(large.length), "if-match": TAG } }), upstream.send);
+  assert.equal(answer.status, 200);
+  assert.equal(new Headers(upstream.sent.at(-1)!.init.headers).get("content-length"), String(large.length));
+});
+
+test("M-1: a malformed declared length is refused; a length mismatch reported by undici is a 400, never forwarded as complete", async () => {
+  const never = recorder(() => new Response("{}", { status: 200 }));
+  const bad = new Request(`${base}/${T}/draft`, { method: "PUT", body: "{}", headers: { "content-type": "application/json", "if-match": TAG } });
+  const withBadLength = new Request(bad, { headers: { ...Object.fromEntries(bad.headers), "content-length": "12abc" } });
+  assert.equal((await forward(withBadLength, never.send)).status, 400);
+  assert.equal(never.sent.length, 0);
+  const mismatch = recorder(() => Promise.reject(Object.assign(new TypeError("fetch failed"), { cause: { code: "UND_ERR_REQ_CONTENT_LENGTH_MISMATCH" } })));
+  const answer = await forward(new Request(`${base}/${T}/draft`, { method: "PUT", body: "{}", headers: { "content-type": "application/json", "if-match": TAG } }), mismatch.send);
+  assert.equal(answer.status, 400);
+});
+
+test("m-1: a cross-site or navigation request for a gated read is refused before it can take the session's place", async () => {
+  const upstream = recorder(() => new Response(source(2).stream, { status: 200 }));
+  for (const fetchMeta of [{ "sec-fetch-mode": "navigate", "sec-fetch-site": "none" }, { "sec-fetch-mode": "cors", "sec-fetch-site": "cross-site" }, { "sec-fetch-mode": "no-cors", "sec-fetch-site": "same-site" }]) {
+    const answer = await forward(new Request(`${base}/${T}/versions`, { headers: { ...cookie("c2Vzc2lvbi1u"), ...fetchMeta } }), upstream.send);
+    assert.equal(answer.status, 404, JSON.stringify(fetchMeta));
+  }
+  assert.equal(upstream.sent.length, 0);
+  assert.equal(gatedReadsInFlight(), 0);
+  const own = await forward(new Request(`${base}/${T}/draft`, { headers: { ...cookie("c2Vzc2lvbi1u"), "sec-fetch-mode": "cors", "sec-fetch-site": "same-origin" } }), upstream.send);
+  assert.equal(own.status, 200);
+  await own.text();
+});
+
+test("m-3: a deadline releases the session's place even when nobody reads the body again", async () => {
+  const upstream = recorder((init) => new Response(stalled(init.signal), { status: 200 }));
+  const answer = await forward(new Request(`${base}/${T}/draft`, { headers: cookie("c2Vzc2lvbi1v") }), upstream.send, { uploadMs: 1_000, preHeaderMs: 1_000, responseMs: 50 });
+  assert.equal(answer.status, 200);
+  assert.equal(gatedReadsInFlight(), 1);
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  assert.equal(gatedReadsInFlight(), 0, "released by the abort itself, without a downstream read");
+  await assert.rejects(answer.text());
 });
 
 test("one gated read in flight per session: a second is 429 with Retry-After; others and ungated reads are not held", async () => {

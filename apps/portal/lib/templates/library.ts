@@ -1,4 +1,4 @@
-import type { TemplateView } from "./templateApi.ts";
+import type { TemplateFailure, TemplateView } from "./templateApi.ts";
 
 /*
  * BUS-11 library state (T02-T02; as the C01 directory, lib/contacts/directory.ts). Pure functions:
@@ -22,6 +22,8 @@ export interface LibraryState {
   items: TemplateView[];
   nextCursor: string | null;
   status: LibraryStatus;
+  /** Why the last page failed (worded by the screen; Retry-After included). */
+  failure?: TemplateFailure;
 }
 
 export function initialLibrary(query: LibraryQuery = { search: "", archived: false }): LibraryState {
@@ -48,9 +50,9 @@ export function acceptPage(state: LibraryState, generation: number, page: { item
   return { ...state, items: append ? mergeById(state.items, page.items) : mergeById([], page.items), nextCursor: page.nextCursor, status: "ready" };
 }
 
-export function acceptFailure(state: LibraryState, generation: number, append: boolean): LibraryState {
+export function acceptFailure(state: LibraryState, generation: number, append: boolean, failure?: TemplateFailure): LibraryState {
   if (generation !== state.generation) return state;
-  return { ...state, status: append ? "failedMore" : "failed" };
+  return { ...state, status: append ? "failedMore" : "failed", failure };
 }
 
 export function statusFilter(query: LibraryQuery): "archived" | null {

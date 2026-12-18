@@ -1,6 +1,6 @@
 import { JSON_BODY, UPSTREAM_TIMEOUT_MS, forwardedRequestHeaders, gatewayProblem, parseApiOrigin, readLimitedBody } from "./identityGateway.ts";
 import {
-  TEMPLATE_DEADLINES, TEMPLATE_FIELDS_BODY_MAX, TEMPLATE_METADATA_BODY_MAX, acquireGatedRead, busyProblem, deadline, forwardedBody, limitedStream,
+  TEMPLATE_DEADLINES, TEMPLATE_FIELDS_BODY_MAX, acquireGatedRead, busyProblem, crossSiteOrNavigation, deadline, declaredLength, forwardedBody, limitedStream,
   releaseGatedRead, sessionKey, type TemplateDeadlines, type UploadOutcome,
 } from "./templateTransport.ts";
 
@@ -243,8 +243,8 @@ const TAKES_IF_MATCH: ReadonlySet<WorkspaceOperation["kind"]> = new Set([
   "contacts.update", "contacts.archive", "contacts.restore", "templates.update", "templates.createDraft", "templates.replaceFields",
 ]);
 const HAS_BODY: ReadonlySet<WorkspaceOperation["kind"]> = new Set(["create", "contacts.create", "contacts.update", "templates.create", "templates.update", "templates.replaceFields"]);
-/** Field-list writes: bodies streamed up to the API's C-9 limit. */
-const STREAMED_BODY: ReadonlySet<WorkspaceOperation["kind"]> = new Set(["templates.create", "templates.replaceFields"]);
+/** Field-list writes: a declared body above the API's C-9 limit is refused here with the contract's 413. */
+const FIELD_LIST_BODY: ReadonlySet<WorkspaceOperation["kind"]> = new Set(["templates.create", "templates.replaceFields"]);
 /** Reads in the API's admission gate (T02 §10.7): one per session in flight (templateTransport.ts). */
 const GATED_READ: ReadonlySet<WorkspaceOperation["kind"]> = new Set(["templates.draft", "templates.version", "templates.versions"]);
 
@@ -265,7 +265,9 @@ export async function forwardWorkspacesRequest(
   if (origin === null) return gatewayProblem(503, "SERVICE_UNAVAILABLE");
 
   const headers = forwardedRequestHeaders(request.headers);
-  if (HAS_BODY.has(operation.kind) && !JSON_BODY.test(request.headers.get("content-type") ?? "")) {
+  // Templates bodies go to the API whatever their media type: it answers 400 `body` INVALID_FORMAT in the contract's shape
+  // (the Templates operations declare no 415).
+  if (HAS_BODY.has(operation.kind) && !isTemplate(operation) && !JSON_BODY.test(request.headers.get("content-type") ?? "")) {
     return gatewayProblem(415, "UNSUPPORTED_MEDIA_TYPE");
   }
   if (!HAS_BODY.has(operation.kind)) headers.delete("content-type");
@@ -312,8 +314,9 @@ export async function forwardWorkspacesRequest(
 }
 
 /**
- * One Templates operation (templateTransport.ts): bounded or streamed request body, the API's deadlines, cancellation,
- * a streamed response with back-pressure, and at most one gated read per session in flight. Never retried.
+ * One Templates operation (templateTransport.ts): streamed request body with the browser's declared length, the API's
+ * deadlines, cancellation, a streamed response with back-pressure, and at most one gated read per session in flight.
+ * Every timer, listener, reader and the session place are released on every path (`finish`). Never retried.
  */
 async function forwardTemplate(
   request: Request,
@@ -323,50 +326,59 @@ async function forwardTemplate(
   send: typeof fetch,
   deadlines: TemplateDeadlines,
 ): Promise<Response> {
-  let body: BodyInit | undefined;
-  const upload: { outcome: UploadOutcome } = { outcome: "complete" };
-  const abort = new AbortController();
-  const onClientGone = () => abort.abort(new Error("client gone"));
-  request.signal?.addEventListener("abort", onClientGone, { once: true });
-  let clearPhase = () => {};
-  const startPreHeader = () => {
-    clearPhase();
-    clearPhase = deadline(abort, deadlines.preHeaderMs);
-  };
+  const gated = GATED_READ.has(operation.kind);
+  // A cross-site page could otherwise open a gated read as a top-level navigation with the Lax session cookie and hold
+  // the victim's single place (security review m-1). The portal's own client always reads same-origin with fetch.
+  if (gated && crossSiteOrNavigation(request.headers)) return gatewayProblem(404, "NOT_FOUND");
 
-  if (STREAMED_BODY.has(operation.kind)) {
-    if (Number(request.headers.get("content-length") ?? "0") > TEMPLATE_FIELDS_BODY_MAX) return gatewayProblem(413, "PAYLOAD_TOO_LARGE");
-    if (request.body !== null) {
-      upload.outcome = "pending";
-      body = limitedStream(request.body, TEMPLATE_FIELDS_BODY_MAX, upload, startPreHeader);
-    }
-  } else if (operation.kind === "templates.update") {
-    let read: Uint8Array<ArrayBuffer> | null;
-    try {
-      read = await readLimitedBody(request, TEMPLATE_METADATA_BODY_MAX);
-    } catch {
-      return gatewayProblem(400, "VALIDATION_FAILED");
-    }
-    if (read === null) return gatewayProblem(413, "PAYLOAD_TOO_LARGE");
-    body = read;
+  let body: ReadableStream<Uint8Array> | undefined;
+  const upload: { outcome: UploadOutcome } = { outcome: "complete" };
+  if (HAS_BODY.has(operation.kind) && request.body !== null) {
+    const declared = declaredLength(request.headers);
+    if (declared === "invalid") return gatewayProblem(400, "VALIDATION_FAILED");
+    if (declared !== null && declared > TEMPLATE_FIELDS_BODY_MAX && FIELD_LIST_BODY.has(operation.kind)) return gatewayProblem(413, "PAYLOAD_TOO_LARGE");
+    // The declared length is forwarded so the API reserves R(Content-Length), not its unknown-length maximum (security
+    // review M-1). undici then sends exactly that many bytes or fails the request; a mismatch never becomes a complete
+    // body upstream. A metadata body above the cap is sent without a length and the API answers 400 TOO_LONG itself.
+    if (declared !== null && declared <= TEMPLATE_FIELDS_BODY_MAX) headers.set("content-length", String(declared));
+    upload.outcome = "pending";
   }
 
   let gatedKey: string | null = null;
-  if (GATED_READ.has(operation.kind)) {
+  if (gated) {
     gatedKey = await sessionKey(request.headers);
     if (gatedKey !== null && !acquireGatedRead(gatedKey)) return busyProblem();
   }
+
+  const abort = new AbortController();
+  let clearPhase = () => {};
   let released = false;
   const finish = () => {
     if (released) return;
     released = true;
     clearPhase();
     request.signal?.removeEventListener("abort", onClientGone);
+    abort.signal.removeEventListener("abort", finish);
     if (gatedKey !== null) releaseGatedRead(gatedKey);
   };
-
-  if (upload.outcome === "pending") clearPhase = deadline(abort, deadlines.uploadMs);
-  else startPreHeader();
+  const onClientGone = () => abort.abort(new Error("client gone"));
+  request.signal?.addEventListener("abort", onClientGone, { once: true });
+  // Any abort (deadline, client gone) releases everything at once, even if nobody reads the body again (review m-3).
+  abort.signal.addEventListener("abort", finish, { once: true });
+  const phase = (ms: number) => {
+    if (released) return;
+    clearPhase();
+    clearPhase = deadline(abort, ms);
+  };
+  let headersArrived = false;
+  if (upload.outcome === "pending") {
+    body = limitedStream(request.body!, TEMPLATE_FIELDS_BODY_MAX, upload, () => {
+      if (!headersArrived) phase(deadlines.preHeaderMs);
+    });
+    phase(deadlines.uploadMs);
+  } else {
+    phase(deadlines.preHeaderMs);
+  }
 
   let upstream: Response;
   try {
@@ -377,22 +389,25 @@ async function forwardTemplate(
       redirect: "manual",
       cache: "no-store",
       signal: abort.signal,
-      ...(body instanceof ReadableStream ? { duplex: "half" } : {}),
+      ...(body !== undefined ? { duplex: "half" } : {}),
     } as RequestInit);
-  } catch {
+  } catch (error) {
     finish();
+    await body?.cancel().catch(() => {});
     if (upload.outcome === "tooLarge") return gatewayProblem(413, "PAYLOAD_TOO_LARGE");
-    if (upload.outcome === "clientFailed") return gatewayProblem(400, "VALIDATION_FAILED");
+    if (upload.outcome === "clientFailed" || (error as { cause?: { code?: string } })?.cause?.code === "UND_ERR_REQ_CONTENT_LENGTH_MISMATCH") {
+      return gatewayProblem(400, "VALIDATION_FAILED");
+    }
     // Unreachable, timed out or reset: whether a mutation was applied is unknown. Never retried here.
     return gatewayProblem(503, "SERVICE_UNAVAILABLE");
   }
+  headersArrived = true;
 
   const responseHeaders = workspaceResponseHeaders(upstream.headers, operation);
   if (upstream.body === null || upstream.status === 204) {
     finish();
     return new Response(null, { status: upstream.status, headers: responseHeaders });
   }
-  clearPhase();
-  clearPhase = deadline(abort, deadlines.responseMs);
+  phase(deadlines.responseMs);
   return new Response(forwardedBody(upstream.body, finish), { status: upstream.status, headers: responseHeaders });
 }

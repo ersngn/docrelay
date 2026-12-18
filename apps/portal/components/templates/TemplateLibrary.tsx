@@ -15,6 +15,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { fillText, goToSignIn } from "../../lib/contacts/text.ts";
 import type { Locale } from "../../lib/i18n/locales.ts";
 import type { TemplateMessages } from "../../lib/i18n/messages/templates.ts";
+import { templateFailureText } from "../../lib/templates/failureText.ts";
 import { acceptFailure, acceptPage, initialLibrary, LIBRARY_PAGE_SIZE, startMore, startQuery, statusFilter, type LibraryQuery, type LibraryState } from "../../lib/templates/library.ts";
 import { createTemplateApi, type TemplateView } from "../../lib/templates/templateApi.ts";
 
@@ -49,7 +50,7 @@ export function TemplateLibrary({ locale, workspaceId, canWrite, copy }: { local
       if (abort.signal.aborted) return;
       if (result.ok) setState((current) => acceptPage(current, generation, result.value, cursor !== null));
       else if (result.failure.kind === "unauthenticated") goToSignIn(locale);
-      else setState((current) => acceptFailure(current, generation, cursor !== null));
+      else setState((current) => acceptFailure(current, generation, cursor !== null, result.failure));
     },
     [api, locale],
   );
@@ -100,7 +101,7 @@ export function TemplateLibrary({ locale, workspaceId, canWrite, copy }: { local
 
   const view = state.query.archived ? "archived" : "active";
   const base = `/${locale}/w/${workspaceId}/templates`;
-  const status = state.status === "ready" ? fillText(copy.list.shown, { count: state.items.length }) : "";
+  const status = state.status !== "ready" ? "" : state.items.length === 1 ? copy.list.shownOne : fillText(copy.list.shown, { count: state.items.length });
 
   return (
     <div className="flex flex-col gap-6" data-template-library>
@@ -166,7 +167,7 @@ function LibraryBody({ state, copy, base, canWrite, onRetry, onMore }: { state: 
       <ErrorState
         variant="error"
         live
-        title={copy.failures.listFailed}
+        title={state.failure === undefined || state.failure.kind === "network" ? copy.failures.listFailed : templateFailureText(state.failure, "load", copy.failures)}
         action={
           <Button type="button" intent="secondary" onClick={onRetry} data-retry>
             {copy.failures.retry}
@@ -191,7 +192,7 @@ function LibraryBody({ state, copy, base, canWrite, onRetry, onMore }: { state: 
         <ErrorState
           variant="error"
           live
-          title={copy.failures.loadMoreFailed}
+          title={state.failure === undefined || state.failure.kind === "network" ? copy.failures.loadMoreFailed : templateFailureText(state.failure, "load", copy.failures)}
           action={
             <Button type="button" intent="secondary" onClick={onMore} data-retry-more>
               {copy.failures.retry}
@@ -231,7 +232,7 @@ function TemplateCard({ template, copy, href, canWrite }: { template: TemplateVi
             <Link href={href} data-template-edit>
               <Pencil aria-hidden className="size-4" />
               {copy.list.edit}
-              <span className="sr-only">: {template.name}</span>
+              <span className="sr-only">: <bdi>{template.name}</bdi></span>
             </Link>
           </Button>
         </div>

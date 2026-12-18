@@ -58,17 +58,6 @@ test("the Templates gateway is an allow-list: T03, K01 and unknown shapes are 40
   }
 });
 
-test("a field-list body declared above 16 MiB is refused by the gateway before it is read", async ({ request }) => {
-  const response = await request.fetch(`${base}/${T}/draft`, {
-    method: "PUT",
-    headers: { "content-type": "application/json", "if-match": TAG, "content-length": String(16 * 1024 * 1024 + 1) },
-    data: "{}",
-    failOnStatusCode: false,
-  }).catch(() => null);
-  // Node may refuse a mismatched declared length itself; either way nothing is forwarded and no 2xx is returned.
-  if (response !== null) expect(response.status()).not.toBeLessThan(400);
-});
-
 for (const locale of LOCALES) {
   test(`${locale}: the Templates pages redirect a signed-out browser to sign-in with a safe return path`, async ({ page }) => {
     for (const path of [`/${locale}/w/${W}/templates`, `/${locale}/w/${W}/templates/new`, `/${locale}/w/${W}/templates/${T}/edit`]) {

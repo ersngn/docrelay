@@ -43,7 +43,8 @@ function Controlled({ locale, initial, problems, details }: { locale: "tr" | "en
   );
 }
 
-const PROBLEMS: Problems = new Map<number, { path: string; code: FieldErrorCode }[]>([[1, [{ path: "label", code: "REQUIRED" }]]]);
+/** The server problem of the second sample card, keyed by its fieldKey (as the builder maps `fields[1].label`). */
+const problemsFor = (locale: "tr" | "en"): Problems => new Map<string, { path: string; code: FieldErrorCode }[]>([[sample(locale)[1]!.fieldKey, [{ path: "label", code: "REQUIRED" }]]]);
 
 const meta = {
   title: "Forms/RequirementListEditor",
@@ -70,7 +71,7 @@ export const Matrix: Story = {
           <Controlled locale={locale} initial={sample(locale)} details />
         </MatrixSection>
         <MatrixSection title={locale === "tr" ? "Sunucu sorunu olan kart" : "Card with a server problem"}>
-          <Controlled locale={locale} initial={sample(locale).map((f, i) => (i === 1 ? { ...f, label: "" } : f))} problems={PROBLEMS} />
+          <Controlled locale={locale} initial={sample(locale).map((f, i) => (i === 1 ? { ...f, label: "" } : f))} problems={problemsFor(locale)} />
         </MatrixSection>
         <MatrixSection title={locale === "tr" ? "Boş liste" : "Empty list"}>
           <Controlled locale={locale} initial={[]} />
@@ -115,11 +116,11 @@ const moveToPosition: Story = {
     const m = t(globals);
     const before = order(canvasElement);
     const third = canvasElement.querySelector<HTMLElement>(`[data-requirement="${before[2]}"]`)!;
-    await userEvent.click(within(third).getByRole("combobox", { name: m.position }));
+    await userEvent.click(within(third).getByRole("combobox", { name: new RegExp(`^${m.position}`) }));
     await userEvent.click(await within(document.body).findByRole("option", { name: m.positionOption(1, 3) }));
     await expect(order(canvasElement)).toEqual([before[2], before[0], before[1]]);
     const moved = canvasElement.querySelector<HTMLElement>(`[data-requirement="${before[2]}"]`)!;
-    await waitFor(() => expect(within(moved).getByRole("combobox", { name: m.position })).toHaveFocus());
+    await waitFor(() => expect(within(moved).getByRole("combobox", { name: new RegExp(`^${m.position}`) })).toHaveFocus());
     await waitFor(() => expect(announcement(canvasElement)).toHaveTextContent(m.announceMoved(1, 3)));
   },
 };
@@ -186,7 +187,7 @@ const addRequirement: Story = {
 
 /** UI-1: a server problem at fields[1] marks that card and is shown in its settings. */
 const serverProblemsOnTheirCard: Story = {
-  render: (_args, { globals }) => <Controlled locale={storyLocale(globals)} initial={sample(storyLocale(globals)).map((f, i) => (i === 1 ? { ...f, label: "" } : f))} problems={PROBLEMS} />,
+  render: (_args, { globals }) => <Controlled locale={storyLocale(globals)} initial={sample(storyLocale(globals)).map((f, i) => (i === 1 ? { ...f, label: "" } : f))} problems={problemsFor(storyLocale(globals))} />,
   play: async ({ canvasElement, globals }) => {
     const canvas = within(canvasElement);
     const m = t(globals);
@@ -196,6 +197,13 @@ const serverProblemsOnTheirCard: Story = {
     await userEvent.click(canvas.getByRole("button", { name: `${m.editSettings}: ${m.untitled}` }));
     const settings = canvasElement.querySelector<HTMLElement>("[data-requirement-settings]")!;
     await expect(within(settings).getByText(FIELD_CONFIG_EDITOR_MESSAGES[storyLocale(globals)].errors.REQUIRED)).toBeVisible();
+    // The marker belongs to the card (its fieldKey), not to the index: after moving the card up it moves with it.
+    const key = cards[1]!.getAttribute("data-requirement")!;
+    await userEvent.click(within(cards[1]!).getByRole("button", { name: m.moveUp(m.untitled) }));
+    const moved = canvasElement.querySelectorAll<HTMLElement>("[data-requirement]");
+    await expect(moved[0]!.getAttribute("data-requirement")).toBe(key);
+    await expect(within(moved[0]!).getByText(m.hasProblems)).toBeVisible();
+    await expect(within(moved[1]!).queryByText(m.hasProblems)).toBeNull();
   },
 };
 

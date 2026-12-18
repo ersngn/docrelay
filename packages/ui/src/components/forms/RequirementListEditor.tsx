@@ -6,7 +6,7 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } fr
 
 import { cn } from "../../lib/cn";
 import { focusRing } from "../../lib/styles";
-import type { FieldDraft, RequirementType } from "../../requirement-fields/draft";
+import { toFieldInput, type FieldDraft, type RequirementType } from "../../requirement-fields/draft";
 import { addField, duplicateField, MAX_FIELDS, moveField, removeField } from "../../requirement-fields/list";
 import type { FieldErrorCode } from "../../requirement-fields/text";
 import { Button } from "../actions/Button";
@@ -34,8 +34,12 @@ export interface RequirementListEditorProps {
   onChange: (next: FieldDraft[]) => void;
   messages: RequirementListEditorMessages;
   editorMessages: FieldConfigEditorMessages;
-  /** Problems per card index, paths relative to the field (for example from the server's `fields[i].…`). */
-  problems?: ReadonlyMap<number, readonly { path: string; code: FieldErrorCode }[]>;
+  /**
+   * Problems per card, keyed by its fieldKey (stable across moves), paths relative to the field — for example the
+   * server's `fields[i].…` mapped to the key that was at index i when the request was sent. The caller drops a card's
+   * entries when that card changes, so a message never outlives the input it was about.
+   */
+  problems?: ReadonlyMap<string, readonly { path: string; code: FieldErrorCode }[]>;
   /** Show the UI rule problems of every field (for example after a save attempt). */
   showValidation?: boolean;
   disabled?: boolean;
@@ -135,15 +139,15 @@ export function RequirementListEditor({ fields, onChange, messages: t, editorMes
     announce(t.announceAdded(label.trim() === "" ? t.untitled : label));
   }
 
-  const editor = (field: FieldDraft, index: number) => (
+  const editor = (field: FieldDraft, index: number, id?: string) => (
     <FieldConfigEditor
       key={field.fieldKey}
-      id={`${uid}-settings`}
+      id={id}
       value={field}
       onChange={(next) => onChange(fields.map((f, i) => (i === index ? next : f)))}
       messages={editorMessages}
       showValidation={showValidation}
-      serverErrors={problems?.get(index) ?? []}
+      serverErrors={problems?.get(field.fieldKey) ?? []}
       disabled={disabled}
     />
   );
@@ -165,7 +169,8 @@ export function RequirementListEditor({ fields, onChange, messages: t, editorMes
           <ol className="flex flex-col gap-3" aria-label={t.title}>
             {fields.map((field, index) => {
               const label = name(field);
-              const hasProblems = (problems?.get(index)?.length ?? 0) > 0;
+              // Server problems for this card, or (after a save attempt) its own rule problems, computed live.
+              const hasProblems = (problems?.get(field.fieldKey)?.length ?? 0) > 0 || (showValidation && !toFieldInput(field, index).ok);
               const isSelected = index === selected;
               return (
                 <li
@@ -194,20 +199,31 @@ export function RequirementListEditor({ fields, onChange, messages: t, editorMes
                       </span>
                     )}
                   </div>
-                  <div role="group" aria-label={t.controls(label)} className="flex flex-wrap items-end gap-2">
-                    <IconButton label={t.moveUp(label)} icon={<ArrowUp />} tooltip={false} data-control="up" disabled={disabled || index === 0} onClick={() => move(index, index - 1, "up")} />
-                    <IconButton label={t.moveDown(label)} icon={<ArrowDown />} tooltip={false} data-control="down" disabled={disabled || index === count - 1} onClick={() => move(index, index + 1, "down")} />
-                    <PositionSelect
-                      uid={`${uid}-${index}`}
-                      label={t.position}
-                      index={index}
-                      count={count}
-                      option={t.positionOption}
-                      disabled={disabled || count < 2}
-                      onMove={(to) => move(index, to, "position")}
-                    />
-                    <IconButton label={t.duplicate(label)} icon={<Copy />} tooltip={false} data-control="duplicate" disabled={disabled || count >= MAX_FIELDS} onClick={() => duplicate(index)} />
-                    <IconButton label={t.remove(label)} icon={<Trash2 />} tooltip={false} data-control="remove" disabled={disabled} onClick={() => setRemoving(index)} />
+                  <div role="group" aria-label={t.controls(label)} className="flex flex-wrap items-end justify-between gap-2">
+                    <div className="flex items-end gap-2">
+                      <IconButton label={t.moveUp(label)} icon={<ArrowUp />} tooltip={false} data-control="up" disabled={disabled || index === 0} onClick={() => move(index, index - 1, "up")} />
+                      <IconButton label={t.moveDown(label)} icon={<ArrowDown />} tooltip={false} data-control="down" disabled={disabled || index === count - 1} onClick={() => move(index, index + 1, "down")} />
+                      <PositionSelect
+                        uid={`${uid}-${index}`}
+                        label={
+                          <>
+                            {t.position}
+                            <span className="sr-only">
+                              : <bdi>{label}</bdi>
+                            </span>
+                          </>
+                        }
+                        index={index}
+                        count={count}
+                        option={t.positionOption}
+                        disabled={disabled || count < 2}
+                        onMove={(to) => move(index, to, "position")}
+                      />
+                    </div>
+                    <div className="flex items-end gap-2">
+                      <IconButton label={t.duplicate(label)} icon={<Copy />} tooltip={false} data-control="duplicate" disabled={disabled || count >= MAX_FIELDS} onClick={() => duplicate(index)} />
+                      <IconButton label={t.remove(label)} icon={<Trash2 />} tooltip={false} data-control="remove" disabled={disabled} onClick={() => setRemoving(index)} />
+                    </div>
                   </div>
                 </li>
               );
@@ -230,16 +246,23 @@ export function RequirementListEditor({ fields, onChange, messages: t, editorMes
         </p>
       </section>
 
-      <section aria-labelledby={`${uid}-settings-title`} className="hidden min-w-0 flex-col gap-4 rounded-dr-lg border border-dr-border bg-dr-surface p-4 tablet:flex tablet:p-6" data-requirement-settings>
-        <h2 id={`${uid}-settings-title`} className="type-section">
-          {t.settingsTitle}
-        </h2>
-        {current ? editor(current, selected) : <p className="text-dr-muted">{t.settingsEmpty}</p>}
-      </section>
+      {/* The field editor brings its own titled panel ("Field settings"); only the empty state needs one here. */}
+      <div className="hidden min-w-0 tablet:block" data-requirement-settings>
+        {current ? (
+          editor(current, selected, `${uid}-settings`)
+        ) : (
+          <section aria-labelledby={`${uid}-settings-title`} className="flex flex-col gap-4 rounded-dr-lg border border-dr-border bg-dr-surface p-4 tablet:p-6">
+            <h2 id={`${uid}-settings-title`} className="type-section">
+              {t.settingsTitle}
+            </h2>
+            <p className="text-dr-muted">{t.settingsEmpty}</p>
+          </section>
+        )}
+      </div>
 
       <Drawer open={panelOpen && current !== null} onOpenChange={setPanelOpen}>
         {current && (
-          <DrawerContent title={t.settingsTitle} description={name(current)} closeLabel={t.close} className="max-w-none tablet:hidden">
+          <DrawerContent title={name(current)} closeLabel={t.close} className="max-w-none tablet:hidden">
             {editor(current, selected)}
           </DrawerContent>
         )}
@@ -271,10 +294,10 @@ export function RequirementListEditor({ fields, onChange, messages: t, editorMes
   );
 }
 
-function PositionSelect({ uid, label, index, count, option, disabled, onMove }: { uid: string; label: string; index: number; count: number; option: (p: number, n: number) => string; disabled: boolean; onMove: (to: number) => void }) {
+function PositionSelect({ uid, label, index, count, option, disabled, onMove }: { uid: string; label: ReactNode; index: number; count: number; option: (p: number, n: number) => string; disabled: boolean; onMove: (to: number) => void }) {
   const options = Array.from({ length: count }, (_, i) => ({ value: String(i), label: option(i + 1, count) }));
   return (
-    <div data-control-wrapper="position" className="w-36">
+    <div data-control-wrapper="position" className="w-28">
       <Select id={`${uid}-position`} label={label} options={options} value={String(index)} disabled={disabled} onValueChange={(value) => onMove(Number(value))} />
     </div>
   );

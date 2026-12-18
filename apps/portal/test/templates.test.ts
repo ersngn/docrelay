@@ -195,10 +195,10 @@ test("the save plan sends only what changed: the whole field list, then changed 
   assert.equal(invalid.kind, "invalid");
   if (invalid.kind === "invalid") {
     assert.deepEqual(invalid.problems.details, { name: "REQUIRED", description: "TOO_LONG" });
-    assert.deepEqual(invalid.problems.byField.get(2), [{ path: "label", code: "REQUIRED" }]);
+    assert.deepEqual(invalid.problems.fieldsInvalid, true);
   }
   const duplicateKey = planSave(base.details, addField(base.drafts, "date", "Tarih").map((d, i) => (i === 2 ? { ...d, fieldKey: "ad" } : d)), base);
-  assert.ok(duplicateKey.kind === "invalid" && duplicateKey.problems.byField.get(2)?.[0]?.path === "fieldKey");
+  assert.ok(duplicateKey.kind === "invalid" && duplicateKey.problems.fieldsInvalid);
 });
 
 test("save: fields first with the draft ETag, then metadata with the template ETag; failures are reported exactly", async () => {
@@ -235,11 +235,12 @@ test("save: fields first with the draft ETag, then metadata with the template ET
 });
 
 test("server problems map to the card at the submitted index and to the details", () => {
-  const problems = serverProblems({ kind: "domain", fields: [{ field: "fields[1].fieldKey", code: "INVALID" }, { field: "name", code: "TOO_LONG" }, { field: "body", code: "INVALID" }] }, 2);
-  assert.deepEqual(problems?.byField.get(1), [{ path: "fieldKey", code: "INVALID" }]);
+  const problems = serverProblems({ kind: "domain", fields: [{ field: "fields[1].fieldKey", code: "INVALID" }, { field: "name", code: "TOO_LONG" }, { field: "body", code: "INVALID" }] }, ["ad", "soyad"]);
+  assert.deepEqual(problems?.byKey.get("soyad"), [{ path: "fieldKey", code: "INVALID" }]);
+  assert.equal(problems?.byKey.has("ad"), false);
   assert.deepEqual(problems?.details, { name: "TOO_LONG" });
   assert.deepEqual(problems?.other, [{ path: "body", code: "INVALID" }]);
-  assert.equal(serverProblems({ kind: "versionMismatch" }, 2), null);
+  assert.equal(serverProblems({ kind: "versionMismatch" }, ["ad", "soyad"]), null);
   assert.deepEqual(draftsFrom([field("b", 1), field("a", 0)]).map((d) => d.fieldKey), ["a", "b"]);
 });
 
@@ -269,3 +270,24 @@ test("failures are worded by kind and context; unknown outcomes of writes say wh
   const { canEditTemplates } = await import("../lib/templates/roles.ts");
   assert.deepEqual((["owner", "admin", "member", "viewer"] as const).map(canEditTemplates), [true, true, true, false]);
 });
+
+test("problems never outlive their input: an edited or removed card loses its server problems; an edited detail loses its own", async () => {
+  const { afterEdit } = await import("../lib/templates/builder.ts");
+  const base = saved();
+  const problems = serverProblems(
+    { kind: "domain", fields: [{ field: "fields[0].label", code: "TOO_LONG" }, { field: "fields[1].fieldKey", code: "INVALID" }, { field: "name", code: "TOO_LONG" }, { field: "description", code: "INVALID" }] },
+    base.drafts.map((d) => d.fieldKey),
+  )!;
+  const before = { details: base.details, drafts: base.drafts };
+  // Moving cards keeps every problem on its own card.
+  const moved = afterEdit(problems, before, { details: base.details, drafts: [base.drafts[1]!, base.drafts[0]!] });
+  assert.deepEqual([...moved.byKey.keys()].sort(), ["ad", "soyad"]);
+  // Editing the first card drops only its problems.
+  const edited = afterEdit(problems, before, { details: base.details, drafts: [{ ...base.drafts[0]!, label: "Ad" }, base.drafts[1]!] });
+  assert.deepEqual([...edited.byKey.keys()], ["soyad"]);
+  // Removing a card drops its problems; editing the name drops only the name's.
+  const removed = afterEdit(problems, before, { details: { ...base.details, name: "Yeni" }, drafts: [base.drafts[0]!] });
+  assert.deepEqual([...removed.byKey.keys()], ["ad"]);
+  assert.deepEqual(removed.details, { description: "INVALID" });
+});
+

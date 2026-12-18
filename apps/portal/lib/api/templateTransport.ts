@@ -4,10 +4,11 @@ import { BUSINESS_COOKIE } from "./identityGateway.ts";
  * Transport of the T02 Templates operations through the portal gateway (T02-T02; T02 design §22.2 and the T02-T01
  * obligations §19.2 B and §21: GW-1, GW-2, the 120 s pre-header bound, OD-T02-20). Server-only.
  *
- * - Request bodies of the field-list writes (createTemplate, replaceTemplateFields; up to the API's C-9 limit of 16 MiB)
- *   are STREAMED upstream, pulled only as the API reads them (GW-2): the portal never holds a whole body, so concurrent
- *   maximal bodies cannot accumulate in its memory. A declared length above the limit is refused before anything is
- *   read; a body that passes the limit while streaming is cancelled and answered 413 (when the API has not answered).
+ * - Request bodies (createTemplate, replaceTemplateFields, updateTemplateMetadata) are STREAMED upstream with the
+ *   browser's declared Content-Length, pulled only as the API reads them (GW-2): the portal never holds a whole body, so
+ *   concurrent maximal bodies cannot accumulate in its memory, and the API reserves admission budget for the declared
+ *   size. A field-list body declared above the API's C-9 limit (16 MiB) is refused before anything is read; a stream
+ *   that passes 16 MiB is cancelled. The API keeps its own media-type and metadata-size rules (32 KiB).
  * - Response bodies are forwarded as pull-based streams with back-pressure (GW-1): one chunk is read from the API only
  *   when the browser asks for one, so a version page is never buffered. An abort (deadline, API reset, client gone)
  *   errors the stream: the browser never receives a completed body for an aborted response.
@@ -16,13 +17,31 @@ import { BUSINESS_COOKIE } from "./identityGateway.ts";
  *   so the API's own deadline (and its truthful 503 or abort) normally comes first.
  * - Cancellation: when the browser goes away, the upstream request is aborted.
  * - Gated reads (getTemplateDraft, getTemplateVersion, listTemplateVersions) are limited to ONE in flight per browser
- *   session in this portal process; a second concurrent one gets 429 with Retry-After. This is session-scoped
+ *   session in this portal process; a second concurrent one gets 429 with Retry-After. A cross-site or navigation
+ *   request for a gated read is refused (404) before it can take the place. This is session-scoped
  *   protection of the portal, not a distributed or principal-level guarantee: the API's admission gate stays the
  *   authority for every principal and workspace. The session is identified by a SHA-256 digest of its cookie value;
  *   the value itself is never kept.
  */
 export const TEMPLATE_FIELDS_BODY_MAX = 16 * 1024 * 1024;
-export const TEMPLATE_METADATA_BODY_MAX = 32 * 1024;
+
+/** The request's declared body length: a number, null when absent, "invalid" when malformed. */
+export function declaredLength(headers: Headers): number | null | "invalid" {
+  const value = headers.get("content-length");
+  if (value === null) return null;
+  return /^\d{1,10}$/.test(value) ? Number(value) : "invalid";
+}
+
+/**
+ * True for a request a cross-site page can trigger with the Lax session cookie: a top-level navigation, or any fetch
+ * metadata other than same-origin. Browsers send Sec-Fetch-* on every request; their absence (non-browser clients)
+ * is not treated as cross-site.
+ */
+export function crossSiteOrNavigation(headers: Headers): boolean {
+  const site = headers.get("sec-fetch-site");
+  const mode = headers.get("sec-fetch-mode");
+  return mode === "navigate" || (site !== null && site !== "same-origin");
+}
 
 export interface TemplateDeadlines {
   uploadMs: number;

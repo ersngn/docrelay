@@ -22,7 +22,8 @@ export function templateFailureText(failure: TemplateFailure, context: "load" | 
     case "unauthenticated":
       return copy.sessionExpired;
     case "rateLimited":
-      return failure.retryAfterSeconds === null ? copy.rateLimitedSoon : fillText(copy.rateLimited, { seconds: failure.retryAfterSeconds });
+      if (failure.retryAfterSeconds === null) return copy.rateLimitedSoon;
+      return failure.retryAfterSeconds === 1 ? copy.rateLimitedOne : fillText(copy.rateLimited, { seconds: failure.retryAfterSeconds });
     case "inProgress":
       return copy.inProgress;
     case "idempotencyConflict":
