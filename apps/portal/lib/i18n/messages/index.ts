@@ -5,6 +5,7 @@ import { common } from "./common.ts";
 import { contacts } from "./contacts.ts";
 import { errors } from "./errors.ts";
 import { shell } from "./shell.ts";
+import { templates } from "./templates.ts";
 import { workspaces } from "./workspaces.ts";
 
 /*
@@ -15,10 +16,10 @@ import { workspaces } from "./workspaces.ts";
  * namespaces), so the full catalog is never shipped to the browser. Business-authored content is
  * never passed through this catalog and is never translated.
  */
-export const CATALOG = { common, shell, access, errors, auth, workspaces, contacts } as const;
+export const CATALOG = { common, shell, access, errors, auth, workspaces, contacts, templates } as const;
 
 export type Messages = { [K in keyof typeof CATALOG]: (typeof CATALOG)[K][Locale] };
 
 export function getMessages(locale: Locale): Messages {
-  return { common: common[locale], shell: shell[locale], access: access[locale], errors: errors[locale], auth: auth[locale], workspaces: workspaces[locale], contacts: contacts[locale] };
+  return { common: common[locale], shell: shell[locale], access: access[locale], errors: errors[locale], auth: auth[locale], workspaces: workspaces[locale], contacts: contacts[locale], templates: templates[locale] };
 }
