@@ -41,7 +41,9 @@
     "./recipient-shell": "./src/components/shell/RecipientShell.tsx",
     "./ops-shell": "./src/components/shell/OpsShell.tsx",
     "./field-config-editor": "./src/components/forms/FieldConfigEditor.tsx",
-    "./requirement-field-draft": "./src/requirement-fields/draft.ts"
+    "./requirement-field-draft": "./src/requirement-fields/draft.ts",
+    "./requirement-list-editor": "./src/components/forms/RequirementListEditor.tsx",
+    "./requirement-field-list": "./src/requirement-fields/list.ts"
   },
   "scripts": {
     "lint": "eslint .",
