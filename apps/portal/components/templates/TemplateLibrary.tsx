@@ -167,7 +167,7 @@ function LibraryBody({ state, copy, base, canWrite, onRetry, onMore }: { state: 
       <ErrorState
         variant="error"
         live
-        title={state.failure === undefined || state.failure.kind === "network" ? copy.failures.listFailed : templateFailureText(state.failure, "load", copy.failures)}
+        title={listFailureText(state, copy, copy.failures.listFailed)}
         action={
           <Button type="button" intent="secondary" onClick={onRetry} data-retry>
             {copy.failures.retry}
@@ -192,7 +192,7 @@ function LibraryBody({ state, copy, base, canWrite, onRetry, onMore }: { state: 
         <ErrorState
           variant="error"
           live
-          title={state.failure === undefined || state.failure.kind === "network" ? copy.failures.loadMoreFailed : templateFailureText(state.failure, "load", copy.failures)}
+          title={listFailureText(state, copy, copy.failures.loadMoreFailed)}
           action={
             <Button type="button" intent="secondary" onClick={onMore} data-retry-more>
               {copy.failures.retry}
@@ -209,6 +209,12 @@ function LibraryBody({ state, copy, base, canWrite, onRetry, onMore }: { state: 
       )}
     </div>
   );
+}
+
+/** A list failure in list words; only the outcomes that tell the user what to do are worded specifically. */
+function listFailureText(state: LibraryState, copy: TemplateMessages, generic: string): string {
+  const kind = state.failure?.kind;
+  return state.failure !== undefined && (kind === "rateLimited" || kind === "unavailable" || kind === "sessionExpired") ? templateFailureText(state.failure, "load", copy.failures) : generic;
 }
 
 const TONE = { draft: "info", published: "success", archived: "neutral" } as const;

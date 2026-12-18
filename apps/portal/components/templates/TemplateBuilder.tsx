@@ -144,14 +144,14 @@ export function TemplateBuilder({ locale, workspaceId, templateId: initialId, co
       show({ tone: "warning", title: title ?? copy.failures.versionMismatchTitle, text: copy.failures.versionMismatch, reload: true });
       return;
     }
-    if (context === "createDraft") {
+    const signIn = failure.kind === "sessionExpired" || failure.kind === "unauthenticated";
+    if (context === "createDraft" && !signIn) {
       // A draft may have been created meanwhile (another tab) or the outcome is unknown: reloading shows which.
       const text = failure.kind === "stateConflict" ? copy.failures.draftConflict : isAmbiguous(failure) ? copy.failures.ambiguousDraft : templateFailureText(failure, "save", copy.failures);
       show({ tone: "warning", text, reload: failure.kind === "stateConflict" || isAmbiguous(failure) });
       return;
     }
-    const signIn = failure.kind === "sessionExpired" || failure.kind === "unauthenticated";
-    show({ tone: "error", title, text: templateFailureText(failure, context, copy.failures), signIn });
+    show({ tone: "error", title, text: templateFailureText(failure, context === "createDraft" ? "save" : context, copy.failures), signIn });
   }
 
   async function save() {

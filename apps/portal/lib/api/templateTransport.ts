@@ -11,7 +11,9 @@ import { BUSINESS_COOKIE } from "./identityGateway.ts";
  *   that passes 16 MiB is cancelled. The API keeps its own media-type and metadata-size rules (32 KiB).
  * - Response bodies are forwarded as pull-based streams with back-pressure (GW-1): one chunk is read from the API only
  *   when the browser asks for one, so a version page is never buffered. An abort (deadline, API reset, client gone)
- *   errors the stream: the browser never receives a completed body for an aborted response.
+ *   errors the stream. Limitation (verified with `next start`, T02-T02.md §8): Next.js 16 then ends the HTTP response
+ *   with a clean terminating chunk, so the abort is not visible at the transport level; the bytes delivered are an
+ *   incomplete JSON document that never parses, and the portal client reports it as "incomplete".
  * - Deadlines follow the API's approved bounds instead of the portal's general 10 s: the request upload, then the
  *   wait for the response headers (≥ T_pre_max 120 s), then the response body (≥ T_resp_max 300 s). Each has a margin
  *   so the API's own deadline (and its truthful 503 or abort) normally comes first.
@@ -89,7 +91,7 @@ export type UploadOutcome = "complete" | "tooLarge" | "clientFailed" | "pending"
  * The incoming body as a pull-based stream limited to `max` bytes. Nothing is read before the upstream asks for it, and
  * at most one chunk is held. `state.outcome` says how it ended; `onComplete` runs once the whole body was forwarded.
  */
-export function limitedStream(body: ReadableStream<Uint8Array>, max: number, state: { outcome: UploadOutcome }, onComplete: () => void): ReadableStream<Uint8Array> {
+export function limitedStream(body: ReadableStream<Uint8Array>, max: number, state: { outcome: UploadOutcome; bytes?: number }, onComplete: () => void): ReadableStream<Uint8Array> {
   const reader = body.getReader();
   let size = 0;
   return new ReadableStream<Uint8Array>(
@@ -110,6 +112,7 @@ export function limitedStream(body: ReadableStream<Uint8Array>, max: number, sta
           return;
         }
         size += next.value.byteLength;
+        state.bytes = size;
         if (size > max) {
           state.outcome = "tooLarge";
           await reader.cancel().catch(() => {});

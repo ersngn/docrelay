@@ -332,7 +332,8 @@ async function forwardTemplate(
   if (gated && crossSiteOrNavigation(request.headers)) return gatewayProblem(404, "NOT_FOUND");
 
   let body: ReadableStream<Uint8Array> | undefined;
-  const upload: { outcome: UploadOutcome } = { outcome: "complete" };
+  const upload: { outcome: UploadOutcome; bytes?: number } = { outcome: "complete" };
+  let declaredBytes: number | null = null;
   if (HAS_BODY.has(operation.kind) && request.body !== null) {
     const declared = declaredLength(request.headers);
     if (declared === "invalid") return gatewayProblem(400, "VALIDATION_FAILED");
@@ -340,7 +341,10 @@ async function forwardTemplate(
     // The declared length is forwarded so the API reserves R(Content-Length), not its unknown-length maximum (security
     // review M-1). undici then sends exactly that many bytes or fails the request; a mismatch never becomes a complete
     // body upstream. A metadata body above the cap is sent without a length and the API answers 400 TOO_LONG itself.
-    if (declared !== null && declared <= TEMPLATE_FIELDS_BODY_MAX) headers.set("content-length", String(declared));
+    if (declared !== null && declared <= TEMPLATE_FIELDS_BODY_MAX) {
+      headers.set("content-length", String(declared));
+      declaredBytes = declared;
+    }
     upload.outcome = "pending";
   }
 
@@ -395,7 +399,10 @@ async function forwardTemplate(
     finish();
     await body?.cancel().catch(() => {});
     if (upload.outcome === "tooLarge") return gatewayProblem(413, "PAYLOAD_TOO_LARGE");
-    if (upload.outcome === "clientFailed" || (error as { cause?: { code?: string } })?.cause?.code === "UND_ERR_REQ_CONTENT_LENGTH_MISMATCH") {
+    if (upload.outcome === "clientFailed") return gatewayProblem(400, "VALIDATION_FAILED");
+    // A length mismatch is definite only when fewer bytes than declared were sent: the API never had a complete body. With
+    // at least the declared length sent, the API may have processed it: unknown outcome (security confirmation N-1).
+    if ((error as { cause?: { code?: string } })?.cause?.code === "UND_ERR_REQ_CONTENT_LENGTH_MISMATCH" && declaredBytes !== null && (upload.bytes ?? 0) < declaredBytes) {
       return gatewayProblem(400, "VALIDATION_FAILED");
     }
     // Unreachable, timed out or reset: whether a mutation was applied is unknown. Never retried here.

@@ -271,9 +271,22 @@ test("M-1: a malformed declared length is refused; a length mismatch reported by
   const withBadLength = new Request(bad, { headers: { ...Object.fromEntries(bad.headers), "content-length": "12abc" } });
   assert.equal((await forward(withBadLength, never.send)).status, 400);
   assert.equal(never.sent.length, 0);
-  const mismatch = recorder(() => Promise.reject(Object.assign(new TypeError("fetch failed"), { cause: { code: "UND_ERR_REQ_CONTENT_LENGTH_MISMATCH" } })));
-  const answer = await forward(new Request(`${base}/${T}/draft`, { method: "PUT", body: "{}", headers: { "content-type": "application/json", "if-match": TAG } }), mismatch.send);
-  assert.equal(answer.status, 400);
+  // undici fails a stream that does not match the declared length. Fewer bytes than declared: the API never had a complete
+  // body (400). At least the declared length sent: the API may have processed it, so the outcome is unknown (503).
+  const mismatchAfter = (consume: number) =>
+    recorder(async (init) => {
+      const reader = (init.body as ReadableStream<Uint8Array>).getReader();
+      for (let got = 0; got < consume; ) {
+        const next = await reader.read();
+        if (next.done) break;
+        got += next.value.byteLength;
+      }
+      throw Object.assign(new TypeError("fetch failed"), { cause: { code: "UND_ERR_REQ_CONTENT_LENGTH_MISMATCH" } });
+    });
+  const put = (declared: number) =>
+    new Request(`${base}/${T}/draft`, { method: "PUT", body: source(4, 1024).stream, duplex: "half", headers: { "content-type": "application/json", "if-match": TAG, "content-length": String(declared) } } as RequestInit);
+  assert.equal((await forward(put(8192), mismatchAfter(4096).send)).status, 400, "declared more than was sent");
+  assert.equal((await forward(put(2048), mismatchAfter(2048).send)).status, 503, "declared length fully sent: outcome unknown");
 });
 
 test("m-1: a cross-site or navigation request for a gated read is refused before it can take the session's place", async () => {
@@ -290,11 +303,15 @@ test("m-1: a cross-site or navigation request for a gated read is refused before
 });
 
 test("m-3: a deadline releases the session's place even when nobody reads the body again", async () => {
-  const upstream = recorder((init) => new Response(stalled(init.signal), { status: 200 }));
+  let aborted: Promise<void> = Promise.resolve();
+  const upstream = recorder((init) => {
+    aborted = new Promise<void>((resolve) => init.signal?.addEventListener("abort", () => resolve(), { once: true }));
+    return new Response(stalled(init.signal), { status: 200 });
+  });
   const answer = await forward(new Request(`${base}/${T}/draft`, { headers: cookie("c2Vzc2lvbi1v") }), upstream.send, { uploadMs: 1_000, preHeaderMs: 1_000, responseMs: 50 });
   assert.equal(answer.status, 200);
   assert.equal(gatedReadsInFlight(), 1);
-  await new Promise((resolve) => setTimeout(resolve, 120));
+  await aborted; // the response deadline fires; no timing assumption in the test itself
   assert.equal(gatedReadsInFlight(), 0, "released by the abort itself, without a downstream read");
   await assert.rejects(answer.text());
 });
