@@ -25,6 +25,9 @@ public sealed class TemplateWriter(IWorkspaceMembershipGuard guard, ITemplateSto
     public const string MetadataUpdatedAction = "template.metadata_updated";
     public const string DraftCreatedAction = "template.draft_created";
     public const string FieldsReplacedAction = "template.fields_replaced";
+    public const string PublishedAction = "template.published";
+    public const string ArchivedAction = "template.archived";
+    public const string DuplicatedAction = "template.duplicated";
 
     /// <summary>At most ten problems per response across envelope members and fields (O-T02-3, CAP-1).</summary>
     public const int MaxProblems = 10;
@@ -157,6 +160,78 @@ public sealed class TemplateVersionLoader(ITemplateStore store, IRequirementFiel
         }
 
         return Unavailable;
+    }
+
+    /// <summary>
+    /// duplicateTemplate's source (design T03 §7, §14.5): the VBM loop pinned to the selected revision V. The first measure is
+    /// the verified pre-dispatch one (or, when the endpoint reserved the minimum, a fresh latest-revision measure); every retry
+    /// re-measures V by id, so the copy is exactly one committed state of V with its snapshot's name, never a mix.
+    /// </summary>
+    public async Task<Result<LoadedTemplateSource>> LoadSourceAsync(Guid templateId, VersionMeasure? verified, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var reservation = admission.Current ?? throw new InvalidOperationException("A gated read runs only under an admission reservation.");
+            var measure = verified ?? await store.MeasureAsync(templateId, VersionPurpose.LatestRevision, null, cancellationToken).ConfigureAwait(false);
+            Guid? pinned = null;
+            for (var attempt = 0; attempt < _o.LoadAttempts; attempt++)
+            {
+                measure ??= await store.MeasureAsync(templateId, VersionPurpose.ById, pinned, cancellationToken).ConfigureAwait(false);
+                if (measure is null)
+                {
+                    return Error.NotFound;
+                }
+
+                if (measure.Size > _o.MaxVersionBytes)
+                {
+                    return StoredFault;
+                }
+
+                if (Cover(reservation, measure.Size) is { } refused)
+                {
+                    return refused;
+                }
+
+                var loaded = await store.LoadSourceIfCounterAsync(templateId, measure.VersionId, measure.Counter, cancellationToken).ConfigureAwait(false);
+                if (loaded is not null)
+                {
+                    return loaded;
+                }
+
+                pinned = measure.VersionId;
+                measure = null;
+            }
+
+            return Unavailable;
+        }
+        catch (TemplateStatementTimeoutException)
+        {
+            return Unavailable;
+        }
+    }
+
+    /// <summary>
+    /// T03 publish (design T03 §7 step 3): the size statement of a version under the caller's locks and, if R(S) exceeds the
+    /// reservation, a non-waiting growth, before anything is written: null when covered; else 404, 500 above S_max, 429/503
+    /// for a refused growth, 503 for a statement timeout. Nothing is materialized.
+    /// </summary>
+    public async Task<Error?> CoverVersionAsync(Guid templateId, Guid versionId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var reservation = admission.Current ?? throw new InvalidOperationException("A gated route runs only under an admission reservation.");
+            var measure = await store.MeasureAsync(templateId, VersionPurpose.ById, versionId, cancellationToken).ConfigureAwait(false);
+            if (measure is null)
+            {
+                return Error.NotFound;
+            }
+
+            return measure.Size > _o.MaxVersionBytes ? StoredFault : Cover(reservation, measure.Size);
+        }
+        catch (TemplateStatementTimeoutException)
+        {
+            return Unavailable;
+        }
     }
 
     /// <summary>VBM rule 4: grow before the load if R(S) exceeds the reservation; never waits.</summary>
@@ -488,6 +563,213 @@ public sealed class CreateTemplateDraftHandler(TemplateWriter writer, TemplateVe
     }
 }
 
+/// <summary>
+/// PublishTemplate (design T03 §7, §14; ADR-022): guard → template <c>FOR NO KEY UPDATE</c> → draft <c>FOR UPDATE</c> → 404 →
+/// 412 (template tag, <c>X-Template-If-Match</c>) → 412 (draft tag) → archived 409 → no required field 422 → clock → the
+/// conditional promotion of the draft in place with the template's name as its snapshot → the conditional template update
+/// (published, pointer, version + 1) → audit → the VBM load of the promoted version through the stored readers. The size
+/// statement and any growth run under the draft lock before the promotion (design §7 step 3); a stored fault found while
+/// emitting still rolls everything back. Replay: guard, then VBM on the receipt's version (immutable), growing if needed.
+/// </summary>
+public sealed class PublishTemplateHandler(TemplateWriter writer, TemplateVersionLoader loader)
+    : ICommandHandler<PublishTemplateCommand, TemplateVersionDetails>, IIdempotentHandler<PublishTemplateCommand, TemplateVersionDetails>
+{
+    public static Error NoRequiredField { get; } = new(ErrorCodes.DomainValidationFailed, [new FieldError("fields", FieldErrorCodes.Required)]);
+
+    public async Task<Result<TemplateVersionDetails>> HandleAsync(PublishTemplateCommand command, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        if (await writer.GuardAsync(cancellationToken).ConfigureAwait(false) is { } denied)
+        {
+            return denied;
+        }
+
+        var template = await writer.Store.LockTemplateAsync(command.TemplateId, cancellationToken).ConfigureAwait(false);
+        var draft = template is null ? null : await writer.Store.LockDraftAsync(command.TemplateId, cancellationToken).ConfigureAwait(false);
+        if (template is null || draft is null)
+        {
+            return Error.NotFound;
+        }
+
+        // Both preconditions under both locks (ADR-022 decision 2): nothing can change between the comparison and the promotion.
+        if (!command.TemplateIfMatch.Matches(TemplateTags.ForTemplate(template.Id, template.Version))
+            || !command.IfMatch.Matches(TemplateTags.ForVersion(draft.Id, draft.Version)))
+        {
+            return Error.VersionMismatch;
+        }
+
+        if (template.IsArchived)
+        {
+            return new Error(ErrorCodes.StateConflict);
+        }
+
+        if (!await writer.Store.HasRequiredFieldAsync(draft.Id, cancellationToken).ConfigureAwait(false))
+        {
+            return NoRequiredField;
+        }
+
+        // Design §7 step 3: measure and grow under the draft lock before anything is written (code review Minor-1).
+        if (await loader.CoverVersionAsync(template.Id, draft.Id, cancellationToken).ConfigureAwait(false) is { } refused)
+        {
+            return refused;
+        }
+
+        var now = await writer.Store.NowAsync(cancellationToken).ConfigureAwait(false);
+        var promoted = draft.Promoted(now);
+        var next = template.Published(draft.Id, now);
+        if (!await writer.Store.PromoteDraftAsync(draft, promoted, template.Name, cancellationToken).ConfigureAwait(false)
+            || !await writer.Store.UpdateTemplateStateAsync(template, next, cancellationToken).ConfigureAwait(false))
+        {
+            return Error.VersionMismatch; // unreachable under the locks; never overwrites
+        }
+
+        await writer.AuditAsync(TemplateWriter.PublishedAction, TemplateTags.VersionType, promoted.Id, promoted.Version, now, cancellationToken).ConfigureAwait(false);
+        return await EmitAsync(command.TemplateId, promoted.Id, cancellationToken).ConfigureAwait(false);
+    }
+
+    public IdempotencyReceipt CreateReceipt(TemplateVersionDetails result) => new(result?.Id, 200);
+
+    public async Task<Result<TemplateVersionDetails>> ReplayAsync(PublishTemplateCommand command, IdempotencyReceipt receipt, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        ArgumentNullException.ThrowIfNull(receipt);
+        if (await writer.GuardAsync(cancellationToken).ConfigureAwait(false) is { } denied)
+        {
+            return denied;
+        }
+
+        return receipt.ResourceId is { } versionId
+            ? await EmitAsync(command.TemplateId, versionId, cancellationToken).ConfigureAwait(false)
+            : Error.NotFound;
+    }
+
+    private async Task<Result<TemplateVersionDetails>> EmitAsync(Guid templateId, Guid versionId, CancellationToken cancellationToken)
+    {
+        var loaded = await loader.LoadAsync(templateId, VersionPurpose.ById, versionId, null, cancellationToken).ConfigureAwait(false);
+        if (!loaded.IsSuccess)
+        {
+            return loaded.Error;
+        }
+
+        return loader.ReadFields(loaded.Value) is { } fields
+            ? TemplateVersionLoader.Details(loaded.Value.Revision, fields)
+            : TemplateVersionLoader.StoredFault;
+    }
+}
+
+/// <summary>
+/// ArchiveTemplate (design T03 §7, I-4): guard → template <c>FOR NO KEY UPDATE</c> → 404 → 412 (template tag) → archived 409 →
+/// clock → the conditional update to <c>archived</c> (pointer kept, version + 1) → audit. Versions and fields are untouched.
+/// Replay: the current representation.
+/// </summary>
+public sealed class ArchiveTemplateHandler(TemplateWriter writer)
+    : ICommandHandler<ArchiveTemplateCommand, TemplateDetails>, IIdempotentHandler<ArchiveTemplateCommand, TemplateDetails>
+{
+    public async Task<Result<TemplateDetails>> HandleAsync(ArchiveTemplateCommand command, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        if (await writer.GuardAsync(cancellationToken).ConfigureAwait(false) is { } denied)
+        {
+            return denied;
+        }
+
+        var template = await writer.Store.LockTemplateAsync(command.TemplateId, cancellationToken).ConfigureAwait(false);
+        if (template is null)
+        {
+            return Error.NotFound;
+        }
+
+        if (!command.IfMatch.Matches(TemplateTags.ForTemplate(template.Id, template.Version)))
+        {
+            return Error.VersionMismatch;
+        }
+
+        if (template.IsArchived)
+        {
+            return new Error(ErrorCodes.StateConflict);
+        }
+
+        var now = await writer.Store.NowAsync(cancellationToken).ConfigureAwait(false);
+        var next = template.Archived(now);
+        if (!await writer.Store.UpdateTemplateStateAsync(template, next, cancellationToken).ConfigureAwait(false))
+        {
+            return Error.VersionMismatch; // unreachable under the lock
+        }
+
+        await writer.AuditAsync(TemplateWriter.ArchivedAction, TemplateTags.TemplateType, next.Id, next.Version, now, cancellationToken).ConfigureAwait(false);
+        return await writer.Store.FindTemplateAsync(next.Id, cancellationToken).ConfigureAwait(false) ?? (Result<TemplateDetails>)Error.NotFound;
+    }
+
+    public IdempotencyReceipt CreateReceipt(TemplateDetails result) => new(result?.Id, 200);
+
+    public async Task<Result<TemplateDetails>> ReplayAsync(ArchiveTemplateCommand command, IdempotencyReceipt receipt, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(receipt);
+        if (await writer.GuardAsync(cancellationToken).ConfigureAwait(false) is { } denied)
+        {
+            return denied;
+        }
+
+        return receipt.ResourceId is { } id && await writer.Store.FindTemplateAsync(id, cancellationToken).ConfigureAwait(false) is { } current
+            ? current
+            : Error.NotFound;
+    }
+}
+
+/// <summary>
+/// DuplicateTemplate (design T03 §7, §14.5; OD-T03-2 to -4): guard → no lock on the source → the VBM loop pinned to the
+/// selected revision V (one conditioned statement: V's fields, description and the name of the same snapshot) → copy the
+/// stored-reader output (O-T03-2) → a new draft-only template (name per OD-T03-3) with revision 1 → audit (the new id). The
+/// source is never modified or unarchived. Replay: the new template's current representation.
+/// </summary>
+public sealed class DuplicateTemplateHandler(TemplateWriter writer, TemplateVersionLoader loader)
+    : ICommandHandler<DuplicateTemplateCommand, TemplateDetails>, IIdempotentHandler<DuplicateTemplateCommand, TemplateDetails>
+{
+    public async Task<Result<TemplateDetails>> HandleAsync(DuplicateTemplateCommand command, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        if (await writer.GuardAsync(cancellationToken).ConfigureAwait(false) is { } denied)
+        {
+            return denied;
+        }
+
+        var source = await loader.LoadSourceAsync(command.TemplateId, command.Verified, cancellationToken).ConfigureAwait(false);
+        if (!source.IsSuccess)
+        {
+            return source.Error;
+        }
+
+        var rows = loader.CopyRows(source.Value.Version);
+        if (rows is null)
+        {
+            return TemplateVersionLoader.StoredFault;
+        }
+
+        var description = source.Value.Version.Revision.Description;
+        var now = await writer.Store.NowAsync(cancellationToken).ConfigureAwait(false);
+        var template = Template.Create(Guid.CreateVersion7(), writer.WorkspaceId, source.Value.Name, now);
+        var draft = new TemplateRevision(Guid.CreateVersion7(), writer.WorkspaceId, template.Id, 1, TemplateStatus.Draft, null, 1, description, now);
+        await writer.Store.InsertTemplateAsync(template, draft, rows, cancellationToken).ConfigureAwait(false);
+        await writer.AuditAsync(TemplateWriter.DuplicatedAction, TemplateTags.TemplateType, template.Id, template.Version, now, cancellationToken).ConfigureAwait(false);
+        return new TemplateDetails(template.Id, template.Name, description, template.Status, null, template.Version, template.UpdatedAt);
+    }
+
+    public IdempotencyReceipt CreateReceipt(TemplateDetails result) => new(result?.Id, 201);
+
+    public async Task<Result<TemplateDetails>> ReplayAsync(DuplicateTemplateCommand command, IdempotencyReceipt receipt, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(receipt);
+        if (await writer.GuardAsync(cancellationToken).ConfigureAwait(false) is { } denied)
+        {
+            return denied;
+        }
+
+        return receipt.ResourceId is { } id && await writer.Store.FindTemplateAsync(id, cancellationToken).ConfigureAwait(false) is { } current
+            ? current
+            : Error.NotFound;
+    }
+}
+
 /// <summary>GetTemplate: one read in the entered scope.</summary>
 public sealed class GetTemplateHandler(ITemplateStore store) : IQueryHandler<GetTemplateQuery, TemplateDetails>
 {
@@ -545,7 +827,10 @@ public sealed class MeasureTemplateVersionHandler(ITemplateStore store, Template
         {
             // createTemplateDraft: a visible template without a published version is the handler's 409, measured as nothing, so
             // the endpoint keys it to the authorized workspace; NotFound stays the authorizer's or a missing template's (§21.6).
-            return query.Purpose == VersionPurpose.LatestPublished && await store.FindTemplateAsync(query.TemplateId, cancellationToken).ConfigureAwait(false) is not null
+            // T03 publishTemplate likewise: a visible template without an open draft is the handler's 404 (or the idempotent
+            // replay of a completed publish), so 404/403 here mean only "not visible" or "not authorized" (design T03 §7, MAJOR-1).
+            return query.Purpose is VersionPurpose.LatestPublished or VersionPurpose.PublishDraft
+                   && await store.FindTemplateAsync(query.TemplateId, cancellationToken).ConfigureAwait(false) is not null
                 ? VersionMeasure.None(query.TemplateId)
                 : Error.NotFound;
         }

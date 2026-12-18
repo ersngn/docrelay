@@ -37,8 +37,9 @@ public sealed class TemplateDatabaseSecurityTests(PostgresFixture fixture) : IAs
         _draftA = await SeedVersionAsync(db, _wa, _templateA, 1, published: false);
         await SeedFieldAsync(db, _wa, _draftA, "a_field", 0);
         _publishedTemplateA = await SeedTemplateAsync(db, _wa);
-        _publishedA = await SeedVersionAsync(db, _wa, _publishedTemplateA, 1, published: true);
+        _publishedA = await SeedVersionAsync(db, _wa, _publishedTemplateA, 1, published: false);
         await SeedFieldAsync(db, _wa, _publishedA, "p_field", 0);
+        await PromoteAsync(db, _publishedTemplateA, _publishedA); // T03: fields before promotion (field-write guard)
         _templateB = await SeedTemplateAsync(db, _wb);
         _draftB = await SeedVersionAsync(db, _wb, _templateB, 1, published: false);
         await SeedFieldAsync(db, _wb, _draftB, "b_field", 0);
@@ -76,6 +77,11 @@ public sealed class TemplateDatabaseSecurityTests(PostgresFixture fixture) : IAs
         Assert.Equal(0, await RoleSql.ScalarAsync(Runtime, "SELECT count(*) FROM templates.template_fields WHERE template_version_id = $1", workspace: _wa, values: [_draftB]));
         Assert.Equal(0, await RoleSql.ExecAsync(Runtime, "UPDATE templates.templates SET name = 'changed' WHERE id = $1", workspace: _wa, rollback: true, values: [_templateB]));
         Assert.Equal(0, await RoleSql.ExecAsync(Runtime, "DELETE FROM templates.template_fields WHERE template_version_id = $1", workspace: _wa, rollback: true, values: [_draftB]));
+        // T03 columns (security review n-2): another workspace's rows stay unwritable through the new grants.
+        Assert.Equal(0, await RoleSql.ExecAsync(Runtime, "UPDATE templates.templates SET status = 'archived' WHERE id = $1", workspace: _wa, rollback: true, values: [_templateB]));
+        Assert.Equal(0, await RoleSql.ExecAsync(Runtime,
+            "UPDATE templates.template_versions SET status = 'published', published_at = now(), name = 'x', version = version + 1 WHERE id = $1",
+            workspace: _wa, rollback: true, values: [_draftB]));
         var insert = await Assert.ThrowsAsync<PostgresException>(() => RoleSql.ExecAsync(Runtime, """
             INSERT INTO templates.templates (id, workspace_id, name, status, version, created_at, updated_at)
             VALUES (gen_random_uuid(), $1, 'x', 'draft', 1, now(), now())
@@ -105,8 +111,9 @@ public sealed class TemplateDatabaseSecurityTests(PostgresFixture fixture) : IAs
     }
 
     [Theory]
-    [InlineData("templates.templates", "name,updated_at,version")]
-    [InlineData("templates.template_versions", "description,version")]
+    // T03 (design T03 §5.2): status and the pointer on templates; status, published_at and the name snapshot on versions.
+    [InlineData("templates.templates", "current_published_version_id,name,status,updated_at,version")]
+    [InlineData("templates.template_versions", "description,name,published_at,status,version")]
     [InlineData("templates.template_fields", "")]
     public async Task GRT_1_runtime_update_is_column_exact(string table, string columns)
     {
@@ -118,12 +125,12 @@ public sealed class TemplateDatabaseSecurityTests(PostgresFixture fixture) : IAs
     }
 
     [Theory]
-    [InlineData("UPDATE templates.templates SET status = 'published' WHERE id = $1")]
-    [InlineData("UPDATE templates.templates SET current_published_version_id = NULL WHERE id = $1")]
+    // T03 grants status and the pointer: those statements are no longer refused by grants; their refusals for the right reason
+    // (CHECK, policy, trigger) are T03's IMM-, PTR- and ARC- rows (TemplatePublishingDatabaseTests).
     [InlineData("UPDATE templates.templates SET workspace_id = workspace_id WHERE id = $1")]
     [InlineData("DELETE FROM templates.templates WHERE id = $1")]
-    [InlineData("UPDATE templates.template_versions SET status = 'published' WHERE template_id = $1")]
     [InlineData("UPDATE templates.template_versions SET revision = revision WHERE template_id = $1")]
+    [InlineData("UPDATE templates.template_versions SET template_id = template_id WHERE template_id = $1")]
     [InlineData("DELETE FROM templates.template_versions WHERE template_id = $1")]
     [InlineData("UPDATE templates.template_fields SET label = 'x' WHERE workspace_id = workspace_id AND $1 IS NOT NULL")]
     [InlineData("TRUNCATE templates.template_fields")]
@@ -172,10 +179,13 @@ public sealed class TemplateDatabaseSecurityTests(PostgresFixture fixture) : IAs
     [Fact]
     public async Task GRT_2_fields_of_a_published_version_cannot_be_added_or_removed()
     {
-        await AssertPolicyRefusesAsync($"""
+        // T03: the field-write guard (a BEFORE row trigger) refuses first (check_violation); each layer alone is IMM-2a/IMM-2b.
+        var insert = await Assert.ThrowsAsync<PostgresException>(() => RoleSql.ExecAsync(Runtime, $"""
             INSERT INTO templates.template_fields (id, workspace_id, template_version_id, field_key, label, type, is_required, position, config, created_at)
             VALUES (gen_random_uuid(), $1, $2, 'new_key', 'L', 'short_text', true, 5, '{ShortTextConfig}'::jsonb, now())
-            """, _wa, _publishedA);
+            """, workspace: _wa, rollback: true, values: [_wa, _publishedA]));
+        Assert.Equal(PostgresErrorCodes.CheckViolation, insert.SqlState);
+        Assert.Contains("non-draft version", insert.MessageText, StringComparison.Ordinal);
         Assert.Equal(0, await RoleSql.ExecAsync(Runtime, "DELETE FROM templates.template_fields WHERE template_version_id = $1",
             workspace: _wa, rollback: true, values: [_publishedA]));
         // Control: the draft's fields can be replaced through the same grants.
@@ -209,7 +219,13 @@ public sealed class TemplateDatabaseSecurityTests(PostgresFixture fixture) : IAs
     [Fact]
     public async Task KEY_FK_a_field_cannot_reference_a_version_of_another_workspace()
     {
-        var error = await Assert.ThrowsAsync<PostgresException>(() => SeedFieldAsync(db, _wa, _draftB, "x", 3));
+        // T03: an INSERT naming another workspace's version is refused first by the field-write guard (no draft row in this
+        // workspace); the composite key is proven on an UPDATE, which the guard does not cover.
+        var guarded = await Assert.ThrowsAsync<PostgresException>(() => SeedFieldAsync(db, _wa, _draftB, "x", 3));
+        Assert.Equal(PostgresErrorCodes.CheckViolation, guarded.SqlState);
+        var field = await SeedFieldAsync(db, _wa, _draftA, "moved", 3);
+        var error = await Assert.ThrowsAsync<PostgresException>(() => Admin.ExecAsync(db,
+            "UPDATE templates.template_fields SET template_version_id = $2 WHERE id = $1", field, _draftB));
         Assert.Equal(ForeignKeyViolation, error.SqlState);
         Assert.Equal("fk_templates_template_fields_template_version_id", error.ConstraintName);
     }
@@ -217,8 +233,9 @@ public sealed class TemplateDatabaseSecurityTests(PostgresFixture fixture) : IAs
     [Fact]
     public async Task KEY_FK_the_published_pointer_must_name_a_version_of_the_same_template()
     {
+        // T03: with the status a publish sets, so the template guard admits the change and the composite key decides.
         var error = await Assert.ThrowsAsync<PostgresException>(() => Admin.ExecAsync(db,
-            "UPDATE templates.templates SET current_published_version_id = $2 WHERE id = $1", _templateA, _publishedA));
+            "UPDATE templates.templates SET status = 'published', current_published_version_id = $2 WHERE id = $1", _templateA, _publishedA));
         Assert.Equal(ForeignKeyViolation, error.SqlState);
         Assert.Equal("fk_templates_templates_current_published_version_id", error.ConstraintName);
     }
@@ -234,10 +251,19 @@ public sealed class TemplateDatabaseSecurityTests(PostgresFixture fixture) : IAs
     // ---------- negative controls: the catalog checks detect each weakening ----------
 
     [Theory]
-    [InlineData("DROP POLICY version_update_draft_only ON templates.template_versions")]
-    [InlineData("DROP POLICY version_update_draft_only ON templates.template_versions; CREATE POLICY version_update_draft_only ON templates.template_versions FOR UPDATE USING (status = 'draft') WITH CHECK (status = 'draft')")]
+    [InlineData("DROP POLICY version_update_from_draft ON templates.template_versions")]
+    [InlineData("DROP POLICY version_update_from_draft ON templates.template_versions; CREATE POLICY version_update_from_draft ON templates.template_versions FOR UPDATE USING (status = 'draft') WITH CHECK (true)")]
     [InlineData("DROP POLICY fields_of_draft_only_delete ON templates.template_fields")]
-    [InlineData("GRANT UPDATE (status) ON templates.template_versions TO docrelay_app")]
+    [InlineData("GRANT UPDATE (revision) ON templates.template_versions TO docrelay_app")]
+    // T03 (CAT-1): the pointer policy, the state CHECKs and both guard triggers and their functions.
+    [InlineData("DROP POLICY template_pointer_published ON templates.templates")]
+    [InlineData("ALTER TABLE templates.templates DROP CONSTRAINT ck_templates_pointer_state")]
+    [InlineData("ALTER TABLE templates.template_versions DROP CONSTRAINT ck_template_versions_state")]
+    [InlineData("DROP TRIGGER guard_field_write ON templates.template_fields")]
+    [InlineData("ALTER TABLE templates.template_fields ENABLE TRIGGER guard_field_write")]
+    [InlineData("ALTER TABLE templates.templates DISABLE TRIGGER guard_template_transition")]
+    [InlineData("CREATE OR REPLACE FUNCTION templates.guard_field_write() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$BEGIN IF TG_OP = 'DELETE' THEN RETURN OLD; END IF; RETURN NEW; END$$")]
+    [InlineData("GRANT EXECUTE ON FUNCTION templates.guard_template_transition() TO docrelay_app")]
     [InlineData("GRANT TRUNCATE ON templates.template_fields TO docrelay_app")]
     [InlineData("GRANT DELETE ON templates.templates TO docrelay_app")]
     [InlineData("ALTER TABLE templates.templates DROP CONSTRAINT fk_templates_templates_current_published_version_id")]
@@ -261,16 +287,19 @@ public sealed class TemplateDatabaseSecurityTests(PostgresFixture fixture) : IAs
     }
 
     [Theory]
-    [InlineData("version_update_draft_only", "templates.template_versions")]
-    [InlineData("fields_of_draft_only_delete", "templates.template_fields")]
-    public async Task Negative_control_without_the_restrictive_policy_the_published_rows_become_writable(string policy, string table)
+    [InlineData("DROP POLICY version_update_from_draft ON templates.template_versions", "templates.template_versions")]
+    // T03: the field-write guard also refuses a delete of a published version's fields, so both layers are removed here; each
+    // layer alone is IMM-2a/IMM-2b (TemplatePublishingDatabaseTests).
+    [InlineData("DROP POLICY fields_of_draft_only_delete ON templates.template_fields; DROP TRIGGER guard_field_write ON templates.template_fields", "templates.template_fields")]
+    public async Task Negative_control_without_the_restrictive_policy_the_published_rows_become_writable(string mutation, string table)
     {
         await using var mutated = await IsolatedDatabase.CreateAsync(fixture, $"{nameof(TemplateDatabaseSecurityTests)}_nc");
         var ws = await WorkspaceFixtures.SeedWorkspaceAsync(mutated, await WorkspaceFixtures.SeedUserAsync(mutated, "nc"));
         var template = await SeedTemplateAsync(mutated, ws);
-        var published = await SeedVersionAsync(mutated, ws, template, 1, published: true);
+        var published = await SeedVersionAsync(mutated, ws, template, 1, published: false);
         await SeedFieldAsync(mutated, ws, published, "k", 0);
-        await Admin.ExecAsync(mutated, $"DROP POLICY {policy} ON {table}");
+        await PromoteAsync(mutated, template, published);
+        await Admin.ExecAsync(mutated, mutation);
 
         var sql = table.EndsWith("versions", StringComparison.Ordinal)
             ? "UPDATE templates.template_versions SET version = version + 1 WHERE id = $1"

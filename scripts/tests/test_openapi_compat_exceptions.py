@@ -3,6 +3,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -142,22 +143,52 @@ class RepositoryExceptionTests(unittest.TestCase):
             else:
                 self.assertLessEqual(len(value['allowedErrors']), compat.MAX_ALLOWED_ERRORS, path.name)
         self.assertEqual(3, compat.MAX_ALLOWED_ERRORS)
-        self.assertEqual(['CR-W01-01'], sorted(compat.LIMIT_EXEMPTIONS))
-        # Exactly the owner-approved exceptions, each with exactly its approved findings. CR-I01-05 (PR #23) and CR-I01-08
-        # (ADR-015 Amendment A5, PR #37) ended with their merges and were removed by the next contract change; CR-W01-01 is
-        # ADR-015 Amendment A9.1 (W01, owner decision D-2).
-        self.assertEqual(['CR-W01-01.json'], [p.name for p in manifests])
+        self.assertEqual([], sorted(compat.LIMIT_EXEMPTIONS))
+        # Exactly the owner-approved exceptions, each with exactly its approved findings. CR-I01-05 (PR #23), CR-I01-08
+        # (ADR-015 Amendment A5, PR #37) and CR-W01-01 (ADR-015 Amendment A9.1, PR #41) ended with their merges and were
+        # removed by the next contract change; CR-T03-01 is ADR-022 decision 4 (T03-T01, owner approval 2026-12-18).
+        self.assertEqual(['CR-T03-01.json'], [p.name for p in manifests])
+        value = compat.load_manifest(folder / 'CR-T03-01.json')
         self.assertEqual(
-            [f'GET /workspaces removed the required property `items/items/{field}` from the response with the `200` status'
-             for field in ('billingCountry', 'currency', 'timeZone', 'version')],
-            compat.load_manifest(folder / 'CR-W01-01.json')['allowedErrors'])
+            ['POST /workspaces/{workspaceId}/templates/{templateId}/draft/publish added the new required `header` request parameter `X-Template-If-Match`'],
+            value['allowedErrors'])
+        self.assertEqual('8b54b598203fc1bd295f113c1510314d43a89179', value['baseRef'])
+
+    def test_cr_t03_01_touches_only_the_publish_operation(self):
+        value = compat.load_manifest(ROOT / 'docs/api/compatibility-exceptions/CR-T03-01.json')
+        for line in value['allowedErrors']:
+            self.assertTrue(line.startswith('POST /workspaces/{workspaceId}/templates/{templateId}/draft/publish '), line)
+        # Beside the approved change, any other ERR change is never ignored (an extra breaking change still fails).
+        changes = [change(line.split(' ', 2)[2], operation='POST', path='/workspaces/{workspaceId}/templates/{templateId}/draft/publish')
+                   for line in value['allowedErrors']]
+        extra = change('added the new required `header` request parameter `X-Other`', operation='POST',
+                       path='/workspaces/{workspaceId}/templates/{templateId}/draft/publish')
+        self.assertEqual(value['allowedErrors'], compat.ignore_lines(value, changes + [extra]))
+        self.assertFalse(any(compat.ignored_by(line, extra) for line in value['allowedErrors']))
 
 
 
 class NarrownessLimitTests(unittest.TestCase):
-    """The general limit stays three; four findings are allowed only for the exact, owner-approved CR-W01-01 comparison."""
+    """
+    The general limit stays three; more findings are allowed only for an exact, pinned exemption. The exemption mechanism is
+    exercised with the retired CR-W01-01 values as fixture data (its manifest was removed by T03-T01, its lifecycle rule).
+    """
 
-    CR = ROOT / 'docs/api/compatibility-exceptions/CR-W01-01.json'
+    APPROVED = {
+        'id': 'CR-W01-01', 'story': 'W01', 'pullRequest': 41, 'approvedBy': 'owner (fixture)', 'approvedOn': '2026-12-09',
+        'reason': 'fixture', 'baseRef': 'a6a117fa470e6e7346f9471a32eb9fe87219fc83',
+        'baseSpecSha256': 'd398f07095200f1791f6ee76527613973c8f8c22af1cd18bafed7ac7c1eb4ca8',
+        'candidateSpecSha256': 'e25c4460be0e9ce7d59e19f8b577b814387b153e3f95c71fcf0d9efeb1f791b8',
+        'allowedErrors': [f'GET /workspaces removed the required property `items/items/{field}` from the response with the `200` status'
+                          for field in ('billingCountry', 'currency', 'timeZone', 'version')],
+        'knownWarnings': [], 'lifecycle': 'fixture',
+    }
+
+    def setUp(self):
+        patcher = mock.patch.dict(compat.LIMIT_EXEMPTIONS, {'CR-W01-01': (
+            self.APPROVED['baseSpecSha256'], self.APPROVED['candidateSpecSha256'], tuple(self.APPROVED['allowedErrors']))})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def load(self, value):
         with tempfile.TemporaryDirectory() as folder:
@@ -166,7 +197,7 @@ class NarrownessLimitTests(unittest.TestCase):
             return compat.load_manifest(path)
 
     def approved(self):
-        return json.loads(self.CR.read_text(encoding='utf-8'))
+        return json.loads(json.dumps(self.APPROVED))
 
     def test_three_findings_load_and_four_are_refused_for_any_other_manifest(self):
         lines = [f'POST /things added the new required request property `p{i}`' for i in range(4)]
@@ -174,8 +205,8 @@ class NarrownessLimitTests(unittest.TestCase):
         with self.assertRaisesRegex(compat.ExceptionError, 'at most 3 allowedErrors'):
             self.load(manifest(allowedErrors=lines))
 
-    def test_cr_w01_01_loads_with_exactly_its_four_approved_findings(self):
-        value = compat.load_manifest(self.CR)
+    def test_the_pinned_exemption_loads_with_exactly_its_four_findings(self):
+        value = self.load(self.approved())
         self.assertEqual(4, len(value['allowedErrors']))
         self.assertEqual(compat.LIMIT_EXEMPTIONS['CR-W01-01'],
                          (value['baseSpecSha256'], value['candidateSpecSha256'], tuple(value['allowedErrors'])))
@@ -213,7 +244,7 @@ class NarrownessLimitTests(unittest.TestCase):
             self.assertIsNone(compat.select(str(other_base), str(changed), exceptions))
 
     def test_an_unlisted_err_change_beside_the_approved_ones_is_never_ignored(self):
-        approved = compat.load_manifest(self.CR)
+        approved = self.load(self.approved())
         changes = [change(line.split(' ', 2)[2], operation='GET', path='/workspaces') for line in approved['allowedErrors']]
         extra = change('removed the required property `items/items/name` from the response with the `200` status',
                        operation='GET', path='/workspaces')
@@ -221,7 +252,7 @@ class NarrownessLimitTests(unittest.TestCase):
         self.assertFalse(any(compat.ignored_by(line, extra) for line in approved['allowedErrors']))
 
     def test_create_and_get_workspace_are_untouched_by_the_exception(self):
-        for line in compat.load_manifest(self.CR)['allowedErrors']:
+        for line in self.load(self.approved())['allowedErrors']:
             self.assertTrue(line.startswith('GET /workspaces removed the required property `items/items/'), line)
             self.assertFalse(line.startswith('POST '), line)
             self.assertNotIn('{workspaceId}', line)

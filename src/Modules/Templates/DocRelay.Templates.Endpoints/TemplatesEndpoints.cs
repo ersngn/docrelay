@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json.Serialization;
 using DocRelay.BuildingBlocks.Application.Admission;
+using DocRelay.BuildingBlocks.Application.Concurrency;
 using DocRelay.BuildingBlocks.Application.Cqrs;
 using DocRelay.BuildingBlocks.Application.Idempotency;
 using DocRelay.BuildingBlocks.Application.Pagination;
@@ -41,11 +42,12 @@ public sealed record TemplateView(
 public sealed record TemplateViewPage(IReadOnlyList<TemplateView> Items, string? NextCursor);
 
 /// <summary>
-/// The nine T02 Templates routes under /api/v1 (design §5, §8, §10, §20, §21, §22). All need the business session; writes are
-/// CSRF-protected by the pipeline. Every request-body route checks the media type and the declared length before reading a
-/// byte; the six field-carrying routes run the preliminary lookup (accounting only), the admission gate and transaction
-/// slots; the gated reads verify before they materialize (VBM). No route carries size or accepts metadata (SCAN-1); T02
-/// adds no middleware.
+/// The twelve Templates routes under /api/v1: the nine of T02 (design §5, §8, §10, §20, §21, §22) and T03's publish, archive
+/// and duplicate (design T03 §7, §14; ADR-022). All need the business session; writes are CSRF-protected by the pipeline.
+/// Every request-body route checks the media type and the declared length before reading a byte; the eight field-carrying
+/// routes (T02's six plus publish and duplicate) run the preliminary lookup (accounting only), the admission gate and
+/// transaction slots; the gated reads verify before they materialize (VBM). Archive carries no field data and is not
+/// gated. No route carries size or accepts metadata (SCAN-1); no middleware is added.
 /// </summary>
 public sealed class TemplatesEndpoints : IEndpointModule
 {
@@ -74,6 +76,12 @@ public sealed class TemplatesEndpoints : IEndpointModule
         templates.MapGet("/{templateId:guid}/draft", GetDraftAsync).RequireClientRateLimit("GetTemplateDraft", Limit("GetTemplateDraft", 240));
         templates.MapPut("/{templateId:guid}/draft", ReplaceFieldsAsync).RequireIfMatch()
             .RequireClientRateLimit("ReplaceTemplateFields", Limit("ReplaceTemplateFields", 60));
+        templates.MapPost("/{templateId:guid}/draft/publish", PublishAsync).RequireIfMatch().RequireTemplateIfMatch().RequireIdempotencyKey()
+            .RequireClientRateLimit("PublishTemplate", Limit("PublishTemplate", 60));
+        templates.MapPost("/{templateId:guid}/archive", ArchiveAsync).RequireIfMatch().RequireIdempotencyKey()
+            .RequireClientRateLimit("ArchiveTemplate", Limit("ArchiveTemplate", 60));
+        templates.MapPost("/{templateId:guid}/duplicate", DuplicateAsync).RequireIdempotencyKey()
+            .RequireClientRateLimit("DuplicateTemplate", Limit("DuplicateTemplate", 60));
     }
 
     public static string Location(Guid workspaceId, Guid templateId) => $"/api/v1/workspaces/{workspaceId:D}/templates/{templateId:D}";
@@ -125,6 +133,17 @@ public sealed class TemplatesEndpoints : IEndpointModule
         var result = await dispatcher.SendAsync(new UpdateTemplateMetadataCommand(
             workspaceId, templateId, Preconditions.Get(http), e.Name is not null, e.Name, e.DescriptionPresent, e.Description), http.RequestAborted).ConfigureAwait(false);
         return Single(http, result, StatusCodes.Status200OK, null);
+    }
+
+    /// <summary>
+    /// archiveTemplate (design T03 §7): not gated (no field data); template If-Match; Idempotency-Key; no body (a body is never
+    /// read). The fingerprint covers the operation, the route resource and the original If-Match (ADR-014 decision 4).
+    /// </summary>
+    private static async Task<IResult> ArchiveAsync(Guid workspaceId, Guid templateId, HttpContext http, IDispatcher dispatcher)
+    {
+        var command = new ArchiveTemplateCommand(workspaceId, templateId, Preconditions.Get(http),
+            IdempotencyKeys.Create(http, ArchiveTemplateCommand.Operation, $"{workspaceId:D}/{templateId:D}", EmptyBody.Instance));
+        return Single(http, await dispatcher.SendAsync(command, http.RequestAborted).ConfigureAwait(false), StatusCodes.Status200OK, null);
     }
 
     // ---------- gated writes ----------
@@ -241,6 +260,85 @@ public sealed class TemplatesEndpoints : IEndpointModule
         var result = await gate.WithSlotAsync(reservationKey, SlotKind.Dispatch, ct => dispatcher.SendAsync(command, ct)).ConfigureAwait(false);
         return result.IsSuccess
             ? TemplateEmission.Version(result.Value, StatusCodes.Status201Created, Location(workspaceId, templateId) + "/draft", gate.Options, gate.Log)
+            : TemplateGate.Problem(result.Error);
+    }
+
+    /// <summary>
+    /// publishTemplate (design T03 §7, §14; ADR-022): lookup → metadata slot → the authorized measure of the open draft (404/403
+    /// only when not visible or not authorized; a visible template without an open draft measures as nothing, MAJOR-1) →
+    /// admission R(S₀) → dispatch. Two preconditions: <c>If-Match</c> (draft tag) and <c>X-Template-If-Match</c> (template tag),
+    /// both bound into the idempotency fingerprint (the template tag as the body-less operation's payload).
+    /// </summary>
+    private static async Task<IResult> PublishAsync(Guid workspaceId, Guid templateId, HttpContext http, IDispatcher dispatcher)
+    {
+        var gate = TemplateGate.From(http);
+        var key = await gate.LookupAsync(workspaceId).ConfigureAwait(false);
+        var measure = await gate.WithSlotAsync(key, SlotKind.Metadata,
+            ct => dispatcher.QueryAsync(new MeasureTemplateVersionQuery(workspaceId, templateId, VersionPurpose.PublishDraft, null), ct)).ConfigureAwait(false);
+        long size;
+        if (measure.IsSuccess)
+        {
+            size = measure.Value.Size; // 0 when there is no open draft (the handler's 404, or the replay)
+        }
+        else if (measure.Error.Code == ErrorCodes.InternalError)
+        {
+            size = 0; // as createTemplateDraft: the handler's 404 → 412 → 409 and the replay come first; its VBM load re-measures
+        }
+        else
+        {
+            return TemplateGate.Problem(measure.Error);
+        }
+
+        var reservationKey = AccountingKey.Workspace(workspaceId);
+        if (await gate.ReserveAsync(reservationKey, gate.Options.ReadReservation(size)).ConfigureAwait(false) is { } refused)
+        {
+            return refused;
+        }
+
+        var templateIfMatch = TemplatePreconditions.Get(http);
+        var command = new PublishTemplateCommand(workspaceId, templateId, Preconditions.Get(http), templateIfMatch,
+            IdempotencyKeys.Create(http, PublishTemplateCommand.Operation, $"{workspaceId:D}/{templateId:D}", new PublishPayload(templateIfMatch.IfMatch)));
+        var result = await gate.WithSlotAsync(reservationKey, SlotKind.Dispatch, ct => dispatcher.SendAsync(command, ct)).ConfigureAwait(false);
+        return result.IsSuccess
+            ? TemplateEmission.Version(result.Value, StatusCodes.Status200OK, null, gate.Options, gate.Log)
+            : TemplateGate.Problem(result.Error);
+    }
+
+    /// <summary>
+    /// duplicateTemplate (design T03 §7, §14.5): lookup → metadata slot → the authorized measure of the source's latest revision
+    /// (OD-T03-2) → admission R(S₀) → dispatch. No If-Match; the fingerprint covers the operation and the source.
+    /// </summary>
+    private static async Task<IResult> DuplicateAsync(Guid workspaceId, Guid templateId, HttpContext http, IDispatcher dispatcher)
+    {
+        var gate = TemplateGate.From(http);
+        var key = await gate.LookupAsync(workspaceId).ConfigureAwait(false);
+        var measure = await gate.WithSlotAsync(key, SlotKind.Metadata,
+            ct => dispatcher.QueryAsync(new MeasureTemplateVersionQuery(workspaceId, templateId, VersionPurpose.LatestRevision, null), ct)).ConfigureAwait(false);
+        VersionMeasure? verified;
+        if (measure.IsSuccess)
+        {
+            verified = measure.Value;
+        }
+        else if (measure.Error.Code == ErrorCodes.InternalError)
+        {
+            verified = null; // above S_max: the replay comes first; a fresh execution re-measures and answers the stored fault
+        }
+        else
+        {
+            return TemplateGate.Problem(measure.Error);
+        }
+
+        var reservationKey = AccountingKey.Workspace(workspaceId);
+        if (await gate.ReserveAsync(reservationKey, gate.Options.ReadReservation(verified?.Size ?? 0)).ConfigureAwait(false) is { } refused)
+        {
+            return refused;
+        }
+
+        var command = new DuplicateTemplateCommand(workspaceId, templateId, verified,
+            IdempotencyKeys.Create(http, DuplicateTemplateCommand.Operation, $"{workspaceId:D}/{templateId:D}", EmptyBody.Instance));
+        var result = await gate.WithSlotAsync(reservationKey, SlotKind.Dispatch, ct => dispatcher.SendAsync(command, ct)).ConfigureAwait(false);
+        return result.IsSuccess
+            ? Single(http, result, StatusCodes.Status201Created, Location(workspaceId, result.Value.Id))
             : TemplateGate.Problem(result.Error);
     }
 
@@ -361,6 +459,50 @@ public sealed class TemplatesEndpoints : IEndpointModule
     private sealed record EmptyBody
     {
         public static EmptyBody Instance { get; } = new();
+    }
+
+    /// <summary>publishTemplate's idempotent payload (ADR-022 decision 3): the original template precondition.</summary>
+    private sealed record PublishPayload(string TemplateIfMatch);
+}
+
+/// <summary>
+/// <c>X-Template-If-Match</c> (ADR-022): the template tag that publishTemplate requires in addition to <c>If-Match</c>. The
+/// same rules as <see cref="Preconditions"/>: missing, empty or containing <c>*</c> → 428 at the endpoint filters; otherwise the
+/// joined, trimmed raw value is compared exactly in the handler (anything but the current template tag → 412).
+/// </summary>
+public static class TemplatePreconditions
+{
+    public const string HeaderName = "X-Template-If-Match";
+
+    public static Precondition? Read(HttpRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var values = request.Headers[HeaderName];
+        if (values.Count == 0)
+        {
+            return null;
+        }
+
+        var raw = string.Join(", ", values.ToArray()).Trim();
+        var isWildcard = raw.Split(',').Any(static part => part.Trim() == "*");
+        return raw.Length == 0 || isWildcard ? null : new Precondition(raw);
+    }
+
+    public static Precondition Get(HttpContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        return Read(context.Request) ?? throw new InvalidOperationException("RequireTemplateIfMatch() is missing on this endpoint.");
+    }
+
+    public static TBuilder RequireTemplateIfMatch<TBuilder>(this TBuilder builder)
+        where TBuilder : IEndpointConventionBuilder
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        builder.AddEndpointFilter(static async (context, next) =>
+            Read(context.HttpContext.Request) is null
+                ? ApiProblem.Result(ErrorCodes.PreconditionRequired)
+                : await next(context).ConfigureAwait(false));
+        return builder;
     }
 }
 

@@ -26,6 +26,12 @@ internal enum ProbePoint
 
     /// <summary>Before a store write step (insert, replace, update, touch); the id is the template or version id.</summary>
     BeforeWrite,
+
+    /// <summary>T03 (PUB-10): immediately before the template row lock (RS-40) inside a handler; the id is the template id.</summary>
+    BeforeTemplateLock,
+
+    /// <summary>T03 (DUP-6): immediately after duplicate's conditioned source load returned; the id is the version id.</summary>
+    AfterSourceLoad,
 }
 
 /// <summary>
@@ -213,7 +219,11 @@ internal sealed class TemplateProbe : IAdmissionGateObserver
     {
         public Task<DateTimeOffset> NowAsync(CancellationToken cancellationToken) => inner.NowAsync(cancellationToken);
 
-        public Task<Template?> LockTemplateAsync(Guid templateId, CancellationToken cancellationToken) => inner.LockTemplateAsync(templateId, cancellationToken);
+        public async Task<Template?> LockTemplateAsync(Guid templateId, CancellationToken cancellationToken)
+        {
+            await probe.RunAsync(ProbePoint.BeforeTemplateLock, templateId, cancellationToken).ConfigureAwait(false);
+            return await inner.LockTemplateAsync(templateId, cancellationToken).ConfigureAwait(false);
+        }
 
         public Task<TemplateRevision?> LockDraftAsync(Guid templateId, CancellationToken cancellationToken) => inner.LockDraftAsync(templateId, cancellationToken);
 
@@ -294,6 +304,33 @@ internal sealed class TemplateProbe : IAdmissionGateObserver
 
         public Task<IReadOnlyList<VersionMeasure>> ListPublishedMeasuresAsync(Guid templateId, KeysetPosition? after, int take, CancellationToken cancellationToken) =>
             inner.ListPublishedMeasuresAsync(templateId, after, take, cancellationToken);
+
+        public Task<bool> HasRequiredFieldAsync(Guid versionId, CancellationToken cancellationToken) => inner.HasRequiredFieldAsync(versionId, cancellationToken);
+
+        public async Task<bool> PromoteDraftAsync(TemplateRevision draft, TemplateRevision promoted, string nameSnapshot, CancellationToken cancellationToken)
+        {
+            await probe.WriteAsync(nameof(PromoteDraftAsync), draft.TemplateId, cancellationToken).ConfigureAwait(false);
+            return await inner.PromoteDraftAsync(draft, promoted, nameSnapshot, cancellationToken).ConfigureAwait(false);
+        }
+
+        public async Task<bool> UpdateTemplateStateAsync(Template current, Template next, CancellationToken cancellationToken)
+        {
+            await probe.WriteAsync(nameof(UpdateTemplateStateAsync), current.Id, cancellationToken).ConfigureAwait(false);
+            return await inner.UpdateTemplateStateAsync(current, next, cancellationToken).ConfigureAwait(false);
+        }
+
+        public async Task<LoadedTemplateSource?> LoadSourceIfCounterAsync(Guid templateId, Guid versionId, long counter, CancellationToken cancellationToken)
+        {
+            await probe.RunAsync(ProbePoint.BeforeLoad, versionId, cancellationToken).ConfigureAwait(false);
+            var tally = RowTally.Begin();
+            var loaded = await inner.LoadSourceIfCounterAsync(templateId, versionId, counter, cancellationToken).ConfigureAwait(false);
+            RowTally.End();
+            await probe.RunAsync(ProbePoint.AfterSourceLoad, versionId, cancellationToken).ConfigureAwait(false);
+            var size = loaded is null ? 0 : EmittedSize(loaded.Version);
+            probe.Record(new Materialization(versionId, counter, size, admission.Current?.Bytes ?? 0, options.ReadReservation(size), loaded is null,
+                tally.Bytes, tally.Rows));
+            return loaded;
+        }
     }
 
     private sealed class ProbeCoalescer(MembershipLookupCoalescer inner, TemplateProbe probe) : IMembershipLookupCoalescer

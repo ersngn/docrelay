@@ -33,7 +33,11 @@ public sealed class TemplateArchitectureTests
         Assert.Empty(IlCalls.Unresolved);
         var owners = Calls.Where(static c => c.Callee.DeclaringType?.FullName == Context && c.Callee.Name == "get_Fields")
             .Select(static c => c.Owner).Distinct().Order(StringComparer.Ordinal).ToList();
-        Assert.Equal([$"{Store}.InsertVersionAndFieldsAsync", $"{Store}.ReplaceFieldsAsync"], owners);
+        // T03: HasRequiredFieldAsync reads the set (publish's "at least one required item"); it is listed explicitly and must
+        // call no write API.
+        Assert.Equal([$"{Store}.HasRequiredFieldAsync", $"{Store}.InsertVersionAndFieldsAsync", $"{Store}.ReplaceFieldsAsync"], owners);
+        Assert.DoesNotContain(Of($"{Store}.HasRequiredFieldAsync"), static c =>
+            c.Callee.Name is "Add" or "AddRange" or "Remove" or "RemoveRange" or "ExecuteDeleteAsync" or "ExecuteUpdateAsync" or "SaveChangesAsync");
 
         // A new version: the version row is added in the same member, before its fields.
         Assert.True(Uses($"{Store}.InsertVersionAndFieldsAsync", Context, "get_Versions"), "the field insert is not tied to a new version row");

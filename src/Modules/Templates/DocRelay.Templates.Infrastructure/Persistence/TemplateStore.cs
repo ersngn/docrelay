@@ -20,6 +20,8 @@ namespace DocRelay.Templates.Infrastructure.Persistence;
 /// <item>RS-44 <see cref="LoadIfCounterAsync"/>: the conditioned load (VBM rule 2): one non-locking statement, the version
 /// row with its fields as an outer join, only if the counter matches.</item>
 /// <item>RS-45 <see cref="ListPublishedMeasuresAsync"/>: a page of published versions' measures.</item>
+/// <item>RS-46 <see cref="LoadSourceIfCounterAsync"/> (T03): duplicate's conditioned load, as RS-44 plus the name of the same
+/// snapshot through an INNER join to the template.</item>
 /// </list>
 /// S = Σ over the version's fields of <c>octet_length(config::text)</c> + the octet lengths of <c>field_key</c>, <c>label</c>,
 /// <c>help_text</c> and <c>type</c> + 64 per field (design §22.14). Only the open-draft 23505 maps to a result; every other
@@ -211,7 +213,7 @@ internal sealed class TemplateStore(TemplatesDbContext db, IWorkspaceScope scope
     {
         var workspaceId = WorkspaceId;
         var id = versionId ?? Guid.Empty;
-        var kind = (int)purpose;
+        var kind = Kind(purpose);
         var rows = await BoundedAsync(() => db.ExecuteInTenantTransactionAsync(ct => db.Database.SqlQuery<MeasureRow>($"""
                 SELECT v.id AS "VersionId", v.template_id AS "TemplateId", v.revision AS "Revision", (v.status = 'draft') AS "IsDraft",
                        v.version AS "Counter", v.published_at AS "PublishedAt",
@@ -225,7 +227,11 @@ internal sealed class TemplateStore(TemplatesDbContext db, IWorkspaceScope scope
                         WHEN 0 THEN v.status = 'draft'
                         WHEN 1 THEN v.id = {id}
                         WHEN 2 THEN v.id = {id} AND v.status = 'published'
-                        ELSE v.status = 'published' AND v.id = COALESCE(NULLIF({id}, '00000000-0000-0000-0000-000000000000'::uuid),
+                        WHEN 3 THEN v.status = 'published' AND v.id = COALESCE(NULLIF({id}, '00000000-0000-0000-0000-000000000000'::uuid),
+                             (SELECT t.current_published_version_id FROM templates.templates t WHERE t.workspace_id = {workspaceId} AND t.id = {templateId}))
+                        ELSE v.id = COALESCE(
+                             (SELECT d.id FROM templates.template_versions d
+                              WHERE d.workspace_id = {workspaceId} AND d.template_id = {templateId} AND d.status = 'draft'),
                              (SELECT t.current_published_version_id FROM templates.templates t WHERE t.workspace_id = {workspaceId} AND t.id = {templateId}))
                       END
                 """).ToListAsync(ct), cancellationToken)).ConfigureAwait(false);
@@ -284,6 +290,81 @@ internal sealed class TemplateStore(TemplatesDbContext db, IWorkspaceScope scope
                 """).ToListAsync(ct), cancellationToken)).ConfigureAwait(false);
         return rows.ConvertAll(static r => r.ToMeasure());
     }
+
+    public Task<bool> HasRequiredFieldAsync(Guid versionId, CancellationToken cancellationToken) =>
+        db.ExecuteInTenantTransactionAsync(ct => db.Fields.AnyAsync(f => f.TemplateVersionId == versionId && f.IsRequired, ct), cancellationToken);
+
+    public async Task<bool> PromoteDraftAsync(TemplateRevision draft, TemplateRevision promoted, string nameSnapshot, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(draft);
+        ArgumentNullException.ThrowIfNull(promoted);
+        var updated = await db.ExecuteInTenantTransactionAsync(ct => db.Versions
+            .Where(v => v.Id == draft.Id && v.Version == draft.Version && v.Status == TemplateStatus.Draft)
+            .ExecuteUpdateAsync(u => u
+                .SetProperty(v => v.Status, promoted.Status)
+                .SetProperty(v => v.PublishedAt, promoted.PublishedAt)
+                .SetProperty(v => v.Name, nameSnapshot)
+                .SetProperty(v => v.Version, promoted.Version), ct), cancellationToken).ConfigureAwait(false);
+        return updated == 1;
+    }
+
+    public async Task<bool> UpdateTemplateStateAsync(Template current, Template next, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(current);
+        ArgumentNullException.ThrowIfNull(next);
+        var updated = await db.ExecuteInTenantTransactionAsync(ct => db.Templates
+            .Where(t => t.Id == current.Id && t.Version == current.Version)
+            .ExecuteUpdateAsync(u => u
+                .SetProperty(t => t.Status, next.Status)
+                .SetProperty(t => t.CurrentPublishedVersionId, next.CurrentPublishedVersionId)
+                .SetProperty(t => t.Version, next.Version)
+                .SetProperty(t => t.UpdatedAt, next.UpdatedAt), ct), cancellationToken).ConfigureAwait(false);
+        return updated == 1;
+    }
+
+    public async Task<LoadedTemplateSource?> LoadSourceIfCounterAsync(Guid templateId, Guid versionId, long counter, CancellationToken cancellationToken)
+    {
+        var workspaceId = WorkspaceId;
+        var rows = await BoundedAsync(() => db.ExecuteInTenantTransactionAsync(ct => db.Database.SqlQuery<SourceRow>($"""
+                SELECT v.id AS "Id", v.workspace_id AS "WorkspaceId", v.template_id AS "TemplateId", v.revision AS "Revision",
+                       v.status AS "Status", v.published_at AS "PublishedAt", v.version AS "Version",
+                       CASE WHEN row_number() OVER (ORDER BY f.position) = 1 THEN v.description END AS "Description",
+                       CASE WHEN row_number() OVER (ORDER BY f.position) = 1
+                            THEN CASE WHEN v.status = 'published' THEN v.name ELSE t.name END END AS "SourceName",
+                       v.created_at AS "CreatedAt", v.configuration_version AS "ConfigurationVersion",
+                       f.field_key AS "FieldKey", f.label AS "Label", f.help_text AS "HelpText", f.is_required AS "IsRequired",
+                       f.position AS "Position", f.type AS "Type", f.config::text AS "Config"
+                FROM templates.template_versions v
+                JOIN templates.templates t ON t.workspace_id = v.workspace_id AND t.id = v.template_id
+                LEFT JOIN templates.template_fields f ON f.workspace_id = v.workspace_id AND f.template_version_id = v.id
+                WHERE v.workspace_id = {workspaceId} AND v.template_id = {templateId} AND v.id = {versionId} AND v.version = {counter}
+                ORDER BY f.position
+                """).ToListAsync(ct), cancellationToken)).ConfigureAwait(false);
+        if (rows.Count == 0 || rows[0].SourceName is not { } name)
+        {
+            return null; // changed or not visible: nothing materialized
+        }
+
+        var first = rows[0];
+        var revision = new TemplateRevision(first.Id, first.WorkspaceId, first.TemplateId, first.Revision, first.Status, first.PublishedAt,
+            first.Version, first.Description, first.CreatedAt);
+        var fields = rows.Where(static r => r.FieldKey is not null)
+            .Select(r => new StoredRequirementFieldColumns(r.FieldKey!, r.Label!, r.HelpText, r.IsRequired!.Value, r.Position!.Value, r.Type!,
+                r.ConfigurationVersion, r.Config!))
+            .ToList();
+        return new LoadedTemplateSource(new LoadedTemplateVersion(revision, fields), name);
+    }
+
+    /// <summary>The size statement's predicate for a purpose (RS-43); <see cref="VersionPurpose.PublishDraft"/> measures the open draft.</summary>
+    private static int Kind(VersionPurpose purpose) => purpose switch
+    {
+        VersionPurpose.Draft or VersionPurpose.PublishDraft => 0,
+        VersionPurpose.ById => 1,
+        VersionPurpose.PublishedItem => 2,
+        VersionPurpose.LatestPublished => 3,
+        VersionPurpose.LatestRevision => 4,
+        _ => throw new ArgumentOutOfRangeException(nameof(purpose)),
+    };
 
     private IQueryable<ViewRow> Views(IQueryable<TemplateRow> templates) =>
         templates.Select(t => new ViewRow
@@ -395,6 +476,14 @@ internal sealed class TemplateStore(TemplatesDbContext db, IWorkspaceScope scope
         string? Type, string? Config)
     {
         public override string ToString() => $"{nameof(LoadRow)} {{ {Id} }}";
+    }
+
+    private sealed record SourceRow(
+        Guid Id, Guid WorkspaceId, Guid TemplateId, int Revision, string Status, DateTimeOffset? PublishedAt, long Version, string? Description,
+        string? SourceName, DateTimeOffset CreatedAt, short ConfigurationVersion, string? FieldKey, string? Label, string? HelpText, bool? IsRequired,
+        int? Position, string? Type, string? Config)
+    {
+        public override string ToString() => $"{nameof(SourceRow)} {{ {Id} }}";
     }
 
     private sealed class ViewRow

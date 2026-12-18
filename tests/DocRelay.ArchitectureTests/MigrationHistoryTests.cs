@@ -45,6 +45,9 @@ public sealed class MigrationHistoryTests
         // T02-T01 (design §6.1–§6.4): the three templates tables, their keys and indexes, and the frozen RLS, restrictive
         // policy, grant and foreign-key scripts.
         ["DocRelay.Templates.Infrastructure.Persistence.Migrations.TemplateLibrary"] = "19dc5644717940d5d4c127d2daa1880da71f8ed3aed945838c73d9024fe6ae63",
+        // T03-T01 (design T03 §5): the version name snapshot, the state CHECKs, and the frozen publish-aware policy, grant and
+        // guard-trigger scripts (up and down).
+        ["DocRelay.Templates.Infrastructure.Persistence.Migrations.TemplatePublishing"] = "343d416a7c8ade6c9c464cc115cec3a98506073a5b552306edfb7490987468b5",
         ["DocRelay.Workspaces.Infrastructure.Persistence.Migrations.WorkspaceRegistry"] = "7535ad09fae070a2710bde3e8d85d027a4bdbb9da7fad12691b7333babf6376c",
     };
 
@@ -81,7 +84,7 @@ public sealed class MigrationHistoryTests
             "20261208133838_BusinessSessions",
             "20261209170844_WorkspaceOnboarding",
             "20261210120103_ContactDirectory",
-            "20261214084337_TemplateLibrary",
+            "20261214084337_TemplateLibrary", "20261218185644_TemplatePublishing",
         ], ids);
     }
 

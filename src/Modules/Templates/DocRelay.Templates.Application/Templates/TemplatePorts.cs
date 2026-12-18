@@ -16,6 +16,15 @@ public sealed record LoadedTemplateVersion(TemplateRevision Revision, IReadOnlyL
     public override string ToString() => $"{nameof(LoadedTemplateVersion)} {{ {Revision.Id} }}";
 }
 
+/// <summary>
+/// duplicateTemplate's source (design T03 §14.5): one committed state of the selected revision V with the name of that same
+/// snapshot (V's name snapshot when published, else the template's name), read by one conditioned statement.
+/// </summary>
+public sealed record LoadedTemplateSource(LoadedTemplateVersion Version, string Name)
+{
+    public override string ToString() => $"{nameof(LoadedTemplateSource)} {{ {Version.Revision.Id} }}";
+}
+
 /// <summary>The effective list predicates (bound into the cursor digest).</summary>
 public sealed record TemplateListFilter(IReadOnlyList<string> Statuses, string? FoldedSearch)
 {
@@ -105,6 +114,28 @@ public interface ITemplateStore
 
     /// <summary>A page of published versions' measures, keyset over <c>published_at DESC, id DESC</c>.</summary>
     Task<IReadOnlyList<VersionMeasure>> ListPublishedMeasuresAsync(Guid templateId, KeysetPosition? after, int take, CancellationToken cancellationToken);
+
+    /// <summary>T03 publish rule: whether the version has at least one required field (no field data materialized).</summary>
+    Task<bool> HasRequiredFieldAsync(Guid versionId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// T03 publish (I-2): the conditional promotion of the open draft in place: status, <c>published_at</c>, the name snapshot
+    /// and <c>version + 1</c> <c>WHERE id AND version = current AND status = 'draft'</c>; false when stale (412).
+    /// </summary>
+    Task<bool> PromoteDraftAsync(TemplateRevision draft, TemplateRevision promoted, string nameSnapshot, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// T03 publish and archive: the conditional template state update (status, pointer, version, updated_at)
+    /// <c>WHERE id AND version = current</c>; false when stale (412).
+    /// </summary>
+    Task<bool> UpdateTemplateStateAsync(Template current, Template next, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// T03 duplicate (design T03 §14.5, RS-46): the duplicate-only conditioned load: V's row, its fields and the name of the
+    /// same snapshot in one non-locking statement, only if V's counter equals <paramref name="counter"/>; null when changed or
+    /// not visible (an INNER join to the template, so an invisible template returns nothing).
+    /// </summary>
+    Task<LoadedTemplateSource?> LoadSourceIfCounterAsync(Guid templateId, Guid versionId, long counter, CancellationToken cancellationToken);
 }
 
 /// <summary>

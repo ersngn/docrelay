@@ -29,15 +29,28 @@ internal static class TemplateFixtures
         var id = Guid.CreateVersion7();
         await Admin.ExecAsync(db, """
             INSERT INTO templates.template_versions (id, workspace_id, template_id, revision, status, published_at, configuration_version, version, description, created_at)
-            VALUES ($1, $2, $3, $4, CASE WHEN $5 THEN 'published' ELSE 'draft' END, CASE WHEN $5 THEN now() END, 1, 1, $6, now())
-            """, id, workspace, template, revision, published, (object?)description ?? DBNull.Value);
+            VALUES ($1, $2, $3, $4, 'draft', NULL, 1, 1, $5, now())
+            """, id, workspace, template, revision, (object?)description ?? DBNull.Value);
         if (published)
         {
-            await Admin.ExecAsync(db, "UPDATE templates.templates SET current_published_version_id = $2, status = 'published' WHERE id = $1",
-                template, id);
+            await PromoteAsync(db, template, id);
         }
 
         return id;
+    }
+
+    /// <summary>
+    /// Test-only promotion of a seeded draft (T03: fields are seeded first, because the field-write guard refuses fields of a
+    /// published version even to the administrator): status, publish time and the name snapshot, then the template's pointer.
+    /// </summary>
+    public static async Task PromoteAsync(IDatabaseEndpoints db, Guid template, Guid version)
+    {
+        await Admin.ExecAsync(db, """
+            UPDATE templates.template_versions SET status = 'published', published_at = now(),
+                   name = (SELECT t.name FROM templates.templates t WHERE t.id = template_id)
+            WHERE id = $1
+            """, version);
+        await Admin.ExecAsync(db, "UPDATE templates.templates SET current_published_version_id = $2, status = 'published' WHERE id = $1", template, version);
     }
 
     public static async Task<Guid> SeedFieldAsync(IDatabaseEndpoints db, Guid workspace, Guid version, string fieldKey, int position)

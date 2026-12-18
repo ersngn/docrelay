@@ -151,6 +151,8 @@ namespace DocRelay.Templates.Infrastructure.Persistence.Migrations
 
                     b.ToTable("templates", "templates", t =>
                         {
+                            t.HasCheckConstraint("ck_templates_pointer_state", "(status = 'draft' AND current_published_version_id IS NULL) OR (status = 'published' AND current_published_version_id IS NOT NULL) OR status = 'archived'");
+
                             t.HasCheckConstraint("ck_templates_status", "status IN ('draft', 'published', 'archived')");
 
                             t.HasCheckConstraint("ck_templates_version", "version > 0");
@@ -176,6 +178,11 @@ namespace DocRelay.Templates.Infrastructure.Persistence.Migrations
                         .HasMaxLength(2000)
                         .HasColumnType("character varying(2000)")
                         .HasColumnName("description");
+
+                    b.Property<string>("Name")
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)")
+                        .HasColumnName("name");
 
                     b.Property<DateTimeOffset?>("PublishedAt")
                         .HasColumnType("timestamp with time zone")
@@ -229,9 +236,9 @@ namespace DocRelay.Templates.Infrastructure.Persistence.Migrations
                         {
                             t.HasCheckConstraint("ck_template_versions_configuration_version", "configuration_version = 1");
 
-                            t.HasCheckConstraint("ck_template_versions_published_at", "(status = 'draft') = (published_at IS NULL)");
-
                             t.HasCheckConstraint("ck_template_versions_revision", "revision > 0");
+
+                            t.HasCheckConstraint("ck_template_versions_state", "(status = 'draft' AND published_at IS NULL AND name IS NULL) OR (status = 'published' AND published_at IS NOT NULL AND name IS NOT NULL)");
 
                             t.HasCheckConstraint("ck_template_versions_status", "status IN ('draft', 'published', 'archived')");
 

@@ -58,3 +58,7 @@ ADR-020 (**Proposed**, 2026-12-11, T01) records five clarifications of the versi
 contract (`FieldInput`): a 15-digit envelope for number bounds, integer-valued properties written as `1.0`, year 0000
 in date bounds, carriage returns in help texts, and the maximum number of reported validation errors. It is **not
 accepted**: the owner decides each clarification individually. ADR-019 is reserved for the OD-6 module-cycle decision.
+
+ADR-022 (**Accepted** by the owner 2026-12-18, T03) records the publish-only template metadata precondition
+(`X-Template-If-Match`) required by owner decision OD-T03-1, its idempotency binding and the compatibility exception
+CR-T03-01, accepted with the T03 design revision 5 (`docs/evidence/T03.md` §14); implemented in T03-T01.

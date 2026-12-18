@@ -1266,7 +1266,7 @@ public sealed class TemplateCalibrationCharacterization(PostgresFixture fixture)
         public async Task PublishDraftAsync(Guid templateId)
         {
             var draft = await Admin.ScalarAsync<Guid>(Db, "SELECT id FROM templates.template_versions WHERE template_id = $1 AND status = 'draft'", templateId);
-            await Admin.ExecAsync(Db, "UPDATE templates.template_versions SET status = 'published', published_at = clock_timestamp() WHERE id = $1", draft);
+            await Admin.ExecAsync(Db, "UPDATE templates.template_versions SET status = 'published', published_at = clock_timestamp(), name = (SELECT t.name FROM templates.templates t WHERE t.id = template_id) WHERE id = $1", draft);
             await Admin.ExecAsync(Db, "UPDATE templates.templates SET status = 'published', current_published_version_id = $2 WHERE id = $1", templateId, draft);
         }
 

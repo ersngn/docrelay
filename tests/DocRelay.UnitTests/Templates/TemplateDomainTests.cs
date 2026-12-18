@@ -113,4 +113,39 @@ public sealed class TemplateDomainTests
         Assert.Equal(2L, template.WithMetadataChange("Other", now).Version);
         Assert.Equal(1L, template.Touched(now.AddSeconds(1)).Version);
     }
+
+    [Fact]
+    public void T03_publish_moves_the_template_to_published_and_bumps_its_version_never_from_archived()
+    {
+        var now = DateTimeOffset.UnixEpoch;
+        var template = Template.Create(Guid.CreateVersion7(), Guid.CreateVersion7(), "Name", now);
+        var version = Guid.CreateVersion7();
+        var published = template.Published(version, now);
+        Assert.Equal((TemplateStatus.Published, version, 2L), (published.Status, published.CurrentPublishedVersionId, published.Version));
+        var again = published.Published(Guid.CreateVersion7(), now); // a republish keeps the published state and bumps again
+        Assert.Equal((TemplateStatus.Published, 3L), (again.Status, again.Version));
+        Assert.Throws<InvalidOperationException>(() => template.Archived(now).Published(version, now));
+        Assert.Throws<ArgumentException>(() => template.Published(Guid.Empty, now));
+    }
+
+    [Fact]
+    public void T03_archive_is_terminal_keeps_the_pointer_and_bumps_the_version()
+    {
+        var now = DateTimeOffset.UnixEpoch;
+        var version = Guid.CreateVersion7();
+        var published = Template.Create(Guid.CreateVersion7(), Guid.CreateVersion7(), "Name", now).Published(version, now);
+        var archived = published.Archived(now);
+        Assert.Equal((TemplateStatus.Archived, version, 3L, true), (archived.Status, archived.CurrentPublishedVersionId, archived.Version, archived.IsArchived));
+        Assert.Throws<InvalidOperationException>(() => archived.Archived(now));
+    }
+
+    [Fact]
+    public void T03_only_the_open_draft_is_promoted_and_its_counter_moves_once()
+    {
+        var now = DateTimeOffset.UnixEpoch;
+        var draft = new TemplateRevision(Guid.CreateVersion7(), Guid.CreateVersion7(), Guid.CreateVersion7(), 1, TemplateStatus.Draft, null, 4, "D", now);
+        var promoted = draft.Promoted(now.AddSeconds(1));
+        Assert.Equal((draft.Id, TemplateStatus.Published, now.AddSeconds(1), 5L, "D"), (promoted.Id, promoted.Status, promoted.PublishedAt, promoted.Version, promoted.Description));
+        Assert.Throws<InvalidOperationException>(() => promoted.Promoted(now));
+    }
 }

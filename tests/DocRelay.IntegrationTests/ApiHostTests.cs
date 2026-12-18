@@ -107,7 +107,10 @@ public sealed class ApiHostTests(WebApplicationFactory<ApiEntryPoint> factory) :
              "POST /api/v1/workspaces/{workspaceId:guid}/contacts/{contactId:guid}/archive",
              "POST /api/v1/workspaces/{workspaceId:guid}/contacts/{contactId:guid}/restore",
              "POST /api/v1/workspaces/{workspaceId:guid}/templates/",
+             "POST /api/v1/workspaces/{workspaceId:guid}/templates/{templateId:guid}/archive",
              "POST /api/v1/workspaces/{workspaceId:guid}/templates/{templateId:guid}/draft",
+             "POST /api/v1/workspaces/{workspaceId:guid}/templates/{templateId:guid}/draft/publish",
+             "POST /api/v1/workspaces/{workspaceId:guid}/templates/{templateId:guid}/duplicate",
              "PUT /api/v1/workspaces/{workspaceId:guid}/templates/{templateId:guid}/draft"],
             endpoints.Select(Route).Order(StringComparer.Ordinal));
         Assert.All(endpoints, e =>
