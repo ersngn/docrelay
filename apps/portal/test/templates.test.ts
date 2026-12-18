@@ -242,3 +242,30 @@ test("server problems map to the card at the submitted index and to the details"
   assert.equal(serverProblems({ kind: "versionMismatch" }, 2), null);
   assert.deepEqual(draftsFrom([field("b", 1), field("a", 0)]).map((d) => d.fieldKey), ["a", "b"]);
 });
+
+test("library: an older answer never overwrites a newer query; pages merge by id; the archived view is the status filter", async () => {
+  const { acceptPage, acceptFailure, initialLibrary, startMore, startQuery, statusFilter } = await import("../lib/templates/library.ts");
+  let state = initialLibrary();
+  state = startQuery(state, { search: "ted", archived: false });
+  assert.equal(acceptPage(state, 1, { items: [template()], nextCursor: null }, false), state, "generation 1 is stale");
+  state = acceptPage(state, 2, { items: [template(), template({ id: "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a62" })], nextCursor: "c1" }, false);
+  state = startMore(state);
+  state = acceptPage(state, 2, { items: [template({ name: "Güncel" })], nextCursor: null }, true);
+  assert.deepEqual(state.items.map((t) => t.name), ["Güncel", "Tedarikçi kaydı"]);
+  assert.equal(acceptFailure(state, 1, true), state);
+  assert.equal(statusFilter({ search: "", archived: true }), "archived");
+  assert.equal(statusFilter({ search: "", archived: false }), null);
+});
+
+test("failures are worded by kind and context; unknown outcomes of writes say what may have happened", async () => {
+  const { templateFailureText } = await import("../lib/templates/failureText.ts");
+  const { templates } = await import("../lib/i18n/messages/templates.ts");
+  const copy = templates.en.failures;
+  assert.equal(templateFailureText({ kind: "network" }, "create", copy), copy.ambiguousCreate);
+  assert.equal(templateFailureText({ kind: "unavailable" }, "save", copy), copy.ambiguousSave);
+  assert.equal(templateFailureText({ kind: "incomplete" }, "load", copy), copy.incomplete);
+  assert.equal(templateFailureText({ kind: "rateLimited", retryAfterSeconds: 9 }, "load", copy), "Too many requests at once. Try again in 9 seconds.");
+  assert.equal(templateFailureText({ kind: "versionMismatch" }, "save", copy), copy.versionMismatch);
+  const { canEditTemplates } = await import("../lib/templates/roles.ts");
+  assert.deepEqual((["owner", "admin", "member", "viewer"] as const).map(canEditTemplates), [true, true, true, false]);
+});
