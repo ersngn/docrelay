@@ -125,7 +125,7 @@ public sealed class TemplateDomainTests
         var again = published.Published(Guid.CreateVersion7(), now); // a republish keeps the published state and bumps again
         Assert.Equal((TemplateStatus.Published, 3L), (again.Status, again.Version));
         Assert.Throws<InvalidOperationException>(() => template.Archived(now).Published(version, now));
-        Assert.Throws<InvalidOperationException>(() => template.Published(Guid.Empty, now));
+        Assert.Throws<ArgumentException>(() => template.Published(Guid.Empty, now));
     }
 
     [Fact]

@@ -58,6 +58,8 @@ public sealed class TemplatePublishingDatabaseTests(PostgresFixture fixture) : I
         await AssertRefusedAsync(PermissionDenied, "version_update_from_draft",
             "UPDATE templates.template_versions SET status = 'published', published_at = now() WHERE id = $1", _draft);
         await AssertRefusedAsync(PermissionDenied, "version_update_from_draft",
+            "UPDATE templates.template_versions SET status = 'published', name = 'N' WHERE id = $1", _draft);
+        await AssertRefusedAsync(PermissionDenied, "version_update_from_draft",
             "UPDATE templates.template_versions SET status = 'archived' WHERE id = $1", _draft);
         Assert.Equal(1, await RoleSql.ExecAsync(Runtime,
             "UPDATE templates.template_versions SET status = 'published', published_at = now(), name = 'N', version = version + 1 WHERE id = $1",
@@ -104,9 +106,11 @@ public sealed class TemplatePublishingDatabaseTests(PostgresFixture fixture) : I
     [InlineData(true, false)]
     [InlineData(false, false)]
     [InlineData(true, true)]
+    [InlineData(false, true)]
     public async Task IMM_6_a_field_write_racing_an_uncommitted_publish_waits_and_is_refused(bool publisherHoldsTheDraftLock, bool deleteOnly)
     {
-        var refused = await RaceAsync(db, _ws, _draft, publisherHoldsTheDraftLock, deleteOnly);
+        var (refused, waited) = await RaceAsync(db, _ws, _draft, publisherHoldsTheDraftLock, deleteOnly);
+        Assert.True(waited, "the racing write did not wait for the publisher");
         Assert.NotNull(refused);
         Assert.Equal(PostgresErrorCodes.CheckViolation, refused!.SqlState);
         Assert.Equal(["required_0"], await Admin.ColumnAsync<string>(db,
@@ -119,7 +123,7 @@ public sealed class TemplatePublishingDatabaseTests(PostgresFixture fixture) : I
         await using var mutated = await IsolatedDatabase.CreateAsync(fixture, $"{nameof(TemplatePublishingDatabaseTests)}_6nc");
         var (ws, _, draft, _, _, _) = await SeedAsync(mutated);
         await Admin.ExecAsync(mutated, "DROP TRIGGER guard_field_write ON templates.template_fields");
-        Assert.Null(await RaceAsync(mutated, ws, draft, publisherHoldsTheDraftLock: true, deleteOnly: false));
+        Assert.Null((await RaceAsync(mutated, ws, draft, publisherHoldsTheDraftLock: true, deleteOnly: false)).Error);
         Assert.Equal(("published", 2L), (await Admin.ScalarAsync<string>(mutated, "SELECT status FROM templates.template_versions WHERE id = $1", draft),
             await Admin.ScalarAsync<long>(mutated, "SELECT count(*) FROM templates.template_fields WHERE template_version_id = $1", draft)));
     }
@@ -211,6 +215,30 @@ public sealed class TemplatePublishingDatabaseTests(PostgresFixture fixture) : I
         }
     }
 
+    [Fact]
+    public async Task ISO_without_a_workspace_scope_nothing_is_visible_or_writable()
+    {
+        Assert.Equal(0, await RoleSql.ExecAsync(Runtime,
+            "UPDATE templates.template_versions SET status = 'published', published_at = now(), name = 'N', version = version + 1 WHERE id = $1",
+            workspace: null, rollback: true, values: [_draft]));
+        Assert.Equal(0, await RoleSql.ExecAsync(Runtime, "UPDATE templates.templates SET status = 'archived' WHERE id = $1",
+            workspace: null, rollback: true, values: [_draftTemplate]));
+        var insert = await Assert.ThrowsAsync<PostgresException>(() =>
+            RoleSql.ExecAsync(Runtime, InsertField, workspace: null, rollback: true, values: [_ws, _draft]));
+        Assert.Contains(insert.SqlState, new[] { PermissionDenied, PostgresErrorCodes.CheckViolation });
+    }
+
+    [Fact]
+    public async Task ARC_6_negative_control_a_restrictive_policy_instead_of_the_trigger_hides_archived_rows_from_locking_reads()
+    {
+        await using var mutated = await IsolatedDatabase.CreateAsync(fixture, $"{nameof(TemplatePublishingDatabaseTests)}_arc6");
+        var (ws, _, _, _, _, archived) = await SeedAsync(mutated);
+        await Admin.ExecAsync(mutated, "DROP TRIGGER guard_template_transition ON templates.templates; "
+            + "CREATE POLICY not_archived ON templates.templates AS RESTRICTIVE FOR UPDATE USING (status <> 'archived')");
+        Assert.Equal(0, await RoleSql.ScalarAsync(mutated.RuntimeConnectionString,
+            "SELECT count(*) FROM (SELECT id FROM templates.templates WHERE id = $1 FOR NO KEY UPDATE) x", workspace: ws, values: [archived]));
+    }
+
     // ---------- behavioural negative controls on mutated databases ----------
 
     [Theory]
@@ -261,7 +289,7 @@ public sealed class TemplatePublishingDatabaseTests(PostgresFixture fixture) : I
     /// same version; B's wait on A is observed in <c>pg_stat_activity</c>, then A commits. Returns B's error, or null when B
     /// committed. Deterministic: no sleeps.
     /// </summary>
-    private static async Task<PostgresException?> RaceAsync(IsolatedDatabase target, Guid ws, Guid draft, bool publisherHoldsTheDraftLock, bool deleteOnly)
+    private static async Task<(PostgresException? Error, bool Waited)> RaceAsync(IsolatedDatabase target, Guid ws, Guid draft, bool publisherHoldsTheDraftLock, bool deleteOnly)
     {
         await using var a = new NpgsqlConnection(target.RuntimeConnectionString);
         await a.OpenAsync(TenantTestHelpers.Ct);
@@ -303,11 +331,11 @@ public sealed class TemplatePublishingDatabaseTests(PostgresFixture fixture) : I
                 await aTx.CommitAsync(TenantTestHelpers.Ct);
             }
 
-            return null;
+            return (null, blocked != write);
         }
         catch (PostgresException error)
         {
-            return error;
+            return (error, blocked != write);
         }
     }
 

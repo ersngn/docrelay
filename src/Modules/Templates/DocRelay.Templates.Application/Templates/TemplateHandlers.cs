@@ -210,6 +210,30 @@ public sealed class TemplateVersionLoader(ITemplateStore store, IRequirementFiel
         }
     }
 
+    /// <summary>
+    /// T03 publish (design T03 §7 step 3): the size statement of a version under the caller's locks and, if R(S) exceeds the
+    /// reservation, a non-waiting growth, before anything is written: null when covered; else 404, 500 above S_max, 429/503
+    /// for a refused growth, 503 for a statement timeout. Nothing is materialized.
+    /// </summary>
+    public async Task<Error?> CoverVersionAsync(Guid templateId, Guid versionId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var reservation = admission.Current ?? throw new InvalidOperationException("A gated route runs only under an admission reservation.");
+            var measure = await store.MeasureAsync(templateId, VersionPurpose.ById, versionId, cancellationToken).ConfigureAwait(false);
+            if (measure is null)
+            {
+                return Error.NotFound;
+            }
+
+            return measure.Size > _o.MaxVersionBytes ? StoredFault : Cover(reservation, measure.Size);
+        }
+        catch (TemplateStatementTimeoutException)
+        {
+            return Unavailable;
+        }
+    }
+
     /// <summary>VBM rule 4: grow before the load if R(S) exceeds the reservation; never waits.</summary>
     public Error? Cover(IAdmissionReservation reservation, long size)
     {
@@ -543,8 +567,9 @@ public sealed class CreateTemplateDraftHandler(TemplateWriter writer, TemplateVe
 /// PublishTemplate (design T03 §7, §14; ADR-022): guard → template <c>FOR NO KEY UPDATE</c> → draft <c>FOR UPDATE</c> → 404 →
 /// 412 (template tag, <c>X-Template-If-Match</c>) → 412 (draft tag) → archived 409 → no required field 422 → clock → the
 /// conditional promotion of the draft in place with the template's name as its snapshot → the conditional template update
-/// (published, pointer, version + 1) → audit → the VBM load of the promoted version through the stored readers (a stored
-/// fault or a refused growth rolls everything back). Replay: guard, then VBM on the receipt's version (immutable).
+/// (published, pointer, version + 1) → audit → the VBM load of the promoted version through the stored readers. The size
+/// statement and any growth run under the draft lock before the promotion (design §7 step 3); a stored fault found while
+/// emitting still rolls everything back. Replay: guard, then VBM on the receipt's version (immutable), growing if needed.
 /// </summary>
 public sealed class PublishTemplateHandler(TemplateWriter writer, TemplateVersionLoader loader)
     : ICommandHandler<PublishTemplateCommand, TemplateVersionDetails>, IIdempotentHandler<PublishTemplateCommand, TemplateVersionDetails>
@@ -581,6 +606,12 @@ public sealed class PublishTemplateHandler(TemplateWriter writer, TemplateVersio
         if (!await writer.Store.HasRequiredFieldAsync(draft.Id, cancellationToken).ConfigureAwait(false))
         {
             return NoRequiredField;
+        }
+
+        // Design §7 step 3: measure and grow under the draft lock before anything is written (code review Minor-1).
+        if (await loader.CoverVersionAsync(template.Id, draft.Id, cancellationToken).ConfigureAwait(false) is { } refused)
+        {
+            return refused;
         }
 
         var now = await writer.Store.NowAsync(cancellationToken).ConfigureAwait(false);

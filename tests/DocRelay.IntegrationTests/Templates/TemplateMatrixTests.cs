@@ -682,7 +682,7 @@ public sealed class TemplateMatrixTests(PostgresFixture fixture) : IAsyncLifetim
         var (id, _) = await kit.TemplateAsync("T", null, Field("a", 0));
         var (draftId, _, _) = await kit.DraftAsync(id);
         await kit.PublishDraftAsync(id, draftId);
-        var (other, _) = await kit.TemplateAsync("U", null, Field("a", 0));
+        var (other, otherTemplateTag) = await kit.TemplateAsync("U", null, Field("a", 0));
         var (_, otherTag, _) = await kit.DraftAsync(other);
         var users = new[] { kit.Owner, await kit.MemberAsync("member"), await kit.MemberAsync("member"), await kit.MemberAsync("admin") };
         using var view = await kit.GetAsync(kit.Owner.Browser, id);
@@ -694,6 +694,9 @@ public sealed class TemplateMatrixTests(PostgresFixture fixture) : IAsyncLifetim
             kit.GetVersionAsync(users[3].Browser, id, draftId),
             kit.ListVersionsAsync(users[0].Browser, id),
             kit.GetDraftAsync(users[1].Browser, other),
+            // T03: publish and duplicate join the envelope (eight gated routes).
+            kit.PublishAsync(users[2].Browser, other, otherTag, otherTemplateTag),
+            kit.DuplicateAsync(users[3].Browser, id),
         };
         var responses = await Task.WhenAll(calls);
         Assert.All(responses, static r => Assert.True((int)r.StatusCode < 500, $"{(int)r.StatusCode}"));

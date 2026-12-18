@@ -420,6 +420,26 @@ public sealed class TemplateConcurrencyTests(PostgresFixture fixture) : IAsyncLi
         Assert.DoesNotContain(_commands, static c => c.Contains("FOR UPDATE", StringComparison.Ordinal) || c.Contains("FOR SHARE", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task VBM_1C_duplicates_conditioned_source_load_is_exactly_one_command_and_never_locks_the_source()
+    {
+        // T03 (code review Minor-2): the copy's fields, description and name come from one statement (RS-46).
+        var (id, _) = await kit.TemplateAsync("T", null, Field("a", 0), Field("b", 1), Field("c", 2));
+        _commands.Clear();
+        using (var response = await kit.DuplicateAsync(kit.Owner.Browser, id))
+        {
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        }
+
+        var fieldReads = _commands.Where(static c => c.Contains("templates.template_fields", StringComparison.Ordinal)
+            && !c.TrimStart().StartsWith("INSERT", StringComparison.OrdinalIgnoreCase)).ToList();
+        Assert.Equal(2, fieldReads.Count); // the size statement and the conditioned load, nothing else
+        Assert.Single(fieldReads, static c => c.Contains("JOIN templates.templates t", StringComparison.Ordinal)
+            && c.Contains("LEFT JOIN templates.template_fields", StringComparison.Ordinal));
+        Assert.DoesNotContain(_commands, static c => c.Contains("FOR UPDATE", StringComparison.Ordinal) || c.Contains("FOR SHARE", StringComparison.Ordinal)
+            || c.Contains("FOR NO KEY UPDATE", StringComparison.Ordinal));
+    }
+
     // ---------- helpers ----------
 
     private async Task QuiescentAsync()

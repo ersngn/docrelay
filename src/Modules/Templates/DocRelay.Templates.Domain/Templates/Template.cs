@@ -87,7 +87,12 @@ public sealed class Template
     /// </summary>
     public Template Published(Guid versionId, DateTimeOffset now)
     {
-        if (IsArchived || versionId == Guid.Empty)
+        if (versionId == Guid.Empty)
+        {
+            throw new ArgumentException("The published version id must not be empty.", nameof(versionId));
+        }
+
+        if (IsArchived)
         {
             throw new InvalidOperationException("An archived template cannot be published.");
         }

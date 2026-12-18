@@ -11,6 +11,9 @@
 - **Amended by ADR-021 (accepted 2026-12-14):** decision 4's fingerprint input for the opted-in `createTemplate`
   command only (deferred canonical digest from the validator); every other command keeps the eager fingerprint, and the
   behaviour order, store, scope, outcomes and replay semantics are unchanged. Effective with the T02 implementation.
+- **Amended by ADR-022 (accepted 2026-12-18):** for `publishTemplate` only, decision 4's "plus the original `If-Match`"
+  reads "plus every original precondition of the operation": the template precondition `X-Template-If-Match` is bound as
+  the body-less operation's eager payload. Primitive, store, scope, outcomes and replay semantics are unchanged.
 - **Date:** 2026-11-29
 - **Owner:** product/engineering owner
 - **Story:** F03 — API pipeline ve sözleşme (F03-T01..T03)

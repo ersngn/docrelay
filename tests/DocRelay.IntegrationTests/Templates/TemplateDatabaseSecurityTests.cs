@@ -77,6 +77,11 @@ public sealed class TemplateDatabaseSecurityTests(PostgresFixture fixture) : IAs
         Assert.Equal(0, await RoleSql.ScalarAsync(Runtime, "SELECT count(*) FROM templates.template_fields WHERE template_version_id = $1", workspace: _wa, values: [_draftB]));
         Assert.Equal(0, await RoleSql.ExecAsync(Runtime, "UPDATE templates.templates SET name = 'changed' WHERE id = $1", workspace: _wa, rollback: true, values: [_templateB]));
         Assert.Equal(0, await RoleSql.ExecAsync(Runtime, "DELETE FROM templates.template_fields WHERE template_version_id = $1", workspace: _wa, rollback: true, values: [_draftB]));
+        // T03 columns (security review n-2): another workspace's rows stay unwritable through the new grants.
+        Assert.Equal(0, await RoleSql.ExecAsync(Runtime, "UPDATE templates.templates SET status = 'archived' WHERE id = $1", workspace: _wa, rollback: true, values: [_templateB]));
+        Assert.Equal(0, await RoleSql.ExecAsync(Runtime,
+            "UPDATE templates.template_versions SET status = 'published', published_at = now(), name = 'x', version = version + 1 WHERE id = $1",
+            workspace: _wa, rollback: true, values: [_draftB]));
         var insert = await Assert.ThrowsAsync<PostgresException>(() => RoleSql.ExecAsync(Runtime, """
             INSERT INTO templates.templates (id, workspace_id, name, status, version, created_at, updated_at)
             VALUES (gen_random_uuid(), $1, 'x', 'draft', 1, now(), now())

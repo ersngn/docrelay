@@ -92,6 +92,7 @@ public sealed class TemplatePublishingApiTests(PostgresFixture fixture) : IAsync
             (null, templateTag, HttpStatusCode.PreconditionRequired),              // missing If-Match
             (draftTag, "*", HttpStatusCode.PreconditionRequired),                  // wildcard
             (draftTag, templateTag + ", *", HttpStatusCode.PreconditionRequired),  // wildcard inside a list
+            ("*", templateTag, HttpStatusCode.PreconditionRequired),               // wildcard If-Match
         };
         foreach (var (draft, template, status) in cases)
         {
@@ -349,10 +350,13 @@ public sealed class TemplatePublishingApiTests(PostgresFixture fixture) : IAsync
     public async Task ARC_5_archive_precedence_and_replay()
     {
         var (id, tag) = await kit.TemplateAsync("T", null, Field("a", 0));
+        var failures = await AuditsAsync("template.archived");
         using (var stale = await kit.ArchiveAsync(kit.Owner.Browser, id, TemplateTagFor("template", id, 9)))
         {
             Assert.Equal(HttpStatusCode.PreconditionFailed, stale.StatusCode);
         }
+
+        Assert.Equal(failures, await AuditsAsync("template.archived")); // no audit on failure
 
         using (var missing = await kit.ArchiveAsync(kit.Owner.Browser, id, null))
         {
@@ -491,9 +495,11 @@ public sealed class TemplatePublishingApiTests(PostgresFixture fixture) : IAsync
         var (source, _) = await kit.TemplateAsync("S", null, Field("a", 0));
         await Admin.ExecAsync(kit.Db, "UPDATE templates.template_fields SET config = '{\"schemaVersion\":9}'::jsonb WHERE workspace_id = $1", kit.WorkspaceId);
         var counts = await CountsAsync();
+        var audits = await AuditsAsync("template.duplicated");
         using var failed = await kit.DuplicateAsync(kit.Owner.Browser, source);
         Assert.Equal(HttpStatusCode.InternalServerError, failed.StatusCode);
         Assert.Equal(counts, await CountsAsync());
+        Assert.Equal(audits, await AuditsAsync("template.duplicated")); // no audit on failure
     }
 
     [Fact]
@@ -609,7 +615,79 @@ public sealed class TemplatePublishingApiTests(PostgresFixture fixture) : IAsync
             """, (await JsonAsync(copy)).GetProperty("id").GetGuid()));
     }
 
+    [Fact]
+    public async Task IMM_7_negative_control_a_guard_that_never_finds_a_draft_breaks_every_create_path()
+    {
+        // The guard is evaluated on the create paths: with a never-true predicate, createTemplate fails (500) instead of 201.
+        await Admin.ExecAsync(kit.Db, """
+            CREATE OR REPLACE FUNCTION templates.guard_field_write() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $guard$
+            BEGIN
+              PERFORM 1 WHERE false;
+              IF NOT FOUND THEN RAISE EXCEPTION 'never' USING ERRCODE = 'check_violation'; END IF;
+              RETURN NEW;
+            END
+            $guard$
+            """);
+        using var created = await kit.CreateAsync(kit.Owner.Browser, CreateBody("T", null, Field("a", 0)));
+        Assert.Equal(HttpStatusCode.InternalServerError, created.StatusCode);
+    }
+
+    [Fact]
+    public async Task DUP_6c_a_source_that_grew_before_the_load_with_the_budget_full_is_503_and_nothing_is_inserted()
+    {
+        var (source, _) = await kit.TemplateAsync("S", null, Field("old", 0));
+        var (_, draftTag, _) = await kit.DraftAsync(source);
+        var member = await kit.MemberAsync("member");
+        var parked = kit.Probe.Park(ProbePoint.BeforeLoad);
+        var duplicate = kit.DuplicateAsync(kit.Owner.Browser, source);
+        await parked.Reached.WaitAsync(Ct);
+        using (var grown = await kit.ReplaceAsync(member.Browser, source, FieldsBody(Large(20)), draftTag))
+        {
+            Assert.Equal(HttpStatusCode.OK, grown.StatusCode);
+        }
+
+        var counts = await CountsAsync();
+        var holders = await FillAsync(leave: 64 * 1024); // the re-measured source needs more than this to grow
+        parked.Release();
+        using (var refused = await duplicate)
+        {
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, refused.StatusCode);
+            Assert.NotNull(refused.Headers.RetryAfter);
+        }
+
+        Assert.Equal(counts, await CountsAsync());
+        Assert.All(kit.Probe.Materializations, static m => Assert.True(m.Covered, $"{m}"));
+        holders.ForEach(static h => h.Dispose());
+    }
+
     // ---------- AUZ-1, AUD-1, ADM-1, ADM-2 ----------
+
+    [Fact]
+    public async Task ADM_2_a_publish_replay_grows_before_it_loads_and_a_refused_growth_changes_nothing()
+    {
+        // A published version larger than R(0) (the replay's pre-dispatch measure finds no open draft: size 0).
+        var (id, templateTag) = await kit.TemplateAsync("Big", null, [.. Large(20), Field("req", 20)]);
+        var (draftId, draftTag, _) = await kit.DraftAsync(id);
+        var key = NewKey();
+        using var first = await kit.PublishAsync(kit.Owner.Browser, id, draftTag, templateTag, key);
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        var body = await first.Content.ReadAsStringAsync(Ct);
+        var audits = await AuditsAsync("template.published");
+
+        var holders = await FillAsync(leave: (1L << 20) + 64 * 1024); // R(0) fits; growing to R(S) does not
+        using (var refused = await kit.PublishAsync(kit.Owner.Browser, id, draftTag, templateTag, key))
+        {
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, refused.StatusCode);
+            Assert.NotNull(refused.Headers.RetryAfter);
+        }
+
+        holders.ForEach(static h => h.Dispose());
+        Assert.Equal((audits, 2L), (await AuditsAsync("template.published"),
+            await Admin.ScalarAsync<long>(kit.Db, "SELECT version FROM templates.template_versions WHERE id = $1", draftId)));
+        using var replay = await kit.PublishAsync(kit.Owner.Browser, id, draftTag, templateTag, key);
+        Assert.Equal((HttpStatusCode.OK, body), (replay.StatusCode, await replay.Content.ReadAsStringAsync(Ct)));
+        Assert.All(kit.Probe.Materializations, static m => Assert.True(m.Covered, $"{m}"));
+    }
 
     [Fact]
     public async Task AUZ_1_viewers_non_members_other_tenants_and_anonymous_callers_change_nothing()
@@ -643,9 +721,14 @@ public sealed class TemplatePublishingApiTests(PostgresFixture fixture) : IAsync
             }
         }
 
-        using (var noCsrf = await kit.Owner.Browser.SendAsync(HttpMethod.Post, $"{kit.Path()}/{id:D}/duplicate", null,
-                   headers: new Dictionary<string, string> { ["Idempotency-Key"] = NewKey() }, withCsrf: false))
+        foreach (var (route, headers) in new[]
         {
+            ("duplicate", new Dictionary<string, string> { ["Idempotency-Key"] = NewKey() }),
+            ("archive", new Dictionary<string, string> { ["Idempotency-Key"] = NewKey(), ["If-Match"] = templateTag }),
+            ("draft/publish", new Dictionary<string, string> { ["Idempotency-Key"] = NewKey(), ["If-Match"] = draftTag, ["X-Template-If-Match"] = templateTag }),
+        })
+        {
+            using var noCsrf = await kit.Owner.Browser.SendAsync(HttpMethod.Post, $"{kit.Path()}/{id:D}/{route}", null, headers: headers, withCsrf: false);
             Assert.Equal("CSRF_INVALID", await CodeAsync(noCsrf));
         }
 
@@ -665,6 +748,8 @@ public sealed class TemplatePublishingApiTests(PostgresFixture fixture) : IAsync
         {
             holders.Add(await kit.HoldAsync(120L << 20));
         }
+
+        var lookups = kit.Probe.Lookups;
         using (var publish = await kit.PublishAsync(kit.Owner.Browser, id, draftTag, templateTag))
         {
             Assert.Equal(HttpStatusCode.ServiceUnavailable, publish.StatusCode);
@@ -677,8 +762,10 @@ public sealed class TemplatePublishingApiTests(PostgresFixture fixture) : IAsync
         }
 
         Assert.Equal("draft", await Admin.ScalarAsync<string>(kit.Db, "SELECT status FROM templates.template_versions WHERE template_id = $1", id));
+        Assert.Equal(lookups + 2, kit.Probe.Lookups); // both ran the preliminary lookup (OD-T02-17)
         using var archive = await kit.ArchiveAsync(kit.Owner.Browser, id, templateTag);
         Assert.Equal(HttpStatusCode.OK, archive.StatusCode);
+        Assert.Equal(lookups + 2, kit.Probe.Lookups); // archive is not gated
         foreach (var holder in holders)
         {
             holder.Dispose();
@@ -720,6 +807,24 @@ public sealed class TemplatePublishingApiTests(PostgresFixture fixture) : IAsync
     }
 
     // ---------- helpers ----------
+
+    /// <summary>
+    /// Holds the templates budget M (600 MiB in the test settings) except <paramref name="leave"/> bytes, in reservations of
+    /// at most 100 MiB by distinct synthetic principals and workspaces (each within its own caps).
+    /// </summary>
+    private async Task<List<DocRelay.BuildingBlocks.Application.Admission.IAdmissionReservation>> FillAsync(long leave)
+    {
+        var holders = new List<DocRelay.BuildingBlocks.Application.Admission.IAdmissionReservation>();
+        var free = (600L << 20) - kit.Gate.Snapshot("templates").Bytes - leave;
+        while (free > 0)
+        {
+            var bytes = Math.Min(free, 100L << 20);
+            holders.Add(await kit.HoldAsync(bytes));
+            free -= bytes;
+        }
+
+        return holders;
+    }
 
     private static string Optional(string key, int position) =>
         "{\"fieldKey\":" + JsonSerializer.Serialize(key) + ",\"label\":\"Optional\",\"isRequired\":false,\"position\":"

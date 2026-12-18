@@ -1,7 +1,7 @@
 {
   "id": "CR-T03-01",
   "story": "T03",
-  "pullRequest": 0,
+  "pullRequest": 75,
   "approvedBy": "owner (T03 design revision 5 approval, 2026-12-18: \"I explicitly accept ... The narrowly scoped CR-T03-01 compatibility exception and removal of CR-W01-01\"; ADR-022 decision 4)",
   "approvedOn": "2026-12-18",
   "reason": "publishTemplate requires the template precondition X-Template-If-Match in addition to If-Match (ADR-022, owner decision OD-T03-1: metadata concurrency protection is not waived). The operation has never been implemented and has no client; the portal gateway does not forward it. No other operation changes.",
