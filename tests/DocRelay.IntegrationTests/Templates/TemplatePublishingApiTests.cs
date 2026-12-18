@@ -303,22 +303,21 @@ public sealed class TemplatePublishingApiTests(PostgresFixture fixture) : IAsync
         var bytes = await before.Content.ReadAsStringAsync(Ct);
         var versionsBefore = await VersionsAsync(id);
 
-        var writes = new List<Task<HttpResponseMessage>>
+        // One after another (a burst from one user would meet the per-principal admission limits, a 429 by design).
+        var writes = new Func<Task<HttpResponseMessage>>[]
         {
-            kit.ReplaceAsync(kit.Owner.Browser, id, FieldsBody(Field("z", 0)), draftTag),
-            kit.PatchAsync(kit.Owner.Browser, id, """{"name":"X"}""", tag),
-            kit.PatchAsync(kit.Owner.Browser, id, """{"description":"X"}""", tag),
-            kit.CreateDraftAsync(kit.Owner.Browser, id, tag),
-            kit.PublishAsync(kit.Owner.Browser, id, draftTag, tag),
-            kit.ArchiveAsync(kit.Owner.Browser, id, tag),
+            () => kit.ReplaceAsync(kit.Owner.Browser, id, FieldsBody(Field("z", 0)), draftTag),
+            () => kit.PatchAsync(kit.Owner.Browser, id, """{"name":"X"}""", tag),
+            () => kit.PatchAsync(kit.Owner.Browser, id, """{"description":"X"}""", tag),
+            () => kit.CreateDraftAsync(kit.Owner.Browser, id, tag),
+            () => kit.PublishAsync(kit.Owner.Browser, id, draftTag, tag),
+            () => kit.ArchiveAsync(kit.Owner.Browser, id, tag),
         };
-        foreach (var response in await Task.WhenAll(writes))
+        foreach (var write in writes)
         {
-            using (response)
-            {
-                Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
-                Assert.Equal("STATE_CONFLICT", await CodeAsync(response));
-            }
+            using var response = await write();
+            Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+            Assert.Equal("STATE_CONFLICT", await CodeAsync(response));
         }
 
         Assert.Equal(versionsBefore, await VersionsAsync(id));
@@ -632,9 +631,16 @@ public sealed class TemplatePublishingApiTests(PostgresFixture fixture) : IAsync
             (anonymous, kit.WorkspaceId, HttpStatusCode.Unauthorized),
         })
         {
+            var before = kit.Probe.Measures;
             using (var publish = await kit.PublishAsync(browser, id, draftTag, templateTag, workspaceId: workspace)) { Assert.Equal(status, publish.StatusCode); }
             using (var archive = await kit.ArchiveAsync(browser, id, templateTag, workspaceId: workspace)) { Assert.Equal(status, archive.StatusCode); }
             using (var duplicate = await kit.DuplicateAsync(browser, id, workspaceId: workspace)) { Assert.Equal(status, duplicate.StatusCode); }
+            if (workspace == kit.WorkspaceId)
+            {
+                // DUP-8: refused by the metadata query's authorizer before its size statement, so before any reservation (a
+                // stranger in their own workspace is authorized there; the foreign id is then simply not visible: 404).
+                Assert.Equal(before, kit.Probe.Measures);
+            }
         }
 
         using (var noCsrf = await kit.Owner.Browser.SendAsync(HttpMethod.Post, $"{kit.Path()}/{id:D}/duplicate", null,
@@ -644,7 +650,7 @@ public sealed class TemplatePublishingApiTests(PostgresFixture fixture) : IAsync
         }
 
         Assert.Equal(counts, await CountsAsync());
-        Assert.Equal(bytes, kit.Gate.Snapshot("templates").Bytes); // the Viewer got 403 before any reservation
+        Assert.Equal(bytes, kit.Gate.Snapshot("templates").Bytes);
     }
 
     [Fact]
