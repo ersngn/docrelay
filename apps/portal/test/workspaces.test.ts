@@ -30,19 +30,77 @@ const json = (status: number, body: unknown, headers: Record<string, string> = {
 
 // ---------- BFF allow-list ----------
 
-test("the workspaces gateway allow-lists exactly three operations and their query shapes", () => {
+test("the workspaces gateway allow-lists exactly the W01 and W02 operations and their query shapes", () => {
   const q = (s = "") => new URLSearchParams(s);
   assert.deepEqual(workspaceOperation("GET", [], q()), { kind: "list", query: "" });
   assert.deepEqual(workspaceOperation("get", [], q("limit=25&cursor=abc_DEF-1")), { kind: "list", query: "limit=25&cursor=abc_DEF-1" });
   assert.deepEqual(workspaceOperation("POST", [], q()), { kind: "create" });
   assert.deepEqual(workspaceOperation("GET", [ID.toUpperCase()], q()), { kind: "get", id: ID });
+  // W02 (ADR-023): updateWorkspace, getWorkspaceSettings, updateWorkspaceSettings.
+  assert.deepEqual(workspaceOperation("PATCH", [ID.toUpperCase()], q()), { kind: "update", id: ID });
+  assert.deepEqual(workspaceOperation("GET", [ID, "settings"], q()), { kind: "settings.get", id: ID });
+  assert.deepEqual(workspaceOperation("patch", [ID, "settings"], q()), { kind: "settings.update", id: ID });
   for (const [method, segments, search] of [
     ["GET", [], "limit=0"], ["GET", [], "limit=101"], ["GET", [], "limit=1e2"], ["GET", [], "limit=25&limit=26"], ["GET", [], "cursor=a%2Fb"],
-    ["GET", [], "other=1"], ["GET", [], "cursor="], ["POST", [], "x=1"], ["POST", [ID], ""], ["DELETE", [], ""], ["PATCH", [ID], ""], ["HEAD", [], ""],
-    ["OPTIONS", [], ""], ["GET", ["not-a-uuid"], ""], ["GET", [ID, "settings"], ""], ["GET", ["..", "auth", "session"], ""], ["GET", [ID], "x=1"],
+    ["GET", [], "other=1"], ["GET", [], "cursor="], ["POST", [], "x=1"], ["POST", [ID], ""], ["DELETE", [], ""], ["PATCH", [], ""], ["HEAD", [], ""],
+    ["OPTIONS", [], ""], ["GET", ["not-a-uuid"], ""], ["GET", ["..", "auth", "session"], ""], ["GET", [ID], "x=1"],
+    ["PATCH", [ID], "x=1"], ["PUT", [ID], ""], ["DELETE", [ID], ""], ["PATCH", ["not-a-uuid"], ""],
+    ["GET", [ID, "settings"], "x=1"], ["PATCH", [ID, "settings"], "x=1"], ["PUT", [ID, "settings"], ""], ["POST", [ID, "settings"], ""],
+    ["DELETE", [ID, "settings"], ""], ["GET", [ID, "settings", "data"], ""], ["PATCH", [ID, "settings", "x"], ""], ["GET", ["not-a-uuid", "settings"], ""],
+    ["PUT", [ID, "retention"], ""], ["GET", [ID, "Settings"], ""],
   ] as const) {
     assert.equal(workspaceOperation(method, [...segments], q(search)), null, `${method} /${segments.join("/")}?${search}`);
   }
+});
+
+test("W02: the two PATCHes forward one strong If-Match and the JSON body, no Idempotency-Key and no Location; the settings read forwards neither", async () => {
+  const etag = '"v1.AAAAAAAAAAAAAAAAAAAAAAAA"';
+  for (const [segments, path] of [[[ID], `/api/v1/workspaces/${ID}`], [[ID, "settings"], `/api/v1/workspaces/${ID}/settings`]] as const) {
+    const upstream = recorder(() => json(200, { id: ID }, { etag, location: `/api/v1/workspaces/${ID}` }));
+    const request = new Request(`https://portal.test${path}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name: "x" }),
+      headers: { "content-type": "application/json", "if-match": etag, "idempotency-key": SAMPLE_OPERATION, "x-csrf-token": "t", origin: "https://portal.test" },
+    });
+    const response = await forwardWorkspacesRequest(request, [...segments], { apiOrigin: API, fetch: upstream.send });
+    assert.equal(response.status, 200);
+    assert.equal(upstream.sent.length, 1);
+    assert.equal(upstream.sent[0]!.url, `${API}${path}`);
+    assert.equal(upstream.sent[0]!.init.method, "PATCH");
+    const sent = new Headers(upstream.sent[0]!.init.headers);
+    assert.equal(sent.get("if-match"), etag);
+    assert.equal(sent.get("idempotency-key"), null); // the contract takes none
+    assert.equal(new TextDecoder().decode(upstream.sent[0]!.init.body as Uint8Array), JSON.stringify({ name: "x" }));
+    assert.equal(response.headers.get("etag"), etag);
+    assert.equal(response.headers.get("location"), null); // nothing is created
+  }
+
+  // A weak tag, a list or a wildcard is not forwarded: the API answers 428 itself.
+  for (const tag of [`W/${etag}`, `${etag}, "b"`, "*"]) {
+    const upstream = recorder(() => json(428, {}));
+    await forwardWorkspacesRequest(new Request(`https://portal.test/api/v1/workspaces/${ID}/settings`, {
+      method: "PATCH", body: "{}", headers: { "content-type": "application/json", "if-match": tag },
+    }), [ID, "settings"], { apiOrigin: API, fetch: upstream.send });
+    assert.equal(new Headers(upstream.sent[0]!.init.headers).get("if-match"), null, tag);
+  }
+
+  // The settings read: GET, no body, no If-Match, no content type.
+  const upstream = recorder(() => json(200, {}, { etag }));
+  const read = await forwardWorkspacesRequest(new Request(`https://portal.test/api/v1/workspaces/${ID}/settings`, { headers: { "if-match": etag, "content-type": "application/json" } }),
+    [ID, "settings"], { apiOrigin: API, fetch: upstream.send });
+  assert.equal(read.status, 200);
+  assert.equal(upstream.sent[0]!.init.method, "GET");
+  assert.equal(upstream.sent[0]!.init.body, undefined);
+  const sent = new Headers(upstream.sent[0]!.init.headers);
+  assert.equal(sent.get("if-match"), null);
+  assert.equal(sent.get("content-type"), null);
+
+  // A non-JSON body to a PATCH never reaches the API.
+  const refused = recorder(() => json(200, {}));
+  assert.equal((await forwardWorkspacesRequest(new Request(`https://portal.test/api/v1/workspaces/${ID}`, {
+    method: "PATCH", body: "name=x", headers: { "content-type": "application/x-www-form-urlencoded", "if-match": etag },
+  }), [ID], { apiOrigin: API, fetch: refused.send })).status, 415);
+  assert.equal(refused.sent.length, 0);
 });
 
 test("a creation forwards only the reviewed headers, the two API cookies and a well-formed Idempotency-Key, once", async () => {

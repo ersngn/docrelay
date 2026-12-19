@@ -5,7 +5,8 @@ import {
 } from "./templateTransport.ts";
 
 /*
- * The portal's same-origin gateway to the W01 Workspaces operations (ListWorkspaces, CreateWorkspace, GetWorkspace) and,
+ * The portal's same-origin gateway to the W01 Workspaces operations (ListWorkspaces, CreateWorkspace, GetWorkspace), the
+ * W02 workspace settings operations (UpdateWorkspace, GetWorkspaceSettings, UpdateWorkspaceSettings; ADR-023) and,
  * since C01-T02, the six C01 Contacts operations under a workspace (ListContacts, CreateContact, GetContact,
  * UpdateContact, ArchiveContact, RestoreContact). Server-only and deliberately not a proxy:
  *  - an explicit allow-list of exactly these operations; every other method, path or query shape is a 404;
@@ -44,6 +45,9 @@ export type WorkspaceOperation =
   | { kind: "list"; query: string }
   | { kind: "create" }
   | { kind: "get"; id: string }
+  | { kind: "update"; id: string }
+  | { kind: "settings.get"; id: string }
+  | { kind: "settings.update"; id: string }
   | { kind: "contacts.list"; workspaceId: string; query: string }
   | { kind: "contacts.create"; workspaceId: string }
   | { kind: "contacts.get"; workspaceId: string; contactId: string }
@@ -152,6 +156,12 @@ export function workspaceOperation(method: string, segments: readonly string[], 
   if (segments.length === 0 || !UUID.test(segments[0]!)) return null;
   const workspaceId = segments[0]!.toLowerCase();
   if (segments.length === 1 && upper === "GET" && [...search.keys()].length === 0) return { kind: "get", id: workspaceId };
+  // W02 (ADR-023): updateWorkspace, getWorkspaceSettings, updateWorkspaceSettings; no query.
+  if (segments.length === 1 && upper === "PATCH" && [...search.keys()].length === 0) return { kind: "update", id: workspaceId };
+  if (segments.length === 2 && segments[1] === "settings" && [...search.keys()].length === 0) {
+    if (upper === "GET") return { kind: "settings.get", id: workspaceId };
+    if (upper === "PATCH") return { kind: "settings.update", id: workspaceId };
+  }
   if (segments.length >= 2 && segments[1] === "contacts") return contactOperation(upper, workspaceId, segments.slice(1), search);
   if (segments.length >= 2 && segments[1] === "templates") return templateOperation(upper, workspaceId, segments.slice(1), search);
   return null;
@@ -165,7 +175,11 @@ function upstreamPath(operation: WorkspaceOperation): string {
     case "create":
       return "/api/v1/workspaces";
     case "get":
+    case "update":
       return `/api/v1/workspaces/${operation.id}`;
+    case "settings.get":
+    case "settings.update":
+      return `/api/v1/workspaces/${operation.id}/settings`;
     case "contacts.list":
       return withQuery(`/api/v1/workspaces/${operation.workspaceId}/contacts`, operation.query);
     case "contacts.create":
@@ -205,6 +219,9 @@ const METHOD: Record<WorkspaceOperation["kind"], string> = {
   list: "GET",
   create: "POST",
   get: "GET",
+  update: "PATCH",
+  "settings.get": "GET",
+  "settings.update": "PATCH",
   "contacts.list": "GET",
   "contacts.create": "POST",
   "contacts.get": "GET",
@@ -261,10 +278,10 @@ const NEEDS_KEY: ReadonlySet<WorkspaceOperation["kind"]> = new Set([
   "templates.publish", "templates.archive", "templates.duplicate",
 ]);
 const TAKES_IF_MATCH: ReadonlySet<WorkspaceOperation["kind"]> = new Set([
-  "contacts.update", "contacts.archive", "contacts.restore", "templates.update", "templates.createDraft", "templates.replaceFields",
+  "update", "settings.update", "contacts.update", "contacts.archive", "contacts.restore", "templates.update", "templates.createDraft", "templates.replaceFields",
   "templates.publish", "templates.archive",
 ]);
-const HAS_BODY: ReadonlySet<WorkspaceOperation["kind"]> = new Set(["create", "contacts.create", "contacts.update", "templates.create", "templates.update", "templates.replaceFields"]);
+const HAS_BODY: ReadonlySet<WorkspaceOperation["kind"]> = new Set(["create", "update", "settings.update", "contacts.create", "contacts.update", "templates.create", "templates.update", "templates.replaceFields"]);
 /** Field-list writes: a declared body above the API's C-9 limit is refused here with the contract's 413. */
 const FIELD_LIST_BODY: ReadonlySet<WorkspaceOperation["kind"]> = new Set(["templates.create", "templates.replaceFields"]);
 /** Reads in the API's admission gate (T02 §10.7): one per session in flight (templateTransport.ts). */

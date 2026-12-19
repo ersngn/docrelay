@@ -129,7 +129,9 @@ test("navigation shows only implemented destinations, filtered by role (presenta
   const keys = (role: WorkspaceMembership["role"]) => businessNavigation(role).map((i) => i.key);
   // C01-T02: Contacts exists; every role sees it (Viewer reads only, UX-D07 Contacts). T02-T02: Templates exists; every
   // role sees the library (BUS-11 O/A/M/V; the builder is O/A/M). Hiding is presentation only.
-  for (const role of ["owner", "admin", "member", "viewer"] as const) assert.deepEqual(keys(role), ["home", "contacts", "templates"]);
+  // W02-T02: workspace settings exist for Owner and Admin only (BUS-17 "Rol: O/A", OD-W02-4).
+  for (const role of ["owner", "admin"] as const) assert.deepEqual(keys(role), ["home", "contacts", "templates", "settings"]);
+  for (const role of ["member", "viewer"] as const) assert.deepEqual(keys(role), ["home", "contacts", "templates"]);
   for (const item of businessNavigation("owner")) assert.match(item.path, /^(?:\/[a-z/-]+)?$/, "relative, static path segment");
 });
 
