@@ -108,7 +108,7 @@ public sealed partial class FileRunStore(string directory) : IRunStore
     internal ClaimHooks? Hooks { get; init; }
 
     /// <summary>
-    /// D01-T04 (docs/development/D01-RUN-CLAIM-RACE-PROPOSAL.md §5). The claim has four steps:
+    /// D01-T04 (the D01 run-claim race proposal, §5). The claim has four steps:
     /// <list type="number">
     /// <item><b>Scan</b> the published markers: any unreadable marker, or one naming this manifest, refuses (fail-closed, no
     /// resume). Markers are only ever published complete (step 3), so an empty or partial marker is never a claim in progress:

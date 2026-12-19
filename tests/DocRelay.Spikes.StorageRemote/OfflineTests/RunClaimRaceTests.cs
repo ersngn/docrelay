@@ -3,7 +3,7 @@ using DocRelay.Spikes.StorageRemote.Execution;
 namespace DocRelay.Spikes.StorageRemote.OfflineTests;
 
 /// <summary>
-/// D01-T04 deterministic regression tests for the run-claim race (docs/development/D01-RUN-CLAIM-RACE-PROPOSAL.md §6).
+/// D01-T04 deterministic regression tests for the run-claim race (the D01 run-claim race proposal, §6).
 /// The seams of <see cref="FileRunStore"/> inject a failure right after the exclusive create, a failure before publication,
 /// a reader holding a file open while the creator finishes, and a concurrent claimant in the middle of a claim. The
 /// exactly-one-winner test supplements them and is never the only evidence. Offline only: local temporary directories, no
