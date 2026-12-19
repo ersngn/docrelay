@@ -156,6 +156,23 @@
       ],
       "verification": "Post-merge main push runs: 50389224220 on 2d5e345 (T03-T01; full cross-stack), 50400471067 on 7b763a3 (T03-T02), 50468469663 on 45e18aa (T03-T03), CI gate success. Each merge tree equals its reviewed head (969904c, 414c698, 8fff441). PR CI: #75 50378960083 and 50381213307; #76 50396449371 and 50400444400; #77 50467764764 and 50468451027. Negative controls: T03-T01 19/19 (T03-T01.md), T03-T02 13/13 unit and 3/3 UI, T03-T03 2/2.",
       "laterNote": "Not closed by T03: K01 obligations (T03.md §9 downstream obligations: select only non-archived templates and published versions by id, never a draft; no locking read of published versions; snapshot materialization per Database_Design.md; no K01 route updates or deletes template rows); production readiness (T02.md §22.16 and T02-T01.md §21.3, including O-1/GW-1) and R-4 before production release; follow-up: TJ16's 404 legs do not prove the API made the decision (T03-T03 security review L-1); accepted residual T03-T02 m-2 (a second duplicate after closing the dialog on an unknown outcome); MIG-1 full T02 catalog comparison after Down not done (T03-T01.md §8)."
+    },
+    "W02": {
+      "evidence": "docs/evidence/W02.md",
+      "pr": "#79, #80, #81",
+      "mergedCommit": "6ff17a51e8ba44c7d0ba9c52b3603104c616fcbe",
+      "taskPrs": {
+        "W02-T01": "#79 5e4307eef9ed137ea4d08d812d76eed6c804f952",
+        "W02-T02": "#80 777c9dd9cb85364252ae7d7f45d22e4e7ce3cf9a",
+        "W02-T03": "#81 6ff17a51e8ba44c7d0ba9c52b3603104c616fcbe"
+      },
+      "scope": "Owner-approved W02 design (revision 3, 2026-12-19, ef4cfb8; ADR-023 Accepted with decision 8 and CR-W02-01): updateWorkspace (name, locale, time zone), getWorkspaceSettings and updateWorkspaceSettings (default access policy; reminder default null-only until N02; retention nullable and read-only, D-03 open); Owner/Admin writes re-checked on the locked membership row; lock order registry → membership → settings (registry FOR NO KEY UPDATE); column-level UPDATE grants without billing, status or slug; the workspace ETag binding the membership id and version; the BUS-17 workspace settings page (Owner/Admin) and gateway operations; real-API verification of the invalid time zone and stale ETag scenarios. Billing country and currency changes, retention editing, reminder policies and collections are not part of W02.",
+      "criteria": [
+        "Yetkili değişiklik ETag ile korunur — W02-T01: WS-1..WS-6, NO-1, PR-1, ST-1..ST-8, RC-1, RC-2, LK-1..LK-3, ST-7, CN-1, FI-1, RD-1, GS-1, DB-1, MIG-W, CAT-W (17 negative controls); W02-T02: gateway allow-list and If-Match tests, SET1–SET4 (9 controls); W02-T03: SET5 (invalid time zone on its field, nothing stored), SET6 (stale defaults save keeps the choice, never overwrites) (3 controls)",
+        "Varsayılanlar mevcut aktif talepleri sessizce değiştirmez — within W02's approved scope (OD-W02-5): ST-4 (each write changes only its own row plus one audit intent), ARC-W (no Contracts port exposes settings, time zone or locale), SET5 (a stored instant unchanged by a time-zone change), the page states defaults apply to new requests only. The collection-level invariant is not verified by W02: K01 must materialize the applicable defaults at collection creation (ADR-023 decision 7)"
+      ],
+      "verification": "Post-merge main push runs: 50485467342 on 5e4307e (W02-T01; full cross-stack), 50492730235 on 777c9dd (W02-T02), 50495409933 on 6ff17a5 (W02-T03), CI gate success. Each merge tree equals its reviewed head (dd9c284, c14febf, a89e6a9). PR CI: #79 50481510284 and 50485459746; #80 50490905253 and 50492720558; #81 50494193915 and 50495400486. Negative controls: W02-T01 17/17, W02-T02 9/9, W02-T03 3/3.",
+      "laterNote": "Not closed by W02: K01 obligations (materialize the applicable defaults when a collection is created; no activated collection, link, reminder, delivery or retention path reads workspace settings, time zone or locale; ADR-023 decision 7); N02 (the reminder validation port by dependency inversion, the same answer for unknown and foreign ids, default-policy removal); P01/D-03 (retention editing only with an approved range); W03/W04 and H04 (the lock order registry → membership → settings, registry locks FOR NO KEY UPDATE only, no runtime UPDATE of status; ADR-023 decision 8); production readiness (T02.md §22.16 and T02-T01.md §21.3, including O-1/GW-1) and R-4 before production release; follow-ups: the shell marks Home current on every workspace sub-page; TJ16's 404 assertions (T03-T03 L-1)."
     }
   },
   "blocked": {},
