@@ -37,6 +37,9 @@
     commit `f0b7745`, base `a6a117f`): the directory list contract (CR-W01-01), unconfigured settings, the bootstrap
     refinements R1–R8, the bootstrap request's own transaction boundaries (an ADR-014 A1 exception), the split of
     §10.37, the pre-U01 audit fate and the portal decisions. See the section at the end of this ADR.
+  - **Superseded in part by ADR-023 (W02, owner-accepted 2026-12-19):** §3's W02 grant row (narrowed: no billing country,
+    verification or currency), A9.2 D-3's `SettingsView.retentionDays` (now nullable, CR-W02-01) and A9 **D-23**'s "W02
+    must keep this composition" (the workspace tag now binds the membership id as well).
 - **Owner:** product/engineering owner. A security review is required before the first production
   environment (ADR-013 deferred decisions).
 - **Impacted specs:**

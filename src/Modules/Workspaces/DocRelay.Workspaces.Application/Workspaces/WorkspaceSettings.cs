@@ -4,7 +4,7 @@ using DocRelay.BuildingBlocks.Application.Cqrs;
 using DocRelay.BuildingBlocks.Application.Messaging;
 using DocRelay.BuildingBlocks.Application.Results;
 using DocRelay.BuildingBlocks.Application.Security;
-using DocRelay.BuildingBlocks.Application.Transactions;
+using DocRelay.Workspaces.Contracts;
 using DocRelay.Workspaces.Domain.Workspaces;
 
 namespace DocRelay.Workspaces.Application.Workspaces;
@@ -67,11 +67,12 @@ public static class WorkspaceTags
 }
 
 /// <summary>
-/// The <c>workspace.manage</c> authorizer (Owner, Admin; permission matrix), before any lock: the caller's current membership
-/// through the control-plane directory must be active in an active workspace (else 404, existence never leaks), and its role
-/// Owner or Admin (else 403). The handlers re-check on a locked row inside the transaction (§5.2).
+/// The <c>workspace.manage</c> authorizer (Owner, Admin; permission matrix), before any lock: the caller's current membership,
+/// read through the reviewed <see cref="IWorkspaceAccessQuery"/> (control-plane directory, verified business user), must be
+/// active in an active workspace (else 404, existence never leaks) and its role Owner or Admin (else 403). The handlers
+/// re-check on a locked membership row inside the transaction (§5.2).
 /// </summary>
-public sealed class WorkspaceManagerAuthorizer(IMembershipDirectory directory, IControlPlaneTransaction transaction)
+public sealed class WorkspaceManagerAuthorizer(IWorkspaceAccessQuery access)
     : IRequestAuthorizer<UpdateWorkspaceCommand>, IRequestAuthorizer<UpdateWorkspaceSettingsCommand>
 {
     public Task<AuthorizationDecision> AuthorizeAsync(UpdateWorkspaceCommand request, ICurrentActor actor, CancellationToken cancellationToken)
@@ -89,27 +90,19 @@ public sealed class WorkspaceManagerAuthorizer(IMembershipDirectory directory, I
     private async Task<AuthorizationDecision> DecideAsync(Guid workspaceId, ICurrentActor actor, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(actor);
-        if (WorkspaceActor.BusinessUserId(actor) is not { } userId)
+        if (WorkspaceActor.BusinessUserId(actor) is null)
         {
             return AuthorizationDecision.Deny(Error.Forbidden);
         }
 
-        if (workspaceId == Guid.Empty)
-        {
-            return AuthorizationDecision.Deny(Error.NotFound);
-        }
-
-        var id = workspaceId;
-        var membership = await transaction.ExecuteAsync(ControlPlaneTransactionOptions.ForUser(userId), async ct =>
-            TransactionOutcome.Rollback(await directory.FindAsync(userId, id, ct).ConfigureAwait(false)),
-            cancellationToken).ConfigureAwait(false);
-        if (membership is not { IsActiveMemberOfActiveWorkspace: true })
+        if (workspaceId == Guid.Empty
+            || await access.FindForCurrentUserAsync(workspaceId, cancellationToken).ConfigureAwait(false) is not { IsActiveMemberOfActiveWorkspace: true } membership)
         {
             return AuthorizationDecision.Deny(Error.NotFound);
         }
 
         return WorkspaceWireValues.MayManage(membership.Role)
-            ? AuthorizationDecision.AllowWorkspace(id)
+            ? AuthorizationDecision.AllowWorkspace(workspaceId)
             : AuthorizationDecision.Deny(Error.Forbidden);
     }
 }
