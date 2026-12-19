@@ -45,7 +45,9 @@ registration. The boundaries are documented in SAD §04 and enforced by `tests/D
 - `BuildingBlocks.Infrastructure` → SharedKernel, BuildingBlocks.Application and reviewed packages
   (`Microsoft.Extensions.{DependencyInjection,Configuration}.Abstractions`). No ASP.NET Core.
 - Hosts reference only module Infrastructure/Endpoints and building blocks, never another host.
-  The module graph must be acyclic.
+  The module graph must be acyclic, except a module-level component registered under ADR-019 §2.2 (amended
+  2026-12-20; the registry is empty until a specific cycle is approved). The project-reference and compiled
+  assembly-reference graphs stay acyclic (ADR-019 §2.1).
 - Rules are checked twice: on csproj references, with nested `Directory.Build.*` files and
   `GlobalPackageReference` banned, and on **compiled** assembly references, which catches transitive leaks.
 

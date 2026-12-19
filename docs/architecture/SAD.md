@@ -78,7 +78,7 @@ Platform Operations is not a tenant bypass; admin endpoints orchestrate billing/
 ### Bağımlılık kuralları
 - Domain depends on small SharedKernel only. Application depends on own Domain + other module Contracts. Infrastructure implements ports; Endpoints invoke application. Host composition root wires modules. No module imports another module's EF entities or DbContext.
 - Synchronous calls only for immediate invariants (membership, quota, snapshot). Notifications, exports, projection and deletion use durable events/jobs. Cross-module SQL writes prohibited except explicit shared-transaction port; no distributed transaction.
-- Use `IModule` composition, explicit contract DTOs and architecture tests. Reporting read model is not permission authority. Module dependencies must not form cycles; use events to remove cycles.
+- Use `IModule` composition, explicit contract DTOs and architecture tests. Reporting read model is not permission authority. Module dependencies must not form cycles; use events to remove cycles. The only exception is a component registered under ADR-019 §2.2: Contracts-only edges with exact type allow-lists, no synchronous invocation cycle, a declared lock order, and an empty registry until a specific cycle is approved.
 
 ## 04 — Solution structure ve uygulama katmanları
 

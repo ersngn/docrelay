@@ -57,7 +57,14 @@ verification is pending (`docs/architecture/storage-provider-verification-plan.m
 ADR-020 (**Proposed**, 2026-12-11, T01) records five clarifications of the version 1 requirement-field configuration
 contract (`FieldInput`): a 15-digit envelope for number bounds, integer-valued properties written as `1.0`, year 0000
 in date bounds, carriage returns in help texts, and the maximum number of reported validation errors. It is **not
-accepted**: the owner decides each clarification individually. ADR-019 is reserved for the OD-6 module-cycle decision.
+accepted**: the owner decides each clarification individually.
+
+ADR-019 (**Accepted** by the owner 2026-12-20, OD-6, gate `GATE-OD6`) allows a module-graph cycle only as a registered
+component whose edges go through dependency-free Contracts, with exact per-edge type allow-lists, event-only use of
+event types, owner-only implementation of Contracts, a port-implementation leaf rule and a declared lock order. Project
+and assembly cycles stay forbidden. The registry is empty; a component is registered only by the owner-approved HIGH
+design of the story that first creates it. The enforcement (ARCH-C1..C9) is the separate item ADR019-T01. It amends
+ADR-012 §2 and SAD §03.
 
 ADR-022 (**Accepted** by the owner 2026-12-18, T03) records the publish-only template metadata precondition
 (`X-Template-If-Match`) required by owner decision OD-T03-1, its idempotency binding and the compatibility exception
