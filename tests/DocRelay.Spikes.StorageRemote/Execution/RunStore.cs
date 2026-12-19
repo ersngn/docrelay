@@ -155,31 +155,33 @@ public sealed class FileRunStore(string directory) : IRunStore
             // this name (claimants fail at O_EXCL before opening it), so nothing can make the creator fail after its create.
             using var created = new FileStream(lockPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             reason = File.Exists(markerPath)
                 ? "this run id was already claimed by an earlier attempt: no resume"
-                : "this run id is being claimed by a concurrent attempt, or an earlier claim was interrupted before its marker was published: no resume; operator reconciliation required if no other claim is running";
+                : File.Exists(lockPath)
+                    ? "this run id is being claimed by a concurrent attempt, or an earlier claim was interrupted before its marker was published: no resume; operator reconciliation required if no other claim is running"
+                    : $"the claim lock could not be created ({ex.GetType().Name}): nothing was claimed";
             return null;
         }
 
         // From here this claimant holds the run id's lock. Until the marker is published it may undo only its own files.
         string? temporary = null;
+        var content = JsonSerializer.SerializeToUtf8Bytes(new AttemptMarker(runId, manifestSha256, now));
         try
         {
             Hooks?.AfterLockCreated?.Invoke(lockPath);
             if (File.Exists(markerPath))
             {
                 // A marker without a lock: an earlier attempt written before D01-T04 (or by hand). Never overwritten.
-                Release(lockPath, temporary);
-                reason = "this run id was already claimed by an earlier attempt: no resume";
+                reason = "this run id was already claimed by an earlier attempt: no resume" + Release(lockPath, temporary, runId);
                 return null;
             }
 
             temporary = Path.Combine(directory, $".claim-{runId}-{Guid.NewGuid():N}.tmp");
             using (var staged = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                JsonSerializer.Serialize(staged, new AttemptMarker(runId, manifestSha256, now));
+                staged.Write(content);
                 staged.Flush(flushToDisk: true);
             }
 
@@ -189,16 +191,25 @@ public sealed class FileRunStore(string directory) : IRunStore
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            if (File.Exists(markerPath) && temporary is not null)
+            if (temporary is not null && IsOwnMarker(markerPath, content))
             {
-                // The move failed because a marker appeared under our lock (only a hand-made or legacy file can): keep it.
-                Release(lockPath, temporary);
-                reason = "this run id was already claimed by an earlier attempt: no resume";
+                // The move published our marker (the link) and then failed (removing the temporary name): the attempt is
+                // committed. Keep everything, the lock included (code review m-3); never resume.
+                reason = "the attempt marker was published but the claim did not finish: the attempt is committed; no resume, operator reconciliation required";
                 return null;
             }
 
-            Release(lockPath, temporary);
-            reason = "the claim failed before its marker was published; nothing was claimed and nothing is left behind: the claim may be retried";
+            if (File.Exists(markerPath) && temporary is not null)
+            {
+                // The move failed because a marker appeared under our lock (only a hand-made or legacy file can): keep it.
+                reason = "this run id was already claimed by an earlier attempt: no resume" + Release(lockPath, temporary, runId);
+                return null;
+            }
+
+            var cleanup = Release(lockPath, temporary, runId);
+            reason = cleanup.Length == 0
+                ? "the claim failed before its marker was published; nothing was claimed and nothing is left behind: the claim may be retried"
+                : "the claim failed before its marker was published; nothing was claimed" + cleanup;
             return null;
         }
 
@@ -219,15 +230,40 @@ public sealed class FileRunStore(string directory) : IRunStore
         return new FileRunAttempt(journal);
     }
 
-    /// <summary>Removes this claimant's own temporary file and lock; never a marker, a journal or another claimant's file.</summary>
-    private static void Release(string lockPath, string? temporary)
+    /// <summary>
+    /// Removes this claimant's own temporary file and lock; never a marker, a journal or another claimant's file. Best effort
+    /// (code review m-2): a failed removal never escapes; it is reported in the reason, and the lock that remains blocks only
+    /// this run id (fail-closed).
+    /// </summary>
+    private static string Release(string lockPath, string? temporary, string runId)
     {
-        if (temporary is not null)
+        try
         {
-            File.Delete(temporary);
-        }
+            if (temporary is not null)
+            {
+                File.Delete(temporary);
+            }
 
-        File.Delete(lockPath);
+            File.Delete(lockPath);
+            return "";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return $"; cleanup also failed ({ex.GetType().Name}): remove claim-{runId}.lock and any .claim-{runId}-*.tmp manually after reconciliation";
+        }
+    }
+
+    /// <summary>Whether the published marker is exactly the one this claimant staged (byte-identical).</summary>
+    private static bool IsOwnMarker(string markerPath, byte[] content)
+    {
+        try
+        {
+            return File.Exists(markerPath) && File.ReadAllBytes(markerPath).AsSpan().SequenceEqual(content);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true; // cannot tell: treat it as committed (fail-closed; nothing is removed)
+        }
     }
 
     public static JournalTotals Reconcile(string journalPath) => JournalReader.Totals(File.ReadAllLines(journalPath));

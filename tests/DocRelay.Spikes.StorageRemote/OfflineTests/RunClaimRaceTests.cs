@@ -70,13 +70,53 @@ public sealed class RunClaimRaceTests
     }
 
     [Fact]
-    public void A_reader_holding_the_lock_or_the_marker_open_cannot_make_the_creator_lose_and_it_wins_exactly_once()
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void A_cleanup_that_also_fails_is_reported_in_the_reason_and_never_escapes()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // the read-only directory below is a Unix permission
+        }
+
+        var dir = TempDirectory();
+        try
+        {
+            // The claim fails before publication, and its cleanup cannot remove anything (the directory became read-only).
+            var failing = new FileRunStore(dir)
+            {
+                Hooks = new ClaimHooks(BeforePublish: (_, _) =>
+                {
+                    File.SetUnixFileMode(dir, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+                    throw new IOException("injected before publication");
+                }),
+            };
+            Assert.Null(failing.TryClaim(Synthetic.RunId, Manifest, Synthetic.Now, out var reason));
+            Assert.Contains("cleanup also failed", reason, StringComparison.Ordinal);
+            Assert.Contains($"claim-{Synthetic.RunId}.lock", reason, StringComparison.Ordinal);
+            File.SetUnixFileMode(dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+            // Fail-closed: the lock that stayed keeps this run id refused; nothing was published.
+            Assert.False(File.Exists(Path.Combine(dir, $"attempt-{Synthetic.RunId}.json")));
+            Assert.Null(new FileRunStore(dir).TryClaim(Synthetic.RunId, Manifest, Synthetic.Now, out var again));
+            Assert.Contains("interrupted before its marker was published", again, StringComparison.Ordinal);
+        }
+        finally
+        {
+            File.SetUnixFileMode(dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void A_reader_holding_the_lock_or_the_marker_open_cannot_affect_the_later_steps_and_the_creator_wins_exactly_once()
     {
         var dir = TempDirectory();
         var held = new List<FileStream>();
         try
         {
-            // The defect's shape: another process holds a shared lock on the creator's file right after its create.
+            // Not the defect's exact moment (inside the creator's FileStream constructor, which no hook can reach; code review
+            // m-1): readers holding the lock file and the published marker open must not affect the later steps. The defect's
+            // window is closed structurally (the next test) and by the exactly-one-winner test.
             var store = new FileRunStore(dir)
             {
                 Hooks = new ClaimHooks(
@@ -95,6 +135,27 @@ public sealed class RunClaimRaceTests
         finally
         {
             held.ForEach(static s => s.Dispose());
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void The_scan_never_opens_a_claim_lock_or_a_staged_marker()
+    {
+        var dir = TempDirectory();
+        try
+        {
+            // The defect needed a scanner to open the creator's file. The scan's glob must never match the claim's own files.
+            File.WriteAllBytes(Path.Combine(dir, $"claim-{Synthetic.RunId}.lock"), []);
+            File.WriteAllBytes(Path.Combine(dir, $".claim-{Synthetic.RunId}-0123456789abcdef0123456789abcdef.tmp"), []);
+            File.WriteAllBytes(Path.Combine(dir, $"attempt-{OtherRunId}.json"), []);
+            Assert.Equal([$"attempt-{OtherRunId}.json"], Directory.EnumerateFiles(dir, "attempt-*.json").Select(Path.GetFileName));
+            var source = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "Execution", "RunStore.cs"));
+            Assert.Single(System.Text.RegularExpressions.Regex.Matches(source, "EnumerateFiles\\("));
+            Assert.Contains("EnumerateFiles(directory, \"attempt-*.json\")", source, StringComparison.Ordinal);
+        }
+        finally
+        {
             Directory.Delete(dir, recursive: true);
         }
     }
@@ -213,21 +274,35 @@ public sealed class RunClaimRaceTests
                 var dir = Directory.CreateDirectory(Path.Combine(root, round.ToString(System.Globalization.CultureInfo.InvariantCulture))).FullName;
                 var claims = new RunAttempt?[Claimants];
                 var reasons = new string?[Claimants];
+                var errors = new Exception?[Claimants];
                 using var start = new Barrier(Claimants);
                 var threads = Enumerable.Range(0, Claimants).Select(i => new Thread(() =>
                 {
-                    start.SignalAndWait();
-                    claims[i] = new FileRunStore(dir).TryClaim(Synthetic.RunId, Manifest, Synthetic.Now, out reasons[i]);
+                    try
+                    {
+                        start.SignalAndWait();
+                        claims[i] = new FileRunStore(dir).TryClaim(Synthetic.RunId, Manifest, Synthetic.Now, out reasons[i]);
+                    }
+                    catch (Exception ex)
+                    {
+                        errors[i] = ex; // reported below instead of taking the test host down (code review n-1)
+                    }
                 })).ToList();
                 threads.ForEach(static t => t.Start());
                 threads.ForEach(static t => t.Join());
-
-                Assert.True(claims.Count(static c => c is not null) == 1, $"round {round}: {claims.Count(static c => c is not null)} winners");
-                Assert.DoesNotContain(reasons, static r => r is not null && r.Contains("unreadable", StringComparison.Ordinal));
-                Assert.DoesNotContain(Files(dir), static f => f.EndsWith(".tmp", StringComparison.Ordinal));
-                foreach (var claim in claims)
+                try
                 {
-                    claim?.Dispose();
+                    Assert.DoesNotContain(errors, static e => e is not null);
+                    Assert.True(claims.Count(static c => c is not null) == 1, $"round {round}: {claims.Count(static c => c is not null)} winners");
+                    Assert.DoesNotContain(reasons, static r => r is not null && r.Contains("unreadable", StringComparison.Ordinal));
+                    Assert.DoesNotContain(Files(dir), static f => f.EndsWith(".tmp", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    foreach (var claim in claims)
+                    {
+                        claim?.Dispose();
+                    }
                 }
             }
         }
