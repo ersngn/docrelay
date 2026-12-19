@@ -1,7 +1,7 @@
 {
   "id": "CR-W02-01",
   "story": "W02",
-  "pullRequest": 0,
+  "pullRequest": 79,
   "approvedBy": "owner (W02 design revision 3 approval, 2026-12-19: \"Approve OD-W02-1 ... Retention remains nullable and read-only. D-03 remains unresolved ... Scope the contract compatibility exception precisely to the approved retention change, and retire the previous exception according to repository policy\"; ADR-023)",
   "approvedOn": "2026-12-19",
   "reason": "SettingsView.retentionDays becomes nullable (null = not configured) because PRD/SAD D-03 is open and workspace.settings.retention_days is nullable (ADR-015 A9.2 D-3; ADR-023 OD-W02-1); it stays required and read-only. SettingsView is shared by three operations, so the one schema change yields one finding each: getWorkspaceSettings and updateWorkspaceSettings (implemented in W02-T01, no client before this change) and P01's updateRetention (never implemented, no client, not in the portal gateway). No other operation or property changes.",
