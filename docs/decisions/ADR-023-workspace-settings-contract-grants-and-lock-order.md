@@ -1,13 +1,14 @@
 # ADR-023: Workspace settings — retention nullability, narrowed grants, lock order and the workspace tag
 
 - **Status:** **Accepted** (owner, 2026-12-19) with the W02 design revision 3
-  (`ef4cfb803b4c36c31a3b81c28f103224a18db3de`, baseline `main` `320458a`) and its clarifications (`W02.md` §12).
-  Implemented by W02-T01.
+  (`ef4cfb803b4c36c31a3b81c28f103224a18db3de`, baseline `main` `320458a`) and its clarifications (`W02.md` §12);
+  decision 8 added by owner decision the same day (W02-T01 security review H-1). Implemented by W02-T01.
 - **Story:** W02 "Workspace ayarları" (OD-W02-1 to OD-W02-7).
 - **Amends:** `openapi.yaml` `SettingsView.retentionDays` (compatibility exception CR-W02-01); ADR-015 §3's W02 grant row
   and Amendment A9's D-23 ("W02 must keep this composition"); `API_Specification.md` and `endpoint_catalog.csv` texts of
   `createWorkspace`, `updateWorkspace`, `getWorkspaceSettings`, `updateWorkspaceSettings`. CR-T03-01 is retired (its
-  lifecycle: removed by the next contract change).
+  lifecycle: removed by the next contract change). Decision 8 supersedes in part the W04 and H04 scope amendments
+  (`dependency_amendments.csv`) and C01 §5.3/§10.4.
 
 ## Decisions
 
@@ -45,6 +46,20 @@
    `recipient_locale`, the reminder default and retention per the reference schema); once activated, no collection, link,
    reminder, delivery or retention path reads workspace settings, time zone or locale; any future Workspaces port exposing
    settings is creation-time only. The collection-level invariant is **not** verified by W02; K01 must prove it.
+
+8. **Supersession of the 2026-12-10 registry rule (owner decision, 2026-12-19, W02-T01 security review H-1).** The W04 and
+   H04 scope amendments (`dependency_amendments.csv`) and C01 §5.3/§10.4 said "never grant `docrelay_app` UPDATE or
+   row-lock privileges on `workspace.workspaces`", and let H04's status change run "in any order relative to membership
+   rows". Superseded as follows; everything else in those obligations stays binding:
+   - `docrelay_app` may UPDATE exactly the five columns of decision 4 and **never `status`** (nor billing, slug or region).
+     No runtime role can change a workspace's status under a running mutation, which is what the C01 accepted limitation
+     relied on; the DB-CAT-02 tripwire now pins exactly that and the five columns.
+   - A registry row lock is taken only `FOR NO KEY UPDATE` (compatible with every tenant foreign-key `KEY SHARE`), never
+     `FOR UPDATE`, `DELETE` or a key-changing update. Every row lock is raw SQL, so a new one is caught by the reviewed
+     raw-SQL inventory test (`Runtime_raw_sql_matches_the_reviewed_inventory_exactly`).
+   - **W04 and H04 follow decision 5**: the registry first, then memberships (H04's status change and any transfer lock or
+     update the registry row before touching a membership row); "in any order" no longer holds. H04 adds the deadlock test
+     against `updateWorkspace` (LK-1 is the transfer-shaped precedent).
 
 ## Consequences
 
