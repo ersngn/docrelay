@@ -103,14 +103,30 @@ public sealed class ContactDatabaseSecurityTests(PostgresFixture fixture) : IAsy
         Assert.Equal(0L, await Admin.ScalarAsync<long>(db, "SELECT count(*) FROM pg_trigger WHERE tgrelid = 'contacts.contacts'::regclass AND NOT tgisinternal"));
     }
 
-    /// <summary>DB-CAT-02 (architect m-5): the tripwire for the accepted workspace-status limitation, and RS-37's grant.</summary>
+    /// <summary>
+    /// DB-CAT-02 (architect m-5): the tripwire for the accepted workspace-status limitation (RS-37 reads the registry status
+    /// without a lock), and RS-37's grant. W02 (ADR-023) grants docrelay_app UPDATE on exactly five registry columns, never
+    /// <c>status</c>, so no runtime role can still change a workspace's status under a running mutation.
+    /// </summary>
     [Fact]
-    public async Task DB_CAT_02_no_runtime_role_can_update_the_registry_and_the_app_keeps_its_membership_column_update()
+    public async Task DB_CAT_02_no_runtime_role_can_update_the_registry_status_and_the_app_keeps_its_membership_column_update()
     {
         foreach (var role in new[] { "docrelay_app", "docrelay_control", "docrelay_mailer", "docrelay_scheduler" })
         {
+            Assert.False(await Admin.ScalarAsync<bool>(db, "SELECT has_column_privilege($1, 'workspace.workspaces', 'status', 'UPDATE')", role), role);
+        }
+
+        foreach (var role in new[] { "docrelay_control", "docrelay_mailer", "docrelay_scheduler" })
+        {
             Assert.False(await Admin.ScalarAsync<bool>(db, "SELECT has_any_column_privilege($1, 'workspace.workspaces', 'UPDATE')", role), role);
         }
+
+        Assert.Equal(["locale", "name", "time_zone", "updated_at", "version"], await Admin.ColumnAsync<string>(db, """
+            SELECT a.attname::text FROM pg_attribute a
+            WHERE a.attrelid = 'workspace.workspaces'::regclass AND a.attnum > 0 AND NOT a.attisdropped
+              AND has_column_privilege('docrelay_app', 'workspace.workspaces', a.attname, 'UPDATE')
+            ORDER BY 1
+            """));
 
         Assert.True(await Admin.ScalarAsync<bool>(db, "SELECT has_column_privilege('docrelay_app', 'workspace.memberships', 'status', 'UPDATE')"));
     }
