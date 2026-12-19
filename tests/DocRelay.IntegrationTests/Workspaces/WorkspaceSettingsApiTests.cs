@@ -261,6 +261,52 @@ public sealed class WorkspaceSettingsApiTests(PostgresFixture fixture) : IAsyncL
         Assert.Equal(HttpStatusCode.Forbidden, viewerInvalid.StatusCode);
     }
 
+    /// <summary>
+    /// Security review L-1..L-3: the settings PATCH has the same edge and precedence as the workspace PATCH. No CSRF is 403,
+    /// anonymous 401, a suspended or other-tenant caller 404 (never 412 or 422), a Viewer 403 (never 412 or 422); the
+    /// reminder rule's 422 is reachable only after authorization, so it reveals nothing to a non-manager.
+    /// </summary>
+    [Fact]
+    public async Task PR_1_the_settings_patch_has_the_same_edge_and_precedence()
+    {
+        var viewer = await _kit.MemberAsync("viewer");
+        var suspended = await _kit.MemberAsync("admin", "suspended");
+        var (stranger, _) = await _kit.OtherWorkspaceAsync();
+        const string Stale = "\"v1.AAAAAAAAAAAAAAAAAAAAAAAA\"";
+        var before = await _kit.StateAsync();
+        var withReminder = new Dictionary<string, object?> { ["defaultReminderPolicyId"] = Guid.CreateVersion7().ToString("D") };
+        var tag = await _kit.SettingsTagAsync(_kit.Owner.Browser);
+
+        using (var noCsrf = await _kit.PatchSettingsAsync(_kit.Owner.Browser, new Dictionary<string, object?> { ["defaultAccessPolicy"] = "email_otp" }, tag, withCsrf: false))
+        {
+            Assert.Equal((HttpStatusCode.Forbidden, "CSRF_INVALID"), (noCsrf.StatusCode, await CodeAsync(noCsrf)));
+        }
+
+        var anonymous = await SessionBrowser.OpenAsync(_kit.Host);
+        using (var unauthenticated = await anonymous.SendAsync(HttpMethod.Patch, _kit.SettingsPath(), new Dictionary<string, object?> { ["defaultAccessPolicy"] = "email_otp" },
+                   headers: new Dictionary<string, string> { ["If-Match"] = tag }))
+        {
+            Assert.Equal(HttpStatusCode.Unauthorized, unauthenticated.StatusCode);
+        }
+
+        foreach (var outsider in new[] { suspended, stranger })
+        {
+            foreach (var body in new object[] { withReminder, new Dictionary<string, object?> { ["defaultAccessPolicy"] = "email_otp" } })
+            {
+                using var hidden = await _kit.PatchSettingsAsync(outsider.Browser, body, Stale);
+                Assert.Equal((HttpStatusCode.NotFound, "NOT_FOUND"), (hidden.StatusCode, await CodeAsync(hidden)));
+            }
+        }
+
+        foreach (var body in new object[] { withReminder, new Dictionary<string, object?> { ["defaultAccessPolicy"] = "email_otp" } })
+        {
+            using var refused = await _kit.PatchSettingsAsync(viewer.Browser, body, Stale);
+            Assert.Equal((HttpStatusCode.Forbidden, "FORBIDDEN"), (refused.StatusCode, await CodeAsync(refused)));
+        }
+
+        Assert.Equal(before, await _kit.StateAsync());
+    }
+
     // ---------- settings ----------
 
     [Fact]
