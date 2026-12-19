@@ -138,6 +138,24 @@
       ],
       "verification": "Post-merge main push runs: 50017115130 on 043ca83 (T02-T01), 50314845845 on 062cfed (T02-T02), 50343819793 on 1e33f8d (T02-T03), CI gate success. Each merge tree equals its reviewed head (7a4ab33, 40a5171, 4b9dffa). PR CI: #70 49905795867 attempt 3 and 49932777551; #72 50302033723 and 50303677579; #73 50329250083 and 50331178341 (the nine Templates journeys ran in identity-e2e, 45 passed). Negative controls: T02-T01 as recorded in T02-T01.md, T02-T02 20/20, T02-T03 18/18.",
       "laterNote": "Not closed by T02: production readiness (T02.md §22.16 and T02-T01.md §21.3: GW-1 transport-level abort propagation for the portal gateway and the production edge (O-1 accepted dev-only), M-1 and m-1 residuals, SR-m2 item 6, HTTP/2, HTTP/3 and proxy residuals, production sizing, Npgsql client timeout classification, pre-header headroom, heap pressure, missing Connection: close, resilience); before production release: unsaved-changes protection for browser Back navigation (R-4 accepted dev-only); T02-T02 residuals R-3, R-5, R-6; search fold alignment with Contacts D07 before MVP release; T03 and K01 obligations (T02.md §23.5). PR #73's MEDIUM risk is a package-specific exception, not a change to the CI-workflow risk classification."
+    },
+    "T03": {
+      "evidence": "docs/evidence/T03.md",
+      "pr": "#75, #76, #77",
+      "mergedCommit": "45e18aa608975ede1491c78dc6f557fe67bdd8a3",
+      "taskPrs": {
+        "T03-T01": "#75 2d5e34591d3825dc675ea95fb70ac19a5249a963",
+        "T03-T02": "#76 7b763a3fd70cbad4a52be901bb97137a3f3ddaee",
+        "T03-T03": "#77 45e18aa608975ede1491c78dc6f557fe67bdd8a3"
+      },
+      "scope": "Owner-approved T03 design (revision 5, 2026-12-18, 998ef89; ADR-022 Accepted with CR-T03-01): publishTemplate (in-place promotion of the open draft with the version name snapshot, If-Match plus the publish-only X-Template-If-Match, both bound to idempotency), archiveTemplate (terminal, template-only) and duplicateTemplate (a new draft-only template from one consistent latest revision); the TemplatePublishing migration with policies, grants, the template guard and the field-write guard; publish and duplicate in the admission envelope; the portal gateway allow-list for the three operations; BUS-11 and BUS-12 publish, archive and duplicate with the reviewed-tag rule; real-stack snapshot verification. K01 (selection inside collections) is not part of T03. No admission number or calibration changed.",
+      "criteria": [
+        "Published sürüm değiştirilemez — IMM-1..7 (IMM-5: response bytes, ETag and stored row identical through every later operation; IMM-6 race with an uncommitted publish), PUB-1..10, PTR-1..3, CNC-P1..P6, CAT-1; UI TJ10, TJ12, TJ13; deployed stack SJ1",
+        "Clone bağımsız draft açar — DUP-1..8 (DUP-1b snapshot name, DUP-3 independence both ways, DUP-6 one consistent revision); UI TJ14, TJ15",
+        "Archive yeni seçimden kalkar ama geçmiş referans korunur — ARC-1..6 (ARC-2 every write 409, history unchanged; ARC-3 default list; ARC-4 irreversible); UI TJ14; deployed stack SJ1 (versions and history unchanged after archive; another tenant 404 decided by the API). Selection inside collections is a K01 obligation"
+      ],
+      "verification": "Post-merge main push runs: 50389224220 on 2d5e345 (T03-T01; full cross-stack), 50400471067 on 7b763a3 (T03-T02), 50468469663 on 45e18aa (T03-T03), CI gate success. Each merge tree equals its reviewed head (969904c, 414c698, 8fff441). PR CI: #75 50378960083 and 50381213307; #76 50396449371 and 50400444400; #77 50467764764 and 50468451027. Negative controls: T03-T01 19/19 (T03-T01.md), T03-T02 13/13 unit and 3/3 UI, T03-T03 2/2.",
+      "laterNote": "Not closed by T03: K01 obligations (T03.md §9 downstream obligations: select only non-archived templates and published versions by id, never a draft; no locking read of published versions; snapshot materialization per Database_Design.md; no K01 route updates or deletes template rows); production readiness (T02.md §22.16 and T02-T01.md §21.3, including O-1/GW-1) and R-4 before production release; follow-up: TJ16's 404 legs do not prove the API made the decision (T03-T03 security review L-1); accepted residual T03-T02 m-2 (a second duplicate after closing the dialog on an unknown outcome); MIG-1 full T02 catalog comparison after Down not done (T03-T01.md §8)."
     }
   },
   "blocked": {},
