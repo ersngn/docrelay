@@ -107,3 +107,47 @@ test("a 200 without a tag or with an unexpected body is not a success; a thrown 
   assert.deepEqual(await down.workspace("en"), { ok: false, failure: { kind: "network" }, requestSent: true });
   assert.deepEqual(await down.updateWorkspace({ name: "x" }, TAG, "en"), { ok: false, failure: { kind: "network" }, requestSent: false });
 });
+
+test("isStale and isAmbiguous over every failure kind; the notice never calls an unsent change unconfirmed (review m-1, m-2, m-5)", async () => {
+  const { isAmbiguous, isStale } = await import("../lib/workspaces/settingsApi.ts");
+  const { failureNotice } = await import("../lib/workspaces/settingsNotices.ts");
+  const { settings } = await import("../lib/i18n/messages/settings.ts");
+  const copy = settings.en;
+  const kinds = ["validation", "domainValidation", "forbidden", "notFound", "versionMismatch", "preconditionRequired", "rateLimited", "sessionExpired",
+    "invalidCredentials", "unauthenticated", "unavailable", "network", "unexpected"] as const;
+  const failure = (kind: (typeof kinds)[number]) => (kind === "validation" || kind === "domainValidation" ? { kind, fields: [] } : kind === "rateLimited" ? { kind, retryAfterSeconds: null } : { kind }) as Parameters<typeof isStale>[0];
+  assert.deepEqual(kinds.filter((k) => isStale(failure(k))), ["versionMismatch", "preconditionRequired"]);
+  assert.deepEqual(kinds.filter((k) => isAmbiguous(failure(k))), ["unavailable", "network", "unexpected"]);
+
+  // Stale: keep the input, offer the latest values (sent or not).
+  assert.deepEqual(failureNotice(failure("versionMismatch"), true, false, copy), { tone: "warning", title: copy.failures.staleTitle, text: copy.failures.stale, reload: true });
+  // Sent without a definite answer: not confirmed, offer the latest values; never "saved".
+  assert.deepEqual(failureNotice(failure("unavailable"), true, false, copy), { tone: "warning", title: copy.failures.ambiguousTitle, text: copy.failures.ambiguous, reload: true });
+  // Not sent: a plain error, no reload (saving again is safe).
+  assert.deepEqual(failureNotice(failure("network"), false, false, copy), { tone: "error", text: copy.failures.notSent });
+  // A 400 with no field shown gets the generic text; with a field, the "check the fields" text.
+  assert.equal(failureNotice(failure("validation"), true, false, copy).text, copy.failures.notSaved);
+  assert.equal(failureNotice(failure("validation"), true, true, copy).text, copy.failures.validation);
+  // A session that ended while the form was open.
+  assert.equal(failureNotice(failure("unauthenticated"), true, false, copy).text, copy.failures.sessionExpired);
+  for (const k of kinds) assert.notEqual(failureNotice(failure(k), true, false, copy).tone, "success", k);
+});
+
+test("a CSRF read that fails means the PATCH was never sent", async () => {
+  const api = createSettingsApi(ID, (async (input: RequestInfo | URL) => {
+    if (String(input instanceof Request ? input.url : input).endsWith("/auth/csrf")) throw new TypeError("offline");
+    return json(200, WORKSPACE, { etag: TAG });
+  }) as typeof fetch, "https://portal.test");
+  assert.deepEqual(await api.updateSettings({ defaultAccessPolicy: "email_otp" }, TAG, "en"), { ok: false, failure: { kind: "network" }, requestSent: false });
+});
+
+test("an answer about another workspace is unexpected, never shown or kept as the next tag (security review L-1)", async () => {
+  const other = { ...WORKSPACE, id: "01a28d6e-ffc2-7887-ae4c-6d374fb01600" };
+  const api = createSettingsApi(ID, recorder((url) => url.endsWith("/settings")
+    ? json(200, { ...SETTINGS, workspaceId: other.id }, { etag: TAG })
+    : json(200, other, { etag: TAG })).send, "https://portal.test");
+  assert.deepEqual(await api.workspace("en"), { ok: false, failure: { kind: "unexpected" }, requestSent: true });
+  assert.deepEqual(await api.settings("en"), { ok: false, failure: { kind: "unexpected" }, requestSent: true });
+  const upper = createSettingsApi(ID.toUpperCase(), recorder(() => json(200, WORKSPACE, { etag: TAG })).send, "https://portal.test");
+  assert.equal((await upper.workspace("en")).ok, true); // ids compare case-insensitively
+});

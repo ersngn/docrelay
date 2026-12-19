@@ -68,6 +68,9 @@ test("the workspaces gateway is an allow-list: other methods, paths and query ke
     ["GET", `/api/v1/workspaces/${W}/Settings`],
     ["PUT", `/api/v1/workspaces/${W}/retention`],
     ["GET", `/api/v1/workspaces/${W}/settings%2Fdata`],
+    ["HEAD", `/api/v1/workspaces/${W}/settings`],
+    ["OPTIONS", `/api/v1/workspaces/${W}/settings`],
+    ["PATCH", `/api/v1/workspaces/${W}/settings?x=1`],
     // C01-T02 Contacts (security review R1/R2): only the six operations; encoded separators, dot segments, case, other
     // methods, a query on a mutation, groupId and HEAD all fail closed through the real Next.js route.
     ["GET", `/api/v1/workspaces/${W}/contacts/${C}%2Farchive`],

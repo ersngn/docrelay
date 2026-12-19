@@ -81,6 +81,10 @@ export function createSettingsApi(workspaceId: string, send: typeof fetch = (...
   const client = createClient<paths>({ baseUrl: `${origin}/api/v1`, credentials: "same-origin", cache: "no-store", fetch: send });
   const path = { workspaceId };
   let csrfToken: string | null = null;
+  // Security review L-1: an answer about another workspace is never shown or used as the next If-Match.
+  const requested = workspaceId.toLowerCase();
+  const ownWorkspace = (value: unknown): value is WorkspaceView => isWorkspaceView(value) && value.id.toLowerCase() === requested;
+  const ownSettings = (value: unknown): value is SettingsView => isSettingsView(value) && value.workspaceId.toLowerCase() === requested;
 
   async function csrf(locale: Locale): Promise<string | IdentityFailure> {
     if (csrfToken !== null) return csrfToken;
@@ -128,25 +132,25 @@ export function createSettingsApi(workspaceId: string, send: typeof fetch = (...
 
   return {
     workspace(locale: Locale, signal?: AbortSignal): Promise<SettingsResult<WorkspaceView>> {
-      return read(() => client.GET("/workspaces/{workspaceId}", { params: { path, header: { "Accept-Language": locale } }, signal }), isWorkspaceView);
+      return read(() => client.GET("/workspaces/{workspaceId}", { params: { path, header: { "Accept-Language": locale } }, signal }), ownWorkspace);
     },
 
     settings(locale: Locale, signal?: AbortSignal): Promise<SettingsResult<SettingsView>> {
-      return read(() => client.GET("/workspaces/{workspaceId}/settings", { params: { path, header: { "Accept-Language": locale } }, signal }), isSettingsView);
+      return read(() => client.GET("/workspaces/{workspaceId}/settings", { params: { path, header: { "Accept-Language": locale } }, signal }), ownSettings);
     },
 
     updateWorkspace(body: WorkspaceUpdate, ifMatch: string, locale: Locale): Promise<SettingsResult<WorkspaceView>> {
       return mutate(locale, (token) => client.PATCH("/workspaces/{workspaceId}", {
         params: { path, header: { "Accept-Language": locale, "X-CSRF-Token": token, "If-Match": ifMatch } },
         body,
-      }), isWorkspaceView);
+      }), ownWorkspace);
     },
 
     updateSettings(body: SettingsUpdate, ifMatch: string, locale: Locale): Promise<SettingsResult<SettingsView>> {
       return mutate(locale, (token) => client.PATCH("/workspaces/{workspaceId}/settings", {
         params: { path, header: { "Accept-Language": locale, "X-CSRF-Token": token, "If-Match": ifMatch } },
         body,
-      }), isSettingsView);
+      }), ownSettings);
     },
   };
 }

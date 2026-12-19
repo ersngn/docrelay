@@ -103,9 +103,13 @@ test("SET2 [en] a member and a viewer have no Settings entry, get the not-found 
     if (role === "member") await shot(other.page, testInfo, "en-settings-member-not-found");
     const write = await gateway(other.page, "PATCH", `/api/v1/workspaces/${workspaceId}`, { body: { name: "Taken" }, ifMatch: workspaceTag });
     expect(`${write.status} ${String(write.body?.code)}`).toBe("403 FORBIDDEN");
+    const settingsTag = (await gateway(other.page, "GET", `/api/v1/workspaces/${workspaceId}/settings`)).etag!; // workspace.read
+    const defaults = await gateway(other.page, "PATCH", `/api/v1/workspaces/${workspaceId}/settings`, { body: { defaultAccessPolicy: "email_otp" }, ifMatch: settingsTag });
+    expect(`${defaults.status} ${String(defaults.body?.code)}`).toBe("403 FORBIDDEN");
     await other.context.close();
   }
   expect((await gateway(page, "GET", `/api/v1/workspaces/${workspaceId}`)).body!.name).toBe("Restricted Studio");
+  expect((await gateway(page, "GET", `/api/v1/workspaces/${workspaceId}/settings`)).body!.defaultAccessPolicy).toBe("link_only");
 });
 
 test("SET3 [tr] a change made elsewhere: the stale save keeps the user's input, nothing is overwritten, Load latest shows the new values", async ({ page, context, browser }, testInfo) => {
@@ -136,3 +140,43 @@ test("SET3 [tr] a change made elsewhere: the stale save keeps the user's input, 
   await page.locator("[data-settings-save=defaults]").click();
   await expect(notice(page, "defaults")).toContainText(t.defaults.saved);
 });
+
+test("SET4 [en] an admin uses the page; an unsent change and an unconfirmed one are never shown as saved", async ({ page, context, browser }, testInfo) => {
+  await asClient(context, testInfo, "owner");
+  const t = settings.en;
+  const { workspaceId } = await ownerWithWorkspace(page, "en", "Admin Studio");
+  const admin = await member(browser, testInfo, workspaceId, "admin", "en");
+  await admin.page.goto(`/en/w/${workspaceId}`);
+  await admin.page.getByRole("link", { name: shell.en.nav.settings }).click();
+  await expect(admin.page.locator("[data-settings-name]")).toHaveValue("Admin Studio");
+
+  // Not sent (the CSRF read fails before the PATCH): a plain error, no "Load latest", the input kept.
+  await admin.page.route("**/api/v1/auth/csrf", (route) => route.abort());
+  await admin.page.getByRole("radio", { name: t.defaults.accessOptions.email_otp.label }).check();
+  await admin.page.locator("[data-settings-save=defaults]").click();
+  await expect(notice(admin.page, "defaults")).toContainText(t.failures.notSent);
+  await expect(admin.page.locator("[data-settings-load-latest=defaults]")).toHaveCount(0);
+  await expect(admin.page.getByRole("radio", { name: t.defaults.accessOptions.email_otp.label })).toBeChecked();
+  await admin.page.unroute("**/api/v1/auth/csrf");
+
+  // Sent without a definite answer (the browser sees a 503 although the API applied it): "not confirmed", never "saved".
+  await admin.page.route(`**/api/v1/workspaces/${workspaceId}/settings`, async (route) => {
+    if (route.request().method() !== "PATCH") return route.fallback();
+    await route.fetch(); // the API applies the change
+    await route.fulfill({ status: 503, contentType: "application/problem+json", body: JSON.stringify({ code: "SERVICE_UNAVAILABLE", status: 503 }) });
+  });
+  await admin.page.locator("[data-settings-save=defaults]").click();
+  await expect(notice(admin.page, "defaults")).toContainText(t.failures.ambiguous);
+  await expect(admin.page.locator("[data-settings-notice=defaults]")).not.toContainText(t.defaults.saved);
+  await shot(admin.page, testInfo, "en-settings-not-confirmed");
+  await admin.page.unroute(`**/api/v1/workspaces/${workspaceId}/settings`);
+  await admin.page.locator("[data-settings-load-latest=defaults]").click();
+  await expect(admin.page.getByRole("radio", { name: t.defaults.accessOptions.email_otp.label })).toBeChecked(); // it had been applied
+
+  // The admin saves the workspace form normally.
+  await admin.page.locator("[data-settings-name]").fill("Admin Renamed");
+  await admin.page.locator("[data-settings-save=workspace]").click();
+  await expect(notice(admin.page, "workspace")).toContainText(t.workspace.saved);
+  await admin.context.close();
+});
+

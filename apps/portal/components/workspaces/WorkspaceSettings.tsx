@@ -13,11 +13,13 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import type { FieldFailure } from "../../lib/auth/identityApi.ts";
 import type { Locale } from "../../lib/i18n/locales.ts";
 import type { SettingsMessages } from "../../lib/i18n/messages/settings.ts";
-import { createSettingsApi, isAmbiguous, isStale, type SettingsFailure, type SettingsResult, type SettingsView, type WorkspaceView } from "../../lib/workspaces/settingsApi.ts";
+import { createSettingsApi, type SettingsFailure, type SettingsResult, type SettingsView, type WorkspaceView } from "../../lib/workspaces/settingsApi.ts";
+import { failureNotice, failureText, type Notice } from "../../lib/workspaces/settingsNotices.ts";
 import {
   defaultsChanges,
   defaultsValues,
   fieldErrorKey,
+  normalizedName,
   workspaceChanges,
   workspaceValues,
   type DefaultsValues,
@@ -28,7 +30,6 @@ import { useHydrated } from "../auth/useHydrated.ts";
 import { useUnsavedChanges } from "../templates/useUnsavedChanges.tsx";
 
 type Loaded<T> = { value: T; etag: string };
-type Notice = { tone: "success" | "info" | "warning" | "error"; title?: string; text: string; reload?: boolean };
 type WorkspaceField = "name" | "locale" | "timeZone";
 type Which = "both" | "workspace" | "settings";
 type Fetched = [SettingsResult<WorkspaceView> | null, SettingsResult<SettingsView> | null];
@@ -68,6 +69,9 @@ export function WorkspaceSettings({
   const [defaultsNotice, setDefaultsNotice] = useState<Notice | null>(null);
   const [savingWs, setSavingWs] = useState(false);
   const [savingDefaults, setSavingDefaults] = useState(false);
+  const [defaultsError, setDefaultsError] = useState(false);
+  /** A save or a "Load latest values" is in flight: one at a time (code review m-3); the fields are locked meanwhile (m-4). */
+  const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
   const wsNoticeRef = useRef<HTMLDivElement>(null);
   const defaultsNoticeRef = useRef<HTMLDivElement>(null);
@@ -125,12 +129,17 @@ export function WorkspaceSettings({
   async function saveWorkspace(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (inFlight.current || workspace === null || ws === null) return;
+    if (normalizedName(ws.name) === "") {
+      setWsErrors({ name: "required" }); // the server's rule; answered without a request (review n-4)
+      return;
+    }
     const body = workspaceChanges(workspace.value, ws);
     if (body === null) {
       setWsNotice({ tone: "info", text: copy.workspace.noChanges });
       return;
     }
     inFlight.current = true;
+    setBusy(true);
     setSavingWs(true);
     setWsNotice(null);
     setWsErrors({});
@@ -146,9 +155,10 @@ export function WorkspaceSettings({
       }
       const fields = result.failure.kind === "validation" ? workspaceFieldErrors(result.failure.fields) : {};
       setWsErrors(fields);
-      setWsNotice(failureNotice(result.failure, copy));
+      setWsNotice(failureNotice(result.failure, result.requestSent, Object.keys(fields).length > 0, copy));
     } finally {
       inFlight.current = false;
+      setBusy(false);
       setSavingWs(false);
     }
   }
@@ -162,8 +172,10 @@ export function WorkspaceSettings({
       return;
     }
     inFlight.current = true;
+    setBusy(true);
     setSavingDefaults(true);
     setDefaultsNotice(null);
+    setDefaultsError(false);
     try {
       const result = await api.updateSettings(body, settings.etag, locale);
       if (result.ok) {
@@ -172,17 +184,34 @@ export function WorkspaceSettings({
         setDefaultsNotice({ tone: "success", text: copy.defaults.saved });
         return;
       }
-      setDefaultsNotice(failureNotice(result.failure, copy));
+      const fieldError = result.failure.kind === "validation" && result.failure.fields.some((f) => f.field === "defaultAccessPolicy");
+      setDefaultsError(fieldError);
+      setDefaultsNotice(failureNotice(result.failure, result.requestSent, fieldError, copy));
     } finally {
       inFlight.current = false;
+      setBusy(false);
       setSavingDefaults(false);
     }
   }
 
   async function loadLatest(which: "workspace" | "settings") {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
     (which === "workspace" ? setWsNotice : setDefaultsNotice)(null);
-    await load(which);
+    if (which === "settings") setDefaultsError(false);
+    try {
+      await load(which);
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
   }
+
+  /** An edit makes a success or info notice stale (review n-2); warnings and errors stay until acted on. */
+  const edited = (clear: typeof setWsNotice, notice: Notice | null) => {
+    if (notice?.tone === "success" || notice?.tone === "info") clear(null);
+  };
 
   const header = <PageHeader title={copy.title} description={copy.description} />;
   if (loadFailure !== null) {
@@ -224,7 +253,11 @@ export function WorkspaceSettings({
             required
             maxLength={400}
             value={ws.name}
-            onChange={(e) => setWs({ ...ws, name: e.target.value })}
+            disabled={busy}
+            onChange={(e) => {
+              setWs({ ...ws, name: e.target.value });
+              edited(setWsNotice, wsNotice);
+            }}
             error={wsErrors.name ? copy.errors.name[wsErrors.name] : undefined}
             data-settings-name
           />
@@ -238,7 +271,11 @@ export function WorkspaceSettings({
               required
               name="locale"
               value={ws.locale}
-              onValueChange={(value) => setWs({ ...ws, locale: value === "en" ? "en" : "tr" })}
+              disabled={busy}
+              onValueChange={(value) => {
+                setWs({ ...ws, locale: value === "en" ? "en" : "tr" });
+                edited(setWsNotice, wsNotice);
+              }}
               error={wsErrors.locale ? copy.errors.locale.invalid : undefined}
             />
             <p className="type-caption text-dr-muted" data-settings-note="locale">{copy.workspace.localeNote}</p>
@@ -251,7 +288,11 @@ export function WorkspaceSettings({
               required
               name="timeZone"
               value={ws.timeZone}
-              onValueChange={(value) => setWs({ ...ws, timeZone: value })}
+              disabled={busy}
+              onValueChange={(value) => {
+                setWs({ ...ws, timeZone: value });
+                edited(setWsNotice, wsNotice);
+              }}
               error={wsErrors.timeZone ? copy.errors.timeZone.invalid : undefined}
             />
             <p className="type-caption text-dr-muted" data-settings-note="timeZone">{copy.workspace.timeZoneNote}</p>
@@ -271,7 +312,7 @@ export function WorkspaceSettings({
             <dd className="type-caption text-dr-muted">{copy.workspace.billingNote}</dd>
           </dl>
           <div>
-            <Button type="submit" loading={savingWs} disabled={!hydrated || savingDefaults} data-settings-save="workspace">
+            <Button type="submit" loading={savingWs} disabled={!hydrated || busy} data-settings-save="workspace">
               {savingWs ? copy.workspace.saving : copy.workspace.save}
             </Button>
           </div>
@@ -287,7 +328,12 @@ export function WorkspaceSettings({
             legend={copy.defaults.accessLabel}
             name="defaultAccessPolicy"
             value={defaults.defaultAccessPolicy}
-            onValueChange={(value) => setDefaults({ defaultAccessPolicy: value === "email_otp" ? "email_otp" : "link_only" })}
+            disabled={busy}
+            error={defaultsError ? copy.errors.defaultAccessPolicy.invalid : undefined}
+            onValueChange={(value) => {
+              setDefaults({ defaultAccessPolicy: value === "email_otp" ? "email_otp" : "link_only" });
+              edited(setDefaultsNotice, defaultsNotice);
+            }}
             options={(["link_only", "email_otp"] as const).map((value) => ({
               value,
               label: copy.defaults.accessOptions[value].label,
@@ -305,7 +351,7 @@ export function WorkspaceSettings({
             <span className="type-caption text-dr-muted">{copy.defaults.retentionHint}</span>
           </div>
           <div>
-            <Button type="submit" loading={savingDefaults} disabled={!hydrated || savingWs} data-settings-save="defaults">
+            <Button type="submit" loading={savingDefaults} disabled={!hydrated || busy} data-settings-save="defaults">
               {savingDefaults ? copy.defaults.saving : copy.defaults.save}
             </Button>
           </div>
@@ -348,34 +394,4 @@ function workspaceFieldErrors(fields: readonly FieldFailure[]): Partial<Record<W
     if (field === "name" || field === "locale" || field === "timeZone") errors[field] = fieldErrorKey(code);
   }
   return errors;
-}
-
-function failureNotice(failure: SettingsFailure, copy: SettingsMessages): Notice {
-  if (isStale(failure)) return { tone: "warning", title: copy.failures.staleTitle, text: copy.failures.stale, reload: true };
-  if (isAmbiguous(failure)) return { tone: "warning", title: copy.failures.ambiguousTitle, text: copy.failures.ambiguous, reload: true };
-  return { tone: "error", text: failureText(failure, copy) };
-}
-
-function failureText(failure: SettingsFailure, copy: SettingsMessages): string {
-  switch (failure.kind) {
-    case "validation":
-      return copy.failures.validation;
-    case "domainValidation":
-      return copy.failures.reminder;
-    case "forbidden":
-      return copy.failures.forbidden;
-    case "notFound":
-      return copy.failures.notFound;
-    case "versionMismatch":
-    case "preconditionRequired":
-      return copy.failures.stale;
-    case "sessionExpired":
-      return copy.failures.sessionExpired;
-    case "rateLimited":
-      return copy.failures.rateLimited;
-    case "unavailable":
-      return copy.failures.unavailable;
-    default:
-      return copy.failures.unexpected;
-  }
 }
