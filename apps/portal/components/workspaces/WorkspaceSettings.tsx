@@ -7,6 +7,7 @@ import { PageHeader } from "@docrelay/ui/page-header";
 import { RadioGroup } from "@docrelay/ui/radio-group";
 import { Select, type SelectOption } from "@docrelay/ui/select";
 import { TextField } from "@docrelay/ui/text-field";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
 import type { FieldFailure } from "../../lib/auth/identityApi.ts";
@@ -55,6 +56,7 @@ export function WorkspaceSettings({
   timeZones: readonly SelectOption[];
 }) {
   const [api] = useState(() => createSettingsApi(workspaceId));
+  const router = useRouter();
   const hydrated = useHydrated();
   const [workspace, setWorkspace] = useState<Loaded<WorkspaceView> | null>(null);
   const [settings, setSettings] = useState<Loaded<SettingsView> | null>(null);
@@ -138,6 +140,8 @@ export function WorkspaceSettings({
         setWorkspace({ value: result.value, etag: result.etag });
         setWs(workspaceValues(result.value));
         setWsNotice({ tone: "success", text: copy.workspace.saved });
+        // The shell (workspace switcher, server-rendered) shows the new name; this component keeps its state.
+        router.refresh();
         return;
       }
       const fields = result.failure.kind === "validation" ? workspaceFieldErrors(result.failure.fields) : {};

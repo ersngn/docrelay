@@ -67,6 +67,7 @@ for (const locale of ["tr", "en"] as const) {
     await page.locator("[data-settings-save=workspace]").click();
     expect(JSON.parse((await saved).postData()!)).toEqual({ name: locale === "tr" ? "Yeni Atölye" : "New Studio", timeZone: "Asia/Tokyo" });
     await expect(notice(page, "workspace")).toContainText(t.workspace.saved);
+    await expect(page.locator("[data-workspace-switcher]").first()).toContainText(locale === "tr" ? "Yeni Atölye" : "New Studio"); // the shell refreshed
     const stored = (await gateway(page, "GET", `/api/v1/workspaces/${workspaceId}`)).body!;
     expect([stored.name, stored.timeZone, stored.billingCountry, stored.currency]).toEqual([locale === "tr" ? "Yeni Atölye" : "New Studio", "Asia/Tokyo", "TR", "TRY"]);
 
