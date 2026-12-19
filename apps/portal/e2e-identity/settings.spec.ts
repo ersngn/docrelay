@@ -1,11 +1,12 @@
-// W02-T02 workspace settings (BUS-17 workspace part; design W02.md §6, ADR-023) against the real API, PostgreSQL and the
-// portal gateway (the identity-e2e stack). The page's working states, its role restriction and its ETag conflict handling;
-// the invalid-zone and further stale-tag cases are W02-T03's. Every screenshot runs axe through shot(). Synthetic data only.
+// W02 workspace settings (BUS-17 workspace part; design W02.md §6, §8, ADR-023) against the real API, PostgreSQL and the
+// portal gateway (the identity-e2e stack). W02-T02: the page's working states, its role restriction and its ETag conflict
+// handling (SET1–SET4); W02-T03: an invalid time zone through the real page (SET5) and a stale defaults save (SET6). Every
+// screenshot runs axe through shot(). Synthetic data only.
 import { expect, test, type Browser, type Page, type TestInfo } from "@playwright/test";
 
 import { settings } from "../lib/i18n/messages/settings.ts";
 import { shell } from "../lib/i18n/messages/shell.ts";
-import { NEEDS_STACK, activatedAccount, asClient, fixture, gateway, noOverflow, ownerWithWorkspace, select, shot, signIn, type Locale } from "./contacts-support.ts";
+import { NEEDS_STACK, activatedAccount, asClient, fixture, gateway, key, noOverflow, ownerWithWorkspace, select, shot, signIn, type Locale } from "./contacts-support.ts";
 
 test.skip(NEEDS_STACK, "needs the identity-e2e job's API, Worker, Mailpit and fixtures tool");
 test.use({ timezoneId: "Europe/Istanbul" });
@@ -180,13 +181,18 @@ test("SET4 [en] an admin uses the page; an unsent change and an unconfirmed one 
   await admin.context.close();
 });
 
-
 // ---------- W02-T03: the remaining acceptance scenarios (design W02.md §8 UJ rows) ----------
 
 test("SET5 [en] an invalid time zone reaches the real API and its 400 is shown on the field; nothing is stored; a valid zone then saves", async ({ page, context }, testInfo) => {
   await asClient(context, testInfo);
   const t = settings.en;
   const { workspaceId } = await ownerWithWorkspace(page, "en", "Zone Studio");
+  // A stored instant to watch (BUS-17: a new time zone never shifts existing dates): a contact's creation time.
+  const contact = await gateway(page, "POST", `/api/v1/workspaces/${workspaceId}/contacts`, {
+    body: { type: "person", displayName: "Zone Probe", email: "zone.probe@example.test", locale: "en" }, key: key(),
+  });
+  expect(contact.status).toBe(201);
+  const createdAt = contact.body!.createdAt as string;
   await openSettings(page, "en", workspaceId);
   // The page offers only the pinned IANA list, so the browser rewrites its own request (as TJ3 does) to send a zone the
   // server must refuse: an alias the operating system knows but the pinned list does not.
@@ -209,6 +215,8 @@ test("SET5 [en] an invalid time zone reaches the real API and its 400 is shown o
   await page.locator("[data-settings-save=workspace]").click();
   await expect(notice(page, "workspace")).toContainText(t.workspace.saved);
   expect((await gateway(page, "GET", `/api/v1/workspaces/${workspaceId}`)).body!.timeZone).toBe("Asia/Tokyo");
+  // The stored instant is unchanged by the new time zone (UJ row: "stored instants unchanged").
+  expect((await gateway(page, "GET", `/api/v1/workspaces/${workspaceId}/contacts/${contact.body!.id as string}`)).body!.createdAt).toBe(createdAt);
 });
 
 test("SET6 [tr] a stale defaults save keeps the choice, never overwrites the newer value, Load latest shows it; the workspace form's tag is unaffected", async ({ page, context, browser }, testInfo) => {
@@ -231,7 +239,8 @@ test("SET6 [tr] a stale defaults save keeps the choice, never overwrites the new
   await otp.check();
   const stale = page.waitForResponse((r) => r.request().method() === "PATCH" && new URL(r.url()).pathname.endsWith("/settings"));
   await page.locator("[data-settings-save=defaults]").click();
-  expect((await stale).status()).toBe(412);
+  const staleResponse = await stale;
+  expect(`${staleResponse.status()} ${(await staleResponse.json()).code}`).toBe("412 VERSION_MISMATCH");
   await expect(notice(page, "defaults")).toContainText(t.failures.stale);
   await expect(otp).toBeChecked(); // the choice is kept, not replaced by the server's value
   await shot(page, testInfo, "tr-settings-defaults-stale");
