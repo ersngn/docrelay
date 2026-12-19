@@ -7,7 +7,7 @@ namespace DocRelay.Workspaces.Infrastructure.Persistence;
 
 /// <summary>
 /// Owns the <c>workspace</c> schema and its migrations: the tenant registry <c>workspace.workspaces</c> (W00), the
-/// memberships and settings (W01, tenant rows) and, for the migration only, the control-plane reservation table
+/// memberships and settings (W01, tenant rows; W02 updates, ADR-023) and, for the migration only, the control-plane reservation table
 /// <c>workspace.creation_requests</c> (W01; the runtime role has no privilege on it, the control plane uses
 /// <see cref="WorkspaceControlDbContext"/>). Invitations and later tables arrive with their stories (ADR-015).
 /// </summary>
@@ -83,6 +83,16 @@ public sealed class WorkspacesDbContext(DbContextOptions<WorkspacesDbContext> op
             e.Property(x => x.UpdatedAt).Metadata.SetBeforeSaveBehavior(PropertySaveBehavior.Ignore);
             e.Property(x => x.CreatedAt).Metadata.SetBeforeSaveBehavior(PropertySaveBehavior.Ignore);
             e.Property(x => x.CountryVerifiedAt).Metadata.SetBeforeSaveBehavior(PropertySaveBehavior.Ignore);
+
+            // ADR-023 (W02, OD-W02-7): the runtime role may UPDATE only name, locale, time_zone, version and updated_at. A tracked
+            // change to any other column fails closed (standards §7, NotWrittenByTracking); the billing columns stay with billing.
+            NotUpdated(e.Property(x => x.Slug));
+            NotUpdated(e.Property(x => x.Status));
+            NotUpdated(e.Property(x => x.BillingCountry));
+            NotUpdated(e.Property(x => x.CountryVerifiedAt));
+            NotUpdated(e.Property(x => x.Currency));
+            NotUpdated(e.Property(x => x.RegionCode));
+            NotUpdated(e.Property(x => x.CreatedAt));
         });
 
         modelBuilder.Entity<MembershipRow>(e =>
@@ -124,6 +134,10 @@ public sealed class WorkspacesDbContext(DbContextOptions<WorkspacesDbContext> op
                 t.HasCheckConstraint("ck_settings_retention_days", "retention_days IS NULL OR retention_days > 0");
                 t.HasCheckConstraint("ck_settings_link_ttl_hours", "link_ttl_hours IS NULL OR link_ttl_hours > 0");
                 t.HasCheckConstraint("ck_settings_version", "version > 0");
+                // ADR-023 (OD-W02-2): a configured default reminder policy is a real UUIDv7 (only null is accepted until N02).
+                t.HasCheckConstraint(
+                    "ck_settings_default_reminder_policy_id",
+                    "default_reminder_policy_id IS NULL OR (default_reminder_policy_id <> '00000000-0000-0000-0000-000000000000'::uuid AND COALESCE(uuid_extract_version(default_reminder_policy_id), 0) = 7)");
             });
             e.HasKey(x => x.Id).HasName("pk_settings");
             e.Property(x => x.Id).HasColumnName("id").ValueGeneratedNever();
@@ -131,6 +145,7 @@ public sealed class WorkspacesDbContext(DbContextOptions<WorkspacesDbContext> op
             e.Property(x => x.OwnerMfaRequired).HasColumnName("owner_mfa_required").HasDefaultValue(false);
             e.Property(x => x.RetentionDays).HasColumnName("retention_days");
             e.Property(x => x.LinkTtlHours).HasColumnName("link_ttl_hours");
+            e.Property(x => x.DefaultReminderPolicyId).HasColumnName("default_reminder_policy_id");
             e.Property(x => x.Locale).HasColumnName("locale").HasMaxLength(10).IsRequired();
             e.Property(x => x.Version).HasColumnName("version").HasDefaultValue(1L).IsConcurrencyToken();
             e.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasDefaultValueSql("now()");
@@ -138,6 +153,17 @@ public sealed class WorkspacesDbContext(DbContextOptions<WorkspacesDbContext> op
             e.Property(x => x.Version).Metadata.SetBeforeSaveBehavior(PropertySaveBehavior.Ignore);
             e.Property(x => x.UpdatedAt).Metadata.SetBeforeSaveBehavior(PropertySaveBehavior.Ignore);
             e.Property(x => x.CreatedAt).Metadata.SetBeforeSaveBehavior(PropertySaveBehavior.Ignore);
+            // W01's insert is unchanged: the new column takes its database default (NULL).
+            e.Property(x => x.DefaultReminderPolicyId).Metadata.SetBeforeSaveBehavior(PropertySaveBehavior.Ignore);
+
+            // ADR-023 (W02): the runtime role may UPDATE only default_access_policy, default_reminder_policy_id, version and
+            // updated_at; a tracked change to any other column fails closed (standards §7).
+            NotUpdated(e.Property(x => x.WorkspaceId));
+            NotUpdated(e.Property(x => x.OwnerMfaRequired));
+            NotUpdated(e.Property(x => x.RetentionDays));
+            NotUpdated(e.Property(x => x.LinkTtlHours));
+            NotUpdated(e.Property(x => x.Locale));
+            NotUpdated(e.Property(x => x.CreatedAt));
             e.HasAlternateKey(x => new { x.WorkspaceId, x.Id }).HasName("uq_settings_workspace_id");
             e.HasAlternateKey(x => x.WorkspaceId).HasName("uq_settings_workspace");
         });
@@ -145,6 +171,10 @@ public sealed class WorkspacesDbContext(DbContextOptions<WorkspacesDbContext> op
         // Mapped here only so this context's migrations own the table; never queried through this context.
         modelBuilder.Entity<CreationRequestRow>(CreationRequestMapping.Configure);
     }
+
+    /// <summary>Insert-only column (ADR-023): a tracked update of it throws instead of being sent or silently dropped.</summary>
+    private static void NotUpdated<T>(Microsoft.EntityFrameworkCore.Metadata.Builders.PropertyBuilder<T> property) =>
+        property.Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Throw);
 
     /// <summary>The wire value of a registry status (Database Design §09).</summary>
     public static string StatusWire(WorkspaceRegistryStatus status) => ToWire(status);

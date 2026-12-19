@@ -14,27 +14,40 @@ public sealed record GetWorkspaceQuery(Guid WorkspaceId) : IQuery<WorkspaceDetai
 /// non-member, suspended, removed and inactive are the same 404, so existence never leaks.
 /// </summary>
 public sealed class WorkspaceMemberAuthorizer(IMembershipDirectory directory, IControlPlaneTransaction transaction)
-    : IRequestAuthorizer<GetWorkspaceQuery>
+    : IRequestAuthorizer<GetWorkspaceQuery>, IRequestAuthorizer<GetWorkspaceSettingsQuery>
 {
-    public async Task<AuthorizationDecision> AuthorizeAsync(GetWorkspaceQuery request, ICurrentActor actor, CancellationToken cancellationToken)
+    public Task<AuthorizationDecision> AuthorizeAsync(GetWorkspaceQuery request, ICurrentActor actor, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
+        return DecideAsync(request.WorkspaceId, actor, cancellationToken);
+    }
+
+    /// <summary>W02: settings are readable by every active member (<c>workspace.read</c>, contract); the page is Owner/Admin only (OD-W02-4).</summary>
+    public Task<AuthorizationDecision> AuthorizeAsync(GetWorkspaceSettingsQuery request, ICurrentActor actor, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return DecideAsync(request.WorkspaceId, actor, cancellationToken);
+    }
+
+    private async Task<AuthorizationDecision> DecideAsync(Guid workspaceId, ICurrentActor actor, CancellationToken cancellationToken)
+    {
         ArgumentNullException.ThrowIfNull(actor);
         if (WorkspaceActor.BusinessUserId(actor) is not { } userId)
         {
             return AuthorizationDecision.Deny(Error.Forbidden);
         }
 
-        if (request.WorkspaceId == Guid.Empty)
+        if (workspaceId == Guid.Empty)
         {
             return AuthorizationDecision.Deny(Error.NotFound);
         }
 
+        var id = workspaceId;
         var membership = await transaction.ExecuteAsync(ControlPlaneTransactionOptions.ForUser(userId), async ct =>
-            TransactionOutcome.Rollback(await directory.FindAsync(userId, request.WorkspaceId, ct).ConfigureAwait(false)),
+            TransactionOutcome.Rollback(await directory.FindAsync(userId, id, ct).ConfigureAwait(false)),
             cancellationToken).ConfigureAwait(false);
         return membership is { IsActiveMemberOfActiveWorkspace: true }
-            ? AuthorizationDecision.AllowWorkspace(request.WorkspaceId)
+            ? AuthorizationDecision.AllowWorkspace(id)
             : AuthorizationDecision.Deny(Error.NotFound);
     }
 }

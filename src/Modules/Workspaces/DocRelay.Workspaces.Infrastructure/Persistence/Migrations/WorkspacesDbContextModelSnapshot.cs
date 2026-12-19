@@ -18,7 +18,7 @@ namespace DocRelay.Workspaces.Infrastructure.Persistence.Migrations
 #pragma warning disable 612, 618
             modelBuilder
                 .HasDefaultSchema("workspace")
-                .HasAnnotation("ProductVersion", "10.0.15")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -214,6 +214,10 @@ namespace DocRelay.Workspaces.Infrastructure.Persistence.Migrations
                         .HasColumnName("default_access_policy")
                         .HasDefaultValueSql("'link_only'");
 
+                    b.Property<Guid?>("DefaultReminderPolicyId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("default_reminder_policy_id");
+
                     b.Property<int?>("LinkTtlHours")
                         .HasColumnType("integer")
                         .HasColumnName("link_ttl_hours");
@@ -263,6 +267,8 @@ namespace DocRelay.Workspaces.Infrastructure.Persistence.Migrations
                     b.ToTable("settings", "workspace", t =>
                         {
                             t.HasCheckConstraint("ck_settings_default_access_policy", "default_access_policy IN ('link_only', 'email_otp')");
+
+                            t.HasCheckConstraint("ck_settings_default_reminder_policy_id", "default_reminder_policy_id IS NULL OR (default_reminder_policy_id <> '00000000-0000-0000-0000-000000000000'::uuid AND COALESCE(uuid_extract_version(default_reminder_policy_id), 0) = 7)");
 
                             t.HasCheckConstraint("ck_settings_id_not_empty", "id <> '00000000-0000-0000-0000-000000000000'::uuid");
 

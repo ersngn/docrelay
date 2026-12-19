@@ -45,6 +45,9 @@ public sealed class SettingsRow : ITenantRow
 
     public int? LinkTtlHours { get; set; }
 
+    /// <summary>W02 (OD-W02-2, ADR-023): the default reminder policy; only null until N02 provides validation.</summary>
+    public Guid? DefaultReminderPolicyId { get; set; }
+
     public string Locale { get; set; } = "";
 
     public long Version { get; set; } = 1;

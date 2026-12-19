@@ -15,8 +15,9 @@ public enum WorkspaceRegistryStatus
 /// <c>app.workspace_id</c> equals it (RLS <c>tenant_scope</c>, runtime role only) and through the named
 /// <see cref="WorkspacesDbContext.RegistryFilterName"/> EF filter. It is deliberately not an
 /// <c>ITenantRow</c>, because it has no <c>workspace_id</c>.</para>
-/// <para>W00 is schema only: the runtime role has SELECT and nothing else. Creation (W01 bootstrap, with an
-/// application-generated UUIDv7) and updates (W02) arrive with their own stories.</para>
+/// <para>W00 is schema only. Creation is W01's bootstrap (application-generated UUIDv7, column-level INSERT). W02 (ADR-023)
+/// grants the runtime role UPDATE on <c>name, locale, time_zone, version, updated_at</c> only; every other column fails closed
+/// on a tracked update (<see cref="WorkspacesDbContext"/>), and the billing columns stay with the billing flow.</para>
 /// </summary>
 public sealed class WorkspaceRegistryRow
 {
