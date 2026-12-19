@@ -317,14 +317,45 @@ class ResolverTests(FixtureTest):
                            cdp.plan_gated_stories(), merged)
         self.assertTrue(any("B03 must depend (transitively) on GATE-OD6" in e for e in errors), errors)
 
-    def test_ADR019_T01_precedes_every_port_consumer_and_not_B01(self):
-        # Plan revision 2 (ADR-019 §6 step 3, OD-19-2): the enforcement gates every story that consumes a cross-module
-        # port; B01 creates no module cycle and never waits for it.
+    def test_ADR019_T01_precedes_every_entitlement_port_consumer_and_not_B01(self):
+        # Plan revision 2 (ADR-019 §6 step 3, OD-19-2): the enforcement gates every story that consumes the entitlement
+        # port IEntitlementQuery (ENT-00 §20 gated stories); B01 creates no module cycle and never waits for it.
         state = cdp.resolve_state(cdp.FileSource(ROOT), merged)
         for item in ("W03", "K01", "K02", "K04", "K05", "D02", "B03"):
             self.assertTrue(cdp.reaches(state.graph, item, "ADR019-T01"), item)
         self.assertFalse(cdp.reaches(state.graph, "B01", "ADR019-T01"))
         self.assertTrue(cdp.reaches(state.graph, "ADR019-T01", "GATE-OD6"))
+
+    def test_ADR019_T01_held_defers_every_entitlement_port_consumer(self):
+        consumers = ("W03", "K01", "K02", "K04", "K05", "D02", "B03")
+
+        def run(drop=None):
+            fx = self.fixture()
+            if drop:  # negative control: the consumer without its ADR019-T01 edge
+                fx.write_rows("dependency_amendments.csv", [r for r in fx.rows("dependency_amendments.csv") if not (
+                    r["kind"] == "added_dependency" and r["target"] == drop and r["depends_on"] == "ADR019-T01")])
+            self.assertNext(fx.complete_until("ADR019-T01"), "ADR019-T01")
+            fx.edit_plan(lambda p: p["blockers"].append({"item": "ADR019-T01", "category": "external",
+                                                         "evidence": "docs/billing/PAY-01.md", "requiredAction": "fixture",
+                                                         "release": {"type": "manual"}, "independentProgress": True}))
+            selected = []
+            for _ in range(120):
+                result = fx.next()
+                if result["status"] != "NEXT":
+                    break
+                selected.append(result["id"])
+                fx.complete(result["id"])
+            return fx, selected
+
+        fx, selected = run()
+        self.assertEqual([], [s for s in selected if s in consumers or s == "ADR019-T01"], selected)
+        for item in consumers:
+            with self.subTest(item):
+                self.assertFalse(fx.show(item)["plan"]["selectable"])
+        for item in ("W03", "K01"):  # their other prerequisites are complete: only ADR019-T01 holds them
+            self.assertIn({"class": "hard", "item": "ADR019-T01", "overridable": False}, fx.show(item)["plan"]["reasons"])
+            with self.subTest(f"without the {item} edge"):
+                self.assertIn(item, run(drop=item)[1])
 
     def test_T11_a_completion_record_without_GATE_OD6_is_rejected(self):
         fx = self.fixture()
@@ -350,7 +381,7 @@ class ResolverTests(FixtureTest):
         phases = {r["id"]: r["phase"] for r in state.stories}
         self.assertFalse([e for e in order if phases.get(e, "MVP") != "MVP"])
 
-    def test_the_approved_plan_revision_2_order(self):
+    def test_the_plan_revision_2_order(self):
         plan = json.loads((ROOT / ep.PLAN_PATH).read_text(encoding="utf-8"))
         self.assertEqual(
             "T01 T02 T03 W02 D01-T04 B01 B02 I04 U01 N01 ADR019-T01 K01 A01 K02 K03 A02 A03 R00 R02 W03 W04 D01 D02 D03 R01 D04 R03 "
@@ -394,7 +425,7 @@ class PlanSchemaTests(FixtureTest):
             (lambda p: p.__setitem__("revision", 0), "revision"),
             (lambda p: p.__setitem__("status", "active"), "status"),
             (lambda p: p.__setitem__("scope", "V2"), "scope"),
-            (lambda p: p["approval"].pop("decision"), "approved plan needs"),
+            (lambda p: (p.__setitem__("status", "approved"), p["approval"].pop("decision")), "approved plan needs"),
             (lambda p: p["milestones"][1].__setitem__("id", "M1"), "duplicate milestone id M1"),
             (lambda p: p["milestones"][1].__setitem__("entries", []), "has no entries"),
             (lambda p: p["milestones"][0]["entries"].append("T02"), "duplicate plan entries ['T02']"),
@@ -451,6 +482,15 @@ class SelectionTests(FixtureTest):
         self.assertNext(result, "T01")
         self.assertEqual([], result["selection"]["deferred"])
         self.assertEqual("M1", result["selection"]["milestone"])
+
+    def test_T33b_a_proposed_plan_is_inactive_even_with_ADR_018_accepted(self):
+        fx = self.fixture()
+        fx.edit_plan(lambda p: p.__setitem__("status", "proposed"))
+        with self.assertRaisesRegex(ValueError, "not approved"):
+            fx.next()
+        with self.assertRaisesRegex(ValueError, "not approved"):
+            fx.show("T01")
+        self.assertTrue(fx.validate()[-1].startswith("OK"))  # candidate validation is still available
 
     def test_T33_the_plan_is_inactive_until_ADR_018_is_accepted(self):
         fx = self.fixture(accept=False)
@@ -719,7 +759,7 @@ class HardeningTests(FixtureTest):
     def test_H01_show_never_offers_an_override_while_the_queue_is_stopped(self):
         fx = self.fixture()
         fx.complete_until("B01", approve=False)  # CHECKPOINT GATE-OD6 at B01
-        for item in ("I04", "U01", "N01", "K01", "G06"):
+        for item in ("I04", "U01", "N01", "ADR019-T01", "K01", "G06"):
             with self.subTest(item):
                 shown = fx.show(item)
                 self.assertEqual([], self.overridable(shown))
@@ -735,7 +775,7 @@ class HardeningTests(FixtureTest):
     def test_H02_an_order_override_never_moves_an_item_past_an_open_hard_stop_gate(self):
         fx = self.fixture()
         self.assertNext(fx.next(), "T01")
-        for item in ("I04", "U01", "N01", "A01"):  # after B01, which waits on GATE-OD6
+        for item in ("I04", "U01", "N01", "ADR019-T01", "A01"):  # after B01, which waits on GATE-OD6
             with self.subTest(item):
                 shown = fx.show(item)
                 self.assertEqual([], self.overridable(shown))
