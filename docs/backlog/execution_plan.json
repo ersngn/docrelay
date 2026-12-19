@@ -1,19 +1,16 @@
 {
   "schemaVersion": 1,
   "id": "BACKLOG-REPLAN-01",
-  "revision": 1,
-  "status": "approved",
+  "revision": 2,
+  "status": "proposed",
   "approval": {
-    "approvedOn": "2026-12-11",
-    "record": "docs/evidence/BACKLOG-REPLAN-01.md",
-    "designCommit": "5626449",
     "decision": "docs/decisions/ADR-018-execution-plan-selection.md"
   },
   "scope": "MVP",
   "milestones": [
     { "id": "M1", "title": "Templates and workspace", "entries": ["T01", "T02", "T03", "W02", "D01-T04"] },
     { "id": "M2", "title": "Commercial and security foundation", "entries": ["B01", "B02", "I04", "U01", "N01"] },
-    { "id": "M3", "title": "First Collection workflow", "entries": ["K01", "A01", "K02", "K03", "A02", "A03"] },
+    { "id": "M3", "title": "First Collection workflow", "entries": ["ADR019-T01", "K01", "A01", "K02", "K03", "A02", "A03"] },
     { "id": "M4", "title": "Scalar submission and team management", "entries": ["R00", "R02", "W03", "W04"] },
     { "id": "M5", "title": "Secure document pipeline and review", "entries": ["D01", "D02", "D03", "R01", "D04", "R03"] },
     { "id": "M6", "title": "Product operations and automation", "entries": ["K04", "N02", "N03", "H01", "I03", "C02", "C03", "K05", "X01"] },
