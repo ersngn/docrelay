@@ -180,3 +180,68 @@ test("SET4 [en] an admin uses the page; an unsent change and an unconfirmed one 
   await admin.context.close();
 });
 
+
+// ---------- W02-T03: the remaining acceptance scenarios (design W02.md §8 UJ rows) ----------
+
+test("SET5 [en] an invalid time zone reaches the real API and its 400 is shown on the field; nothing is stored; a valid zone then saves", async ({ page, context }, testInfo) => {
+  await asClient(context, testInfo);
+  const t = settings.en;
+  const { workspaceId } = await ownerWithWorkspace(page, "en", "Zone Studio");
+  await openSettings(page, "en", workspaceId);
+  // The page offers only the pinned IANA list, so the browser rewrites its own request (as TJ3 does) to send a zone the
+  // server must refuse: an alias the operating system knows but the pinned list does not.
+  const rewrite = `**/api/v1/workspaces/${workspaceId}`;
+  await page.route(rewrite, (route) => route.request().method() === "PATCH" && !route.request().headers()["x-e2e-direct"]
+    ? route.continue({ postData: JSON.stringify({ timeZone: "Turkey" }) })
+    : route.fallback());
+  await select(page, t.workspace.timeZoneLabel, "Asia/Tokyo");
+  const refused = page.waitForResponse((r) => r.request().method() === "PATCH" && new URL(r.url()).pathname === `/api/v1/workspaces/${workspaceId}`);
+  await page.locator("[data-settings-save=workspace]").click();
+  const response = await refused;
+  expect(response.status()).toBe(400);
+  expect((await response.json()).errors.map((e: { field: string; code: string }) => `${e.field}:${e.code}`)).toEqual(["timeZone:INVALID"]);
+  await expect(page.getByText(t.errors.timeZone.invalid)).toBeVisible();
+  await expect(notice(page, "workspace")).toContainText(t.failures.validation);
+  await shot(page, testInfo, "en-settings-invalid-zone");
+  expect((await gateway(page, "GET", `/api/v1/workspaces/${workspaceId}`)).body!.timeZone).toBe("Europe/Istanbul"); // nothing stored
+
+  await page.unroute(rewrite);
+  await page.locator("[data-settings-save=workspace]").click();
+  await expect(notice(page, "workspace")).toContainText(t.workspace.saved);
+  expect((await gateway(page, "GET", `/api/v1/workspaces/${workspaceId}`)).body!.timeZone).toBe("Asia/Tokyo");
+});
+
+test("SET6 [tr] a stale defaults save keeps the choice, never overwrites the newer value, Load latest shows it; the workspace form's tag is unaffected", async ({ page, context, browser }, testInfo) => {
+  await asClient(context, testInfo, "owner");
+  const t = settings.tr;
+  const { workspaceId } = await ownerWithWorkspace(page, "tr", "Varsayılan Atölyesi");
+  await openSettings(page, "tr", workspaceId);
+
+  // An admin changes the default access policy in another session after the owner loaded the page.
+  const admin = await member(browser, testInfo, workspaceId, "admin", "tr");
+  const tag = (await gateway(admin.page, "GET", `/api/v1/workspaces/${workspaceId}/settings`)).etag!;
+  expect((await gateway(admin.page, "PATCH", `/api/v1/workspaces/${workspaceId}/settings`, { body: { defaultAccessPolicy: "email_otp" }, ifMatch: tag })).status).toBe(200);
+  await admin.context.close();
+
+  const otp = page.getByRole("radio", { name: t.defaults.accessOptions.email_otp.label });
+  await otp.check();
+  const stale = page.waitForResponse((r) => r.request().method() === "PATCH" && new URL(r.url()).pathname.endsWith("/settings"));
+  await page.locator("[data-settings-save=defaults]").click();
+  expect((await stale).status()).toBe(412);
+  await expect(notice(page, "defaults")).toContainText(t.failures.stale);
+  await expect(otp).toBeChecked(); // the choice is kept
+  await shot(page, testInfo, "tr-settings-defaults-stale");
+
+  // The workspace form's tag is independent: it still saves while the defaults form is stale.
+  await page.locator("[data-settings-name]").fill("Yeni Varsayılan Atölyesi");
+  await page.locator("[data-settings-save=workspace]").click();
+  await expect(notice(page, "workspace")).toContainText(t.workspace.saved);
+
+  await page.locator("[data-settings-load-latest=defaults]").click();
+  await expect(otp).toBeChecked(); // the admin's newer value, now from the server
+  await expect(notice(page, "defaults")).toHaveCount(0);
+  await page.getByRole("radio", { name: t.defaults.accessOptions.link_only.label }).check();
+  await page.locator("[data-settings-save=defaults]").click();
+  await expect(notice(page, "defaults")).toContainText(t.defaults.saved);
+  expect((await gateway(page, "GET", `/api/v1/workspaces/${workspaceId}/settings`)).body!.defaultAccessPolicy).toBe("link_only");
+});
