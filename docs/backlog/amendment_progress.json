@@ -44,6 +44,15 @@
       "verification": "Main push run 48734758533 on f49aacc (2026-12-11): CI gate green, all scopes, visual matrix compared; .NET 2719 total, 2716 passed, 0 failed, 3 N/A (T-02 (e/f), (g), (h): N/A only for NoEntitlementQuery). Pre-merge ready-for-review run 48732319855 on 2d14227 green. ENT-00 added 41 test cases; negative controls 19 of 20 killed (NC-E06 equivalent for ENT-00, killed separately by the C01 suite); script tests 220/220; vulnerability audit 74/74 clean",
       "scope": "Fail-closed entitlement port only, proven through a test-only gated probe; no production gated operation exists yet. Accepted limitations (evidence §18, §22): the default cannot distinguish standalone from joinable transactions at runtime (ARCH-E3 and its bootstrap exclusion enforce it statically); the delegate case is convention-based; T-02 (e/f), (g), (h) are mandatory for B01",
       "laterNote": "Not closed by ENT-00: B01 provider replacement, its provider-contract cases and a real joinable-transaction guarantee; each gated story's (W03, K01, K02, K04, K05, D02, B03) transaction-bound gate and replay semantics; OD-6 module-cycle architecture decision, required before the first of W03, K01, D02 or B01 (evidence §19)"
+    },
+    "D01-T04": {
+      "evidence": "docs/evidence/D01-T04.md",
+      "mergedCommit": "c96d38ed1a08584e720eee596cb58f16e72ba613",
+      "pr": "#83",
+      "mergedOn": "2026-12-19",
+      "verification": "Main push run 50503145229 on c96d38e: CI gate green (backend, repository hygiene). Pre-merge PR run on 086bbea green. Harness offline suite 401/401 locally; RunClaimRaceTests 12 (incl. 16 claimants x 500 rounds); negative controls 8 of 8 detected (incl. the original algorithm, NC-6). Remote (Category=RemoteAws) tests not run: no paid AWS operation was authorized",
+      "scope": "Defect fix of the D01 storage harness only (FileRunStore.TryClaim): exclusive claim lock, atomic never-overwriting marker publication (link(2) on Unix, refused on filesystems without hard links), fail-closed refusals, no resume. Accepted limitation (owner 2026-12-19, evidence §6): the lock-token check and the lock deletion are not one atomic operation; never removing another claimant's lock relies on the documented operator protocol; committed markers and journals remain protected",
+      "laterNote": "Not closed by D01-T04: the D01 closeout (separate owner-approved step); the pre-existing same-manifest different-run-id concurrency gap, the gate's run id pattern ($ instead of \\z) and directory fsync (evidence §6); every production-readiness gate. Unblocks G01 (added_dependency on D01-T04)"
     }
   }
 }
