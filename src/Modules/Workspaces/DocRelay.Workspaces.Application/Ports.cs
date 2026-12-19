@@ -5,6 +5,10 @@ public static class WorkspaceWireValues
 {
     public const string Active = "active";
     public const string Owner = "owner";
+    public const string Admin = "admin";
+
+    /// <summary><c>workspace.manage</c> (permission matrix): Owner and Admin.</summary>
+    public static bool MayManage(string role) => role is Owner or Admin;
 }
 
 /// <summary>One entry of the caller's workspace directory (owner decision D-2): only the control-plane directory columns.</summary>
@@ -74,10 +78,33 @@ public interface ICreationReservationStore
     Task<bool> CompleteAsync(Guid reservationId, Guid userId, Guid? leaseToken, DateTimeOffset completedAt, CancellationToken cancellationToken);
 }
 
-/// <summary>What the tenant plane returns for one workspace, read in its own scope (registry row + the caller's membership).</summary>
+/// <summary>
+/// What the tenant plane returns for one workspace, read in its own scope (registry row + the caller's membership). The
+/// membership id and version are part of the caller's representation identity (the role is in the view; ADR-023, OD-W02-6).
+/// </summary>
 public sealed record WorkspaceDetails(
     Guid Id, string Name, string Status, string Role, string MembershipStatus, string Locale, string TimeZone, string BillingCountry,
-    string Currency, long Version, long MembershipVersion);
+    string Currency, long Version, Guid MembershipId, long MembershipVersion)
+{
+    public override string ToString() => $"{nameof(WorkspaceDetails)} {{ {Id} }}";
+}
+
+/// <summary>The caller's membership, read with <c>FOR SHARE</c> on the membership row only (W02 §5.2, RS-48).</summary>
+public sealed record LockedMembership(Guid Id, string Role, string Status, long Version);
+
+/// <summary>The registry row as locked by <c>FOR NO KEY UPDATE</c> (W02 §5.3, RS-47).</summary>
+public sealed record LockedRegistry(
+    Guid Id, string Name, string Status, string Locale, string TimeZone, string BillingCountry, string Currency, long Version)
+{
+    public override string ToString() => $"{nameof(LockedRegistry)} {{ {Id} }}";
+}
+
+/// <summary>
+/// The workspace settings (<c>SettingsView</c>). <see cref="RetentionDays"/> null = not configured (D-03 open, ADR-023
+/// OD-W02-1); <see cref="DefaultReminderPolicyId"/> is null until N02 (OD-W02-2).
+/// </summary>
+public sealed record SettingsDetails(
+    Guid Id, Guid WorkspaceId, string DefaultAccessPolicy, Guid? DefaultReminderPolicyId, int? RetentionDays, long Version);
 
 public sealed record NewWorkspace(
     Guid Id, string Name, string Slug, string Locale, string TimeZone, string BillingCountry, string Currency, string RegionCode,
@@ -102,6 +129,36 @@ public interface IWorkspaceStore
 
     /// <summary>The registry row first (flushed, because the other rows' foreign keys to it are not deferrable), then the owner membership and the settings.</summary>
     Task<WorkspaceInsertResult> InsertAsync(NewWorkspace workspace, CancellationToken cancellationToken);
+
+    // W02 (design §5.2–§5.4, ADR-023). Every method below joins the operation's tenant unit of work. Lock order (binding):
+    // registry → membership → settings; an operation skips locks it does not need but never takes them out of order.
+
+    /// <summary>RS-47: the scoped registry row <c>FOR NO KEY UPDATE</c> (never <c>FOR UPDATE</c>: child inserts take KEY SHARE).</summary>
+    Task<LockedRegistry?> LockRegistryAsync(Guid workspaceId, CancellationToken cancellationToken);
+
+    /// <summary>RS-48: the caller's membership <c>FOR SHARE</c>, locking the membership row only (no join).</summary>
+    Task<LockedMembership?> LockMembershipAsync(Guid workspaceId, Guid userId, CancellationToken cancellationToken);
+
+    /// <summary>The registry status as a plain read (never locked), as the membership guard reads it.</summary>
+    Task<string?> ReadStatusAsync(Guid workspaceId, CancellationToken cancellationToken);
+
+    /// <summary>RS-49: the scoped settings row <c>FOR NO KEY UPDATE</c>.</summary>
+    Task<SettingsDetails?> LockSettingsAsync(Guid workspaceId, CancellationToken cancellationToken);
+
+    /// <summary>The scoped settings row, plain read.</summary>
+    Task<SettingsDetails?> ReadSettingsAsync(Guid workspaceId, CancellationToken cancellationToken);
+
+    /// <summary>RS-50: <c>clock_timestamp()</c>, read after the locks.</summary>
+    Task<DateTimeOffset> NowAsync(CancellationToken cancellationToken);
+
+    /// <summary>Conditional update of the three editable registry columns, version + 1; false when the version moved.</summary>
+    Task<bool> UpdateRegistryAsync(
+        Guid workspaceId, long expectedVersion, string name, string locale, string timeZone, DateTimeOffset now, CancellationToken cancellationToken);
+
+    /// <summary>Conditional update of the two editable settings columns, version + 1; false when the version moved.</summary>
+    Task<bool> UpdateSettingsAsync(
+        Guid settingsId, long expectedVersion, string defaultAccessPolicy, Guid? defaultReminderPolicyId, DateTimeOffset now,
+        CancellationToken cancellationToken);
 }
 
 /// <summary>Structured, identifier-only diagnostics of the bootstrap flow (stable event ids; no names, keys or tokens).</summary>

@@ -62,3 +62,8 @@ accepted**: the owner decides each clarification individually. ADR-019 is reserv
 ADR-022 (**Accepted** by the owner 2026-12-18, T03) records the publish-only template metadata precondition
 (`X-Template-If-Match`) required by owner decision OD-T03-1, its idempotency binding and the compatibility exception
 CR-T03-01, accepted with the T03 design revision 5 (`docs/evidence/T03.md` §14); implemented in T03-T01.
+
+ADR-023 (**Accepted** by the owner 2026-12-19, W02) records the workspace settings decisions: `retentionDays` nullable
+(CR-W02-01; D-03 stays open), the default reminder policy column (only null before N02), the narrowed column grants, the
+binding lock order registry → membership → settings, the workspace tag with the membership id (supersedes ADR-015 A9
+D-23) and the K01 obligation to materialize defaults at collection creation; implemented in W02-T01.

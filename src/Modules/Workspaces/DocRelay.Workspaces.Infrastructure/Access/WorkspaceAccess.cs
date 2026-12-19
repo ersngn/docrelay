@@ -34,7 +34,8 @@ internal sealed class WorkspaceAccessQuery(IMembershipDirectory directory, ICont
 /// <see cref="IWorkspaceMembershipGuard"/>: RS-37 (<c>SELECT role, status … FOR SHARE</c> on the caller's membership row, under
 /// <c>tenant_scope</c>) and the registry status read (EF, plain SELECT), both through <see cref="WorkspacesDbContext"/> joined to
 /// the active tenant unit of work of the operation. <c>FOR SHARE</c> needs the runtime role's existing column UPDATE grant on
-/// memberships; no grant was added. The registry is read, not locked (the runtime role cannot lock it; design §5.3).
+/// memberships; no grant was added. The registry is read, not locked (design §5.3); since W02 the runtime role holds a column
+/// UPDATE on five registry columns (never <c>status</c>, ADR-023) and could lock the row, but this guard never does.
 /// </summary>
 internal sealed class WorkspaceMembershipGuard(
     WorkspacesDbContext db, ITenantUnitOfWork unitOfWork, IWorkspaceScope scope, ICurrentActor actor) : IWorkspaceMembershipGuard

@@ -3245,7 +3245,10 @@ paths:
     patch:
       operationId: updateWorkspace
       summary: Update Workspace
-      description: Country/currency changes through billing verification, not profile patch.
+      description: 'Country/currency changes through billing verification, not profile patch. W02 (ADR-023):
+        Owner and Admin only, re-checked on the locked membership row; the ETag binds the registry version and the caller''s
+        membership id and version; a no-op patch returns 200 with the same ETag; 409 STATE_CONFLICT is not emitted (a
+        non-active workspace is 404).'
       tags:
       - Workspaces
       security:
@@ -3454,6 +3457,8 @@ paths:
       x-release-phase: MVP
       x-db-tables:
       - workspace.workspaces
+      - workspace.memberships
+      - messaging.outbox_messages
       x-step-up-required: false
       x-surface: business
       x-etag-source: /workspaces/{workspaceId}
@@ -3595,13 +3600,17 @@ paths:
       x-release-phase: MVP
       x-db-tables:
       - workspace.settings
+      - workspace.workspaces
+      - workspace.memberships
       x-step-up-required: false
       x-surface: business
     patch:
       operationId: updateWorkspaceSettings
       summary: Update Workspace Settings
-      description: Policy references in workspace; apply prospectively. Default reminder policy reference is
-        pending DB migration.
+      description: 'Policy references in workspace; apply prospectively. W02 (ADR-023): Owner and Admin only;
+        defaultReminderPolicyId accepts only null until reminder policies exist (N02), any id is 422 DOMAIN_VALIDATION_FAILED
+        with code INVALID; retentionDays is read-only here (null = not configured, D-03 open); a no-op patch returns 200 with
+        the same ETag.'
       tags:
       - Workspaces
       security:
@@ -3810,6 +3819,8 @@ paths:
       x-release-phase: MVP
       x-db-tables:
       - workspace.settings
+      - workspace.memberships
+      - messaging.outbox_messages
       x-step-up-required: false
       x-surface: business
       x-etag-source: /workspaces/{workspaceId}/settings
@@ -33149,9 +33160,12 @@ components:
           - *id004
           - type: 'null'
         retentionDays:
-          type: integer
+          type:
+          - integer
+          - 'null'
           minimum: 1
           maximum: 3650
+          description: 'Null = not configured (PRD/SAD D-03 open; ADR-015 A9.2, ADR-023 OD-W02-1). Read-only in W02.'
         version: *id015
       required:
       - workspaceId

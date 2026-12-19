@@ -43,7 +43,8 @@ public sealed partial class WorkspaceBootstrapTests(PostgresFixture fixture) : I
         Assert.Equal("1", body.GetProperty("version").GetString());
         Assert.Equal("no-store", created.Headers.CacheControl?.ToString());
         var etag = Assert.Single(created.Headers.GetValues("ETag"));
-        Assert.Matches("^\"[A-Za-z0-9_-]{43}\"$", etag);
+        // ADR-023 (OD-W02-6): the shared EntityTag form over the registry version and the caller's membership id and version.
+        Assert.Matches("^\"v1\\.[A-Za-z0-9_-]{24}\"$", etag);
         Assert.Equal(7, ((id.ToByteArray(bigEndian: true)[6] >> 4) & 0x0f));
 
         // The rows of one logical creation, written together: registry, owner membership, settings, two events.

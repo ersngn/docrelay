@@ -421,7 +421,8 @@ public sealed partial class BackendStandardsTests
             "DocRelay.Workspaces.Application.Bootstrap.CreateWorkspaceHandler.CompleteReservationAsync",
             "DocRelay.Workspaces.Application.Bootstrap.WorkspaceBootstrapAuthorizer.AuthorizeAsync",
             "DocRelay.Workspaces.Application.Directory.ListWorkspacesHandler.HandleAsync",
-            "DocRelay.Workspaces.Application.Workspaces.WorkspaceMemberAuthorizer.AuthorizeAsync",
+            // W02: the same reviewed read, now also for GetWorkspaceSettings (one private helper for both queries).
+            "DocRelay.Workspaces.Application.Workspaces.WorkspaceMemberAuthorizer.DecideAsync",
             // C01 (design §5.3, architect m-13): the Workspaces.Contracts access query for workspace-scoped modules. It takes no
             // user id; the id is the verified business subject of the request.
             "DocRelay.Workspaces.Infrastructure.Access.WorkspaceAccessQuery.FindForCurrentUserAsync",

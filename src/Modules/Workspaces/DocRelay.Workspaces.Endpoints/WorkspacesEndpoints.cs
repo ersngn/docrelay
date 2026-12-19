@@ -1,6 +1,4 @@
-using System.Buffers.Binary;
 using System.Globalization;
-using System.Security.Cryptography;
 using DocRelay.BuildingBlocks.Application.Cqrs;
 using DocRelay.BuildingBlocks.Application.Results;
 using DocRelay.BuildingBlocks.Endpoints.Http;
@@ -29,16 +27,24 @@ public sealed record CreateWorkspaceRequest(string? Name, string? BillingCountry
 public sealed record WorkspaceView(
     Guid Id, string Name, string Status, string Role, string Locale, string TimeZone, string BillingCountry, string Currency, string Version);
 
+/// <summary>
+/// The <c>SettingsView</c> representation (openapi.yaml, ADR-023): <c>defaultReminderPolicyId</c> and <c>retentionDays</c> are
+/// required and nullable (null = not configured; written as JSON null, never omitted); <c>version</c> is a decimal string.
+/// </summary>
+public sealed record SettingsView(Guid WorkspaceId, string DefaultAccessPolicy, Guid? DefaultReminderPolicyId, int? RetentionDays, string Version);
+
 /// <summary>One <c>WorkspaceDirectoryEntry</c> (owner decision D-2, CR-W01-01): only the control-plane directory columns.</summary>
 public sealed record WorkspaceDirectoryEntry(Guid Id, string Name, string Status, string Role, string Locale);
 
 public sealed record WorkspaceDirectoryPage(IReadOnlyList<WorkspaceDirectoryEntry> Items, string? NextCursor);
 
 /// <summary>
-/// The W01 Workspaces routes under /api/v1 (ListWorkspaces, CreateWorkspace, GetWorkspace). All need the business session
-/// (the pipeline's authorizers answer 401/403/404); CreateWorkspace is a CSRF-protected mutation with a required
-/// <c>Idempotency-Key</c>. Workspace authority always comes from the current membership, never from the route id. Every
-/// response is <c>no-store</c> (API pipeline). No route updates a workspace, its settings or memberships (W02–W04).
+/// The Workspaces routes under /api/v1: W01 ListWorkspaces, CreateWorkspace, GetWorkspace; W02 UpdateWorkspace,
+/// GetWorkspaceSettings, UpdateWorkspaceSettings (design W02.md, ADR-023). All need the business session (the pipeline's
+/// authorizers answer 401/403/404); the mutations are CSRF-protected; CreateWorkspace requires <c>Idempotency-Key</c>; the two
+/// PATCHes require <c>If-Match</c> (428 when missing or <c>*</c>) and a strict body (<see cref="WorkspaceBodies"/>, 400).
+/// Workspace authority always comes from the current membership, never from the route id. Every response is <c>no-store</c>
+/// (API pipeline). No route changes memberships (W03–W04) or the billing country and currency (billing flow).
 /// </summary>
 public sealed class WorkspacesEndpoints : IEndpointModule
 {
@@ -66,30 +72,39 @@ public sealed class WorkspacesEndpoints : IEndpointModule
 
         workspaces.MapGet("/{workspaceId:guid}", GetAsync)
             .RequireClientRateLimit("GetWorkspace", Limit("GetWorkspace", 240, TimeSpan.FromMinutes(1)));
+
+        workspaces.MapPatch("/{workspaceId:guid}", UpdateAsync).RequireIfMatch()
+            .RequireClientRateLimit("UpdateWorkspace", Limit("UpdateWorkspace", 60, TimeSpan.FromMinutes(1)));
+
+        workspaces.MapGet("/{workspaceId:guid}/settings", GetSettingsAsync)
+            .RequireClientRateLimit("GetWorkspaceSettings", Limit("GetWorkspaceSettings", 240, TimeSpan.FromMinutes(1)));
+
+        workspaces.MapPatch("/{workspaceId:guid}/settings", UpdateSettingsAsync).RequireIfMatch()
+            .RequireClientRateLimit("UpdateWorkspaceSettings", Limit("UpdateWorkspaceSettings", 60, TimeSpan.FromMinutes(1)));
     }
 
     /// <summary>The concrete resource URI of a workspace (never a template).</summary>
     public static string Location(Guid workspaceId) => $"/api/v1/workspaces/{workspaceId:D}";
 
     /// <summary>
-    /// Strong, opaque validator of the caller's representation: the workspace id, the registry version and the caller's
-    /// membership version (the role is part of the representation). W02 must keep this composition (ADR-015 A9, D-23).
+    /// Strong, opaque validator of the caller's representation (<see cref="WorkspaceTags"/>): the registry version and the
+    /// caller's membership id and version (the role is part of the representation). ADR-023 (OD-W02-6) supersedes the W01
+    /// composition (ADR-015 A9, D-23); every producing path (create, get, update) and the If-Match comparison use this one.
     /// </summary>
-    public static string EntityTag(WorkspaceDetails workspace)
-    {
-        ArgumentNullException.ThrowIfNull(workspace);
-        Span<byte> material = stackalloc byte[32];
-        workspace.Id.TryWriteBytes(material[..16], bigEndian: true, out _);
-        BinaryPrimitives.WriteInt64BigEndian(material[16..24], workspace.Version);
-        BinaryPrimitives.WriteInt64BigEndian(material[24..], workspace.MembershipVersion);
-        return $"\"{Convert.ToBase64String(SHA256.HashData(material)).TrimEnd('=').Replace('+', '-').Replace('/', '_')}\"";
-    }
+    public static string EntityTag(WorkspaceDetails workspace) => WorkspaceTags.For(workspace);
 
     public static WorkspaceView View(WorkspaceDetails workspace)
     {
         ArgumentNullException.ThrowIfNull(workspace);
         return new WorkspaceView(workspace.Id, workspace.Name, workspace.Status, workspace.Role, workspace.Locale, workspace.TimeZone,
             workspace.BillingCountry, workspace.Currency, workspace.Version.ToString(CultureInfo.InvariantCulture));
+    }
+
+    public static SettingsView View(SettingsDetails settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        return new SettingsView(settings.WorkspaceId, settings.DefaultAccessPolicy, settings.DefaultReminderPolicyId, settings.RetentionDays,
+            settings.Version.ToString(CultureInfo.InvariantCulture));
     }
 
     private static async Task<IResult> ListAsync(string? limit, string? cursor, IDispatcher dispatcher, CancellationToken ct)
@@ -137,6 +152,53 @@ public sealed class WorkspacesEndpoints : IEndpointModule
         }
 
         Preconditions.SetEntityTag(http.Response, EntityTag(result.Value));
+        return TypedResults.Ok(View(result.Value));
+    }
+
+    private static async Task<IResult> UpdateAsync(Guid workspaceId, HttpContext http, IDispatcher dispatcher, CancellationToken ct)
+    {
+        var body = await WorkspaceBodies.ReadWorkspaceAsync(http, ct).ConfigureAwait(false);
+        if (!body.IsSuccess)
+        {
+            return ApiProblem.Result(body.Error);
+        }
+
+        var input = new WorkspacePatchInput(body.Value.Name, body.Value.Locale, body.Value.TimeZone);
+        var result = await dispatcher.SendAsync(new UpdateWorkspaceCommand(workspaceId, Preconditions.Get(http), input), ct).ConfigureAwait(false);
+        if (!result.IsSuccess)
+        {
+            return ApiProblem.Result(result.Error);
+        }
+
+        Preconditions.SetEntityTag(http.Response, EntityTag(result.Value));
+        return TypedResults.Ok(View(result.Value));
+    }
+
+    private static async Task<IResult> GetSettingsAsync(Guid workspaceId, HttpContext http, IDispatcher dispatcher, CancellationToken ct) =>
+        Settings(http, await dispatcher.QueryAsync(new GetWorkspaceSettingsQuery(workspaceId), ct).ConfigureAwait(false));
+
+    private static async Task<IResult> UpdateSettingsAsync(Guid workspaceId, HttpContext http, IDispatcher dispatcher, CancellationToken ct)
+    {
+        var body = await WorkspaceBodies.ReadSettingsAsync(http, ct).ConfigureAwait(false);
+        if (!body.IsSuccess)
+        {
+            return ApiProblem.Result(body.Error);
+        }
+
+        var b = body.Value;
+        var input = new SettingsPatchInput(b.DefaultAccessPolicy, b.DefaultReminderPolicyPresent, b.DefaultReminderPolicyId);
+        return Settings(http, await dispatcher.SendAsync(new UpdateWorkspaceSettingsCommand(workspaceId, Preconditions.Get(http), input), ct)
+            .ConfigureAwait(false));
+    }
+
+    private static IResult Settings(HttpContext http, Result<SettingsDetails> result)
+    {
+        if (!result.IsSuccess)
+        {
+            return ApiProblem.Result(result.Error);
+        }
+
+        Preconditions.SetEntityTag(http.Response, WorkspaceTags.For(result.Value));
         return TypedResults.Ok(View(result.Value));
     }
 }

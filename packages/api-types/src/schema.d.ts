@@ -359,7 +359,7 @@ export interface paths {
         head?: never;
         /**
          * Update Workspace
-         * @description Country/currency changes through billing verification, not profile patch.
+         * @description Country/currency changes through billing verification, not profile patch. W02 (ADR-023): Owner and Admin only, re-checked on the locked membership row; the ETag binds the registry version and the caller's membership id and version; a no-op patch returns 200 with the same ETag; 409 STATE_CONFLICT is not emitted (a non-active workspace is 404).
          */
         patch: operations["updateWorkspace"];
         trace?: never;
@@ -383,7 +383,7 @@ export interface paths {
         head?: never;
         /**
          * Update Workspace Settings
-         * @description Policy references in workspace; apply prospectively. Default reminder policy reference is pending DB migration.
+         * @description Policy references in workspace; apply prospectively. W02 (ADR-023): Owner and Admin only; defaultReminderPolicyId accepts only null until reminder policies exist (N02), any id is 422 DOMAIN_VALIDATION_FAILED with code INVALID; retentionDays is read-only here (null = not configured, D-03 open); a no-op patch returns 200 with the same ETag.
          */
         patch: operations["updateWorkspaceSettings"];
         trace?: never;
@@ -3327,7 +3327,8 @@ export interface components {
             workspaceId: string;
             defaultAccessPolicy: components["schemas"]["AccessPolicy"];
             defaultReminderPolicyId: string | null;
-            retentionDays: number;
+            /** @description Null = not configured (PRD/SAD D-03 open; ADR-015 A9.2, ADR-023 OD-W02-1). Read-only in W02. */
+            retentionDays: number | null;
             version: string;
         };
         SettingsUpdate: {

@@ -42,9 +42,30 @@ public sealed class CreateWorkspaceHandlerTests
     private sealed class Store(WorkspaceInsertResult insert = WorkspaceInsertResult.Inserted) : IWorkspaceStore
     {
         public Task<WorkspaceDetails?> ReadAsync(Guid workspaceId, Guid userId, CancellationToken cancellationToken) =>
-            Task.FromResult<WorkspaceDetails?>(new(workspaceId, "Acme", "active", "owner", "active", "en", "Etc/UTC", "TR", "TRY", 1, 1));
+            Task.FromResult<WorkspaceDetails?>(new(workspaceId, "Acme", "active", "owner", "active", "en", "Etc/UTC", "TR", "TRY", 1, Guid.CreateVersion7(), 1));
 
         public Task<WorkspaceInsertResult> InsertAsync(NewWorkspace workspace, CancellationToken cancellationToken) => Task.FromResult(insert);
+
+        // The W02 members are not used by CreateWorkspace.
+        public Task<LockedRegistry?> LockRegistryAsync(Guid workspaceId, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task<LockedMembership?> LockMembershipAsync(Guid workspaceId, Guid userId, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task<string?> ReadStatusAsync(Guid workspaceId, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task<SettingsDetails?> LockSettingsAsync(Guid workspaceId, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task<SettingsDetails?> ReadSettingsAsync(Guid workspaceId, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task<DateTimeOffset> NowAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task<bool> UpdateRegistryAsync(
+            Guid workspaceId, long expectedVersion, string name, string locale, string timeZone, DateTimeOffset now, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        public Task<bool> UpdateSettingsAsync(
+            Guid settingsId, long expectedVersion, string defaultAccessPolicy, Guid? defaultReminderPolicyId, DateTimeOffset now,
+            CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 
     private sealed class Outbox : IOutbox

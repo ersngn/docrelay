@@ -59,6 +59,17 @@ public sealed class WorkspacesModule : IModule
         services.AddCommandHandler<CreateWorkspaceCommand, CreatedWorkspace, CreateWorkspaceHandler>();
         services.AddRequestAuthorizer<CreateWorkspaceCommand, WorkspaceBootstrapAuthorizer>();
         services.AddRequestValidator<CreateWorkspaceCommand, CreateWorkspaceCommandValidator>();
+
+        // W02 (design W02.md, ADR-023): UpdateWorkspace and UpdateWorkspaceSettings (workspace.manage: Owner, Admin; re-checked on
+        // a locked membership row in the transaction), GetWorkspaceSettings (workspace.read).
+        services.AddCommandHandler<UpdateWorkspaceCommand, WorkspaceDetails, UpdateWorkspaceHandler>();
+        services.AddRequestAuthorizer<UpdateWorkspaceCommand, WorkspaceManagerAuthorizer>();
+        services.AddRequestValidator<UpdateWorkspaceCommand, UpdateWorkspaceCommandValidator>();
+        services.AddCommandHandler<UpdateWorkspaceSettingsCommand, SettingsDetails, UpdateWorkspaceSettingsHandler>();
+        services.AddRequestAuthorizer<UpdateWorkspaceSettingsCommand, WorkspaceManagerAuthorizer>();
+        services.AddRequestValidator<UpdateWorkspaceSettingsCommand, UpdateWorkspaceSettingsCommandValidator>();
+        services.AddQueryHandler<GetWorkspaceSettingsQuery, SettingsDetails, GetWorkspaceSettingsHandler>();
+        services.AddRequestAuthorizer<GetWorkspaceSettingsQuery, WorkspaceMemberAuthorizer>();
     }
 
     /// <summary>Reads the bootstrap limits (absent values keep the approved defaults); invalid values fail at startup.</summary>

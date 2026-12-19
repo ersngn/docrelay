@@ -286,7 +286,7 @@ Routes relative to `/api/v1`. W = `/workspaces/{workspaceId}` is not used in thi
 - Phase: MVP; Screen: AUTH-04; Success: 201; Request: WorkspaceCreate; Response: WorkspaceView.
 - Auth: business; permission: `session.self` (Verified business user (own account)); CQRS: `CreateWorkspaceCommand`; Validator: `CreateWorkspaceCommandValidator`.
 - Filters: none; If-Match: no; Idempotency-Key: True; step-up: False; Location: /workspaces/{workspaceId}.
-- Rule: Three-phase bootstrap (ADR-015 §5, A9.3/A9.4): reserve or resolve the caller's (user, key) in the control plane, create the registry row, the active owner membership, default settings and the `WorkspaceCreated` and `AuditRequested` outbox events in one tenant transaction, then mark the reservation completed. Currency is a server-derived preview (TR → TRY, otherwise USD); the billing country stays unverified; the slug is generated server-side; no subscription or trial is created (§7, B01). The same key and payload replay the same 201 and Location while the caller is the current active owner (24 h window); a different payload or a spent key is `409 IDEMPOTENCY_CONFLICT`; a live lease or a lost duplicate race is `409 OPERATION_IN_PROGRESS` with `Retry-After`; at most 10 new reservations per user per 24 h (`429 RATE_LIMITED` with `Retry-After`). ETag: strong, opaque, derived from the workspace id, the registry version and the caller's membership version — W02 must keep this composition (D-23).
+- Rule: Three-phase bootstrap (ADR-015 §5, A9.3/A9.4): reserve or resolve the caller's (user, key) in the control plane, create the registry row, the active owner membership, default settings and the `WorkspaceCreated` and `AuditRequested` outbox events in one tenant transaction, then mark the reservation completed. Currency is a server-derived preview (TR → TRY, otherwise USD); the billing country stays unverified; the slug is generated server-side; no subscription or trial is created (§7, B01). The same key and payload replay the same 201 and Location while the caller is the current active owner (24 h window); a different payload or a spent key is `409 IDEMPOTENCY_CONFLICT`; a live lease or a lost duplicate race is `409 OPERATION_IN_PROGRESS` with `Retry-After`; at most 10 new reservations per user per 24 h (`429 RATE_LIMITED` with `Retry-After`). ETag: strong, opaque, derived from the workspace id, the registry version and the caller's membership id and version (ADR-023 OD-W02-6 supersedes D-23's "W02 must keep this composition": two members at equal versions no longer share a tag; a tag issued before W02 is stale, 412).
 - Tables (not direct CRUD contract): workspace.workspaces, workspace.memberships, workspace.settings, workspace.creation_requests, messaging.outbox_messages.
 - Errors: VALIDATION_FAILED, AUTH_REQUIRED, CSRF_INVALID, FORBIDDEN, NOT_FOUND, IDEMPOTENCY_CONFLICT, OPERATION_IN_PROGRESS, STATE_CONFLICT, DOMAIN_VALIDATION_FAILED, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
 
@@ -304,8 +304,8 @@ Routes relative to `/api/v1`. W = `/workspaces/{workspaceId}` is not used in thi
 - Phase: MVP; Screen: BUS-17; Success: 200; Request: WorkspaceUpdate; Response: WorkspaceView.
 - Auth: business; permission: `workspace.manage` (Owner, Admin); CQRS: `UpdateWorkspaceCommand`; Validator: `UpdateWorkspaceCommandValidator`.
 - Filters: none; If-Match: /workspaces/{workspaceId}; Idempotency-Key: False; step-up: False; Location: none.
-- Rule: Country/currency changes through billing verification, not profile patch.
-- Tables (not direct CRUD contract): workspace.workspaces.
+- Rule: Country/currency changes through billing verification, not profile patch. W02 (ADR-023): `name`, `locale`, `timeZone` only (strict body, no explicit null; values as CreateWorkspace, 400 `VALIDATION_FAILED` per field); Owner and Admin re-checked on the locked membership row (lock order registry → membership); the ETag binds the registry version and the caller's membership id and version; a no-op patch returns 200 with the same ETag and writes nothing; `STATE_CONFLICT` is not emitted (a non-active workspace is 404); audit `workspace.updated` (ids only).
+- Tables (not direct CRUD contract): workspace.workspaces, workspace.memberships, messaging.outbox_messages.
 - Errors: VALIDATION_FAILED, AUTH_REQUIRED, CSRF_INVALID, FORBIDDEN, NOT_FOUND, STATE_CONFLICT, VERSION_MISMATCH, DOMAIN_VALIDATION_FAILED, PRECONDITION_REQUIRED, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
 
 #### GetWorkspaceSettings — GET `/workspaces/{workspaceId}/settings`
@@ -313,8 +313,8 @@ Routes relative to `/api/v1`. W = `/workspaces/{workspaceId}` is not used in thi
 - Phase: MVP; Screen: BUS-17 BUS-19; Success: 200; Request: none; Response: SettingsView.
 - Auth: business; permission: `workspace.read` (Owner, Admin, Member scoped; Viewer scoped read); CQRS: `GetWorkspaceSettingsQuery`; Validator: `GetWorkspaceSettingsQueryValidator`.
 - Filters: none; If-Match: no; Idempotency-Key: False; step-up: False; Location: none.
-- Rule: Expose safe configuration only.
-- Tables (not direct CRUD contract): workspace.settings.
+- Rule: Expose safe configuration only. `retentionDays` and `defaultReminderPolicyId` are null while not configured (ADR-023). The settings ETag is independent of the workspace ETag.
+- Tables (not direct CRUD contract): workspace.settings, workspace.workspaces, workspace.memberships.
 - Errors: AUTH_REQUIRED, FORBIDDEN, NOT_FOUND, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
 
 #### UpdateWorkspaceSettings — PATCH `/workspaces/{workspaceId}/settings`
@@ -322,8 +322,8 @@ Routes relative to `/api/v1`. W = `/workspaces/{workspaceId}` is not used in thi
 - Phase: MVP; Screen: BUS-17; Success: 200; Request: SettingsUpdate; Response: SettingsView.
 - Auth: business; permission: `workspace.manage` (Owner, Admin); CQRS: `UpdateWorkspaceSettingsCommand`; Validator: `UpdateWorkspaceSettingsCommandValidator`.
 - Filters: none; If-Match: /workspaces/{workspaceId}/settings; Idempotency-Key: False; step-up: False; Location: none.
-- Rule: Policy references in workspace; apply prospectively. Default reminder policy reference is pending DB migration.
-- Tables (not direct CRUD contract): workspace.settings.
+- Rule: Policy references in workspace; apply prospectively. W02 (ADR-023): `defaultAccessPolicy` (`link_only`, `email_otp`) and `defaultReminderPolicyId`, which accepts only null until reminder policies exist (N02; any id is 422 `DOMAIN_VALIDATION_FAILED` `INVALID`); retention is read-only here; Owner and Admin re-checked on the locked membership row (lock order membership → settings; the registry is not locked); a no-op patch returns 200 with the same ETag; audit `workspace.settings_updated` (ids only). Defaults apply to requests created afterwards; collections materialize them at creation (K01 obligation).
+- Tables (not direct CRUD contract): workspace.settings, workspace.memberships, messaging.outbox_messages.
 - Errors: VALIDATION_FAILED, AUTH_REQUIRED, CSRF_INVALID, FORBIDDEN, NOT_FOUND, STATE_CONFLICT, VERSION_MISMATCH, DOMAIN_VALIDATION_FAILED, PRECONDITION_REQUIRED, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
 
 #### ListMembers — GET `/workspaces/{workspaceId}/members`

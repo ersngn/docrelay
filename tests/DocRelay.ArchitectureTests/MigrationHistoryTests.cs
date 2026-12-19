@@ -48,6 +48,8 @@ public sealed class MigrationHistoryTests
         // T03-T01 (design T03 §5): the version name snapshot, the state CHECKs, and the frozen publish-aware policy, grant and
         // guard-trigger scripts (up and down).
         ["DocRelay.Templates.Infrastructure.Persistence.Migrations.TemplatePublishing"] = "343d416a7c8ade6c9c464cc115cec3a98506073a5b552306edfb7490987468b5",
+        // W02-T01 (design W02 §5.1, ADR-023): the default reminder policy column and CHECK, and the frozen column-UPDATE grants.
+        ["DocRelay.Workspaces.Infrastructure.Persistence.Migrations.WorkspaceSettings"] = "b16596000cd221403939f58023274a87937c28187589fcd4932467d5bce92718",
         ["DocRelay.Workspaces.Infrastructure.Persistence.Migrations.WorkspaceRegistry"] = "7535ad09fae070a2710bde3e8d85d027a4bdbb9da7fad12691b7333babf6376c",
     };
 
@@ -85,6 +87,7 @@ public sealed class MigrationHistoryTests
             "20261209170844_WorkspaceOnboarding",
             "20261210120103_ContactDirectory",
             "20261214084337_TemplateLibrary", "20261218185644_TemplatePublishing",
+            "20261219100813_WorkspaceSettings",
         ], ids);
     }
 
