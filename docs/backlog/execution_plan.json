@@ -2,8 +2,11 @@
   "schemaVersion": 1,
   "id": "BACKLOG-REPLAN-01",
   "revision": 2,
-  "status": "proposed",
+  "status": "approved",
   "approval": {
+    "approvedOn": "2026-12-20",
+    "record": "docs/evidence/EXECUTION-PLAN-REVISION-2.md",
+    "designCommit": "a12a6ec",
     "decision": "docs/decisions/ADR-018-execution-plan-selection.md"
   },
   "scope": "MVP",

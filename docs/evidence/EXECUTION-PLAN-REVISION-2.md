@@ -103,5 +103,6 @@ CI runs only after the approval commit, when the PR is opened.
 | Step | Result |
 |---|---|
 | Architect review of `cc68292` | no Blocker or Major; 7 Minors (A-m1 to A-m7) and 3 Nits. Applied: A-m1 to A-m7, n1 and n2. n3 (a comment in `check_dependency_plan.py`) is not applied, because this change does not touch the script |
-| Focused check of the fixes | pending |
-| Owner approval | pending |
+| Focused check of the fixes (`b8c85b9`) | all dispositions confirmed; no new Blocker, Major or Minor; ready for owner approval. Three optional Nits (N-A1 test ID `T33b` reused, N-A2 OR-7 cited narrowly, N-A3 designCommit worded twice) are not applied, on the owner's decision |
+| Owner approval | **approved by the owner on 2026-12-20 as reviewed** (`b8c85b9`), with ADR019-T01 kept in its M3 position; no further review round |
+| Rebase | onto `main` `a9fa9f6` (PR #85 merged): `git diff b8c85b9 a12a6ec` is empty; `designCommit` = `a12a6ec` |
