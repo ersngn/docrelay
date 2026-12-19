@@ -116,12 +116,19 @@ public sealed class WorkspaceRegistryTests(PostgresFixture db) : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData("UPDATE workspace.workspaces SET name = 'changed' WHERE id = $1")]
+    [InlineData("UPDATE workspace.workspaces SET billing_country = 'US' WHERE id = $1")]
+    [InlineData("UPDATE workspace.workspaces SET currency = 'USD' WHERE id = $1")]
+    [InlineData("UPDATE workspace.workspaces SET country_verified_at = now() WHERE id = $1")]
+    [InlineData("UPDATE workspace.workspaces SET slug = 'changed' WHERE id = $1")]
+    [InlineData("UPDATE workspace.workspaces SET status = 'deleted' WHERE id = $1")]
+    [InlineData("UPDATE workspace.workspaces SET region_code = 'eu' WHERE id = $1")]
     [InlineData("DELETE FROM workspace.workspaces WHERE id = $1")]
     public async Task S10_11_runtime_role_cannot_update_or_delete_the_registry(string sql)
     {
         // W00 granted SELECT only; W01 adds the column-level INSERT of the creation columns (ADR-015 A9 R6), whose WITH CHECK
-        // half of §10.11 is tested in WorkspaceDatabaseSecurityTests. UPDATE belongs to W02; DELETE to no runtime role.
+        // half of §10.11 is tested in WorkspaceDatabaseSecurityTests. W02 (ADR-023, OD-W02-7) grants UPDATE of name, locale,
+        // time_zone, version and updated_at only (its behaviour: WorkspaceSettingsDatabaseTests); every other column, and DELETE
+        // for any runtime role, stays refused.
         await using var connection = new NpgsqlConnection(db.RuntimeConnectionString);
         await connection.OpenAsync(Ct);
         await using var transaction = await connection.BeginTransactionAsync(Ct);

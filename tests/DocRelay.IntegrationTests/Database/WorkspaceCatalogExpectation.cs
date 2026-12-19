@@ -50,6 +50,7 @@ internal static class WorkspaceCatalogExpectation
         "settings|8|version|bigint|t|1",
         "settings|9|updated_at|timestamp with time zone|t|now()",
         "settings|10|created_at|timestamp with time zone|t|now()",
+        "settings|11|default_reminder_policy_id|uuid|f|", // W02 (ADR-023, OD-W02-2): only null until N02
         "creation_requests|1|id|uuid|t|",
         "creation_requests|2|user_id|uuid|t|",
         "creation_requests|3|idempotency_key|character varying(120)|t|",
@@ -92,6 +93,7 @@ internal static class WorkspaceCatalogExpectation
         "memberships|pk_memberships|PRIMARY KEY (id)",
         "memberships|uq_memberships_workspace_id|UNIQUE (workspace_id, id)",
         "memberships|uq_memberships_workspace_user|UNIQUE (workspace_id, user_id)",
+        "settings|ck_settings_default_reminder_policy_id|CHECK (((default_reminder_policy_id IS NULL) OR ((default_reminder_policy_id <> '00000000-0000-0000-0000-000000000000'::uuid) AND (COALESCE((uuid_extract_version(default_reminder_policy_id))::integer, 0) = 7))))",
         "settings|ck_settings_default_access_policy|CHECK (((default_access_policy)::text = ANY ((ARRAY['link_only'::character varying, 'email_otp'::character varying])::text[])))",
         "settings|ck_settings_id_not_empty|CHECK ((id <> '00000000-0000-0000-0000-000000000000'::uuid))",
         "settings|ck_settings_id_uuidv7|CHECK ((COALESCE((uuid_extract_version(id))::integer, 0) = 7))",
@@ -195,5 +197,17 @@ internal static class WorkspaceCatalogExpectation
         "creation_requests|lease_until|docrelay_control|UPDATE",
         "creation_requests|expires_at|docrelay_control|INSERT",
         "creation_requests|completed_at|docrelay_control|UPDATE",
+
+        // W02 (ADR-023, OD-W02-7): column-level UPDATE on the registry (no billing country, verification or currency; no slug,
+        // status or region) and on the settings (no retention, link TTL, MFA policy or locale).
+        "workspaces|name|docrelay_app|UPDATE",
+        "workspaces|locale|docrelay_app|UPDATE",
+        "workspaces|time_zone|docrelay_app|UPDATE",
+        "workspaces|version|docrelay_app|UPDATE",
+        "workspaces|updated_at|docrelay_app|UPDATE",
+        "settings|default_access_policy|docrelay_app|UPDATE",
+        "settings|default_reminder_policy_id|docrelay_app|UPDATE",
+        "settings|version|docrelay_app|UPDATE",
+        "settings|updated_at|docrelay_app|UPDATE",
     };
 }
