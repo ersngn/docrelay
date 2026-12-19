@@ -11,7 +11,7 @@
 - **Priority:** development Medium; production release High.
 - **Owner:** the D01 storage track.
 - **Resolution:** required before production release.
-- **Status:** approved and registered; implementation not started.
+- **Status:** approved and registered; implemented in D01-T04 (`docs/evidence/D01-T04.md`), pending owner merge.
 
 **Origin.** Found during W01 verification (PR #41, branch `task/W01-workspace-onboarding`). It was first recorded there
 as a proposal at commit `46464e79e5b4f6008d96b31fa985360aba54683c`. The analysis below is preserved unchanged from that
