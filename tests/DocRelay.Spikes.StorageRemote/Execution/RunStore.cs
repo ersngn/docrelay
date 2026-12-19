@@ -56,6 +56,12 @@ public sealed record JournalTotals(
     long Reservations, long PutClass, long GetClass, long StoredObjects, long StoredBytes, long UploadedBytes,
     long MaxDownloadedBytes, long EstimatedKms, long NotDispatched, bool TruncatedTail, bool Completed, bool Stopped, long ControlPlane = 0);
 
+/// <summary>
+/// Test seams of <see cref="FileRunStore.TryClaim"/> (D01-T04 deterministic regression tests): each callback runs at its step
+/// and may throw (an injected failure) or hold a file open (a concurrent reader). Never set in a real run.
+/// </summary>
+internal sealed record ClaimHooks(Action<string>? AfterLockCreated = null, Action<string, string>? BeforePublish = null, Action<string>? AfterPublished = null);
+
 /// <summary>File-based store in the operator's run directory (outside the repository).</summary>
 public sealed class FileRunStore(string directory) : IRunStore
 {
@@ -95,6 +101,28 @@ public sealed class FileRunStore(string directory) : IRunStore
         return current;
     }
 
+    /// <summary>Test seams (D01-T04): called at the claim's steps; null in every real run.</summary>
+    internal ClaimHooks? Hooks { get; init; }
+
+    /// <summary>
+    /// D01-T04 (docs/development/D01-RUN-CLAIM-RACE-PROPOSAL.md §5). The claim has four steps:
+    /// <list type="number">
+    /// <item><b>Scan</b> the published markers: any unreadable marker, or one naming this manifest, refuses (fail-closed, no
+    /// resume). Markers are only ever published complete (step 3), so an empty or partial marker is never a claim in progress:
+    /// it is legacy damage or corruption and needs operator reconciliation.</item>
+    /// <item><b>Decide</b> with an exclusive create (O_CREAT|O_EXCL) of the run id's claim lock <c>claim-{runId}.lock</c>.
+    /// Exactly one claimant creates it. No scanner ever opens a lock file, so a reader's lock can no longer make the only
+    /// creator fail after its create (the defect).</item>
+    /// <item><b>Publish</b> the marker atomically: the winner writes it to a unique temporary file, flushes it to disk and
+    /// moves it into place WITHOUT overwriting. Readers never see an empty or partial marker; a marker of this run id that
+    /// already exists (an earlier attempt) is never overwritten.</item>
+    /// <item><b>Journal</b>: the journal is created as before. From the moment the marker is published the attempt is
+    /// committed: nothing removes it, and a later failure leaves it in place (no resume).</item>
+    /// </list>
+    /// A failure before the marker is published removes only what this claimant created (its own temporary file and its
+    /// own lock), so it never leaves anything that blocks the next claim. A lock whose marker never appeared (a concurrent
+    /// claim in progress, or an interrupted one) refuses with its own reason; it is never removed by anyone else.
+    /// </summary>
     public RunAttempt? TryClaim(string runId, string manifestSha256, DateTimeOffset now, out string reason)
     {
         var directory = CanonicalDirectory;
@@ -120,23 +148,62 @@ public sealed class FileRunStore(string directory) : IRunStore
         }
 
         var markerPath = Path.Combine(directory, $"attempt-{runId}.json");
-        FileStream marker;
+        var lockPath = Path.Combine(directory, $"claim-{runId}.lock");
         try
         {
-            marker = new FileStream(markerPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            // Step 2: the only decision. FileShare.Read takes a shared advisory lock at most, and no other process opens
+            // this name (claimants fail at O_EXCL before opening it), so nothing can make the creator fail after its create.
+            using var created = new FileStream(lockPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
         }
         catch (IOException)
         {
-            reason = "this run id was already claimed by an earlier or concurrent attempt: no resume";
+            reason = File.Exists(markerPath)
+                ? "this run id was already claimed by an earlier attempt: no resume"
+                : "this run id is being claimed by a concurrent attempt, or an earlier claim was interrupted before its marker was published: no resume; operator reconciliation required if no other claim is running";
             return null;
         }
 
-        using (marker)
+        // From here this claimant holds the run id's lock. Until the marker is published it may undo only its own files.
+        string? temporary = null;
+        try
         {
-            JsonSerializer.Serialize(marker, new AttemptMarker(runId, manifestSha256, now));
-            marker.Flush(flushToDisk: true);
+            Hooks?.AfterLockCreated?.Invoke(lockPath);
+            if (File.Exists(markerPath))
+            {
+                // A marker without a lock: an earlier attempt written before D01-T04 (or by hand). Never overwritten.
+                Release(lockPath, temporary);
+                reason = "this run id was already claimed by an earlier attempt: no resume";
+                return null;
+            }
+
+            temporary = Path.Combine(directory, $".claim-{runId}-{Guid.NewGuid():N}.tmp");
+            using (var staged = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                JsonSerializer.Serialize(staged, new AttemptMarker(runId, manifestSha256, now));
+                staged.Flush(flushToDisk: true);
+            }
+
+            Hooks?.BeforePublish?.Invoke(temporary, markerPath);
+            File.Move(temporary, markerPath, overwrite: false); // step 3: atomic, never replaces an existing marker
+            temporary = null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            if (File.Exists(markerPath) && temporary is not null)
+            {
+                // The move failed because a marker appeared under our lock (only a hand-made or legacy file can): keep it.
+                Release(lockPath, temporary);
+                reason = "this run id was already claimed by an earlier attempt: no resume";
+                return null;
+            }
+
+            Release(lockPath, temporary);
+            reason = "the claim failed before its marker was published; nothing was claimed and nothing is left behind: the claim may be retried";
+            return null;
         }
 
+        // Step 4. The marker is published: the attempt is committed and stays, whatever happens next (no resume).
+        Hooks?.AfterPublished?.Invoke(markerPath);
         FileStream journal;
         try
         {
@@ -150,6 +217,17 @@ public sealed class FileRunStore(string directory) : IRunStore
 
         reason = "claimed";
         return new FileRunAttempt(journal);
+    }
+
+    /// <summary>Removes this claimant's own temporary file and lock; never a marker, a journal or another claimant's file.</summary>
+    private static void Release(string lockPath, string? temporary)
+    {
+        if (temporary is not null)
+        {
+            File.Delete(temporary);
+        }
+
+        File.Delete(lockPath);
     }
 
     public static JournalTotals Reconcile(string journalPath) => JournalReader.Totals(File.ReadAllLines(journalPath));

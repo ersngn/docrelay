@@ -1,0 +1,239 @@
+using DocRelay.Spikes.StorageRemote.Execution;
+
+namespace DocRelay.Spikes.StorageRemote.OfflineTests;
+
+/// <summary>
+/// D01-T04 deterministic regression tests for the run-claim race (docs/development/D01-RUN-CLAIM-RACE-PROPOSAL.md §6).
+/// The seams of <see cref="FileRunStore"/> inject a failure right after the exclusive create, a failure before publication,
+/// a reader holding a file open while the creator finishes, and a concurrent claimant in the middle of a claim. The
+/// exactly-one-winner test supplements them and is never the only evidence. Offline only: local temporary directories, no
+/// AWS request, synthetic ids.
+/// </summary>
+public sealed class RunClaimRaceTests
+{
+    private const string Manifest = "1111111111111111111111111111111111111111111111111111111111111111";
+    private const string OtherManifest = "2222222222222222222222222222222222222222222222222222222222222222";
+    private const string OtherRunId = "d01-20270116-ef56";
+
+    private static string TempDirectory() => Directory.CreateTempSubdirectory("docrelay-runclaim-").FullName;
+
+    private static string[] Files(string dir) => Directory.EnumerateFiles(dir).Select(Path.GetFileName).Order(StringComparer.Ordinal).ToArray()!;
+
+    [Fact]
+    public void A_failure_right_after_the_exclusive_create_leaves_nothing_that_blocks_the_next_claim()
+    {
+        var dir = TempDirectory();
+        try
+        {
+            var failing = new FileRunStore(dir) { Hooks = new ClaimHooks(AfterLockCreated: _ => throw new IOException("injected after the exclusive create")) };
+            Assert.Null(failing.TryClaim(Synthetic.RunId, Manifest, Synthetic.Now, out var reason));
+            Assert.Contains("failed before its marker was published", reason, StringComparison.Ordinal);
+            Assert.DoesNotContain("unreadable", reason, StringComparison.Ordinal);
+            Assert.Empty(Files(dir)); // no lock, no marker, no temporary file
+
+            using var next = new FileRunStore(dir).TryClaim(Synthetic.RunId, Manifest, Synthetic.Now, out var nextReason);
+            Assert.NotNull(next);
+            Assert.Equal("claimed", nextReason);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void A_failure_before_publication_removes_only_the_claimants_own_files_and_the_next_claim_succeeds()
+    {
+        var dir = TempDirectory();
+        try
+        {
+            // Another run's committed attempt is present and must stay byte-identical.
+            using (var other = new FileRunStore(dir).TryClaim(OtherRunId, OtherManifest, Synthetic.Now, out _))
+            {
+                Assert.NotNull(other);
+            }
+
+            var before = Files(dir).ToDictionary(f => f, f => File.ReadAllBytes(Path.Combine(dir, f)));
+            var failing = new FileRunStore(dir) { Hooks = new ClaimHooks(BeforePublish: (_, _) => throw new IOException("injected before publication")) };
+            Assert.Null(failing.TryClaim(Synthetic.RunId, Manifest, Synthetic.Now, out var reason));
+            Assert.Contains("nothing was claimed and nothing is left behind", reason, StringComparison.Ordinal);
+            Assert.Equal(before.Keys, Files(dir));
+            Assert.All(before, f => Assert.Equal(f.Value, File.ReadAllBytes(Path.Combine(dir, f.Key))));
+
+            using var next = new FileRunStore(dir).TryClaim(Synthetic.RunId, Manifest, Synthetic.Now, out _);
+            Assert.NotNull(next);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void A_reader_holding_the_lock_or_the_marker_open_cannot_make_the_creator_lose_and_it_wins_exactly_once()
+    {
+        var dir = TempDirectory();
+        var held = new List<FileStream>();
+        try
+        {
+            // The defect's shape: another process holds a shared lock on the creator's file right after its create.
+            var store = new FileRunStore(dir)
+            {
+                Hooks = new ClaimHooks(
+                    AfterLockCreated: path => held.Add(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)),
+                    AfterPublished: path => held.Add(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))),
+            };
+            using var winner = store.TryClaim(Synthetic.RunId, Manifest, Synthetic.Now, out var reason);
+            Assert.NotNull(winner);
+            Assert.Equal("claimed", reason);
+            Assert.Equal(2, held.Count);
+
+            Assert.Null(new FileRunStore(dir).TryClaim(Synthetic.RunId, Manifest, Synthetic.Now, out var again));
+            Assert.Contains("no resume", again, StringComparison.Ordinal);
+            Assert.DoesNotContain("unreadable", again, StringComparison.Ordinal);
+        }
+        finally
+        {
+            held.ForEach(static s => s.Dispose());
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void A_concurrent_claim_in_progress_refuses_the_same_run_id_with_its_own_reason_and_never_blocks_another_run()
+    {
+        var dir = TempDirectory();
+        try
+        {
+            string? sameRunReason = null;
+            RunAttempt? otherRun = null;
+            string? otherRunReason = null;
+            var store = new FileRunStore(dir)
+            {
+                Hooks = new ClaimHooks(BeforePublish: (_, _) =>
+                {
+                    // In the middle of the claim (lock held, marker not yet published): a second claimant of the same run id,
+                    // and one of another run id. Neither may see an empty or partial marker.
+                    Assert.Null(new FileRunStore(dir).TryClaim(Synthetic.RunId, Manifest, Synthetic.Now, out sameRunReason));
+                    otherRun = new FileRunStore(dir).TryClaim(OtherRunId, OtherManifest, Synthetic.Now, out otherRunReason);
+                }),
+            };
+            using var winner = store.TryClaim(Synthetic.RunId, Manifest, Synthetic.Now, out var reason);
+            Assert.NotNull(winner);
+            Assert.Contains("being claimed by a concurrent attempt", sameRunReason, StringComparison.Ordinal);
+            Assert.NotNull(otherRun);
+            Assert.Equal("claimed", otherRunReason);
+            otherRun!.Dispose();
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void An_interrupted_claim_refuses_its_run_id_without_being_removed_and_never_reads_as_unreadable()
+    {
+        var dir = TempDirectory();
+        try
+        {
+            // A process killed after its exclusive create: the lock exists, its marker never appeared.
+            var lockPath = Path.Combine(dir, $"claim-{Synthetic.RunId}.lock");
+            File.WriteAllBytes(lockPath, []);
+
+            Assert.Null(new FileRunStore(dir).TryClaim(Synthetic.RunId, Manifest, Synthetic.Now, out var reason));
+            Assert.Contains("interrupted before its marker was published", reason, StringComparison.Ordinal);
+            Assert.DoesNotContain("unreadable", reason, StringComparison.Ordinal);
+            Assert.True(File.Exists(lockPath)); // never removed by another claimant
+
+            using var other = new FileRunStore(dir).TryClaim(OtherRunId, OtherManifest, Synthetic.Now, out var otherReason);
+            Assert.NotNull(other); // another run id is not blocked
+            Assert.Equal("claimed", otherReason);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void An_earlier_marker_of_the_same_run_id_is_never_overwritten()
+    {
+        var dir = TempDirectory();
+        try
+        {
+            // A marker written without a lock (before D01-T04, or by hand) for this run id with another manifest.
+            var markerPath = Path.Combine(dir, $"attempt-{Synthetic.RunId}.json");
+            File.WriteAllText(markerPath, $"{{\"RunId\":\"{Synthetic.RunId}\",\"ManifestSha256\":\"{OtherManifest}\",\"ClaimedAt\":\"2027-01-14T10:00:00+00:00\"}}");
+            var before = File.ReadAllBytes(markerPath);
+
+            Assert.Null(new FileRunStore(dir).TryClaim(Synthetic.RunId, Manifest, Synthetic.Now, out var reason));
+            Assert.Contains("already claimed by an earlier attempt", reason, StringComparison.Ordinal);
+            Assert.Equal(before, File.ReadAllBytes(markerPath));
+            Assert.Equal([$"attempt-{Synthetic.RunId}.json"], Files(dir)); // this claimant's own lock was released, nothing else changed
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void A_committed_attempt_stays_when_a_later_step_fails_and_the_run_id_is_never_resumed()
+    {
+        var dir = TempDirectory();
+        try
+        {
+            // A journal already present (an earlier crash): the marker is published, then the journal step refuses.
+            File.WriteAllText(Path.Combine(dir, $"journal-{Synthetic.RunId}.jsonl"), "");
+            Assert.Null(new FileRunStore(dir).TryClaim(Synthetic.RunId, Manifest, Synthetic.Now, out var reason));
+            Assert.Contains("a journal for this run id already exists", reason, StringComparison.Ordinal);
+            Assert.True(File.Exists(Path.Combine(dir, $"attempt-{Synthetic.RunId}.json"))); // committed: never removed
+            Assert.True(File.Exists(Path.Combine(dir, $"claim-{Synthetic.RunId}.lock")));
+
+            Assert.Null(new FileRunStore(dir).TryClaim(Synthetic.RunId, Manifest, Synthetic.Now, out var again));
+            Assert.Contains("no resume", again, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Exactly_one_of_sixteen_parallel_claimants_wins_in_every_one_of_five_hundred_rounds()
+    {
+        const int Claimants = 16;
+        const int Rounds = 500;
+        var root = TempDirectory();
+        try
+        {
+            for (var round = 0; round < Rounds; round++)
+            {
+                var dir = Directory.CreateDirectory(Path.Combine(root, round.ToString(System.Globalization.CultureInfo.InvariantCulture))).FullName;
+                var claims = new RunAttempt?[Claimants];
+                var reasons = new string?[Claimants];
+                using var start = new Barrier(Claimants);
+                var threads = Enumerable.Range(0, Claimants).Select(i => new Thread(() =>
+                {
+                    start.SignalAndWait();
+                    claims[i] = new FileRunStore(dir).TryClaim(Synthetic.RunId, Manifest, Synthetic.Now, out reasons[i]);
+                })).ToList();
+                threads.ForEach(static t => t.Start());
+                threads.ForEach(static t => t.Join());
+
+                Assert.True(claims.Count(static c => c is not null) == 1, $"round {round}: {claims.Count(static c => c is not null)} winners");
+                Assert.DoesNotContain(reasons, static r => r is not null && r.Contains("unreadable", StringComparison.Ordinal));
+                Assert.DoesNotContain(Files(dir), static f => f.EndsWith(".tmp", StringComparison.Ordinal));
+                foreach (var claim in claims)
+                {
+                    claim?.Dispose();
+                }
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+}
