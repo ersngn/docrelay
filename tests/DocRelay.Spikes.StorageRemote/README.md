@@ -200,7 +200,10 @@ Identity Center credential retrieval cannot be constrained by the harness ("Know
 - **Operator recovery after an interrupted or stopped run:**
   1. Do not rerun the same run id. A `claim-<RUN_ID>.lock` without its `attempt-<RUN_ID>.json` (a claim interrupted
      before publication) keeps that run id refused until the operator has reconciled and removed it with any
-     `.claim-<RUN_ID>-*.tmp`; the harness never removes another claim's files.
+     `.claim-<RUN_ID>-*.tmp`, and only while no harness process is running. Never delete an `attempt-*.json` marker
+     or a `journal-*.jsonl`. The harness itself never removes another claim's files. The run directory must be on a
+     filesystem with hard links (APFS, ext4, …); otherwise every claim is refused ("cannot publish the marker
+     atomically").
   2. Reconcile with `FileRunStore.Reconcile(<journal>)`. It is conservative: a truncated last line counts as one
      more PUT, and corruption elsewhere requires manual review.
   3. Clean up per runbook §9 with the operator's cleanup identity. Cleanup never depends on harness state.

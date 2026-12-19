@@ -161,6 +161,58 @@ public sealed class RunClaimRaceTests
     }
 
     [Fact]
+    public void A_claimant_never_removes_another_claimants_lock_even_after_an_out_of_protocol_lock_removal()
+    {
+        var dir = TempDirectory();
+        try
+        {
+            // Security review L2: the first claimant's lock is removed out of protocol (an operator, while it is still live);
+            // a second claimant then claims and publishes. The first must be refused and must leave the second's lock alone.
+            RunAttempt? second = null;
+            var lockPath = Path.Combine(dir, $"claim-{Synthetic.RunId}.lock");
+            var first = new FileRunStore(dir)
+            {
+                Hooks = new ClaimHooks(BeforePublish: (_, _) =>
+                {
+                    File.Delete(lockPath);
+                    second = new FileRunStore(dir).TryClaim(Synthetic.RunId, Manifest, Synthetic.Now, out _);
+                }),
+            };
+            Assert.Null(first.TryClaim(Synthetic.RunId, Manifest, Synthetic.Now, out var reason));
+            Assert.Contains("already claimed by an earlier attempt", reason, StringComparison.Ordinal);
+            Assert.NotNull(second); // exactly one claim
+            second!.Dispose();
+            Assert.True(File.Exists(lockPath)); // the second claimant's lock survived the first one's cleanup
+            Assert.Equal([$"attempt-{Synthetic.RunId}.json", $"claim-{Synthetic.RunId}.lock", $"journal-{Synthetic.RunId}.jsonl"], Files(dir));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("../d01-20270115-ab12")]
+    [InlineData("d01-20270115-ab12\n")]
+    [InlineData("d01-20270115-AB12")]
+    [InlineData("")]
+    public void A_run_id_outside_its_shape_is_refused_before_any_file_is_created(string runId)
+    {
+        var dir = TempDirectory();
+        try
+        {
+            Assert.Null(new FileRunStore(dir).TryClaim(runId, Manifest, Synthetic.Now, out var reason));
+            Assert.Contains("not in the d01-<yyyymmdd>-<4 hex> form", reason, StringComparison.Ordinal);
+            Assert.Empty(Files(dir));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(Path.GetDirectoryName(dir)!, "d01-*"));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
     public void A_concurrent_claim_in_progress_refuses_the_same_run_id_with_its_own_reason_and_never_blocks_another_run()
     {
         var dir = TempDirectory();

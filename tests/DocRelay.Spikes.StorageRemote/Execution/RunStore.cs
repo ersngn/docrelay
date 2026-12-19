@@ -63,8 +63,11 @@ public sealed record JournalTotals(
 internal sealed record ClaimHooks(Action<string>? AfterLockCreated = null, Action<string, string>? BeforePublish = null, Action<string>? AfterPublished = null);
 
 /// <summary>File-based store in the operator's run directory (outside the repository).</summary>
-public sealed class FileRunStore(string directory) : IRunStore
+public sealed partial class FileRunStore(string directory) : IRunStore
 {
+    [System.Text.RegularExpressions.GeneratedRegex("^d01-[0-9]{8}-[0-9a-f]{4}\\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant)]
+    private static partial System.Text.RegularExpressions.Regex RunIdShape();
+
     /// <summary>The canonical run directory: absolute, with every symbolic link resolved.</summary>
     public string CanonicalDirectory { get; } = Canonicalize(directory);
 
@@ -125,6 +128,13 @@ public sealed class FileRunStore(string directory) : IRunStore
     /// </summary>
     public RunAttempt? TryClaim(string runId, string manifestSha256, DateTimeOffset now, out string reason)
     {
+        // Security review L4: the names below are built from the run id, so it is checked here too (fail-closed, no file).
+        if (runId is null || !RunIdShape().IsMatch(runId))
+        {
+            reason = "the run id is not in the d01-<yyyymmdd>-<4 hex> form: nothing was claimed";
+            return null;
+        }
+
         var directory = CanonicalDirectory;
         Directory.CreateDirectory(directory);
         foreach (var existing in Directory.EnumerateFiles(directory, "attempt-*.json"))
@@ -149,11 +159,15 @@ public sealed class FileRunStore(string directory) : IRunStore
 
         var markerPath = Path.Combine(directory, $"attempt-{runId}.json");
         var lockPath = Path.Combine(directory, $"claim-{runId}.lock");
+        var token = Guid.NewGuid().ToString("N");
         try
         {
             // Step 2: the only decision. FileShare.Read takes a shared advisory lock at most, and no other process opens
             // this name (claimants fail at O_EXCL before opening it), so nothing can make the creator fail after its create.
+            // The lock holds this claimant's token, so its cleanup can never remove another claimant's lock (security L2).
             using var created = new FileStream(lockPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+            created.Write(System.Text.Encoding.ASCII.GetBytes(token));
+            created.Flush(flushToDisk: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -167,46 +181,52 @@ public sealed class FileRunStore(string directory) : IRunStore
 
         // From here this claimant holds the run id's lock. Until the marker is published it may undo only its own files.
         string? temporary = null;
-        var content = JsonSerializer.SerializeToUtf8Bytes(new AttemptMarker(runId, manifestSha256, now));
         try
         {
             Hooks?.AfterLockCreated?.Invoke(lockPath);
             if (File.Exists(markerPath))
             {
                 // A marker without a lock: an earlier attempt written before D01-T04 (or by hand). Never overwritten.
-                reason = "this run id was already claimed by an earlier attempt: no resume" + Release(lockPath, temporary, runId);
+                reason = "this run id was already claimed by an earlier attempt: no resume" + Release(lockPath, token, temporary, runId);
                 return null;
             }
 
             temporary = Path.Combine(directory, $".claim-{runId}-{Guid.NewGuid():N}.tmp");
             using (var staged = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                staged.Write(content);
+                JsonSerializer.Serialize(staged, new AttemptMarker(runId, manifestSha256, now));
                 staged.Flush(flushToDisk: true);
             }
 
             Hooks?.BeforePublish?.Invoke(temporary, markerPath);
-            File.Move(temporary, markerPath, overwrite: false); // step 3: atomic, never replaces an existing marker
+            switch (Publish(temporary, markerPath, out var detail))
+            {
+                case Publication.Exists:
+                    // A marker appeared under our lock (another claimant after an out-of-protocol lock removal, or a hand-made
+                    // file): never overwritten; only this claimant's own files are released.
+                    reason = "this run id was already claimed by an earlier attempt: no resume" + Release(lockPath, token, temporary, runId);
+                    return null;
+                case Publication.Unsupported:
+                    reason = $"the run directory cannot publish the marker atomically ({detail}): use a run directory on a filesystem with hard links; nothing was claimed"
+                        + Release(lockPath, token, temporary, runId);
+                    return null;
+            }
+
+            // Published: the marker is committed. The temporary name is only a second link to it; removing it is best effort.
+            try
+            {
+                File.Delete(temporary);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A leftover second link to the committed marker: harmless (the scan never reads it).
+            }
+
             temporary = null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            if (temporary is not null && IsOwnMarker(markerPath, content))
-            {
-                // The move published our marker (the link) and then failed (removing the temporary name): the attempt is
-                // committed. Keep everything, the lock included (code review m-3); never resume.
-                reason = "the attempt marker was published but the claim did not finish: the attempt is committed; no resume, operator reconciliation required";
-                return null;
-            }
-
-            if (File.Exists(markerPath) && temporary is not null)
-            {
-                // The move failed because a marker appeared under our lock (only a hand-made or legacy file can): keep it.
-                reason = "this run id was already claimed by an earlier attempt: no resume" + Release(lockPath, temporary, runId);
-                return null;
-            }
-
-            var cleanup = Release(lockPath, temporary, runId);
+            var cleanup = Release(lockPath, token, temporary, runId);
             reason = cleanup.Length == 0
                 ? "the claim failed before its marker was published; nothing was claimed and nothing is left behind: the claim may be retried"
                 : "the claim failed before its marker was published; nothing was claimed" + cleanup;
@@ -231,11 +251,11 @@ public sealed class FileRunStore(string directory) : IRunStore
     }
 
     /// <summary>
-    /// Removes this claimant's own temporary file and lock; never a marker, a journal or another claimant's file. Best effort
-    /// (code review m-2): a failed removal never escapes; it is reported in the reason, and the lock that remains blocks only
-    /// this run id (fail-closed).
+    /// Removes this claimant's own temporary file and its own lock (only while the lock still holds this claimant's token);
+    /// never a marker, a journal or another claimant's file. Best effort (code review m-2): a failed removal never escapes;
+    /// it is reported in the reason, and a lock that remains blocks only this run id (fail-closed).
     /// </summary>
-    private static string Release(string lockPath, string? temporary, string runId)
+    private static string Release(string lockPath, string token, string? temporary, string runId)
     {
         try
         {
@@ -244,26 +264,60 @@ public sealed class FileRunStore(string directory) : IRunStore
                 File.Delete(temporary);
             }
 
-            File.Delete(lockPath);
+            if (File.Exists(lockPath) && File.ReadAllText(lockPath) == token)
+            {
+                File.Delete(lockPath);
+            }
+
             return "";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return $"; cleanup also failed ({ex.GetType().Name}): remove claim-{runId}.lock and any .claim-{runId}-*.tmp manually after reconciliation";
+            return $"; cleanup also failed ({ex.GetType().Name}): remove claim-{runId}.lock and any .claim-{runId}-*.tmp manually after reconciliation, only while no harness process is running";
         }
     }
 
-    /// <summary>Whether the published marker is exactly the one this claimant staged (byte-identical).</summary>
-    private static bool IsOwnMarker(string markerPath, byte[] content)
+    private enum Publication
     {
-        try
+        Published,
+        Exists,
+        Unsupported,
+    }
+
+    /// <summary>
+    /// Step 3 (security review L1): an explicit hard link on Unix (link(2) never replaces an existing name and has no
+    /// fallback), so the marker appears complete or not at all; a filesystem without hard links is refused, never
+    /// published non-atomically. On Windows <see cref="File.Move(string, string, bool)"/> without overwrite is atomic.
+    /// </summary>
+    private static Publication Publish(string temporary, string markerPath, out string detail)
+    {
+        detail = "";
+        if (OperatingSystem.IsWindows())
         {
-            return File.Exists(markerPath) && File.ReadAllBytes(markerPath).AsSpan().SequenceEqual(content);
+            try
+            {
+                File.Move(temporary, markerPath, overwrite: false);
+                return Publication.Published;
+            }
+            catch (IOException) when (File.Exists(markerPath))
+            {
+                return Publication.Exists;
+            }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+
+        if (UnixLink.Link(temporary, markerPath) == 0)
         {
-            return true; // cannot tell: treat it as committed (fail-closed; nothing is removed)
+            return Publication.Published;
         }
+
+        var errno = System.Runtime.InteropServices.Marshal.GetLastPInvokeError();
+        if (errno == UnixLink.Eexist)
+        {
+            return Publication.Exists;
+        }
+
+        detail = $"link failed, errno {errno.ToString(CultureInfo.InvariantCulture)}";
+        return Publication.Unsupported;
     }
 
     public static JournalTotals Reconcile(string journalPath) => JournalReader.Totals(File.ReadAllLines(journalPath));
@@ -301,6 +355,17 @@ public sealed class FileRunStore(string directory) : IRunStore
             }
         }
     }
+}
+
+/// <summary>link(2) for the atomic, never-replacing marker publication on Unix (D01-T04; libc, no package).</summary>
+internal static class UnixLink
+{
+    /// <summary>EEXIST on Linux and macOS.</summary>
+    public const int Eexist = 17;
+
+    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "link", SetLastError = true)]
+    [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.SafeDirectories)]
+    public static extern int Link(string existingPath, string newPath);
 }
 
 public static class JournalReader
