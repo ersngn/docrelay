@@ -19,19 +19,22 @@ type Field = ApiField & { config: unknown };
 async function served(page: Page, path: string) {
   return page.evaluate(async (path) => {
     const response = await fetch(path, { headers: { Accept: "application/json", "X-E2E-Direct": "1" }, credentials: "same-origin" });
-    return { status: response.status, etag: response.headers.get("etag"), text: await response.text() };
+    return { status: response.status, etag: response.headers.get("etag"), language: response.headers.get("content-language"), text: await response.text() };
   }, path);
 }
 
 /**
- * Every path given, served now (one at a time: the development admission configuration answers parallel reads with 429);
- * compared as a whole so that a failure names the resource that moved.
+ * Every path given, served now, one at a time (the portal gateway allows one gated Templates read in flight per session and
+ * answers a second with 429; that is the client rule, not a setting). Every single resource must carry a strong ETag, so
+ * that "the same ETag" is never null against null; the version list carries none (contract). Compared as a whole so that
+ * a failure names the resource that moved.
  */
 async function snapshot(page: Page, paths: string[]) {
   const entries: [string, Awaited<ReturnType<typeof served>>][] = [];
   for (const path of paths) {
     const value = await served(page, path);
     expect(value.status, `${path} is readable`).toBe(200);
+    if (!path.endsWith("/versions")) expect(value.etag, `${path} carries a strong ETag`).toMatch(/^"[^"]+"$/);
     entries.push([path, value]);
   }
   return Object.fromEntries(entries);
@@ -96,13 +99,20 @@ test("SJ1 through the portal, published versions and the history keep their exac
   expect((await gateway(page, "POST", `${base}/${templateId}/duplicate`, { key: newKey() })).status).toBe(201);
   expect(await snapshot(page, history), "versions, history and the frozen draft after a duplicate").toEqual(before);
 
-  // Another tenant, through this workspace's address with real version ids: the API's own 404 (not a gateway or CSRF refusal).
+  // Another tenant, through this workspace's address with real version ids: 404 NOT_FOUND decided by the API. The gateway's
+  // own 404 has the same code, so the API's Content-Language (which the gateway never sets) proves where it came from.
   const strangerContext = await browser.newContext();
-  await asClient(strangerContext, testInfo, "stranger");
-  const stranger = await strangerContext.newPage();
-  await ownerWithWorkspace(stranger, "en", "Outside Inc");
-  const reads = [];
-  for (const path of [rev1Path, rev2Path, listPath]) reads.push(await gateway(stranger, "GET", path));
-  expect(reads.map((r) => `${r.status} ${String(r.body?.code)}`)).toEqual(["404 NOT_FOUND", "404 NOT_FOUND", "404 NOT_FOUND"]);
-  await strangerContext.close();
+  try {
+    await asClient(strangerContext, testInfo, "stranger");
+    const stranger = await strangerContext.newPage();
+    await ownerWithWorkspace(stranger, "en", "Outside Inc");
+    const reads = [];
+    for (const path of [rev1Path, rev2Path, listPath]) {
+      const read = await served(stranger, path);
+      reads.push(`${read.status} ${String((JSON.parse(read.text) as { code?: string }).code)} ${String(read.language)}`);
+    }
+    expect(reads).toEqual(["404 NOT_FOUND en", "404 NOT_FOUND en", "404 NOT_FOUND en"]);
+  } finally {
+    await strangerContext.close();
+  }
 });
