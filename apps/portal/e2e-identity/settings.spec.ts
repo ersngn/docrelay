@@ -217,10 +217,14 @@ test("SET6 [tr] a stale defaults save keeps the choice, never overwrites the new
   const { workspaceId } = await ownerWithWorkspace(page, "tr", "Varsayılan Atölyesi");
   await openSettings(page, "tr", workspaceId);
 
-  // An admin changes the default access policy in another session after the owner loaded the page.
+  // An admin changes the default access policy in another session after the owner loaded the page, and changes it back:
+  // the newer server value (link only, version 3) differs from the choice the owner is about to make, so keeping the
+  // choice and silently reloading are distinguishable.
   const admin = await member(browser, testInfo, workspaceId, "admin", "tr");
-  const tag = (await gateway(admin.page, "GET", `/api/v1/workspaces/${workspaceId}/settings`)).etag!;
-  expect((await gateway(admin.page, "PATCH", `/api/v1/workspaces/${workspaceId}/settings`, { body: { defaultAccessPolicy: "email_otp" }, ifMatch: tag })).status).toBe(200);
+  for (const value of ["email_otp", "link_only"]) {
+    const tag = (await gateway(admin.page, "GET", `/api/v1/workspaces/${workspaceId}/settings`)).etag!;
+    expect((await gateway(admin.page, "PATCH", `/api/v1/workspaces/${workspaceId}/settings`, { body: { defaultAccessPolicy: value }, ifMatch: tag })).status).toBe(200);
+  }
   await admin.context.close();
 
   const otp = page.getByRole("radio", { name: t.defaults.accessOptions.email_otp.label });
@@ -229,8 +233,10 @@ test("SET6 [tr] a stale defaults save keeps the choice, never overwrites the new
   await page.locator("[data-settings-save=defaults]").click();
   expect((await stale).status()).toBe(412);
   await expect(notice(page, "defaults")).toContainText(t.failures.stale);
-  await expect(otp).toBeChecked(); // the choice is kept
+  await expect(otp).toBeChecked(); // the choice is kept, not replaced by the server's value
   await shot(page, testInfo, "tr-settings-defaults-stale");
+  const server = (await gateway(page, "GET", `/api/v1/workspaces/${workspaceId}/settings`)).body!;
+  expect([server.defaultAccessPolicy, server.version]).toEqual(["link_only", "3"]); // the newer value was not overwritten
 
   // The workspace form's tag is independent: it still saves while the defaults form is stale.
   await page.locator("[data-settings-name]").fill("Yeni Varsayılan Atölyesi");
@@ -238,10 +244,10 @@ test("SET6 [tr] a stale defaults save keeps the choice, never overwrites the new
   await expect(notice(page, "workspace")).toContainText(t.workspace.saved);
 
   await page.locator("[data-settings-load-latest=defaults]").click();
-  await expect(otp).toBeChecked(); // the admin's newer value, now from the server
+  await expect(page.getByRole("radio", { name: t.defaults.accessOptions.link_only.label })).toBeChecked(); // the newer value, from the server
   await expect(notice(page, "defaults")).toHaveCount(0);
-  await page.getByRole("radio", { name: t.defaults.accessOptions.link_only.label }).check();
+  await otp.check();
   await page.locator("[data-settings-save=defaults]").click();
   await expect(notice(page, "defaults")).toContainText(t.defaults.saved);
-  expect((await gateway(page, "GET", `/api/v1/workspaces/${workspaceId}/settings`)).body!.defaultAccessPolicy).toBe("link_only");
+  expect((await gateway(page, "GET", `/api/v1/workspaces/${workspaceId}/settings`)).body!.defaultAccessPolicy).toBe("email_otp");
 });
