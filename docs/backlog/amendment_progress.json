@@ -7,6 +7,12 @@
       "approvedOn": "2026-11-29",
       "approvedBy": "product/engineering owner",
       "record": "PR #7 final ADR-015 review: \"After these changes, ADR-015 is approved for acceptance\" (revision 5 applied); recorded on the owner's instruction"
+    },
+    "GATE-OD6": {
+      "decision": "docs/decisions/ADR-019-module-graph-contracts-cycles.md",
+      "approvedOn": "2026-12-20",
+      "approvedBy": "product/engineering owner",
+      "record": "ADR-019 revision 6 accepted by the owner exactly as reviewed (architect focused re-review: ready for owner approval); gate-resolution package PR #85; the owner's explicit approval of this record, 2026-12-20; recorded on the owner's instruction"
     }
   },
   "completed": {
