@@ -7,7 +7,7 @@
   "reason": "SettingsView.retentionDays becomes nullable (null = not configured) because PRD/SAD D-03 is open and workspace.settings.retention_days is nullable (ADR-015 A9.2 D-3; ADR-023 OD-W02-1); it stays required and read-only. SettingsView is shared by three operations, so the one schema change yields one finding each: getWorkspaceSettings and updateWorkspaceSettings (implemented in W02-T01, no client before this change) and P01's updateRetention (never implemented, no client, not in the portal gateway). No other operation or property changes.",
   "baseRef": "320458ac4de7fd9419cbf0f7fed5d7e6a271eac1",
   "baseSpecSha256": "b884dcfc3ba3cc4f40e6017c025014d6872b92046d1ca5909d31cab002f1fab8",
-  "candidateSpecSha256": "8bfc224d5aecea77460d90edcc5dd7f329d3d6b77a7cfaa782ab7c300d9837e0",
+  "candidateSpecSha256": "3bc22e9a90cb489c226c68c08707dee013b9d4336655379c6537b2d2fdfe2a29",
   "allowedErrors": [
     "GET /workspaces/{workspaceId}/settings the response property `retentionDays` became nullable for the status `200`",
     "PATCH /workspaces/{workspaceId}/settings the response property `retentionDays` became nullable for the status `200`",

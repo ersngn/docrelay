@@ -314,7 +314,7 @@ Routes relative to `/api/v1`. W = `/workspaces/{workspaceId}` is not used in thi
 - Auth: business; permission: `workspace.read` (Owner, Admin, Member scoped; Viewer scoped read); CQRS: `GetWorkspaceSettingsQuery`; Validator: `GetWorkspaceSettingsQueryValidator`.
 - Filters: none; If-Match: no; Idempotency-Key: False; step-up: False; Location: none.
 - Rule: Expose safe configuration only. `retentionDays` and `defaultReminderPolicyId` are null while not configured (ADR-023). The settings ETag is independent of the workspace ETag.
-- Tables (not direct CRUD contract): workspace.settings.
+- Tables (not direct CRUD contract): workspace.settings, workspace.workspaces, workspace.memberships.
 - Errors: AUTH_REQUIRED, FORBIDDEN, NOT_FOUND, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
 
 #### UpdateWorkspaceSettings — PATCH `/workspaces/{workspaceId}/settings`

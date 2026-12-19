@@ -3600,6 +3600,8 @@ paths:
       x-release-phase: MVP
       x-db-tables:
       - workspace.settings
+      - workspace.workspaces
+      - workspace.memberships
       x-step-up-required: false
       x-surface: business
     patch:

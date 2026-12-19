@@ -143,6 +143,20 @@ public sealed partial class WorkspaceSettingsGeneratedSqlTests(PostgresFixture f
         Assert.Empty(_tenant.Commands);
     }
 
+    /// <summary>Code review m-4: the W02 row locks refuse to run outside the operation's tenant unit of work.</summary>
+    [Fact]
+    public async Task GS_1_the_lock_statements_fail_closed_outside_a_unit_of_work()
+    {
+        using var scope = _kit.Host.Services.CreateScope();
+        scope.ServiceProvider.GetRequiredService<DocRelay.BuildingBlocks.Application.Tenancy.WorkspaceScope>().Enter(_kit.WorkspaceId);
+        var store = scope.ServiceProvider.GetRequiredService<DocRelay.Workspaces.Application.IWorkspaceStore>();
+        _tenant.Clear();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.LockRegistryAsync(_kit.WorkspaceId, Ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.LockMembershipAsync(_kit.WorkspaceId, _kit.Owner.UserId, Ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.LockSettingsAsync(_kit.WorkspaceId, Ct));
+        Assert.DoesNotContain(_tenant.Commands, static c => c.Contains(" FOR ", StringComparison.Ordinal));
+    }
+
     private static IEnumerable<string> SetColumns(string update) =>
         SetClause().Match(update) is { Success: true } m
             ? m.Groups[1].Value.Split(',').Select(static part => part.Split('=')[0].Trim().Split('.').Last().Trim('"'))

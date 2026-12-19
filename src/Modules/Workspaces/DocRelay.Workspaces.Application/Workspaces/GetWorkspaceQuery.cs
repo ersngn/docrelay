@@ -42,12 +42,11 @@ public sealed class WorkspaceMemberAuthorizer(IMembershipDirectory directory, IC
             return AuthorizationDecision.Deny(Error.NotFound);
         }
 
-        var id = workspaceId;
         var membership = await transaction.ExecuteAsync(ControlPlaneTransactionOptions.ForUser(userId), async ct =>
-            TransactionOutcome.Rollback(await directory.FindAsync(userId, id, ct).ConfigureAwait(false)),
+            TransactionOutcome.Rollback(await directory.FindAsync(userId, workspaceId, ct).ConfigureAwait(false)),
             cancellationToken).ConfigureAwait(false);
         return membership is { IsActiveMemberOfActiveWorkspace: true }
-            ? AuthorizationDecision.AllowWorkspace(id)
+            ? AuthorizationDecision.AllowWorkspace(workspaceId)
             : AuthorizationDecision.Deny(Error.NotFound);
     }
 }

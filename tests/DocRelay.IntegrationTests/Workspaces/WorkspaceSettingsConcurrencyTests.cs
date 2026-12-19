@@ -156,14 +156,17 @@ public sealed class WorkspaceSettingsConcurrencyTests(PostgresFixture fixture) :
     public async Task ST_7_many_writers_with_one_tag_leave_exactly_one_winner()
     {
         const int Writers = 4;
+        // Standards §14: across application instances (a replica on the same key ring and database), not one host.
+        var replica = await _kit.Workspaces.StartAsync(generateKeys: false, durableIdempotency: true);
+        var browsers = new[] { _kit.Owner.Browser, _kit.Owner.Browser.On(replica) };
         var settingsTag = await _kit.SettingsTagAsync(_kit.Owner.Browser);
         var workspaceTag = await _kit.TagAsync(_kit.Owner.Browser);
         foreach (var settings in new[] { true, false })
         {
             await using var gate = await GateAsync(settings ? LockSettings : LockRegistry, _kit.WorkspaceId);
             var requests = Enumerable.Range(0, Writers).Select(i => settings
-                    ? _kit.PatchSettingsAsync(_kit.Owner.Browser, new Dictionary<string, object?> { ["defaultAccessPolicy"] = "email_otp" }, settingsTag) // never the current value (no no-op)
-                    : _kit.PatchAsync(_kit.Owner.Browser, new Dictionary<string, object?> { ["name"] = $"Writer {i}" }, workspaceTag))
+                    ? _kit.PatchSettingsAsync(browsers[i % 2], new Dictionary<string, object?> { ["defaultAccessPolicy"] = "email_otp" }, settingsTag) // never the current value (no no-op)
+                    : _kit.PatchAsync(browsers[i % 2], new Dictionary<string, object?> { ["name"] = $"Writer {i}" }, workspaceTag))
                 .ToList();
             await BlockedAppPidAsync(Writers);
             await gate.RollbackAsync();

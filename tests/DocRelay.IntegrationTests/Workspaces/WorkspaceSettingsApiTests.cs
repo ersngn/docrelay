@@ -107,6 +107,7 @@ public sealed class WorkspaceSettingsApiTests(PostgresFixture fixture) : IAsyncL
         var ownerTag = await _kit.TagAsync(_kit.Owner.Browser);
         var adminTag = await _kit.TagAsync(admin.Browser);
         Assert.Equal(1L, await Admin.ScalarAsync<long>(_kit.Db, "SELECT version FROM workspace.memberships WHERE workspace_id = $1 AND user_id = $2", _kit.WorkspaceId, admin.UserId));
+        Assert.Equal(1L, await Admin.ScalarAsync<long>(_kit.Db, "SELECT version FROM workspace.memberships WHERE workspace_id = $1 AND user_id = $2", _kit.WorkspaceId, _kit.Owner.UserId));
         Assert.NotEqual(ownerTag, adminTag);
         using (var withOwnersTag = await _kit.PatchAsync(admin.Browser, new Dictionary<string, object?> { ["name"] = "X" }, ownerTag))
         {
@@ -200,6 +201,47 @@ public sealed class WorkspaceSettingsApiTests(PostgresFixture fixture) : IAsyncL
         using var response = await _kit.PatchAsync(_kit.Owner.Browser, Raw(json), await _kit.TagAsync(_kit.Owner.Browser));
         Assert.Equal((HttpStatusCode.BadRequest, "VALIDATION_FAILED"), (response.StatusCode, await CodeAsync(response)));
         Assert.Equal(expected, await FieldErrorAsync(response));
+        Assert.Equal(before, await _kit.StateAsync());
+    }
+
+    /// <summary>OD-W02-6 on every path (code review m-1): the tag of the create answer is the one a PATCH accepts.</summary>
+    [Fact]
+    public async Task WS_3_the_create_answers_tag_is_the_current_tag_and_a_patch_accepts_it()
+    {
+        using var created = await WorkspaceTestKit.CreateAsync(_kit.Owner.Browser, WorkspaceTestKit.NewKey());
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var id = await WorkspaceTestKit.CreatedIdAsync(created);
+        var createdTag = ETag(created);
+        Assert.Equal(createdTag, await _kit.TagAsync(_kit.Owner.Browser, id));
+        using var patched = await _kit.PatchAsync(_kit.Owner.Browser, new Dictionary<string, object?> { ["name"] = "Renamed After Create" }, createdTag, id);
+        Assert.Equal(HttpStatusCode.OK, patched.StatusCode);
+    }
+
+    /// <summary>The strict reader's edges (code review m-5): each is one 400, never a 500, and nothing changes.</summary>
+    [Fact]
+    public async Task WS_6_ST_2_oversized_non_json_invalid_utf8_lone_surrogate_and_deep_bodies_are_400()
+    {
+        var before = await _kit.StateAsync();
+        var workspaceTag = await _kit.TagAsync(_kit.Owner.Browser);
+        var settingsTag = await _kit.SettingsTagAsync(_kit.Owner.Browser);
+        var cases = new (RawBytes Body, string Expected)[]
+        {
+            (Raw("{\"name\":\"" + new string('a', 9000) + "\"}"), "body:TOO_LONG"),
+            (new RawBytes(System.Text.Encoding.UTF8.GetBytes("{\"name\":\"X\"}"), "text/plain"), "body:INVALID_FORMAT"),
+            (new RawBytes([0x7B, 0x22, 0x6E, 0x61, 0x6D, 0x65, 0x22, 0x3A, 0x22, 0xC3, 0x28, 0x22, 0x7D]), "body:INVALID_FORMAT"),
+            (Raw("{\"name\":\"\\ud800\"}"), "body:INVALID_FORMAT"),
+            (Raw("{\"name\":{\"a\":{\"b\":{\"c\":{\"d\":1}}}}}"), "body:INVALID_FORMAT"),
+            (Raw(""), "body:INVALID_FORMAT"),
+        };
+        foreach (var (body, expected) in cases)
+        {
+            using var workspace = await _kit.PatchAsync(_kit.Owner.Browser, body, workspaceTag);
+            Assert.Equal((HttpStatusCode.BadRequest, expected), (workspace.StatusCode, await FieldErrorAsync(workspace)));
+            using var settings = await _kit.PatchSettingsAsync(_kit.Owner.Browser, body, settingsTag);
+            Assert.Equal(HttpStatusCode.BadRequest, settings.StatusCode);
+            Assert.Single((await JsonAsync(settings)).GetProperty("errors").EnumerateArray());
+        }
+
         Assert.Equal(before, await _kit.StateAsync());
     }
 

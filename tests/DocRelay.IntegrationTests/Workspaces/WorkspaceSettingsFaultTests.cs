@@ -64,6 +64,35 @@ public sealed class WorkspaceSettingsFaultTests(PostgresFixture fixture)
         Assert.False(raced.Headers.Contains("ETag"));
     }
 
+    /// <summary>
+    /// The workspace becomes non-active between the authorizer and the handler (code review m-2): the in-transaction re-check
+    /// on the locked or read registry status answers the same 404 for both PATCHes, and nothing is written.
+    /// </summary>
+    [Fact]
+    public async Task RD_1_a_workspace_suspended_between_the_authorizer_and_the_write_is_404_and_nothing_is_written()
+    {
+        var removal = new RemovalAfterAuthorization { Change = "UPDATE workspace.workspaces SET status = 'suspended' WHERE id = $1 AND $2 IS NOT NULL" };
+        await using var kit = await WorkspaceSettingsKit.CreateAsync(fixture, nameof(RD_1_a_workspace_suspended_between_the_authorizer_and_the_write_is_404_and_nothing_is_written),
+            afterComposition: removal.Install);
+        removal.Db = kit.Db;
+        var tag = await kit.TagAsync(kit.Owner.Browser);
+        var settingsTag = await kit.SettingsTagAsync(kit.Owner.Browser);
+        foreach (var settings in new[] { false, true })
+        {
+            await Admin.ExecAsync(kit.Db, "UPDATE workspace.workspaces SET status = 'active' WHERE id = $1", kit.WorkspaceId);
+            var before = await kit.StateAsync();
+            removal.Arm(kit.WorkspaceId, kit.Owner.UserId);
+            using var raced = settings
+                ? await kit.PatchSettingsAsync(kit.Owner.Browser, new Dictionary<string, object?> { ["defaultAccessPolicy"] = "email_otp" }, settingsTag)
+                : await kit.PatchAsync(kit.Owner.Browser, new Dictionary<string, object?> { ["name"] = "Never stored" }, tag);
+            Assert.True(removal.Fired);
+            Assert.Equal((HttpStatusCode.NotFound, "NOT_FOUND"), (raced.StatusCode, await CodeAsync(raced)));
+            var after = await kit.StateAsync();
+            Assert.Equal((before["settings"], before["outbox"], before["memberships"]), (after["settings"], after["outbox"], after["memberships"]));
+            Assert.Equal(1L, await Admin.ScalarAsync<long>(kit.Db, "SELECT version FROM workspace.workspaces WHERE id = $1", kit.WorkspaceId));
+        }
+    }
+
     /// <summary>Throws instead of enqueuing a W02 audit intent while armed (after the handler's UPDATE ran).</summary>
     private sealed class FailingAudit
     {
@@ -101,6 +130,9 @@ public sealed class WorkspaceSettingsFaultTests(PostgresFixture fixture)
 
         public IsolatedDatabase Db { get; set; } = null!;
 
+        /// <summary>The change made after the lookup ($1 workspace, $2 user); by default the membership is removed.</summary>
+        public string Change { get; init; } = "UPDATE workspace.memberships SET status = 'removed' WHERE workspace_id = $1 AND user_id = $2";
+
         public bool Fired { get; private set; }
 
         public void Arm(Guid workspace, Guid user) => _armed = (workspace, user);
@@ -120,7 +152,7 @@ public sealed class WorkspaceSettingsFaultTests(PostgresFixture fixture)
                 if (owner._armed is { } armed && armed == (workspaceId, userId))
                 {
                     owner._armed = null;
-                    await Admin.ExecAsync(owner.Db, "UPDATE workspace.memberships SET status = 'removed' WHERE workspace_id = $1 AND user_id = $2", workspaceId, userId);
+                    await Admin.ExecAsync(owner.Db, owner.Change, workspaceId, userId);
                     owner.Fired = true;
                 }
 

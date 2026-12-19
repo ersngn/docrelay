@@ -1,3 +1,4 @@
+using DocRelay.BuildingBlocks.Application.Transactions;
 using DocRelay.BuildingBlocks.Infrastructure.Persistence;
 using DocRelay.Workspaces.Application;
 using Microsoft.EntityFrameworkCore;
@@ -17,8 +18,20 @@ namespace DocRelay.Workspaces.Infrastructure.Persistence;
 /// The two writes are EF <c>ExecuteUpdateAsync</c> with the version predicate: explicit SET lists of granted columns only, no
 /// <c>RETURNING</c> (standards §7).
 /// </summary>
-internal sealed class WorkspaceStore(WorkspacesDbContext db) : IWorkspaceStore
+internal sealed class WorkspaceStore(WorkspacesDbContext db, ITenantUnitOfWork unitOfWork) : IWorkspaceStore
 {
+    /// <summary>
+    /// A row lock outside the operation's unit of work would be its own committed transaction and release at once (code review
+    /// m-4): the W02 lock statements fail closed instead, as the membership guard does.
+    /// </summary>
+    private void RequireUnitOfWork()
+    {
+        if (!unitOfWork.IsActive)
+        {
+            throw new InvalidOperationException("W02 row locks run only inside the operation's tenant unit of work.");
+        }
+    }
+
     public Task<WorkspaceDetails?> ReadAsync(Guid workspaceId, Guid userId, CancellationToken cancellationToken) =>
         db.ExecuteInTenantTransactionAsync(async ct =>
         {
@@ -36,8 +49,10 @@ internal sealed class WorkspaceStore(WorkspacesDbContext db) : IWorkspaceStore
                     row.Workspace.Version, row.MembershipId, row.Version);
         }, cancellationToken);
 
-    public Task<LockedRegistry?> LockRegistryAsync(Guid workspaceId, CancellationToken cancellationToken) =>
-        db.ExecuteInTenantTransactionAsync(async ct =>
+    public Task<LockedRegistry?> LockRegistryAsync(Guid workspaceId, CancellationToken cancellationToken)
+    {
+        RequireUnitOfWork();
+        return db.ExecuteInTenantTransactionAsync(async ct =>
         {
             var rows = await db.Database.SqlQuery<RegistryLockRow>($"""
                     SELECT id AS "Id", name AS "Name", status AS "Status", locale AS "Locale", time_zone AS "TimeZone",
@@ -48,9 +63,12 @@ internal sealed class WorkspaceStore(WorkspacesDbContext db) : IWorkspaceStore
                 ? new LockedRegistry(r.Id, r.Name, r.Status, r.Locale, r.TimeZone, r.BillingCountry, r.Currency, r.Version)
                 : null;
         }, cancellationToken);
+    }
 
-    public Task<LockedMembership?> LockMembershipAsync(Guid workspaceId, Guid userId, CancellationToken cancellationToken) =>
-        db.ExecuteInTenantTransactionAsync(async ct =>
+    public Task<LockedMembership?> LockMembershipAsync(Guid workspaceId, Guid userId, CancellationToken cancellationToken)
+    {
+        RequireUnitOfWork();
+        return db.ExecuteInTenantTransactionAsync(async ct =>
         {
             var rows = await db.Database.SqlQuery<MembershipLockRow>($"""
                     SELECT id AS "Id", role AS "Role", status AS "Status", version AS "Version"
@@ -58,6 +76,7 @@ internal sealed class WorkspaceStore(WorkspacesDbContext db) : IWorkspaceStore
                     """).ToListAsync(ct).ConfigureAwait(false);
             return rows is [var r] ? new LockedMembership(r.Id, r.Role, r.Status, r.Version) : null;
         }, cancellationToken);
+    }
 
     public Task<string?> ReadStatusAsync(Guid workspaceId, CancellationToken cancellationToken) =>
         db.ExecuteInTenantTransactionAsync(async ct =>
@@ -69,8 +88,10 @@ internal sealed class WorkspaceStore(WorkspacesDbContext db) : IWorkspaceStore
             return status is { } value ? WorkspacesDbContext.StatusWire(value) : null;
         }, cancellationToken);
 
-    public Task<SettingsDetails?> LockSettingsAsync(Guid workspaceId, CancellationToken cancellationToken) =>
-        db.ExecuteInTenantTransactionAsync(async ct =>
+    public Task<SettingsDetails?> LockSettingsAsync(Guid workspaceId, CancellationToken cancellationToken)
+    {
+        RequireUnitOfWork();
+        return db.ExecuteInTenantTransactionAsync(async ct =>
         {
             var rows = await db.Database.SqlQuery<SettingsLockRow>($"""
                     SELECT id AS "Id", workspace_id AS "WorkspaceId", default_access_policy AS "DefaultAccessPolicy",
@@ -81,6 +102,7 @@ internal sealed class WorkspaceStore(WorkspacesDbContext db) : IWorkspaceStore
                 ? new SettingsDetails(r.Id, r.WorkspaceId, r.DefaultAccessPolicy, r.DefaultReminderPolicyId, r.RetentionDays, r.Version)
                 : null;
         }, cancellationToken);
+    }
 
     public Task<SettingsDetails?> ReadSettingsAsync(Guid workspaceId, CancellationToken cancellationToken) =>
         db.ExecuteInTenantTransactionAsync(ct => db.Settings.AsNoTracking()
