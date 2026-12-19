@@ -30,8 +30,11 @@ const C = "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a60";
 
 // Controls for the denials below: the six Contacts operations reach the gateway, which answers 503 here only because this
 // suite configures no API origin. A 404 below is therefore the allow-list's refusal, decided before any upstream call.
-test("the six Contacts operations reach the gateway (503 without an API origin in this suite)", async ({ request }) => {
+test("the six Contacts operations and the three W02 settings operations reach the gateway (503 without an API origin in this suite)", async ({ request }) => {
   for (const [method, path, headers] of [
+    ["PATCH", `/api/v1/workspaces/${W}`, { "content-type": "application/json", "if-match": '"v1.AAAAAAAAAAAAAAAAAAAAAAAA"' }],
+    ["GET", `/api/v1/workspaces/${W}/settings`, {}],
+    ["PATCH", `/api/v1/workspaces/${W}/settings`, { "content-type": "application/json", "if-match": '"v1.AAAAAAAAAAAAAAAAAAAAAAAA"' }],
     ["GET", `/api/v1/workspaces/${W}/contacts?search=ay%C5%9Fe&archived=true&limit=25`, {}],
     ["GET", `/api/v1/workspaces/${W}/contacts/${C}`, {}],
     ["POST", `/api/v1/workspaces/${W}/contacts`, { "content-type": "application/json", "idempotency-key": "c01t02-control-0123456789" }],
@@ -54,7 +57,17 @@ test("the workspaces gateway is an allow-list: other methods, paths and query ke
     ["GET", "/api/v1/workspaces/not-a-uuid"],
     ["GET", "/api/v1/workspaces/0f8fad5b-d9cb-469f-a165-70867728950e/members"],
     ["GET", "/api/v1/workspaces/..%2Fauth%2Fsession"],
-    ["PATCH", "/api/v1/workspaces/0f8fad5b-d9cb-469f-a165-70867728950e"],
+    // W02-T02 (ADR-023): only GET and PATCH of /settings and PATCH of the workspace; no query, no other method or sub-path.
+    ["PUT", `/api/v1/workspaces/${W}`],
+    ["PATCH", `/api/v1/workspaces/${W}?x=1`],
+    ["PUT", `/api/v1/workspaces/${W}/settings`],
+    ["POST", `/api/v1/workspaces/${W}/settings`],
+    ["DELETE", `/api/v1/workspaces/${W}/settings`],
+    ["GET", `/api/v1/workspaces/${W}/settings?x=1`],
+    ["GET", `/api/v1/workspaces/${W}/settings/data`],
+    ["GET", `/api/v1/workspaces/${W}/Settings`],
+    ["PUT", `/api/v1/workspaces/${W}/retention`],
+    ["GET", `/api/v1/workspaces/${W}/settings%2Fdata`],
     // C01-T02 Contacts (security review R1/R2): only the six operations; encoded separators, dot segments, case, other
     // methods, a query on a mutation, groupId and HEAD all fail closed through the real Next.js route.
     ["GET", `/api/v1/workspaces/${W}/contacts/${C}%2Farchive`],
