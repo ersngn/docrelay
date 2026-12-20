@@ -777,7 +777,7 @@ CREATE TABLE billing.plan_versions (
   seat_limit integer NOT NULL,
   storage_limit_bytes bigint NOT NULL,
   features jsonb NOT NULL DEFAULT '{}'::jsonb,
-  published_at timestamptz NOT NULL,
+  published_at timestamptz, -- B01: NULL = unpublished hypothesis; listed only when set and not in the future
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (id),
   UNIQUE(plan_id,revision),
@@ -867,6 +867,7 @@ CREATE TABLE billing.usage_reservations (
   usage_account_id uuid NOT NULL,
   resource_id uuid NOT NULL,
   idempotency_key varchar(180) NOT NULL,
+  admission varchar(48) NOT NULL,
   quantity bigint NOT NULL,
   status varchar(48) NOT NULL,
   expires_at timestamptz,
@@ -875,6 +876,7 @@ CREATE TABLE billing.usage_reservations (
   PRIMARY KEY (id),
   UNIQUE (workspace_id,id),
   CHECK (status IN ('reserved', 'committed', 'released', 'expired')),
+  CHECK (admission IN ('new_start', 'existing_delivery')),
   CHECK (version>0),
   UNIQUE(workspace_id,idempotency_key),
   CHECK (quantity>0)
@@ -1335,6 +1337,8 @@ CREATE INDEX ix_billing_prices_1 ON billing.prices (plan_version_id,region,inter
 ALTER TABLE billing.subscriptions ADD CONSTRAINT fk_billing_subscriptions_workspace FOREIGN KEY (workspace_id) REFERENCES workspace.workspaces(id) ON DELETE RESTRICT;
 ALTER TABLE billing.subscriptions ADD CONSTRAINT fk_billing_subscriptions_price_id FOREIGN KEY (price_id) REFERENCES billing.prices(id) ON DELETE RESTRICT;
 CREATE UNIQUE INDEX ix_billing_subscriptions_1 ON billing.subscriptions (workspace_id) WHERE ended_at IS NULL;
+-- B01 (ADR-015 A10, design B01 §5.2): one internal trial per workspace, ever.
+CREATE UNIQUE INDEX ux_billing_subscriptions_internal_trial ON billing.subscriptions (workspace_id) WHERE provider = 'docrelay';
 ALTER TABLE billing.subscriptions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE billing.subscriptions FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_scope ON billing.subscriptions USING (workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid) WITH CHECK (workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid);

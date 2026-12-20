@@ -1,0 +1,15 @@
+ALTER TABLE "billing"."subscriptions" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "billing"."subscriptions" FORCE ROW LEVEL SECURITY;
+CREATE POLICY "tenant_scope" ON "billing"."subscriptions" USING ("workspace_id" = NULLIF(current_setting('app.workspace_id', true), '')::uuid) WITH CHECK ("workspace_id" = NULLIF(current_setting('app.workspace_id', true), '')::uuid);
+ALTER TABLE "billing"."entitlements" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "billing"."entitlements" FORCE ROW LEVEL SECURITY;
+CREATE POLICY "tenant_scope" ON "billing"."entitlements" USING ("workspace_id" = NULLIF(current_setting('app.workspace_id', true), '')::uuid) WITH CHECK ("workspace_id" = NULLIF(current_setting('app.workspace_id', true), '')::uuid);
+ALTER TABLE "billing"."usage_accounts" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "billing"."usage_accounts" FORCE ROW LEVEL SECURITY;
+CREATE POLICY "tenant_scope" ON "billing"."usage_accounts" USING ("workspace_id" = NULLIF(current_setting('app.workspace_id', true), '')::uuid) WITH CHECK ("workspace_id" = NULLIF(current_setting('app.workspace_id', true), '')::uuid);
+ALTER TABLE "billing"."usage_reservations" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "billing"."usage_reservations" FORCE ROW LEVEL SECURITY;
+CREATE POLICY "tenant_scope" ON "billing"."usage_reservations" USING ("workspace_id" = NULLIF(current_setting('app.workspace_id', true), '')::uuid) WITH CHECK ("workspace_id" = NULLIF(current_setting('app.workspace_id', true), '')::uuid);
+ALTER TABLE "billing"."usage_ledger" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "billing"."usage_ledger" FORCE ROW LEVEL SECURITY;
+CREATE POLICY "tenant_scope" ON "billing"."usage_ledger" USING ("workspace_id" = NULLIF(current_setting('app.workspace_id', true), '')::uuid) WITH CHECK ("workspace_id" = NULLIF(current_setting('app.workspace_id', true), '')::uuid);

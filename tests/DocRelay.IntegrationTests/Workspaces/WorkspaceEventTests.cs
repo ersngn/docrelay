@@ -31,11 +31,12 @@ public sealed class WorkspaceEventTests(PostgresFixture fixture) : IAsyncLifetim
 
     /// <summary>
     /// C2: the API host and the Worker host each register exactly <c>workspaces.workspace_created</c> v1 and
-    /// <c>audit.audit_requested</c> v1 for the W01 contracts, with no consumer of either (B01 and U01 are not implemented), and
+    /// <c>audit.audit_requested</c> v1 for the W01 contracts; the only consumer of either is B01's
+    /// <c>billing.trial-provisioning</c> of <c>workspace_created</c> (U01 is not implemented, so the audit intent has none), and
     /// the payloads round-trip through the outbox's own serializer options with the field names the contracts pin.
     /// </summary>
     [Fact]
-    public async Task C2_both_hosts_register_the_exact_W01_event_contracts_and_no_consumer()
+    public async Task C2_both_hosts_register_the_exact_W01_event_contracts_and_only_the_B01_trial_consumer()
     {
         var api = await _kit.StartAsync();
         AssertContracts(api.Services.GetRequiredService<IntegrationEventRegistry>());
@@ -65,7 +66,7 @@ public sealed class WorkspaceEventTests(PostgresFixture fixture) : IAsyncLifetim
             Assert.Equal(("workspaces.workspace_created", 1), (workspaceCreated.Name, workspaceCreated.SchemaVersion));
             var auditRequested = registry.For(typeof(AuditRequested));
             Assert.Equal(("audit.audit_requested", 1), (auditRequested.Name, auditRequested.SchemaVersion));
-            Assert.Empty(registry.ConsumersOf(workspaceCreated.Name));
+            Assert.Equal(["billing.trial-provisioning"], registry.ConsumersOf(workspaceCreated.Name).Select(static c => c.Consumer));
             Assert.Empty(registry.ConsumersOf(auditRequested.Name));
         }
 
@@ -74,8 +75,8 @@ public sealed class WorkspaceEventTests(PostgresFixture fixture) : IAsyncLifetim
 
     /// <summary>
     /// C3 (D-18): creation writes the audit intent atomically with the workspace; the real Worker's F04 publish step processes
-    /// both events with no consumer: each becomes <c>published</c> with its one publish job succeeded and zero delivery jobs or
-    /// inbox rows. The audit row keeps its identity, creation time, payload (action, workspace, actor, resource, occurrence time)
+    /// both events: each becomes <c>published</c> with its one publish job succeeded; the audit intent has zero delivery jobs and
+    /// no inbox row (no consumer before U01), while <c>workspace_created</c> has exactly B01's one delivery and inbox row. The audit row keeps its identity, creation time, payload (action, workspace, actor, resource, occurrence time)
     /// and correlation, stays readable in its own workspace scope by the runtime role (the role a U01 backfill runs as) and
     /// invisible from another scope, and no runtime role can delete or truncate the outbox. No audit record exists yet.
     /// </summary>
@@ -114,14 +115,15 @@ public sealed class WorkspaceEventTests(PostgresFixture fixture) : IAsyncLifetim
             }
         }
 
-        Assert.Equal(2, claimed);
-        Assert.Equal(["audit.audit_requested|published|true|1|0", "workspaces.workspace_created|published|true|1|0"], await Admin.ColumnAsync<string>(_kit.Db, """
+        Assert.Equal(3, claimed); // two publish jobs, then B01's one delivery job
+        Assert.Equal(["audit.audit_requested|published|true|1|0", "workspaces.workspace_created|published|true|1|1"], await Admin.ColumnAsync<string>(_kit.Db, """
             SELECT m.event_type || '|' || m.status || '|' || (m.published_at IS NOT NULL)
                    || '|' || (SELECT count(*) FROM messaging.jobs j WHERE j.resource_id = m.id AND j.job_type = 'outbox.publish' AND j.status = 'succeeded')
                    || '|' || (SELECT count(*) FROM messaging.jobs j WHERE j.resource_id = m.id AND j.job_type = 'event.deliver')
             FROM messaging.outbox_messages m WHERE m.workspace_id = $1 ORDER BY m.event_type
             """, id));
-        Assert.Equal(0L, await Admin.CountAsync(_kit.Db, "messaging.inbox_messages"));
+        Assert.Equal(["billing.trial-provisioning|workspaces.workspace_created"], await Admin.ColumnAsync<string>(_kit.Db,
+            "SELECT i.consumer || '|' || m.event_type FROM messaging.inbox_messages i JOIN messaging.outbox_messages m ON m.id = i.message_id"));
         Assert.Equal(before, await Admin.ScalarAsync<string>(_kit.Db, AuditRow, id)); // identity, time, payload, correlation unchanged
 
         // Readable for a future backfill in its own workspace scope only (existing tenant policy; no new privilege).

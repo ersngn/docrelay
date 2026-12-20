@@ -506,7 +506,8 @@ Equivalent, masked or compile-only outcomes are not counted as killed.
     permissions or quotas);
   - follow the I-6 order for the entitlement read.
 - **Provisioning:** trials from `WorkspaceCreated` (inbox), and reconciliation of earlier workspaces (the owner counts
-  as seat 1).
+  as seat 1). *Superseded in part by ADR-015 A10 (owner, 2026-12-20, B01): B01 provisions from `WorkspaceCreated`
+  deliveries only; the reconciliation of earlier workspaces is the pre-deployment gate `RECON-01`.*
 - **Quotas (B01 with K02):** `QUOTA_EXCEEDED` (counters, reservations) as a separate approved contract. It defines its
   own lock order, consistent with I-6, and never upgrades a share lock taken by the entitlement read on the same row
   within one command (that upgrade can deadlock two concurrent gated commands).

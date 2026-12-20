@@ -1,0 +1,11 @@
+ALTER TABLE "billing"."subscriptions" ADD CONSTRAINT "fk_billing_subscriptions_workspace" FOREIGN KEY ("workspace_id") REFERENCES "workspace"."workspaces" ("id") ON DELETE RESTRICT;
+ALTER TABLE "billing"."entitlements" ADD CONSTRAINT "fk_billing_entitlements_workspace" FOREIGN KEY ("workspace_id") REFERENCES "workspace"."workspaces" ("id") ON DELETE RESTRICT;
+ALTER TABLE "billing"."usage_accounts" ADD CONSTRAINT "fk_billing_usage_accounts_workspace" FOREIGN KEY ("workspace_id") REFERENCES "workspace"."workspaces" ("id") ON DELETE RESTRICT;
+ALTER TABLE "billing"."usage_reservations" ADD CONSTRAINT "fk_billing_usage_reservations_workspace" FOREIGN KEY ("workspace_id") REFERENCES "workspace"."workspaces" ("id") ON DELETE RESTRICT;
+ALTER TABLE "billing"."usage_ledger" ADD CONSTRAINT "fk_billing_usage_ledger_workspace" FOREIGN KEY ("workspace_id") REFERENCES "workspace"."workspaces" ("id") ON DELETE RESTRICT;
+ALTER TABLE "billing"."subscriptions" ADD CONSTRAINT "fk_billing_subscriptions_price_id" FOREIGN KEY ("price_id") REFERENCES "billing"."prices" ("id") ON DELETE RESTRICT;
+ALTER TABLE "billing"."entitlements" ADD CONSTRAINT "fk_billing_entitlements_subscription_id" FOREIGN KEY ("workspace_id", "subscription_id") REFERENCES "billing"."subscriptions" ("workspace_id", "id") ON DELETE RESTRICT;
+ALTER TABLE "billing"."entitlements" ADD CONSTRAINT "fk_billing_entitlements_plan_version_id" FOREIGN KEY ("plan_version_id") REFERENCES "billing"."plan_versions" ("id") ON DELETE RESTRICT;
+ALTER TABLE "billing"."usage_reservations" ADD CONSTRAINT "fk_billing_usage_reservations_usage_account_id" FOREIGN KEY ("workspace_id", "usage_account_id") REFERENCES "billing"."usage_accounts" ("workspace_id", "id") ON DELETE RESTRICT;
+ALTER TABLE "billing"."usage_ledger" ADD CONSTRAINT "fk_billing_usage_ledger_usage_account_id" FOREIGN KEY ("workspace_id", "usage_account_id") REFERENCES "billing"."usage_accounts" ("workspace_id", "id") ON DELETE RESTRICT;
+ALTER TABLE "billing"."usage_ledger" ADD CONSTRAINT "fk_billing_usage_ledger_reservation_id" FOREIGN KEY ("workspace_id", "reservation_id") REFERENCES "billing"."usage_reservations" ("workspace_id", "id") ON DELETE RESTRICT;

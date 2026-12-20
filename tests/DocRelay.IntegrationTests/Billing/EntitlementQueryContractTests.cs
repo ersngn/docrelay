@@ -1,5 +1,6 @@
 using DocRelay.Billing.Contracts;
 using DocRelay.Billing.Infrastructure.Entitlements;
+using DocRelay.Billing.Infrastructure.Persistence;
 using DocRelay.BuildingBlocks.Application.Tenancy;
 using DocRelay.BuildingBlocks.Application.Transactions;
 using DocRelay.IntegrationTests.Api;
@@ -11,9 +12,8 @@ namespace DocRelay.IntegrationTests.Billing;
 
 /// <summary>
 /// ENT-00 T-02: the implementation contract of <see cref="IEntitlementQuery"/> (the ENT-00 evidence record §6.1), on real
-/// PostgreSQL with the real tenant unit of work. Every provider passes it: <see cref="NoEntitlementQuery"/> now, B01's provider
-/// when it replaces the default (B01 implements the data-reading hooks and cases (e)–(g), which are N/A for a provider that
-/// reads no data). The hooks throw unless overridden, so a data-reading provider that does not implement them fails these
+/// PostgreSQL with the real tenant unit of work. Every provider passes it: B01's <see cref="SubscriptionEntitlementQuery"/>,
+/// which replaced ENT-00's fail-closed default (OD-B01-7), implements the data-reading hooks and cases (e)–(h) (B01 EQ-1..EQ-6). The hooks throw unless overridden, so a data-reading provider that does not implement them fails these
 /// cases instead of passing them vacuously (code review M1, security review m3).
 /// <para>"Throws without opening a transaction" is observed: the host's runtime connections carry a unique application name,
 /// so a session opened by the provider would appear in <c>pg_stat_activity</c>; and the scope's unit of work never becomes
@@ -22,6 +22,9 @@ namespace DocRelay.IntegrationTests.Billing;
 public abstract class EntitlementQueryContractTests(PostgresFixture fixture) : IAsyncLifetime
 {
     private EntitlementTestKit _kit = null!;
+
+    /// <summary>The isolated database of this test class (for the data-reading hooks).</summary>
+    protected IsolatedDatabase Db => _kit.Db;
     private TestApiHost _host = null!;
     private string _application = null!;
 
@@ -208,15 +211,30 @@ public abstract class EntitlementQueryContractTests(PostgresFixture fixture) : I
     }
 }
 
-/// <summary>The fail-closed default passes the provider contract.</summary>
-public sealed class NoEntitlementQueryContractTests(PostgresFixture fixture) : EntitlementQueryContractTests(fixture)
+/// <summary>
+/// B01 EQ-1..EQ-6: the production provider passes the provider contract with <see cref="EntitlementQueryContractTests.ReadsData"/>.
+/// The hooks write synthetic billing rows as the database administrator (the runtime role may not insert an entitlement for a
+/// workspace it is not provisioning): <see cref="GrantAsync"/> an unexpired internal trial whose features list only the granted
+/// operation; <see cref="RevokeAsync"/> an empty operation list; <see cref="InjectFault"/> fails only the provider's own locking
+/// statement, before it is sent, so the executor's connection stays usable.
+/// </summary>
+public sealed class SubscriptionEntitlementQueryContractTests(PostgresFixture fixture) : EntitlementQueryContractTests(fixture)
 {
-    protected override bool ReadsData => false;
+    protected override bool ReadsData => true;
 
     protected override IEntitlementQuery Create(IServiceProvider scoped)
     {
         var provider = scoped.GetRequiredService<IEntitlementQuery>();
-        Assert.IsType<NoEntitlementQuery>(provider); // the production registration, not a double
+        Assert.IsType<SubscriptionEntitlementQuery>(provider); // the production registration, not a double
         return provider;
     }
+
+    protected override Task GrantAsync(IServiceProvider services, Guid workspaceId, EntitlementDimension dimension) =>
+        BillingFixtures.GrantTrialAsync(Db, workspaceId, [dimension.OperationName]);
+
+    protected override Task RevokeAsync(IServiceProvider services, Guid workspaceId, EntitlementDimension dimension) =>
+        BillingFixtures.SetOperationsAsync(Db, workspaceId, []);
+
+    protected override void InjectFault(IServiceCollection services) =>
+        services.ConfigureDbContext<BillingDbContext>((_, options) => options.AddInterceptors(new FailingStatementInterceptor("FOR SHARE OF e")));
 }

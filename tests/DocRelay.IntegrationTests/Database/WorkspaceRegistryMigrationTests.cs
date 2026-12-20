@@ -50,6 +50,16 @@ public sealed class WorkspaceRegistryMigrationTests(PostgresFixture db)
                 Assert.Equal([initial], await templates.Database.GetAppliedMigrationsAsync(Ct));
             }
 
+            // B01-T01: the billing tenant tables reference the registry, so Billing returns to its schema-only initial migration
+            // as well; this exercises the BillingTrialsAndUsage Down (tables and seed) on a disposable database.
+            await using (var billing = Module(migrator, "Billing"))
+            {
+                var initial = billing.Database.GetMigrations().First();
+                await billing.GetService<IMigrator>().MigrateAsync(initial, cancellationToken: Ct);
+                Assert.Equal([initial], await billing.Database.GetAppliedMigrationsAsync(Ct));
+                Assert.Equal(0L, await AdminCountAsync(database, "SELECT count(*) FROM pg_tables WHERE schemaname = 'billing' AND tablename <> '__ef_migrations_history'"));
+            }
+
             // Messaging (F04) references the registry with ON DELETE RESTRICT FKs, so it is rolled back first,
             // in reverse migration order.
             await using (var messaging = Module(migrator, "Messaging"))

@@ -1193,7 +1193,7 @@ Immutable entitlement version
 | `seat_limit` | `integer` | Seats |
 | `storage_limit_bytes` | `bigint` | Storage quota |
 | `features` | `jsonb='{}'::jsonb` | Feature flags |
-| `published_at` | `timestamptz` | Effective catalog date |
+| `published_at` | `timestamptz?` | Effective catalog date; B01: null = unpublished hypothesis (the seed); listed only when set and not in the future |
 | `created_at` | `timestamptz=now()` | Oluşturma zamanı (UTC) |
 
 **Constraints:** `UNIQUE(plan_id,revision)`; `CHECK (revision>0 AND active_collection_limit>=0 AND seat_limit>=0 AND storage_limit_bytes>=0)`
@@ -1308,6 +1308,7 @@ Reserve/commit/release lifecycle
 | `usage_account_id` | `uuid` | Quota counter |
 | `resource_id` | `uuid` | Opaque source ID |
 | `idempotency_key` | `varchar(180)` | Request dedup |
+| `admission` | `varchar(48)` | B01: `new_start` or `existing_delivery` (`existing_delivery` only for `storage_bytes`) |
 | `quantity` | `bigint` | Units/bytes |
 | `status` | `@reservation_status` | Lifecycle |
 | `expires_at` | `timestamptz?` | Reservation expiry |
@@ -1316,7 +1317,7 @@ Reserve/commit/release lifecycle
 
 PK id; UNIQUE(workspace_id,id); registry FK workspace_id; RLS.
 
-**Constraints:** `UNIQUE(workspace_id,idempotency_key)`; `CHECK (quantity>0)`
+**Constraints:** `UNIQUE(workspace_id,idempotency_key)`; `CHECK (quantity>0)`; `CHECK (admission IN ('new_start', 'existing_delivery'))` (B01)
 
 **Indexes:** `workspace_id,status,expires_at`
 

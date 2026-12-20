@@ -2969,8 +2969,8 @@
         ],
         [
           "published_at",
-          "timestamptz",
-          "Effective catalog date"
+          "timestamptz?",
+          "Effective catalog date; B01: null = unpublished hypothesis"
         ],
         [
           "created_at",
@@ -3145,7 +3145,8 @@
         "CHECK (period_end>period_start)"
       ],
       "indexes": [
-        "UNIQUE workspace_id WHERE ended_at IS NULL"
+        "UNIQUE workspace_id WHERE ended_at IS NULL",
+        "UNIQUE workspace_id WHERE provider = 'docrelay' (B01: one internal trial ever)"
       ],
       "refs": [
         "price_id>billing.prices.id"
@@ -3296,6 +3297,11 @@
           "Request dedup"
         ],
         [
+          "admission",
+          "varchar(48)",
+          "B01: new_start or existing_delivery (existing_delivery only for storage_bytes)"
+        ],
+        [
           "quantity",
           "bigint",
           "Units/bytes"
@@ -3323,7 +3329,8 @@
       ],
       "keys": [
         "UNIQUE(workspace_id,idempotency_key)",
-        "CHECK (quantity>0)"
+        "CHECK (quantity>0)",
+        "CHECK (admission IN ('new_start', 'existing_delivery'))"
       ],
       "indexes": [
         "workspace_id,status,expires_at"

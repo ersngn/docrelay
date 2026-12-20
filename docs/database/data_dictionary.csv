@@ -439,7 +439,7 @@ billing,plan_versions,G,active_collection_limit,integer,False,,,Concurrent activ
 billing,plan_versions,G,seat_limit,integer,False,,,Seats,,
 billing,plan_versions,G,storage_limit_bytes,bigint,False,,,Storage quota,,
 billing,plan_versions,G,features,jsonb,False,'{}'::jsonb,,Feature flags,,
-billing,plan_versions,G,published_at,timestamptz,False,,,Effective catalog date,,
+billing,plan_versions,G,published_at,timestamptz,True,,,Effective catalog date; B01: null = unpublished hypothesis,,
 billing,plan_versions,G,created_at,timestamptz,False,now(),,Oluşturma zamanı (UTC),,
 billing,prices,G,id,uuid,False,,,Uygulamada üretilen UUIDv7; PK,,
 billing,prices,G,plan_version_id,uuid,False,,,Entitlement version,billing.plan_versions,FK
@@ -489,6 +489,7 @@ billing,usage_reservations,T,workspace_id,uuid,False,,,Tenant sınırı; zorunlu
 billing,usage_reservations,T,usage_account_id,uuid,False,,,Quota counter,billing.usage_accounts,FK
 billing,usage_reservations,T,resource_id,uuid,False,,,Opaque source ID,,
 billing,usage_reservations,T,idempotency_key,varchar(180),False,,,Request dedup,,
+billing,usage_reservations,T,admission,varchar(48),False,,,B01: new_start or existing_delivery (existing_delivery only for storage_bytes),,
 billing,usage_reservations,T,quantity,bigint,False,,,Units/bytes,,
 billing,usage_reservations,T,status,varchar(48),False,,reservation_status,Lifecycle,,
 billing,usage_reservations,T,expires_at,timestamptz,True,,,Reservation expiry,,

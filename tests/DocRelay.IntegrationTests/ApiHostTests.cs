@@ -67,7 +67,7 @@ public sealed class ApiHostTests(WebApplicationFactory<ApiEntryPoint> factory) :
     /// scheme (sign-in is I02); every route is anonymous, rate limited and CSRF-protected (no exemption).
     /// </summary>
     [Fact]
-    public async Task Production_host_has_only_the_business_session_scheme_and_maps_only_the_identity_workspaces_contacts_and_templates_routes()
+    public async Task Production_host_has_only_the_business_session_scheme_and_maps_only_the_identity_workspaces_contacts_templates_and_billing_routes()
     {
         var schemes = (await factory.Services.GetRequiredService<Microsoft.AspNetCore.Authentication.IAuthenticationSchemeProvider>().GetAllSchemesAsync()).ToList();
         var defaultScheme = await factory.Services.GetRequiredService<Microsoft.AspNetCore.Authentication.IAuthenticationSchemeProvider>().GetDefaultAuthenticateSchemeAsync();
@@ -83,13 +83,15 @@ public sealed class ApiHostTests(WebApplicationFactory<ApiEntryPoint> factory) :
         Assert.Equal(global::DocRelay.Identity.Endpoints.Sessions.BusinessSessionAuthenticationHandler.SchemeName, defaultScheme?.Name);
         Assert.Equal(
             // W01 adds the three Workspaces operations, C01 the six Contacts operations, T02 the nine Templates operations, T03
-            // three more and W02 the three workspace settings operations
+            // three more, W02 the three workspace settings operations and B01 the two billing reads
             // (authenticated: none is in the anonymous list below). Ordinal order.
             ["DELETE /api/v1/auth/session",
              "GET /api/v1/auth/csrf",
              "GET /api/v1/auth/session",
              "GET /api/v1/workspaces/",
              "GET /api/v1/workspaces/{workspaceId:guid}",
+             "GET /api/v1/workspaces/{workspaceId:guid}/billing/prices",
+             "GET /api/v1/workspaces/{workspaceId:guid}/billing/subscription",
              "GET /api/v1/workspaces/{workspaceId:guid}/contacts/",
              "GET /api/v1/workspaces/{workspaceId:guid}/contacts/{contactId:guid}",
              "GET /api/v1/workspaces/{workspaceId:guid}/settings",
