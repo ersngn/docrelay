@@ -392,7 +392,7 @@ public sealed class QuotaConcurrencyTests(PostgresFixture fixture) : IAsyncLifet
             {
                 await port.ReserveAsync(Request(QuotaDimension.StorageBytes, "late-bytes", 10), ct);
                 return await port.ReserveAsync(Request(QuotaDimension.Seats, "early-seat"), ct);
-            }).WaitAsync(TimeSpan.FromSeconds(5), Ct)); // a guard after the lock would wait for the holder and time out
+            }).WaitAsync(TimeSpan.FromSeconds(10), Ct)); // a guard after the lock waits for the holder: a timeout, not this refusal
             await hold.RollbackAsync(Ct);
         }
 

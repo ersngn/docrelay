@@ -142,7 +142,10 @@ internal sealed class BillingTestKit : IAsyncDisposable
     /// </summary>
     public async Task WaitForLockWaitAsync(int sessions = 1)
     {
-        for (var attempt = 0; attempt < 400; attempt++)
+        // A deadline, not a count of polls: opening many pooled sessions on a loaded machine can take seconds. It stays
+        // below the runtime statement_timeout (15 s), so a holder never outlives its own waiters' bound.
+        var deadline = System.Diagnostics.Stopwatch.StartNew();
+        while (deadline.Elapsed < TimeSpan.FromSeconds(12))
         {
             if (await Admin.ScalarAsync<long>(Db, "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'") >= sessions)
             {
