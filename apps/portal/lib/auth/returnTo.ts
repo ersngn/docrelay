@@ -2,7 +2,8 @@ import type { Locale } from "../i18n/locales.ts";
 
 /*
  * Where sign-in may send the browser afterwards (I02, design note §5.3; W01 D-12). Only same-origin paths of an exact,
- * known shape are accepted: the locale root, workspace selection or onboarding (/{tr|en}/workspaces, /{tr|en}/onboarding),
+ * known shape are accepted: the locale root, workspace selection, onboarding or account security (/{tr|en}/workspaces,
+ * /{tr|en}/onboarding, /{tr|en}/account; I04),
  * or a workspace route /{tr|en}/w/{uuid}[/segment…] (the workspace page decides whether the signed-in user may see it;
  * this only prevents open redirects). Everything else — absolute and protocol-relative
  * URLs, schemes, backslashes, encoded slashes, backslashes or dots, control characters, whitespace, "..", query or
@@ -28,7 +29,7 @@ export function safeReturnPath(value: unknown): string | null {
   const [locale, area, id, ...rest] = segments;
   if (locale !== "tr" && locale !== "en") return null;
   if (area === undefined) return `/${locale}`;
-  if ((area === "workspaces" || area === "onboarding") && id === undefined && rest.length === 0) return `/${locale}/${area}`;
+  if ((area === "workspaces" || area === "onboarding" || area === "account") && id === undefined && rest.length === 0) return `/${locale}/${area}`;
   if (area !== "w" || id === undefined || !UUID.test(id)) return null;
   if (!rest.every((segment) => SEGMENT.test(segment))) return null;
   return `/${[locale, area, id.toLowerCase(), ...rest].join("/")}`;

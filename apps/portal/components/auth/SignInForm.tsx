@@ -15,9 +15,10 @@ import { signInSchema, type SignInValues } from "../../lib/auth/rules.ts";
 import type { Locale } from "../../lib/i18n/locales.ts";
 import type { AuthMessages } from "../../lib/i18n/messages/auth.ts";
 import { PasswordField } from "./PasswordField.tsx";
+import { SecondFactorStep } from "./SecondFactorStep.tsx";
 import { useHydrated } from "./useHydrated.ts";
 
-type Copy = Pick<AuthMessages, "signIn" | "fieldError" | "formError">;
+type Copy = Pick<AuthMessages, "signIn" | "secondFactor" | "fieldError" | "formError">;
 type FieldErrorKey = keyof AuthMessages["fieldError"];
 type FormFailure = Exclude<IdentityFailure, { kind: "validation" }>;
 
@@ -26,8 +27,10 @@ type FormFailure = Exclude<IdentityFailure, { kind: "validation" }>;
  * portal's own origin; the session cookie is HttpOnly and set by the API. Neither value is put in a URL, in storage
  * or in a log, and the password is cleared after every answer that is not a success.
  *
- * One answer for every refusal of the credentials (unknown address, wrong password, account not activated, second
- * factor required): "the email address or password is incorrect". After a success the browser loads the
+ * One answer for every refusal of the credentials (unknown address, wrong password, account not activated): "the email
+ * address or password is incorrect". For an account with two-step verification (I04) the right password opens a
+ * challenge instead of a session, and the second step replaces this form (SecondFactorStep); a dead challenge returns
+ * here with a generic message and an empty form. After a success the browser loads the
  * destination (the validated `returnTo`, or the portal entry) in full, so every server-side guard runs with the new
  * session and no state of the signed-out page survives.
  *
@@ -55,6 +58,8 @@ export function SignInForm({
   const [api] = useState(() => createIdentityApi());
   const [failure, setFailure] = useState<FormFailure | null>(null);
   const [succeeded, setSucceeded] = useState(false);
+  const [challenge, setChallenge] = useState<{ id: string; startedAt: number } | null>(null);
+  const [restarted, setRestarted] = useState(false);
   const inFlight = useRef(false);
   const hydrated = useHydrated();
   const form = useForm<SignInValues>({ resolver: zodResolver(signInSchema), defaultValues: { email: "", password: "", rememberMe: false } });
@@ -66,7 +71,13 @@ export function SignInForm({
 
   async function signIn({ email, password, rememberMe }: SignInValues) {
     setFailure(null);
+    setRestarted(false);
     const result = await api.signIn(email, password, rememberMe, locale);
+    if (result.ok && result.next === "secondFactor") {
+      form.reset({ email, password: "", rememberMe }); // the password is never kept for the second step
+      setChallenge({ id: result.challengeId, startedAt: Date.now() });
+      return;
+    }
     if (result.ok) {
       setSucceeded(true);
       window.location.assign(destination);
@@ -98,10 +109,32 @@ export function SignInForm({
   const failureMessage =
     failure === null ? null : failure.kind === "invalidCredentials" ? copy.signIn.invalidCredentials : failureText(failure, copy.formError);
 
+  if (challenge !== null) {
+    return (
+      <SecondFactorStep
+        key={challenge.id}
+        locale={locale}
+        copy={copy}
+        api={api}
+        challengeId={challenge.id}
+        startedAt={challenge.startedAt}
+        onSucceeded={() => {
+          setSucceeded(true);
+          window.location.assign(destination);
+        }}
+        onRestart={(reason) => {
+          setChallenge(null);
+          setRestarted(reason === "ended");
+        }}
+      />
+    );
+  }
+
   return (
     <div className="flex flex-col gap-5">
       <h1 className="type-page [overflow-wrap:anywhere]">{copy.signIn.title}</h1>
-      {notice === "expired" && failure === null && <Banner tone="warning" title={copy.signIn.sessionEnded} />}
+      {restarted && failure === null && <Banner tone="warning" title={copy.secondFactor.restarted} />}
+      {notice === "expired" && failure === null && !restarted && <Banner tone="warning" title={copy.signIn.sessionEnded} />}
       {notice === "signedOut" && failure === null && <Banner tone="success" title={copy.signIn.signedOut} />}
       <form noValidate method="post" onSubmit={submit} className="flex flex-col gap-5" data-sign-in-form>
         {failureMessage !== null && (

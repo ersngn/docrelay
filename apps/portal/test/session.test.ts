@@ -12,17 +12,18 @@ const API = "http://api.internal.test:5080";
 const ID = "0f8fad5b-d9cb-469f-a165-70867728950e";
 const USER = "01937a4f-0c3e-7d55-8a9a-2f1d6c0b9e11";
 
-test("only the locale root, workspace selection, onboarding and workspace routes are accepted as a return path", () => {
+test("only the locale root, workspace selection, onboarding, account security and workspace routes are accepted as a return path", () => {
   assert.equal(safeReturnPath("/tr"), "/tr");
   assert.equal(safeReturnPath("/tr/workspaces"), "/tr/workspaces");
   assert.equal(safeReturnPath("/en/onboarding/"), "/en/onboarding");
+  assert.equal(safeReturnPath("/en/account"), "/en/account"); // I04 account security
   assert.equal(safeReturnPath("/en/"), "/en");
   assert.equal(safeReturnPath(`/en/w/${ID}`), `/en/w/${ID}`);
   assert.equal(safeReturnPath(`/tr/w/${ID.toUpperCase()}/collections`), `/tr/w/${ID}/collections`);
   for (const unsafe of [
     undefined, null, 42, ["/tr"], "", "tr", "https://evil.test/tr", "//evil.test", "///evil.test", "/\\evil.test", "\\\\evil.test",
     "/%2F%2Fevil.test", "/tr/%2e%2e", "/tr/w/../../x", `/tr/w/${ID}/..`, `/tr/w/${ID}/.`, "/de", "/tr/login", "/tr/signup",
-    "/tr/r/request", "/tr/ops", "/tr/w", "/tr/w/not-a-uuid", "/tr/workspaces/x", `/tr/onboarding/${ID}`, "/tr/workspaces?x=1", `/tr/w/${ID}?x=1`, `/tr/w/${ID}#x`, `/tr/w/${ID}/a b`,
+    "/tr/r/request", "/tr/ops", "/tr/w", "/tr/w/not-a-uuid", "/tr/workspaces/x", `/tr/onboarding/${ID}`, "/tr/account/x", "/tr/workspaces?x=1", `/tr/w/${ID}?x=1`, `/tr/w/${ID}#x`, `/tr/w/${ID}/a b`,
     `/tr/w/${ID}/\u0000`, `/tr/w/${ID}/\n`, "/javascript:alert(1)", `/tr/w/${ID}/${"a".repeat(600)}`, `/tr/w/${ID}//x`,
   ]) {
     assert.equal(safeReturnPath(unsafe), null, String(unsafe));
@@ -96,7 +97,7 @@ test("sign-in sends the credentials once in the body, and the CSRF token is fetc
   }) as typeof fetch;
   const client = createIdentityApi(send, "https://portal.test");
 
-  assert.deepEqual(await client.signIn("owner@example.test", "synthetic passphrase", true, "en"), { ok: true });
+  assert.deepEqual(await client.signIn("owner@example.test", "synthetic passphrase", true, "en"), { ok: true, next: "session" });
   assert.deepEqual(await client.signOut("en"), { ok: true });
 
   assert.deepEqual(calls.map(({ method, path, token }) => `${method} ${path} ${token}`), [
@@ -127,6 +128,65 @@ test("sign-in refusals map by status and code: invalid credentials, rate limit, 
     }) as typeof fetch;
     const result = await createIdentityApi(send, "https://portal.test").signIn("owner@example.test", "synthetic passphrase", false, "tr");
     assert.equal(result.ok, false);
+    assert.equal(!result.ok && result.failure.kind, kind);
+    assert.equal(posts, 1);
+  }
+});
+
+// ---------- I04-T02: the second sign-in step ----------
+
+test("an MFA sign-in opens a challenge: no session, the CSRF token is kept for the second step and dropped after it", async () => {
+  const calls: { method: string; path: string; body: string | null; token: string | null }[] = [];
+  let tokens = 0;
+  const send = (async (input: RequestInfo | URL) => {
+    const request = input as Request;
+    const path = new URL(request.url).pathname;
+    calls.push({ method: request.method, path, body: request.body ? await request.text() : null, token: request.headers.get("x-csrf-token") });
+    if (path.endsWith("/auth/csrf")) return json(200, { token: `token-${++tokens}` });
+    if (path.endsWith("/auth/session")) return json(200, { state: "mfa_required", challengeId: "0f8fad5b-d9cb-469f-a165-70867728950e" });
+    if (path.endsWith("/auth/mfa/verify")) return json(200, { state: "authenticated" });
+    return new Response(null, { status: 204 });
+  }) as typeof fetch;
+  const client = createIdentityApi(send, "https://portal.test");
+
+  assert.deepEqual(await client.signIn("owner@example.test", "synthetic passphrase", false, "en"), {
+    ok: true,
+    next: "secondFactor",
+    challengeId: "0f8fad5b-d9cb-469f-a165-70867728950e",
+  });
+  assert.deepEqual(await client.verifySecondFactor("0f8fad5b-d9cb-469f-a165-70867728950e", "123456", "en"), { ok: true });
+  assert.deepEqual(await client.signOut("en"), { ok: true });
+
+  assert.deepEqual(calls.map(({ method, path, token }) => `${method} ${path} ${token}`), [
+    "GET /api/v1/auth/csrf null",
+    "POST /api/v1/auth/session token-1",
+    "POST /api/v1/auth/mfa/verify token-1",
+    "GET /api/v1/auth/csrf null",
+    "DELETE /api/v1/auth/session token-2",
+  ]);
+  assert.deepEqual(JSON.parse(calls[2]!.body!), { challengeId: "0f8fad5b-d9cb-469f-a165-70867728950e", code: "123456" });
+  assert.ok(calls.every(({ path }) => !path.includes("123456")));
+});
+
+test("a malformed sign-in answer is unexpected; second-step refusals map by status and are never retried", async () => {
+  for (const body of [{ state: "mfa_required" }, { state: "mfa_required", challengeId: "x" }, { state: "verification_required" }]) {
+    const send = (async (input: RequestInfo | URL) =>
+      (input as Request).url.endsWith("/auth/csrf") ? json(200, { token: "t" }) : json(200, body)) as typeof fetch;
+    const result = await createIdentityApi(send, "https://portal.test").signIn("owner@example.test", "synthetic passphrase", false, "en");
+    assert.deepEqual(result, { ok: false, failure: { kind: "unexpected" }, requestSent: true }, JSON.stringify(body));
+  }
+  for (const [answer, kind] of [
+    [json(401, { code: "INVALID_CREDENTIALS" }), "invalidCredentials"],
+    [new Response(JSON.stringify({ code: "RATE_LIMITED" }), { status: 429, headers: { "retry-after": "7200" } }), "rateLimited"],
+    [json(403, { code: "CSRF_INVALID" }), "sessionExpired"],
+  ] as const) {
+    let posts = 0;
+    const send = (async (input: RequestInfo | URL) => {
+      if ((input as Request).url.endsWith("/auth/csrf")) return json(200, { token: "t" });
+      posts += 1;
+      return answer.clone();
+    }) as typeof fetch;
+    const result = await createIdentityApi(send, "https://portal.test").verifySecondFactor("0f8fad5b-d9cb-469f-a165-70867728950e", "AbCdEfGh_-12", "tr");
     assert.equal(!result.ok && result.failure.kind, kind);
     assert.equal(posts, 1);
   }

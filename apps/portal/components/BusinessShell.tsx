@@ -52,7 +52,7 @@ export function BusinessShell({
 }: {
   locale: Locale;
   common: Pick<CommonMessages, "brand" | "skip" | "theme">;
-  shell: Pick<ShellMessages, "workspaceNav" | "openMenu" | "closeMenu" | "collapseMenu" | "expandMenu" | "roles" | "nav" | "signOut" | "signOutFailed">;
+  shell: Pick<ShellMessages, "workspaceNav" | "openMenu" | "closeMenu" | "collapseMenu" | "expandMenu" | "roles" | "nav" | "signOut" | "signOutFailed" | "account">;
   workspace: WorkspaceMembership;
   items: readonly BusinessNavItem[];
   switcher: { entries: readonly SwitcherEntry[]; copy: WorkspaceMessages["switcher"] };
@@ -80,6 +80,9 @@ export function BusinessShell({
         <div className="flex flex-wrap items-center justify-end gap-2 [&>*]:shrink-0">
           <LocaleSwitch locale={locale} />
           <ThemeSelector labels={common.theme} />
+          <a href={`/${locale}/account`} className="rounded-dr-md px-2 py-1 type-body font-semibold text-dr-link underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-dr-focus" data-account-link>
+            {shell.account}
+          </a>
           <SignOutButton locale={locale} label={shell.signOut} failedText={shell.signOutFailed} size="sm" />
         </div>
       }

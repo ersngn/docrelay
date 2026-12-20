@@ -48,7 +48,7 @@ test("any other path passes through untouched (prefixed routes, unknown locales,
 });
 
 test("unsupported locales on guarded areas are rewritten (not redirected) to the bilingual 404", () => {
-  for (const path of ["/de/w/0f8fad5b-d9cb-469f-a165-70867728950e", "/xx/ops", "/TR/r/request", "/de/r/kX9-synthetic-opaque-token-7Qm2", "/de/login"]) {
+  for (const path of ["/de/w/0f8fad5b-d9cb-469f-a165-70867728950e", "/xx/ops", "/TR/r/request", "/de/r/kX9-synthetic-opaque-token-7Qm2", "/de/login", "/de/account"]) {
     const res = call(path, { "accept-language": "tr", cookie: "dr_locale=tr" });
     assert.equal(res.headers.get("location"), null, `${path}: never redirected to a valid locale`);
     const rewrite = new URL(res.headers.get("x-middleware-rewrite") ?? "", "http://portal.test");
@@ -57,6 +57,6 @@ test("unsupported locales on guarded areas are rewritten (not redirected) to the
   }
 });
 
-test("the proxy is only registered for '/', the guarded areas, the sign-in page, workspace selection and onboarding", () => {
-  assert.deepEqual(config.matcher, ["/", "/:locale/:area(w|r|ops)/:path*", "/:locale/login", "/:locale/workspaces", "/:locale/onboarding"]);
+test("the proxy is only registered for '/', the guarded areas, the sign-in page, workspace selection, onboarding and account security", () => {
+  assert.deepEqual(config.matcher, ["/", "/:locale/:area(w|r|ops)/:path*", "/:locale/login", "/:locale/workspaces", "/:locale/onboarding", "/:locale/account"]);
 });
