@@ -489,6 +489,7 @@ billing,usage_reservations,T,workspace_id,uuid,False,,,Tenant sınırı; zorunlu
 billing,usage_reservations,T,usage_account_id,uuid,False,,,Quota counter,billing.usage_accounts,FK
 billing,usage_reservations,T,resource_id,uuid,False,,,Opaque source ID,,
 billing,usage_reservations,T,idempotency_key,varchar(180),False,,,Request dedup,,
+billing,usage_reservations,T,admission,varchar(48),False,,,B01: new_start or existing_delivery (existing_delivery only for storage_bytes),,
 billing,usage_reservations,T,quantity,bigint,False,,,Units/bytes,,
 billing,usage_reservations,T,status,varchar(48),False,,reservation_status,Lifecycle,,
 billing,usage_reservations,T,expires_at,timestamptz,True,,,Reservation expiry,,

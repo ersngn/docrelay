@@ -1308,6 +1308,7 @@ Reserve/commit/release lifecycle
 | `usage_account_id` | `uuid` | Quota counter |
 | `resource_id` | `uuid` | Opaque source ID |
 | `idempotency_key` | `varchar(180)` | Request dedup |
+| `admission` | `varchar(48)` | B01: `new_start` or `existing_delivery` (`existing_delivery` only for `storage_bytes`) |
 | `quantity` | `bigint` | Units/bytes |
 | `status` | `@reservation_status` | Lifecycle |
 | `expires_at` | `timestamptz?` | Reservation expiry |
@@ -1316,7 +1317,7 @@ Reserve/commit/release lifecycle
 
 PK id; UNIQUE(workspace_id,id); registry FK workspace_id; RLS.
 
-**Constraints:** `UNIQUE(workspace_id,idempotency_key)`; `CHECK (quantity>0)`
+**Constraints:** `UNIQUE(workspace_id,idempotency_key)`; `CHECK (quantity>0)`; `CHECK (admission IN ('new_start', 'existing_delivery'))` (B01)
 
 **Indexes:** `workspace_id,status,expires_at`
 

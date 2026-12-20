@@ -37,6 +37,9 @@
     commit `f0b7745`, base `a6a117f`): the directory list contract (CR-W01-01), unconfigured settings, the bootstrap
     refinements R1–R8, the bootstrap request's own transaction boundaries (an ADR-014 A1 exception), the split of
     §10.37, the pre-U01 audit fate and the portal decisions. See the section at the end of this ADR.
+  - **Amendment A10 (B01, owner-approved 2026-12-20):** reconciliation of pre-B01 workspaces moves from B01 to a gate
+    before the first deployment outside development (`RECON-01`). It supersedes §7's reconciliation-job bullet and, in
+    part, A9.6's "stays mandatory" sentence. See the section at the end of this ADR.
   - **Superseded in part by ADR-023 (W02, owner-accepted 2026-12-19):** §3's W02 grant row (narrowed: no billing country,
     verification or currency), A9.2 D-3's `SettingsView.retentionDays` (now nullable, CR-W02-01) and A9 **D-23**'s "W02
     must keep this composition" (the workspace tag now binds the membership id as well).
@@ -1895,3 +1898,25 @@ ignore file or rule change; the final working tree has no finding.
 **Completion:** W01 completion requires the I01, I01-T04 and I02 completion records, green automatic CI on the exact
 revision (D6) and its evidence; the development exception D-1 waives none of these. Production gates stay open.
 
+## Amendment A10 — Reconciliation of pre-B01 workspaces (owner-approved 2026-12-20)
+
+**Record.** On 2026-12-20 the owner approved the B01 HIGH design, revision 3 (`docs/evidence/B01.md`, design commit
+`c1fe20d`), and decision OD-B01-3. That decision was conditional on the owner's explicit confirmation that no persistent
+shared database holds workspace data that must be preserved; the owner gave that confirmation the same day and approved
+this amendment and `RECON-01` as a mandatory pre-deployment gate. The text below is the design's §5.11 as approved.
+
+**A10 — Reconciliation of pre-B01 workspaces (owner decision, B01).** **Supersedes** §7's "runs a reconciliation job…"
+bullet and, in part, A9.6's "B01's reconciliation of existing workspaces stays mandatory": the obligation moves from B01 to
+a pre-deployment gate, tracked as amendment item `RECON-01`. No environment outside development and tests is deployed.
+Workspaces created before B01 therefore exist only in disposable databases. B01 provisions trials only from
+`WorkspaceCreated` deliveries (§7). It contains no backfill, and Billing never reads Workspaces tables (ADR-019 §2.1(4)). A
+pre-B01 or failed workspace stays unprovisioned and fails closed. **Reconciliation remains mandatory before the first
+deployment outside development:** that gate is met by one reviewed mechanism that delivers retained published events to a
+consumer with no successful delivery (none, or dead), shared with U01's audit backfill (A9.6, D-18) and adopted by its own
+HIGH design and ADR-016 amendment. That mechanism is also the repair path for a dead-lettered provisioning; H04
+`ReconcileWorkspaceBilling` may adopt trial repair under its own design. Nothing is repaired by ad hoc SQL. Counting seats
+as 1 at a later reconciliation stays correct, because an unprovisioned workspace cannot gain members (`InviteMember` and
+`AcceptInvitation` are gated). No outbox purge may run before both handoffs (A9.6).
+
+**Not changed by A10:** §7's other B01 obligations (consume `WorkspaceCreated` idempotently, no cycle), A9.6's U01 handoff
+and its no-purge rule, and every production-readiness gate.
