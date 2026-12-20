@@ -63,6 +63,7 @@ const en = {
     fileName: "docrelay-recovery-codes.txt",
     fileHeader: "DocRelay recovery codes. Each code works once.",
     acknowledge: "I've saved my recovery codes",
+    closeBlocked: "These codes are shown only now. Save them, then tick the box to close.",
     done: "Done",
   },
   disable: {
@@ -149,6 +150,7 @@ const tr: AccountMessages = {
     fileName: "docrelay-kurtarma-kodlari.txt",
     fileHeader: "DocRelay kurtarma kodları. Her kod bir kez kullanılabilir.",
     acknowledge: "Kurtarma kodlarımı kaydettim",
+    closeBlocked: "Bu kodlar yalnızca şimdi gösteriliyor. Kaydedin, ardından kapatmak için kutuyu işaretleyin.",
     done: "Tamam",
   },
   disable: {

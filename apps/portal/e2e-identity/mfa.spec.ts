@@ -119,7 +119,7 @@ async function stepUp(page: Page, locale: Locale) {
 }
 
 /** Enrolment from the account page; returns the setup key, the recovery codes and the TOTP step used. */
-async function enrol(page: Page, locale: Locale, testInfo: TestInfo) {
+async function enrol(page: Page, locale: Locale, testInfo: TestInfo, { failReload = false } = {}) {
   const copy = account[locale];
   await expect(mfaState(page, "off")).toBeVisible();
   await page.getByRole("button", { name: copy.mfa.setUp }).click();
@@ -138,6 +138,15 @@ async function enrol(page: Page, locale: Locale, testInfo: TestInfo) {
   await setup.getByRole("textbox", { name: copy.setup.codeLabel }).fill(wrong);
   await setup.getByRole("button", { name: copy.setup.confirm }).click();
   await expect(setup.getByText(copy.setup.wrongCode)).toBeVisible();
+  if (failReload) {
+    // The status reload right after the confirmation fails once: the codes must survive it (review F2).
+    let failed = false;
+    await page.route("**/api/v1/me/mfa", async (route) => {
+      if (failed) return route.continue();
+      failed = true;
+      await route.fulfill({ status: 503, contentType: "application/problem+json", body: '{"code":"SERVICE_UNAVAILABLE"}' });
+    });
+  }
   await setup.getByRole("textbox", { name: copy.setup.codeLabel }).fill(totp(secret, step));
   await setup.getByRole("button", { name: copy.setup.confirm }).click();
 
@@ -149,6 +158,13 @@ async function enrol(page: Page, locale: Locale, testInfo: TestInfo) {
   expect(await runAxe(page), `axe: recovery codes ${locale}`).toEqual([]);
   const done = codesDialog.getByRole("button", { name: copy.codes.done });
   await expect(done).toBeDisabled();
+  // Before the acknowledgement nothing closes the dialog: Escape, the overlay, the close button (review F1).
+  await page.keyboard.press("Escape");
+  await page.mouse.click(5, 5);
+  await codesDialog.getByRole("button", { name: copy.close }).click();
+  await expect(codesDialog).toBeVisible();
+  await expect(codesDialog.getByText(copy.codes.closeBlocked)).toBeVisible();
+  await expect(codesDialog.locator("[data-recovery-codes] li")).toHaveCount(10);
   const download = page.waitForEvent("download");
   await codesDialog.getByRole("button", { name: copy.codes.download }).click();
   const file = await download;
@@ -156,8 +172,12 @@ async function enrol(page: Page, locale: Locale, testInfo: TestInfo) {
   expect(file.url()).toMatch(/^blob:/);
   await codesDialog.getByRole("checkbox", { name: copy.codes.acknowledge }).click();
   await done.click();
+  if (failReload) {
+    await page.unroute("**/api/v1/me/mfa");
+    await page.getByRole("button", { name: copy.retry }).click();
+  }
   await expect(mfaState(page, "on")).toBeVisible();
-  await expect(page.locator("[data-account-security] [role=status]")).toHaveText(copy.mfa.enabled);
+  if (!failReload) await expect(page.locator("[data-account-security] [role=status]")).toHaveText(copy.mfa.enabled);
   return { secret, codes, step };
 }
 
@@ -262,13 +282,14 @@ test("M2: a dead challenge returns to the password step; a refused code keeps th
   expect(await passwordStep(page, "en", address)).toBe(200);
   await page.waitForURL(/\/en\/(workspaces|onboarding)$/);
   await page.goto("/en/account");
-  await enrol(page, "en", testInfo);
+  await enrol(page, "en", testInfo, { failReload: true });
 
   const other = await device(browser, testInfo, "b");
   expect(await passwordStep(other.page, "en", address)).toBe(200);
   const copy = auth.en.secondFactor;
   await other.page.getByRole("button", { name: copy.useRecovery }).click();
   const field = other.page.getByRole("textbox", { name: copy.recoveryLabel });
+  await expect(field).toBeFocused(); // the switched field takes the focus (review F7)
   for (let attempt = 0; attempt < 4; attempt += 1) {
     await field.fill(`AAAAAAAAAAA${attempt}`);
     await other.page.getByRole("button", { name: copy.submit }).click();

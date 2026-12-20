@@ -3,7 +3,7 @@
 import { Banner } from "@docrelay/ui/banner";
 import { Button } from "@docrelay/ui/button";
 import { TextField } from "@docrelay/ui/text-field";
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { failureText } from "../../lib/auth/failureText.ts";
 import type { IdentityApi, IdentityFailure } from "../../lib/auth/identityApi.ts";
@@ -57,6 +57,7 @@ export function SecondFactorStep({
   const [succeeded, setSucceeded] = useState(false);
   const failures = useRef(0);
   const inFlight = useRef(false);
+  const switched = useRef(false);
   const heading = useFocusOnMount<HTMLHeadingElement>();
   const input = useRef<HTMLInputElement>(null);
 
@@ -65,8 +66,15 @@ export function SecondFactorStep({
     setCode("");
     setFieldError(null);
     setFailure(null);
-    queueMicrotask(() => input.current?.focus());
+    switched.current = true;
   }
+
+  // After a switch the field is a new element (key={mode}): focus it once it exists (review F7).
+  useEffect(() => {
+    if (!switched.current) return;
+    switched.current = false;
+    input.current?.focus();
+  }, [mode]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

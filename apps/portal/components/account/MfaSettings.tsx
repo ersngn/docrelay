@@ -58,6 +58,8 @@ export function MfaSettings({
   const [flow, setFlow] = useState<Flow>({ kind: "idle" });
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  /** Bumped whenever the user starts or leaves a flow, so a late BeginMfaSetup answer opens nothing (review F5). */
+  const flowGeneration = useRef(0);
 
   /** Failures every step handles the same way; true when handled. */
   function common(failure: AccountFailure, action: StepUpAction): boolean {
@@ -90,9 +92,13 @@ export function MfaSettings({
       setFlow({ kind: "disable" });
       return;
     }
+    // The step-up dialog closes at once; the page shows the setup starting.
+    const current = ++flowGeneration.current;
+    setFlow({ kind: "idle" });
     setPending(true);
     const result = await api.beginSetup(locale);
     setPending(false);
+    if (current !== flowGeneration.current) return;
     if (result.ok) {
       setError(null);
       setFlow({ kind: "setup", setup: result.value });
@@ -124,6 +130,7 @@ export function MfaSettings({
           intent={enabled ? "secondary" : "primary"}
           loading={pending}
           onClick={() => {
+            flowGeneration.current += 1;
             setError(null);
             setFlow({ kind: "stepUp", action: enabled ? "mfa.disable" : "mfa.setup", notice: null });
           }}
@@ -133,7 +140,9 @@ export function MfaSettings({
       </div>
 
       <StepUpDialog
-        open={flow.kind === "stepUp"}
+        // A setup step-up on a page that turned out to be stale (MFA was turned on elsewhere) closes once the status
+        // reload shows it; the button then offers to turn MFA off (review F6).
+        open={flow.kind === "stepUp" && !(flow.action === "mfa.setup" && enabled)}
         locale={locale}
         api={api}
         action={flow.kind === "stepUp" ? flow.action : "mfa.setup"}
@@ -144,7 +153,12 @@ export function MfaSettings({
         formError={formError}
         onOpenChange={(open) => !open && setFlow({ kind: "idle" })}
         onGranted={() => void granted(flow.kind === "stepUp" ? flow.action : "mfa.setup")}
-        onFailure={(failure) => common(failure, flow.kind === "stepUp" ? flow.action : "mfa.setup")}
+        onFailure={(failure) => {
+          const action = flow.kind === "stepUp" ? flow.action : "mfa.setup";
+          // A 422 at a setup step-up may mean MFA is already on elsewhere (the factor is then required): re-read it.
+          if (failure.kind === "wrongFactor" && action === "mfa.setup") onChanged(null);
+          return common(failure, action);
+        }}
       />
 
       {flow.kind === "setup" && (
@@ -156,7 +170,12 @@ export function MfaSettings({
           formError={formError}
           messageOf={messageOf}
           onClose={() => setFlow({ kind: "idle" })}
-          onFailure={(failure) => common(failure, "mfa.setup")}
+          onFailure={(failure) => {
+            if (failure.kind !== "conflict") return common(failure, "mfa.setup");
+            setFlow({ kind: "idle" });
+            onChanged(copy.setup.expired);
+            return true;
+          }}
           onConfirmed={(codes) => {
             setFlow({ kind: "codes", codes });
             onChanged(copy.mfa.enabled);
@@ -201,13 +220,18 @@ function SetupDialog({ locale, api, setup, copy, formError, messageOf, onClose, 
   const [failure, setFailure] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const inFlight = useRef(false);
+  const input = useRef<HTMLInputElement>(null);
   const key = setupKey(setup.otpAuthUri);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (inFlight.current) return;
     const value = normalizeCode(code);
-    if (!TOTP_CODE.test(value)) return setFieldError(copy.setup.codeShape);
+    if (!TOTP_CODE.test(value)) {
+      setFieldError(copy.setup.codeShape);
+      input.current?.focus();
+      return;
+    }
     inFlight.current = true;
     setPending(true);
     setFieldError(undefined);
@@ -218,7 +242,8 @@ function SetupDialog({ locale, api, setup, copy, formError, messageOf, onClose, 
     setCode("");
     if (result.ok) return onConfirmed(result.value.codes);
     if (onFailure(result.failure)) return;
-    setFailure(result.failure.kind === "conflict" ? copy.setup.expired : messageOf(result.failure, copy.setup.wrongCode));
+    setFailure(messageOf(result.failure, copy.setup.wrongCode));
+    input.current?.focus();
   }
 
   return (
@@ -242,6 +267,7 @@ function SetupDialog({ locale, api, setup, copy, formError, messageOf, onClose, 
             </Banner>
           )}
           <TextField
+            ref={input}
             label={copy.setup.codeLabel}
             hint={copy.setup.codeHint}
             value={code}
@@ -266,8 +292,13 @@ function SetupDialog({ locale, api, setup, copy, formError, messageOf, onClose, 
   );
 }
 
+/**
+ * The ten recovery codes, shown once. Until the acknowledgement is ticked the dialog cannot be dismissed — not by
+ * Escape, the overlay or the close button — because closing it loses the codes for good (review F1); an attempt says so.
+ */
 function CodesDialog({ codes, copy, onClose }: { codes: string[]; copy: AccountMessages; onClose: () => void }) {
   const [acknowledged, setAcknowledged] = useState(false);
+  const [blocked, setBlocked] = useState(false);
   const [copied, setCopied] = useState<"copied" | "failed" | null>(null);
   const text = `${copy.codes.fileHeader}\n\n${codes.join("\n")}\n`;
 
@@ -294,7 +325,14 @@ function CodesDialog({ codes, copy, onClose }: { codes: string[]; copy: AccountM
   }
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (open) return;
+        if (acknowledged) onClose();
+        else setBlocked(true);
+      }}
+    >
       <DialogContent
         title={copy.codes.title}
         description={copy.codes.body}
@@ -324,6 +362,7 @@ function CodesDialog({ codes, copy, onClose }: { codes: string[]; copy: AccountM
           <p role="status" className="type-caption text-dr-muted">
             {copied === "copied" ? copy.codes.copied : copied === "failed" ? copy.codes.copyFailed : ""}
           </p>
+          {blocked && !acknowledged && <Banner tone="warning" title={copy.codes.closeBlocked} />}
           <Checkbox checked={acknowledged} onCheckedChange={(checked) => setAcknowledged(checked === true)} label={copy.codes.acknowledge} />
         </div>
       </DialogContent>

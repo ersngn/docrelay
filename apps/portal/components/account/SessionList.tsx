@@ -22,6 +22,7 @@ export function SessionList({
   api,
   items,
   nextCursor,
+  loadingMore,
   copy,
   formError,
   onReload,
@@ -32,6 +33,7 @@ export function SessionList({
   api: AccountApi;
   items: SessionView[];
   nextCursor: string | null;
+  loadingMore: boolean;
   copy: AccountMessages;
   formError: AuthMessages["formError"];
   onReload: (announcement: string | null) => void;
@@ -100,7 +102,7 @@ export function SessionList({
       {items.length <= 1 && nextCursor === null && <p className="type-caption text-dr-muted">{copy.sessions.empty}</p>}
       {nextCursor !== null && (
         <div>
-          <Button type="button" intent="ghost" size="sm" onClick={onLoadMore}>
+          <Button type="button" intent="ghost" size="sm" loading={loadingMore} onClick={onLoadMore}>
             {copy.sessions.loadMore}
           </Button>
         </div>
