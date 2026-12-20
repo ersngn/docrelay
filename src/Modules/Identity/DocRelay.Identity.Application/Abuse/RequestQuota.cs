@@ -30,6 +30,7 @@ public sealed class RequestQuota(IVerificationReadiness readiness, IControlPlane
         // outbound key ring too.
         var ready = operation is RequestQuotaOperation.VerifyEmail or RequestQuotaOperation.SignIn
             or RequestQuotaOperation.SignInAccount or RequestQuotaOperation.SignInAccountClient
+            or RequestQuotaOperation.MfaVerify or RequestQuotaOperation.StepUpSession or RequestQuotaOperation.MfaConfirmSession
             ? readiness.CanVerify
             : readiness.CanIssueVerification;
         if (!ready)

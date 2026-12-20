@@ -1,3 +1,4 @@
+using DocRelay.BuildingBlocks.Application.Pagination;
 using DocRelay.BuildingBlocks.Infrastructure.ControlPlane;
 using DocRelay.BuildingBlocks.Infrastructure.Cqrs;
 using DocRelay.BuildingBlocks.Infrastructure.Modules;
@@ -8,6 +9,7 @@ using DocRelay.Identity.Application.Accounts.Consent;
 using DocRelay.Identity.Application.Accounts.Register;
 using DocRelay.Identity.Application.Accounts.ResendVerification;
 using DocRelay.Identity.Application.Accounts.VerifyEmail;
+using DocRelay.Identity.Application.Mfa;
 using DocRelay.Identity.Application.Sessions;
 using DocRelay.Identity.Application.Verification;
 using DocRelay.Identity.Domain.Accounts;
@@ -15,6 +17,7 @@ using DocRelay.Identity.Domain.Verification;
 using DocRelay.Identity.Infrastructure.Abuse;
 using DocRelay.Identity.Infrastructure.Accounts;
 using DocRelay.Identity.Infrastructure.Consent;
+using DocRelay.Identity.Infrastructure.Mfa;
 using DocRelay.Identity.Infrastructure.Outbound;
 using DocRelay.Identity.Infrastructure.Persistence;
 using DocRelay.Identity.Infrastructure.Sessions;
@@ -22,6 +25,7 @@ using DocRelay.Identity.Infrastructure.Validation;
 using DocRelay.Identity.Infrastructure.Verification;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 
 namespace DocRelay.Identity.Infrastructure;
@@ -100,6 +104,12 @@ public sealed class IdentityModule : IModule
         services.AddScoped<ISessionStore, SessionStore>();
         services.AddScoped<ISessionValidator, SessionValidator>();
 
+        // I04 (ADR-015 A11): MFA, second-factor budgets, step-up grants, own sessions.
+        services.AddScoped<IMfaStore, MfaStore>();
+        services.TryAddScoped<IMfaSecretProtector, UnavailableMfaSecretProtector>(); // the API host registers the ring-backed one
+        services.AddSingleton<IRecoveryCodeHasher, RecoveryCodeHasher>();
+        services.AddScoped<SecondFactorCheck>();
+
         // Application use cases.
         services.AddScoped<VerificationIssuer>();
         services.AddScoped<VerificationReissue>();
@@ -113,5 +123,24 @@ public sealed class IdentityModule : IModule
         services.AddRequestValidator<SignInCommand, SignInCommandValidator>();
         services.AddCommandHandler<SignOutCommand, bool, SignOutHandler>();
         services.AddRequestAuthorizer<SignOutCommand, SignOutAuthorizer>();
+        services.AddCommandHandler<VerifySignInMfaCommand, Limitable<CreatedSession>, VerifySignInMfaHandler>();
+        services.AddRequestValidator<VerifySignInMfaCommand, VerifySignInMfaCommandValidator>();
+        services.AddCommandHandler<BeginMfaSetupCommand, MfaSetupView, BeginMfaSetupHandler>();
+        services.AddRequestAuthorizer<BeginMfaSetupCommand, OwnSessionAuthorizer<BeginMfaSetupCommand>>();
+        services.AddCommandHandler<ConfirmMfaCommand, Limitable<ConfirmedMfa>, ConfirmMfaHandler>();
+        services.AddRequestAuthorizer<ConfirmMfaCommand, OwnSessionAuthorizer<ConfirmMfaCommand>>();
+        services.AddRequestValidator<ConfirmMfaCommand, ConfirmMfaCommandValidator>();
+        services.AddCommandHandler<DisableMfaCommand, Limitable<CreatedSession>, DisableMfaHandler>();
+        services.AddRequestAuthorizer<DisableMfaCommand, OwnSessionAuthorizer<DisableMfaCommand>>();
+        services.AddRequestValidator<DisableMfaCommand, DisableMfaCommandValidator>();
+        services.AddCommandHandler<StepUpCommand, Limitable<StepUpGranted>, StepUpHandler>();
+        services.AddRequestAuthorizer<StepUpCommand, OwnSessionAuthorizer<StepUpCommand>>();
+        services.AddRequestValidator<StepUpCommand, StepUpCommandValidator>();
+        services.AddCommandHandler<RevokeSessionCommand, bool, RevokeSessionHandler>();
+        services.AddRequestAuthorizer<RevokeSessionCommand, OwnSessionAuthorizer<RevokeSessionCommand>>();
+        services.AddQueryHandler<ListSessionsQuery, Page<SessionView>, ListSessionsHandler>();
+        services.AddRequestAuthorizer<ListSessionsQuery, OwnSessionAuthorizer<ListSessionsQuery>>();
+        services.AddQueryHandler<GetMfaStatusQuery, bool, GetMfaStatusHandler>();
+        services.AddRequestAuthorizer<GetMfaStatusQuery, OwnSessionAuthorizer<GetMfaStatusQuery>>();
     }
 }

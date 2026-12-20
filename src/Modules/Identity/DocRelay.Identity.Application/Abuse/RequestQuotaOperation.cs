@@ -18,4 +18,13 @@ public enum RequestQuotaOperation
 
     /// <summary>Per account and client address: the tight limit.</summary>
     SignInAccountClient,
+
+    /// <summary>I04: per client address, the anonymous second sign-in step (binding mismatches included).</summary>
+    MfaVerify,
+
+    /// <summary>I04: per business session, step-up requests (wrong passwords included).</summary>
+    StepUpSession,
+
+    /// <summary>I04: per business session, MFA setup confirmations (codes of the pending secret).</summary>
+    MfaConfirmSession,
 }

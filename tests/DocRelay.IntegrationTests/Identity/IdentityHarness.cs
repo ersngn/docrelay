@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using DocRelay.BuildingBlocks.Application.Cqrs;
+using DocRelay.BuildingBlocks.Application.Pagination;
 using DocRelay.BuildingBlocks.Application.Results;
 using DocRelay.BuildingBlocks.Application.Transactions;
 using DocRelay.BuildingBlocks.Infrastructure.ControlPlane;
@@ -164,6 +165,9 @@ internal sealed class IdentityHarness : IAsyncDisposable
         new IdentityModule().AddServices(services, configuration);
         PasswordHashStatementGuard.Install(services);
         services.AddDocRelayCqrs();
+        // Every host supplies a cursor protector (the API its Data Protection one, the Worker NoCursorProtector); this
+        // module-only composition has no HTTP edge, so none of its paged lists is reachable here (I04 listSessions).
+        services.TryAddSingleton<ICursorProtector, NoCursors>();
         services.Replace(ServiceDescriptor.Singleton<IPasswordHasher<DocRelayUser>>(hasher));
         var time = new VerificationTime();
         services.AddSingleton(time);
@@ -326,4 +330,17 @@ internal static class Admin
         WHERE c.relkind = 'r' AND n.nspname NOT IN ('identity', 'pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\_%'
           AND c.relname <> '__ef_migrations_history' AND NOT (n.nspname || '.' || c.relname = ANY ($1))
         """, (object)Database.CatalogInvariants.GlobalTablesWithoutRls.ToArray());
+}
+
+/// <summary>The module-only composition's cursor protector: no cursor is ever issued or accepted.</summary>
+internal sealed class NoCursors : ICursorProtector
+{
+    public string Protect(CursorBinding binding, KeysetPosition position) =>
+        throw new InvalidOperationException("No paged list is reachable in the module-only composition.");
+
+    public bool TryUnprotect(string cursor, CursorBinding expected, out KeysetPosition position)
+    {
+        position = default;
+        return false;
+    }
 }

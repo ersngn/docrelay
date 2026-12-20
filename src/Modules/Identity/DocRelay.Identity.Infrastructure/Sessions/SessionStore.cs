@@ -42,6 +42,35 @@ public sealed class SessionStore(IdentityModuleDbContext db, IVerificationClock 
         return new CreatedSession(session.Id, Base64Url.EncodeToString(secret), session.ExpiresAt, persistent);
     }
 
+    public async Task<CreatedSession?> ReplaceAsync(Guid currentSessionId, Guid accountId, string securityStamp, DateTimeOffset now, TimeSpan minimumRemaining,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(securityStamp);
+        var current = await db.Sessions.AsNoTracking()
+            .Where(s => s.Id == currentSessionId && s.UserId == accountId && s.RevokedAt == null)
+            .Select(s => new { s.Persistent, s.ExpiresAt }).SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+        if (current is null || current.ExpiresAt - now < minimumRemaining)
+        {
+            return null;
+        }
+
+        await db.Sessions.Where(s => s.Id == currentSessionId && s.RevokedAt == null)
+            .ExecuteUpdateAsync(set => set.SetProperty(s => s.RevokedAt, now), cancellationToken).ConfigureAwait(false);
+        var secret = RandomNumberGenerator.GetBytes(32);
+        var session = new BusinessSession
+        {
+            Id = Guid.CreateVersion7(),
+            UserId = accountId,
+            SecretHash = SHA256.HashData(secret),
+            SecurityStampHash = StampHash(securityStamp),
+            Persistent = current.Persistent,
+            LastSeenAt = now,
+            ExpiresAt = current.ExpiresAt, // never extended (I04 design §5.9, D7)
+        };
+        db.Sessions.Add(session);
+        return new CreatedSession(session.Id, Base64Url.EncodeToString(secret), session.ExpiresAt, session.Persistent);
+    }
+
     public async Task<bool> RevokeAsync(Guid sessionId, CancellationToken cancellationToken) =>
         await db.Sessions.Where(s => s.Id == sessionId && s.RevokedAt == null)
             .ExecuteUpdateAsync(set => set.SetProperty(s => s.RevokedAt, _ => DateTimeOffset.UtcNow), cancellationToken).ConfigureAwait(false) == 1;

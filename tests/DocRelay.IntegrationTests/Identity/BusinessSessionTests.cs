@@ -102,7 +102,7 @@ public sealed class BusinessSessionTests(PostgresFixture fixture) : IAsyncLifeti
                      (SessionTestKit.NewEmail(), SessionTestKit.Passphrase), // unknown
                      (confirmed, "a different passphrase"),               // wrong password
                      (pending, SessionTestKit.Passphrase),                  // pending: no password exists
-                     (mfa, SessionTestKit.Passphrase),                      // correct password, second factor required
+                     (mfa, "a different passphrase"),                       // wrong password of an MFA account: no challenge
                  })
         {
             var browser = await SessionBrowser.OpenAsync(host);
@@ -116,7 +116,22 @@ public sealed class BusinessSessionTests(PostgresFixture fixture) : IAsyncLifeti
 
         Assert.Single(bodies.Distinct());
         Assert.Equal(0L, await SessionRowsAsync());
-        Assert.Single(_kit.Logs.Of(44003)); // the MFA refusal is the only one that is distinguished, in the operations log
+        Assert.Empty(_kit.Logs.Of(44003));
+
+        // I04 (ADR-015 A11 supersedes A8.6): the correct password of an MFA account gets a challenge, never a session.
+        var second = await SessionBrowser.OpenAsync(host);
+        using (var challenged = await second.SignInAsync(mfa, SessionTestKit.Passphrase))
+        {
+            Assert.Equal(HttpStatusCode.OK, challenged.StatusCode);
+            var body = await JsonAsync(challenged);
+            Assert.Equal("mfa_required", body.GetProperty("state").GetString());
+            Assert.True(Guid.TryParse(body.GetProperty("challengeId").GetString(), out _));
+            Assert.Null(SetCookie(challenged, SessionBrowser.SessionCookieName));
+            Assert.NotNull(SetCookie(challenged, "__Host-dr-mfa"));
+        }
+
+        Assert.Equal(0L, await SessionRowsAsync());
+        Assert.Single(_kit.Logs.Of(44003)); // the challenge is the only distinguished sign-in event in the operations log
 
         var malformed = await SessionBrowser.OpenAsync(host);
         using var invalid = await malformed.SendAsync(HttpMethod.Post, "/auth/session", SessionBrowser.Login("not-an-address", "x"));

@@ -1,8 +1,10 @@
+using System.Security.Cryptography;
 using DocRelay.BuildingBlocks.Application.Cqrs;
 using DocRelay.BuildingBlocks.Application.Results;
 using DocRelay.BuildingBlocks.Application.Transactions;
 using DocRelay.Identity.Application.Abuse;
 using DocRelay.Identity.Application.Verification;
+using DocRelay.Identity.Application.Mfa;
 using DocRelay.Identity.Domain.Accounts;
 
 namespace DocRelay.Identity.Application.Sessions;
@@ -16,8 +18,11 @@ namespace DocRelay.Identity.Application.Sessions;
 /// <item>the credential of the normalized email (one reviewed statement, rollback-only);</item>
 /// <item>one password verification on every path (a synthetic hash when there is none, owner decision Q6);</item>
 /// <item>the decision (<see cref="SignInPolicy"/>); every refusal is the same outcome;</item>
-/// <item>on success one committed transaction revokes the session the request carried (rotation) and stages the new one.
-/// Its failure or an ambiguous commit propagates (500); the handle is returned only after the confirmed commit.</item>
+/// <item>on success one committed transaction takes the account lock (I04 lock order) and either — MFA active, from the
+/// flag or an active authenticator — issues a second-factor challenge bound to a browser secret and the account's current
+/// stamp (no session; no quota is consumed after the password check, I04 design §5.6, §5.8), or revokes the session the
+/// request carried (rotation) and stages the new one. Its failure or an ambiguous commit propagates (500); the handle or
+/// the challenge is returned only after the confirmed commit.</item>
 /// </list>
 /// </summary>
 public sealed class SignInHandler(
@@ -26,6 +31,8 @@ public sealed class SignInHandler(
     ICredentialStore credentials,
     IPasswordVerifier passwords,
     ISessionStore sessions,
+    IMfaStore mfa,
+    IVerificationClock clock,
     IControlPlaneTransaction transaction) : ICommandHandler<SignInCommand, SignInOutcome>
 {
     /// <summary>Separates the email from the client partition in the combined account-and-client partition.</summary>
@@ -64,15 +71,41 @@ public sealed class SignInHandler(
         // A pending account has no password; only a confirmed account's hash is ever verified for real.
         var usableHash = credential is { EmailConfirmed: true } ? credential.PasswordHash : null;
         var verified = passwords.Verify(usableHash, command.Password!);
-        if (!SignInPolicy.MaySignIn(credential is not null, credential?.EmailConfirmed == true, verified, credential?.TwoFactorEnabled == true))
+        if (credential is null || SignInPolicy.Decide(true, credential.EmailConfirmed, verified, mfaActive: false) == SignInDecision.Refuse)
         {
-            return SignInOutcome.Refused(secondFactor: verified && credential?.TwoFactorEnabled == true);
+            return SignInOutcome.Refused();
         }
 
-        var created = await transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped, async ct =>
-            TransactionOutcome.Commit(await sessions.CreateAsync(
-                credential!.AccountId, credential.SecurityStamp, command.RememberMe, command.PresentedSessionId, ct).ConfigureAwait(false)),
-            cancellationToken).ConfigureAwait(false);
-        return SignInOutcome.SignedIn(created);
+        return await transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped, async ct =>
+            await CompleteAsync(command, credential, verified, ct).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The committed step after a verified password: a challenge (MFA active) or a session. Both stay bound to the security
+    /// stamp read together with the verified password hash (I02): a rotation in between leaves a session or challenge that
+    /// the validator or the verification refuses.
+    /// </summary>
+    private async Task<TransactionOutcome<SignInOutcome>> CompleteAsync(SignInCommand command, StoredCredential credential, bool verified, CancellationToken ct)
+    {
+        var account = await mfa.LockAccountAsync(credential.AccountId, ct).ConfigureAwait(false);
+        if (account is not { EmailConfirmed: true })
+        {
+            return TransactionOutcome.Rollback(SignInOutcome.Refused());
+        }
+
+        var decision = SignInPolicy.Decide(true, true, verified, await MfaState.IsActiveAsync(mfa, account, ct).ConfigureAwait(false));
+        if (decision == SignInDecision.SecondFactor)
+        {
+            var now = await clock.UtcNowAsync(ct).ConfigureAwait(false);
+            var binding = RandomNumberGenerator.GetBytes(32);
+            var challenge = new IssuedChallenge(Guid.CreateVersion7(), binding, now + MfaLifetimes.Challenge);
+            await mfa.AddChallengeAsync(challenge.ChallengeId, account.Id, SHA256.HashData(binding), SecurityStamps.Hash(credential.SecurityStamp),
+                command.RememberMe, command.PresentedSessionId, challenge.ExpiresAt, ct).ConfigureAwait(false);
+            return TransactionOutcome.Commit(SignInOutcome.SecondFactor(challenge));
+        }
+
+        var created = await sessions.CreateAsync(account.Id, credential.SecurityStamp, command.RememberMe, command.PresentedSessionId, ct)
+            .ConfigureAwait(false);
+        return TransactionOutcome.Commit(SignInOutcome.SignedIn(created));
     }
 }

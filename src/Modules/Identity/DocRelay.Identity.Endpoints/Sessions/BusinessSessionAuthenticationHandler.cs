@@ -4,9 +4,11 @@ using System.Text.Encodings.Web;
 using DocRelay.BuildingBlocks.Application.Results;
 using DocRelay.BuildingBlocks.Endpoints.Problems;
 using DocRelay.BuildingBlocks.Endpoints.Security;
+using DocRelay.Identity.Application.Mfa;
 using DocRelay.Identity.Application.Sessions;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -88,6 +90,9 @@ public static class BusinessSessionAuthentication
     {
         ArgumentNullException.ThrowIfNull(services);
         services.AddSingleton<BusinessSessionCookie>();
+        services.AddSingleton<MfaChallengeCookie>();
+        services.RemoveAll<IMfaSecretProtector>();
+        services.AddScoped<IMfaSecretProtector, MfaSecretProtector>(); // I04: TOTP secrets under the API ring
         services.AddAuthentication(BusinessSessionAuthenticationHandler.SchemeName)
             .AddScheme<AuthenticationSchemeOptions, BusinessSessionAuthenticationHandler>(BusinessSessionAuthenticationHandler.SchemeName, null);
         return services;

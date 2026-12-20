@@ -470,6 +470,7 @@ public sealed class RequestQuotaTests(PostgresFixture fixture) : IAsyncLifetime
             ["POST /api/v1/auth/email/verify"] = "VerifyEmail",
             ["POST /api/v1/auth/email/resend"] = "ResendVerification",
             ["POST /api/v1/auth/session"] = "SignIn",
+            ["POST /api/v1/auth/mfa/verify"] = "MfaVerify", // I04: the anonymous second sign-in step (QT-1)
             ["DELETE /api/v1/auth/session"] = null,
             ["GET /api/v1/auth/session"] = null,
         }, endpoints);

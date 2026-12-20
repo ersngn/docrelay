@@ -29,6 +29,9 @@ public sealed class SessionSecurityGateTests
             "DocRelay.Identity.Infrastructure.Accounts.IdentityUserStore.FindByEmailAsync",
             "DocRelay.Identity.Infrastructure.Accounts.IdentityUserStore.FindByNameAsync",
             "DocRelay.Identity.Infrastructure.Accounts.IdentityUserStore.FindUserAsync",
+            // I04: the unlocked account read (no password hash) and the targeted MFA flag/stamp update.
+            "DocRelay.Identity.Infrastructure.Mfa.MfaStore.FindAccountAsync",
+            "DocRelay.Identity.Infrastructure.Mfa.MfaStore.SetTwoFactorAsync",
             "DocRelay.Identity.Infrastructure.Sessions.SessionValidator.ValidateAsync",
         ], CallersOf("get_Users"));
         Assert.Empty(IlCalls.Unresolved);
@@ -39,7 +42,11 @@ public sealed class SessionSecurityGateTests
     {
         Assert.Equal(
         [
+            // I04: other sessions revoked on enrolment and disable; the §5.7 validity predicate; the replacement session.
+            "DocRelay.Identity.Infrastructure.Mfa.MfaStore.RevokeOtherSessionsAsync",
+            "DocRelay.Identity.Infrastructure.Mfa.MfaStore.ValidSessions",
             "DocRelay.Identity.Infrastructure.Sessions.SessionStore.CreateAsync",
+            "DocRelay.Identity.Infrastructure.Sessions.SessionStore.ReplaceAsync",
             "DocRelay.Identity.Infrastructure.Sessions.SessionStore.RevokeAsync",
             "DocRelay.Identity.Infrastructure.Sessions.SessionValidator.RefreshLastSeenAsync",
             "DocRelay.Identity.Infrastructure.Sessions.SessionValidator.ValidateAsync",
