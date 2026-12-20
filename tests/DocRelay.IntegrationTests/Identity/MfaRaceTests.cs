@@ -25,7 +25,9 @@ public sealed class MfaRaceTests(PostgresFixture fixture) : IAsyncLifetime
     private MfaTestKit _kit = null!;
     private int _peer;
 
-    public async ValueTask InitializeAsync() => _kit = await MfaTestKit.CreateAsync(fixture, nameof(MfaRaceTests));
+    // Debug included: the refusal paths log at Debug (design §5.14), and LG-1 must see them.
+    public async ValueTask InitializeAsync() => _kit = await MfaTestKit.CreateAsync(fixture, nameof(MfaRaceTests),
+        settings: new Dictionary<string, string?> { ["Logging:LogLevel:Default"] = "Debug" });
 
     public ValueTask DisposeAsync() => _kit.DisposeAsync();
 
@@ -163,11 +165,14 @@ public sealed class MfaRaceTests(PostgresFixture fixture) : IAsyncLifetime
     }
 
     /// <summary>LG-1: no secret, code, address or password of these flows in any captured log record.</summary>
-    private void AssertNothingSecretLogged(MfaTestKit.Enrolled enrolled)
+    private void AssertNothingSecretLogged(MfaTestKit.Enrolled enrolled, params string?[] more)
     {
-        var texts = _kit.Sessions.Logs.Events.SelectMany(static e => new[] { e.Message, e.Exception?.ToString() ?? "" }.Concat(e.Fields.Values)).ToList();
+        var events = _kit.Sessions.Logs.Events.ToList();
+        Assert.Contains(events, static e => e.Level == Microsoft.Extensions.Logging.LogLevel.Debug); // Debug was captured too
+        var texts = events.SelectMany(static e => new[] { e.Message, e.Exception?.ToString() ?? "" }.Concat(e.Fields.Values)).ToList();
         Assert.NotEmpty(texts); // the capture saw these flows (no vacuous pass)
-        var sentinels = new[] { Base32.Encode(enrolled.Secret), enrolled.Email, SessionTestKit.Passphrase, "otpauth://" }.Concat(enrolled.RecoveryCodes).ToList();
+        var sentinels = new[] { Base32.Encode(enrolled.Secret), enrolled.Email, SessionTestKit.Passphrase, "otpauth://", enrolled.Browser.SessionCookie }
+            .Concat(enrolled.RecoveryCodes).Concat(more).OfType<string>().Where(static v => v.Length >= 6).ToList();
         // A boolean, so that a failure never prints the captured records (they would carry the sentinel).
         Assert.False(sentinels.Any(sentinel => texts.Any(t => t.Contains(sentinel, StringComparison.OrdinalIgnoreCase))), "a secret, code, address or password was logged");
     }
@@ -192,7 +197,11 @@ public sealed class MfaRaceTests(PostgresFixture fixture) : IAsyncLifetime
 
         Assert.Equal([HttpStatusCode.OK, HttpStatusCode.Unauthorized], answers.Select(static r => r.StatusCode).Order());
         Assert.Equal(2L, await _kit.ValidSessionsAsync(enrolled.Email)); // the enrolled browser's and exactly one new one
-        AssertNothingSecretLogged(enrolled);
+        // The loser's replayed (valid) code counts as one TOTP failure (design §5.8: a replay is a failure).
+        Assert.Equal(1L, await _kit.CountAsync("SELECT failures::bigint FROM identity.mfa_failure_budgets WHERE factor = 'totp'"));
+        var challengeCookie = DocRelay.Identity.Endpoints.Sessions.MfaChallengeCookie.Name;
+        AssertNothingSecretLogged(enrolled, code, first.Cookies.GetValueOrDefault(challengeCookie), second.Cookies.GetValueOrDefault(challengeCookie),
+            first.SessionCookie, second.SessionCookie);
     }
 
     /// <summary>CH-4: two valid factors for one challenge in parallel give one session; the loser spends nothing.</summary>
@@ -494,7 +503,7 @@ public sealed class MfaRaceTests(PostgresFixture fixture) : IAsyncLifetime
 
         Assert.Equal(0L, await _kit.CountAsync("SELECT failed_attempts::bigint FROM identity.mfa_challenges WHERE id = $1", challenge));
         Assert.Equal(1L, await _kit.ValidSessionsAsync(enrolled.Email));
-        AssertNothingSecretLogged(enrolled);
+        AssertNothingSecretLogged(enrolled, challengeCookie);
     }
 
     /// <summary>A sign-out that commits while an enrolment still waits for the account lock mints no session (refused early).</summary>
@@ -697,6 +706,82 @@ public sealed class MfaRaceTests(PostgresFixture fixture) : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, verified.StatusCode);
         Assert.Equal(0L, await _kit.CountAsync("SELECT count(*) FROM identity.mfa_recovery_codes WHERE used_at IS NOT NULL"));
         Assert.Equal(1L, await _kit.ValidSessionsAsync(enrolled.Email));
+    }
+
+    /// <summary>I-M2 for recovery codes: one recovery code on two challenges in parallel takes effect once.</summary>
+    [Fact]
+    public async Task RC_3_one_recovery_code_in_parallel_has_one_effect()
+    {
+        var enrolled = await _kit.EnrolledAsync();
+        var (first, a) = await _kit.ChallengedAsync(enrolled.Email, browser: await BrowserAsync());
+        var (second, b) = await _kit.ChallengedAsync(enrolled.Email, browser: await BrowserAsync());
+
+        HttpResponseMessage[] answers;
+        await using (var hold = await HoldAsync(await _kit.UserIdAsync(enrolled.Email)))
+        {
+            var racing = new[] { MfaTestKit.VerifyAsync(first, a, enrolled.RecoveryCodes[0]), MfaTestKit.VerifyAsync(second, b, enrolled.RecoveryCodes[0]) };
+            await WaitForWaitersAsync(2);
+            await hold.ReleaseAsync();
+            answers = await Task.WhenAll(racing);
+        }
+
+        Assert.Equal([HttpStatusCode.OK, HttpStatusCode.Unauthorized], answers.Select(static r => r.StatusCode).Order());
+        Assert.Equal(1L, await _kit.CountAsync("SELECT count(*) FROM identity.mfa_recovery_codes WHERE used_at IS NOT NULL"));
+        Assert.Equal(2L, await _kit.ValidSessionsAsync(enrolled.Email));
+    }
+
+    /// <summary>Criterion 3 under concurrency: one step-up grant, two parallel setups — consumed once (one 200, one 403).</summary>
+    [Fact]
+    public async Task SU_1_one_grant_consumed_by_two_parallel_operations_takes_effect_once()
+    {
+        var (email, browser) = await _kit.SignedInAsync();
+        using (var granted = await _kit.StepUpAsync(browser, StepUpActions.MfaSetup))
+        {
+            _kit.AssertStatus(HttpStatusCode.OK, granted);
+        }
+
+        var userId = await _kit.UserIdAsync(email);
+        HttpResponseMessage[] answers;
+        await using (var hold = await HoldAsync(userId))
+        {
+            var racing = new[]
+            {
+                browser.On(_kit.Host).SendAsync(HttpMethod.Post, "/me/mfa/setup", null),
+                browser.On(_kit.Host).SendAsync(HttpMethod.Post, "/me/mfa/setup", null),
+            };
+            await WaitForWaitersAsync(2);
+            await hold.ReleaseAsync();
+            answers = await Task.WhenAll(racing);
+        }
+
+        Assert.Equal([HttpStatusCode.OK, HttpStatusCode.Forbidden], answers.Select(static r => r.StatusCode).Order());
+        Assert.Equal(1L, await _kit.CountAsync("SELECT count(*) FROM identity.mfa_setups WHERE user_id = $1", userId));
+        Assert.Equal(1L, await _kit.CountAsync("SELECT count(*) FROM identity.step_up_grants WHERE user_id = $1 AND consumed_at IS NOT NULL", userId));
+    }
+
+    /// <summary>RS-58 on its own (the upsert's last layer under CC-1): enabling over an active authenticator changes nothing.</summary>
+    [Fact]
+    public async Task CC_1_the_enable_upsert_never_replaces_an_active_authenticator()
+    {
+        var enrolled = await _kit.EnrolledAsync();
+        var userId = await _kit.UserIdAsync(enrolled.Email);
+        var before = await Admin.ScalarAsync<byte[]>(_kit.Db, "SELECT protected_secret FROM identity.mfa_authenticators WHERE user_id = $1", userId);
+        await using var scope = _kit.Host.Services.CreateAsyncScope();
+        var store = scope.ServiceProvider.GetRequiredService<IMfaStore>();
+        var transaction = scope.ServiceProvider.GetRequiredService<DocRelay.BuildingBlocks.Application.Transactions.IControlPlaneTransaction>();
+        var now = await _kit.NowAsync();
+        var (enabled, after) = await transaction.ExecuteAsync(DocRelay.BuildingBlocks.Application.Transactions.ControlPlaneTransactionOptions.UnscopedRollbackOnly,
+            async ct =>
+            {
+                var result = await store.EnableAuthenticatorAsync(userId, [1, 2, 3, 4], lastUsedStep: 0, now, ct);
+                var state = await store.FindAuthenticatorAsync(userId, ct);
+                return DocRelay.BuildingBlocks.Application.Transactions.TransactionOutcome.Rollback((result, state));
+            }, TestContext.Current.CancellationToken);
+
+        Assert.False(enabled);
+        Assert.NotNull(after);
+        Assert.True(after!.Active);
+        Assert.Equal(before, await Admin.ScalarAsync<byte[]>(_kit.Db, "SELECT protected_secret FROM identity.mfa_authenticators WHERE user_id = $1", userId));
     }
 }
 
