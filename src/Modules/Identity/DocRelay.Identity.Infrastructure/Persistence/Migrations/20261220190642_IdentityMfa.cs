@@ -251,7 +251,7 @@ public partial class IdentityMfa : Migration
             filter: "\"resource_id\" IS NOT NULL AND \"consumed_at\" IS NULL AND \"superseded_at\" IS NULL");
 
         migrationBuilder.Sql(Script("010_grants.up.sql", "617f8033c439515ba649d0e2aec96124e4d9ad0ecdbd1caf31ae4c2cfad3d433"));
-        migrationBuilder.Sql(Script("020_guards.up.sql", "cdea18f177b30a05256cb8a10b8256db5a73fade68672ffadaa106b4d91ffe4c"));
+        migrationBuilder.Sql(Script("020_guards.up.sql", "410838d5dcbfc292b54ad36d2e23c751ab2eb102f11193c25fb6efb5a8f3876a"));
     }
 
     /// <inheritdoc />

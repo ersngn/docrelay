@@ -31,7 +31,7 @@ public sealed class MigrationHistoryTests
         ["DocRelay.Documents.Infrastructure.Persistence.Migrations.InitialSchema"] = "88e9083c5d7f50e2733c792a56996b67bac08fe077b42301f3e10c6a4c9b6f53",
         ["DocRelay.Exports.Infrastructure.Persistence.Migrations.InitialSchema"] = "e181d132c257b452b576243632d42ec47b18feb675c897c52d1080cb55d5c4d9",
         ["DocRelay.Identity.Infrastructure.Persistence.Migrations.BusinessSessions"] = "42b551738077c65944845033146a88100cc79df2e8e4e2f9233fc68a4be456c6",
-        ["DocRelay.Identity.Infrastructure.Persistence.Migrations.IdentityMfa"] = "0f1a8f4d9f9875cf75e342afccd318fc74b68d034033d430225f571ee859d252",
+        ["DocRelay.Identity.Infrastructure.Persistence.Migrations.IdentityMfa"] = "563c80a8fe51e2e4730db80db889556536f9e143e2c49e8aa82735e5ce5eea57",
         ["DocRelay.Identity.Infrastructure.Persistence.Migrations.ConsentRecords"] = "99225f2598820cea2c8163d4e3eb83def9fcac5ee7430d78e786056924d4d47f",
         ["DocRelay.Identity.Infrastructure.Persistence.Migrations.IdentityAccounts"] = "2026bb6cfee5bed9c970e54956d192b4f5a595d0a489610b0b0544bc2d3fc5a8",
         ["DocRelay.Identity.Infrastructure.Persistence.Migrations.RequestQuotas"] = "56b0b9c5ef2e6587ef1d07b9fd1d6ec1c7d048de6b0d2bc2d3d8530902683fe0",

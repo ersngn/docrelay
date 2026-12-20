@@ -13,6 +13,7 @@ using DocRelay.Identity.Application.Mfa;
 using DocRelay.Identity.Application.Sessions;
 using DocRelay.Identity.Application.Verification;
 using DocRelay.Identity.Domain.Accounts;
+using DocRelay.Identity.Domain.Mfa;
 using DocRelay.Identity.Domain.Verification;
 using DocRelay.Identity.Infrastructure.Abuse;
 using DocRelay.Identity.Infrastructure.Accounts;
@@ -105,6 +106,7 @@ public sealed class IdentityModule : IModule
         services.AddScoped<ISessionValidator, SessionValidator>();
 
         // I04 (ADR-015 A11): MFA, second-factor budgets, step-up grants, own sessions.
+        services.TryAddSingleton(StepUpActions.Default); // the closed action table (I04 design §5.10); tests may add scoped actions
         services.AddScoped<IMfaStore, MfaStore>();
         services.TryAddScoped<IMfaSecretProtector, UnavailableMfaSecretProtector>(); // the API host registers the ring-backed one
         services.AddSingleton<IRecoveryCodeHasher, RecoveryCodeHasher>();

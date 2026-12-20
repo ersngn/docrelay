@@ -54,8 +54,14 @@ public sealed class SessionStore(IdentityModuleDbContext db, IVerificationClock 
             return null;
         }
 
-        await db.Sessions.Where(s => s.Id == currentSessionId && s.RevokedAt == null)
-            .ExecuteUpdateAsync(set => set.SetProperty(s => s.RevokedAt, now), cancellationToken).ConfigureAwait(false);
+        // The revocation must take effect on exactly the session read above: a concurrent sign-out that committed in between
+        // leaves zero rows, and then no replacement may be minted (the caller rolls back; I04 review M-1).
+        if (await db.Sessions.Where(s => s.Id == currentSessionId && s.RevokedAt == null)
+                .ExecuteUpdateAsync(set => set.SetProperty(s => s.RevokedAt, now), cancellationToken).ConfigureAwait(false) != 1)
+        {
+            return null;
+        }
+
         var secret = RandomNumberGenerator.GetBytes(32);
         var session = new BusinessSession
         {
@@ -71,9 +77,12 @@ public sealed class SessionStore(IdentityModuleDbContext db, IVerificationClock 
         return new CreatedSession(session.Id, Base64Url.EncodeToString(secret), session.ExpiresAt, session.Persistent);
     }
 
-    public async Task<bool> RevokeAsync(Guid sessionId, CancellationToken cancellationToken) =>
-        await db.Sessions.Where(s => s.Id == sessionId && s.RevokedAt == null)
-            .ExecuteUpdateAsync(set => set.SetProperty(s => s.RevokedAt, _ => DateTimeOffset.UtcNow), cancellationToken).ConfigureAwait(false) == 1;
+    public async Task<bool> RevokeAsync(Guid sessionId, DateTimeOffset? revokedAt, CancellationToken cancellationToken)
+    {
+        var at = revokedAt ?? DateTimeOffset.UtcNow; // sign-out (I02) keeps the application time; I04 passes the database time
+        return await db.Sessions.Where(s => s.Id == sessionId && s.RevokedAt == null)
+            .ExecuteUpdateAsync(set => set.SetProperty(s => s.RevokedAt, at), cancellationToken).ConfigureAwait(false) == 1;
+    }
 
     /// <summary>The stored form of a security stamp: its SHA-256.</summary>
     internal static byte[] StampHash(string securityStamp) => SHA256.HashData(Encoding.UTF8.GetBytes(securityStamp));

@@ -114,6 +114,9 @@ public static class MfaErrors
 
     public static Error SignInRefused { get; } = new(ErrorCodes.InvalidCredentials);
 
+    /// <summary>The same answer as <see cref="SignInRefused"/>, for a challenge that can no longer succeed (the endpoint deletes its cookie).</summary>
+    public static Error SignInEnded { get; } = new(ErrorCodes.InvalidCredentials);
+
     public static Error StepUpRequired { get; } = new(ErrorCodes.StepUpRequired);
 
     public static Error StateConflict { get; } = new(ErrorCodes.StateConflict);

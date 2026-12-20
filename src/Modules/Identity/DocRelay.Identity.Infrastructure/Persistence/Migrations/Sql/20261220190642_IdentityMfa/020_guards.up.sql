@@ -64,9 +64,14 @@ ALTER TABLE "identity"."step_up_grants" ENABLE ALWAYS TRIGGER "step_up_grants_gu
 CREATE FUNCTION "identity"."mfa_failure_budgets_guard"() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog AS $guard$
 BEGIN
-  -- A window never moves backwards, and within one window the failures never decrease.
-  IF NEW.window_started_at < OLD.window_started_at
-     OR (NEW.window_started_at = OLD.window_started_at AND NEW.failures < OLD.failures) THEN
+  -- Only the window's end resets a budget: a new window starts at least 24 hours after the old one, with one failure.
+  -- Within a window the failures never decrease, and the cooldown changes only together with a new failure.
+  IF NEW.window_started_at IS DISTINCT FROM OLD.window_started_at THEN
+    IF NEW.window_started_at < OLD.window_started_at + interval '24 hours' OR NEW.failures <> 1 THEN
+      RAISE EXCEPTION 'identity.mfa_failure_budgets: a budget cannot be reset within its window' USING ERRCODE = 'check_violation';
+    END IF;
+  ELSIF NEW.failures < OLD.failures
+     OR (NEW.failures = OLD.failures AND NEW.cooldown_until IS DISTINCT FROM OLD.cooldown_until) THEN
     RAISE EXCEPTION 'identity.mfa_failure_budgets: a budget cannot be reset within its window' USING ERRCODE = 'check_violation';
   END IF;
   RETURN NEW;

@@ -116,6 +116,16 @@ public sealed class MfaTests(PostgresFixture fixture) : IAsyncLifetime
             using var wrong = await MfaTestKit.VerifyAsync(browser, challenge, "AAAAAAAAAAA" + i);
             Assert.Equal(HttpStatusCode.Unauthorized, wrong.StatusCode);
             bodies.Add(await MfaTestKit.CodeOfAsync(wrong) ?? "");
+            // CK-1: only the terminal (5th) failure deletes the challenge cookie; earlier ones leave it for a retry.
+            var cookie = MfaTestKit.SetCookie(wrong, DocRelay.Identity.Endpoints.Sessions.MfaChallengeCookie.Name);
+            if (i < 4)
+            {
+                Assert.Null(cookie);
+            }
+            else
+            {
+                Assert.Contains("expires=Thu, 01 Jan 1970", cookie, StringComparison.OrdinalIgnoreCase);
+            }
         }
 
         Assert.Equal(["INVALID_CREDENTIALS"], bodies);
@@ -130,6 +140,7 @@ public sealed class MfaTests(PostgresFixture fixture) : IAsyncLifetime
         _kit.Time.Advance(MfaLifetimesFor.Challenge + TimeSpan.FromSeconds(1));
         using var expired = await MfaTestKit.VerifyAsync(fresh, next, await _kit.CurrentCodeAsync(enrolled.Secret));
         Assert.Equal(HttpStatusCode.Unauthorized, expired.StatusCode);
+        Assert.Contains("expires=Thu, 01 Jan 1970", MfaTestKit.SetCookie(expired, DocRelay.Identity.Endpoints.Sessions.MfaChallengeCookie.Name), StringComparison.OrdinalIgnoreCase);
         Assert.Equal(0L, await _kit.CountAsync("SELECT count(*) FROM identity.mfa_challenges WHERE consumed_at IS NOT NULL AND id = $1", next));
         Assert.Equal(0L, await _kit.CountAsync("SELECT count(*) FROM identity.mfa_recovery_codes WHERE used_at IS NOT NULL"));
     }
@@ -592,6 +603,11 @@ public sealed class MfaTests(PostgresFixture fixture) : IAsyncLifetime
         Assert.False(await HasGrantAsync()); // idle
         await Admin.ExecAsync(_kit.Db, "UPDATE identity.sessions SET last_seen_at = clock_timestamp() WHERE id = $1", session);
         Assert.True(await HasGrantAsync());
+        // Past the absolute expiry (the earliest one the table allows), recently seen: only the expiry refuses.
+        await Admin.ExecAsync(_kit.Db, "UPDATE identity.sessions SET expires_at = created_at + interval '1 microsecond', last_seen_at = created_at WHERE id = $1", session);
+        Assert.False(await HasGrantAsync());
+        await Admin.ExecAsync(_kit.Db, "UPDATE identity.sessions SET expires_at = clock_timestamp() + interval '1 hour', last_seen_at = clock_timestamp() WHERE id = $1", session);
+        Assert.True(await HasGrantAsync());
         await Admin.ExecAsync(_kit.Db, "UPDATE identity.users SET security_stamp = 'ROTATED-FOR-SU-4' WHERE id = $1", userId);
         Assert.False(await HasGrantAsync()); // stamp-invalidated, not revoked
         using var refused = await browser.SendAsync(HttpMethod.Get, "/auth/session", null, withCsrf: false);
@@ -735,12 +751,29 @@ public sealed class MfaTests(PostgresFixture fixture) : IAsyncLifetime
         var (email, browser) = await _kit.SignedInAsync();
         var (setupId, secret) = await _kit.BeginSetupAsync(browser);
         await Admin.ExecAsync(_kit.Db, """
-            UPDATE identity.sessions s SET expires_at = clock_timestamp() + interval '30 seconds', last_seen_at = clock_timestamp()
+            UPDATE identity.sessions s SET expires_at = clock_timestamp() + interval '50 seconds', last_seen_at = clock_timestamp()
             FROM identity.users u WHERE u.id = s.user_id AND u.normalized_email = upper($1) AND s.revoked_at IS NULL
             """, email);
         using var confirmed = await browser.SendAsync(HttpMethod.Post, "/me/mfa/confirm", new { setupId, code = await _kit.CodeAsync(secret) });
         Assert.Equal(HttpStatusCode.Conflict, confirmed.StatusCode);
         Assert.Equal(0L, await _kit.CountAsync("SELECT count(*) FROM identity.mfa_authenticators"));
+
+        // The same rule at disable: a granted, valid session with under 60 seconds left gets 409; nothing changes, the grant stays.
+        var enrolled = await _kit.EnrolledAsync();
+        using (var granted = await _kit.StepUpAsync(enrolled.Browser, StepUpActions.MfaDisable))
+        {
+            Assert.Equal(HttpStatusCode.OK, granted.StatusCode);
+        }
+
+        // Relative to the test clock (its offset grows with every code): 80 seconds now, 50 after the code's step.
+        await Admin.ExecAsync(_kit.Db, """
+            UPDATE identity.sessions s SET expires_at = $2, last_seen_at = clock_timestamp()
+            FROM identity.users u WHERE u.id = s.user_id AND u.normalized_email = upper($1) AND s.revoked_at IS NULL
+            """, enrolled.Email, await _kit.NowAsync() + TimeSpan.FromSeconds(80));
+        using var disabled = await Disable(enrolled.Browser, await _kit.CodeAsync(enrolled.Secret));
+        Assert.Equal(HttpStatusCode.Conflict, disabled.StatusCode);
+        Assert.Equal(1L, await _kit.CountAsync("SELECT count(*) FROM identity.users WHERE two_factor_enabled AND normalized_email = upper($1)", enrolled.Email));
+        Assert.Equal(1L, await _kit.CountAsync("SELECT count(*) FROM identity.step_up_grants WHERE action = 'mfa.disable' AND consumed_at IS NULL"));
     }
 
     /// <summary>
@@ -855,48 +888,128 @@ public sealed class MfaTests(PostgresFixture fixture) : IAsyncLifetime
         using var bad = await MfaTestKit.VerifyAsync(browser, challenge, "Ab3 _xYz09Qk");
         var problem = await bad.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
         Assert.DoesNotContain("Ab3", problem, StringComparison.Ordinal);
+        using (var good = await MfaTestKit.VerifyAsync(browser, challenge, enrolled.RecoveryCodes[1])) // a success logs too
+        {
+            Assert.Equal(HttpStatusCode.OK, good.StatusCode);
+        }
         using var wrongStepUp = await _kit.StepUpAsync(enrolled.Browser, StepUpActions.MfaSetup, "sentinel-password-LG", "000000");
         Assert.DoesNotContain("sentinel-password-LG", await wrongStepUp.Content.ReadAsStringAsync(TestContext.Current.CancellationToken), StringComparison.Ordinal);
 
         var texts = _kit.Sessions.Logs.Events.SelectMany(static e => new[] { e.Message, e.Exception?.ToString() ?? "" }.Concat(e.Fields.Values)).ToList();
         var secretB32 = DocRelay.Identity.Domain.Mfa.Base32.Encode(enrolled.Secret);
-        foreach (var sentinel in new[] { secretB32, enrolled.RecoveryCodes[0], enrolled.Email, "sentinel-password-LG", "otpauth://", SessionTestKit.Passphrase })
+        foreach (var sentinel in new[] { secretB32, enrolled.RecoveryCodes[0], enrolled.RecoveryCodes[1], "Ab3 _xYz09Qk", enrolled.Email, "sentinel-password-LG", "otpauth://", SessionTestKit.Passphrase })
         {
             Assert.DoesNotContain(texts, t => t.Contains(sentinel, StringComparison.OrdinalIgnoreCase));
         }
     }
 
-    /// <summary>FX-1: a fault before the commit (the replacement session) leaves MFA off, no codes, no cookie; 500.</summary>
+    /// <summary>
+    /// FX-1: a fault before the commit at confirm (the replacement), verify (the new session) and disable (the replacement)
+    /// gives 500, no cookie and no effect: nothing is enabled or disabled, no challenge, grant, recovery code or TOTP step is
+    /// spent, so the very same code succeeds once the fault is gone.
+    /// </summary>
     [Fact]
     public async Task FX_1_a_fault_before_commit_changes_nothing()
     {
+        var faults = new FaultSwitch();
         await using var faulty = await MfaTestKit.CreateAsync(fixture, nameof(FX_1_a_fault_before_commit_changes_nothing), services =>
         {
             var inner = services.Single(static d => d.ServiceType == typeof(ISessionStore));
-            services.Replace(ServiceDescriptor.Scoped<ISessionStore>(sp => new FailingReplaceStore((ISessionStore)ActivatorUtilities.CreateInstance(sp, inner.ImplementationType!))));
+            services.Replace(ServiceDescriptor.Scoped<ISessionStore>(sp =>
+                new FaultingSessionStore((ISessionStore)ActivatorUtilities.CreateInstance(sp, inner.ImplementationType!), faults)));
         });
-        var (_, browser) = await faulty.SignedInAsync();
-        var (setupId, secret) = await faulty.BeginSetupAsync(browser);
-        using var confirmed = await browser.SendAsync(HttpMethod.Post, "/me/mfa/confirm", new { setupId, code = await faulty.CodeAsync(secret) });
-        Assert.Equal(HttpStatusCode.InternalServerError, confirmed.StatusCode);
-        Assert.Null(MfaTestKit.SetCookie(confirmed, SessionBrowser.SessionCookieName));
+
+        // Confirm.
+        var (email, owner) = await faulty.SignedInAsync();
+        var (setupId, secret) = await faulty.BeginSetupAsync(owner);
+        var setupCode = await faulty.CodeAsync(secret);
+        faults.Replace = true;
+        using (var failed = await owner.SendAsync(HttpMethod.Post, "/me/mfa/confirm", new { setupId, code = setupCode }))
+        {
+            Assert.Equal(HttpStatusCode.InternalServerError, failed.StatusCode);
+            Assert.Null(MfaTestKit.SetCookie(failed, SessionBrowser.SessionCookieName));
+        }
+
         Assert.Equal(0L, await faulty.CountAsync("SELECT count(*) FROM identity.mfa_authenticators"));
         Assert.Equal(0L, await faulty.CountAsync("SELECT count(*) FROM identity.mfa_recovery_codes"));
         Assert.Equal(0L, await faulty.CountAsync("SELECT count(*) FROM identity.users WHERE two_factor_enabled"));
+        faults.Replace = false;
+        List<string> codes;
+        using (var confirmed = await owner.SendAsync(HttpMethod.Post, "/me/mfa/confirm", new { setupId, code = setupCode }))
+        {
+            faulty.AssertStatus(HttpStatusCode.OK, confirmed);
+            codes = [.. (await MfaTestKit.JsonAsync(confirmed)).GetProperty("codes").EnumerateArray().Select(static c => c.GetString()!)];
+        }
+
+        await owner.RefreshCsrfAsync();
+
+        // Verify.
+        var (browser, challenge) = await faulty.ChallengedAsync(email);
+        faults.Create = true;
+        using (var failed = await MfaTestKit.VerifyAsync(browser, challenge, codes[0]))
+        {
+            Assert.Equal(HttpStatusCode.InternalServerError, failed.StatusCode);
+            Assert.Null(MfaTestKit.SetCookie(failed, SessionBrowser.SessionCookieName));
+            Assert.Null(MfaTestKit.SetCookie(failed, DocRelay.Identity.Endpoints.Sessions.MfaChallengeCookie.Name));
+        }
+
+        Assert.Equal(0L, await faulty.CountAsync("SELECT count(*) FROM identity.mfa_challenges WHERE consumed_at IS NOT NULL"));
+        Assert.Equal(0L, await faulty.CountAsync("SELECT count(*) FROM identity.mfa_recovery_codes WHERE used_at IS NOT NULL"));
+        Assert.Equal(1L, await faulty.ValidSessionsAsync(email)); // only the owner's
+        faults.Create = false;
+        using (var verified = await MfaTestKit.VerifyAsync(browser, challenge, codes[0]))
+        {
+            faulty.AssertStatus(HttpStatusCode.OK, verified);
+        }
+
+        // Disable.
+        using (var granted = await faulty.StepUpAsync(owner, StepUpActions.MfaDisable))
+        {
+            Assert.Equal(HttpStatusCode.OK, granted.StatusCode);
+        }
+
+        var disableCode = await faulty.CodeAsync(secret);
+        faults.Replace = true;
+        using (var failed = await Disable(owner, disableCode))
+        {
+            Assert.Equal(HttpStatusCode.InternalServerError, failed.StatusCode);
+            Assert.Null(MfaTestKit.SetCookie(failed, SessionBrowser.SessionCookieName));
+        }
+
+        Assert.Equal(1L, await faulty.CountAsync("SELECT count(*) FROM identity.users WHERE two_factor_enabled"));
+        Assert.Equal(1L, await faulty.CountAsync("SELECT count(*) FROM identity.mfa_authenticators WHERE disabled_at IS NULL"));
+        Assert.Equal(1L, await faulty.CountAsync("SELECT count(*) FROM identity.step_up_grants WHERE consumed_at IS NULL AND action = 'mfa.disable'"));
+        faults.Replace = false;
+        using (var disabled = await Disable(owner, disableCode))
+        {
+            faulty.AssertStatus(HttpStatusCode.NoContent, disabled);
+        }
+
+        Assert.Equal(0L, await faulty.CountAsync("SELECT count(*) FROM identity.users WHERE two_factor_enabled"));
     }
 
-    private sealed class FailingReplaceStore(ISessionStore inner) : ISessionStore
+    private sealed class FaultSwitch
     {
-        public Task<CreatedSession> CreateAsync(Guid accountId, string securityStamp, bool persistent, Guid? replacedSessionId, CancellationToken cancellationToken) =>
-            inner.CreateAsync(accountId, securityStamp, persistent, replacedSessionId, cancellationToken);
+        public volatile bool Create;
+        public volatile bool Replace;
+    }
 
-        public Task<bool> RevokeAsync(Guid sessionId, CancellationToken cancellationToken) => inner.RevokeAsync(sessionId, cancellationToken);
+    /// <summary>Throws after the inner store staged its writes, when switched on: the transaction must roll them back.</summary>
+    private sealed class FaultingSessionStore(ISessionStore inner, FaultSwitch faults) : ISessionStore
+    {
+        public async Task<CreatedSession> CreateAsync(Guid accountId, string securityStamp, bool persistent, Guid? replacedSessionId, CancellationToken cancellationToken)
+        {
+            var created = await inner.CreateAsync(accountId, securityStamp, persistent, replacedSessionId, cancellationToken);
+            return faults.Create ? throw new InvalidOperationException("simulated fault after staging the new session") : created;
+        }
+
+        public Task<bool> RevokeAsync(Guid sessionId, DateTimeOffset? revokedAt, CancellationToken cancellationToken) => inner.RevokeAsync(sessionId, revokedAt, cancellationToken);
 
         public async Task<CreatedSession?> ReplaceAsync(Guid currentSessionId, Guid accountId, string securityStamp, DateTimeOffset now, TimeSpan minimumRemaining,
             CancellationToken cancellationToken)
         {
-            _ = await inner.ReplaceAsync(currentSessionId, accountId, securityStamp, now, minimumRemaining, cancellationToken);
-            throw new InvalidOperationException("simulated fault after staging the replacement session");
+            var replaced = await inner.ReplaceAsync(currentSessionId, accountId, securityStamp, now, minimumRemaining, cancellationToken);
+            return faults.Replace ? throw new InvalidOperationException("simulated fault after staging the replacement session") : replaced;
         }
     }
 

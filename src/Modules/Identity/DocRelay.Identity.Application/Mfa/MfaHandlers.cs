@@ -66,7 +66,7 @@ public sealed class VerifySignInMfaHandler(
             || !CryptographicOperations.FixedTimeEquals(challenge.StampHash, SecurityStamps.Hash(account.SecurityStamp))
             || !await MfaState.IsActiveAsync(store, account, ct).ConfigureAwait(false))
         {
-            return MfaErrors.SignInRefused;
+            return MfaErrors.SignInEnded; // terminal: the endpoint also deletes the challenge cookie
         }
 
         var check = await factors.CheckAsync(account.Id, command.Code!, now, ct).ConfigureAwait(false);
@@ -76,7 +76,7 @@ public sealed class VerifySignInMfaHandler(
                 return Limitable<CreatedSession>.Limited(check.RetryAfter);
             case FactorResult.Failed:
                 await store.FailChallengeAsync(challengeId, ct).ConfigureAwait(false);
-                return MfaErrors.SignInRefused;
+                return challenge.FailedAttempts + 1 >= MfaLifetimes.MaxChallengeFailures ? MfaErrors.SignInEnded : MfaErrors.SignInRefused;
             case FactorResult.SecretUnavailable:
                 return MfaErrors.SignInRefused;
         }
@@ -84,7 +84,7 @@ public sealed class VerifySignInMfaHandler(
         await store.ConsumeChallengeAsync(challengeId, now, ct).ConfigureAwait(false);
         if (challenge.ReplacedSessionId is { } replaced && replaced != command.PresentedSessionId)
         {
-            await sessions.RevokeAsync(replaced, ct).ConfigureAwait(false);
+            await sessions.RevokeAsync(replaced, now, ct).ConfigureAwait(false);
         }
 
         var created = await sessions.CreateAsync(account.Id, account.SecurityStamp, challenge.RememberMe, command.PresentedSessionId, ct).ConfigureAwait(false);

@@ -43,7 +43,7 @@ public interface ISessionStore
     Task<CreatedSession> CreateAsync(Guid accountId, string securityStamp, bool persistent, Guid? replacedSessionId, CancellationToken cancellationToken);
 
     /// <summary>Revokes one session; false when it was already revoked or does not exist.</summary>
-    Task<bool> RevokeAsync(Guid sessionId, CancellationToken cancellationToken);
+    Task<bool> RevokeAsync(Guid sessionId, DateTimeOffset? revokedAt, CancellationToken cancellationToken);
 
     /// <summary>
     /// I04 (design §5.9, §5.11): revokes the current session and stages its replacement with the new security stamp, the

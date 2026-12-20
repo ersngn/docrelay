@@ -13,7 +13,7 @@ namespace DocRelay.Identity.Infrastructure.Mfa;
 /// lock (<c>FOR UPDATE</c>), RS-58 the conditional upsert. Every state change is a conditional set-based update with a
 /// rows-affected check by the caller; inserts are staged and flushed by the executor before the verified commit.
 /// </summary>
-public sealed class MfaStore(IdentityModuleDbContext db, IOptions<SessionOptions> options) : IMfaStore
+public sealed class MfaStore(IdentityModuleDbContext db, IOptions<SessionOptions> options, StepUpActions actions) : IMfaStore
 {
     public async Task<LockedAccount?> LockAccountAsync(Guid userId, CancellationToken cancellationToken)
     {
@@ -259,10 +259,10 @@ public sealed class MfaStore(IdentityModuleDbContext db, IOptions<SessionOptions
     }
 
     /// <summary>A resource-scoped action needs its resource and a resource-free one must have none — before any data access.</summary>
-    private static void Guard(GrantKey key)
+    private void Guard(GrantKey key)
     {
         ArgumentNullException.ThrowIfNull(key);
-        var rule = StepUpActions.Default.Find(key.Action) ?? throw new ArgumentException("Unknown step-up action.", nameof(key));
+        var rule = actions.Find(key.Action) ?? throw new ArgumentException("Unknown step-up action.", nameof(key));
         if (!StepUpActions.ResourceAllowed(rule, key.ResourceId))
         {
             throw new ArgumentException("The step-up resource does not match the action's rule.", nameof(key));

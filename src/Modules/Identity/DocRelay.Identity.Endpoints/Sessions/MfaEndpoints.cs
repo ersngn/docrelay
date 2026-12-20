@@ -115,6 +115,11 @@ public static partial class MfaEndpoints
         var result = await dispatcher.SendAsync(new VerifySignInMfaCommand(body.ChallengeId, body.Code, binding, OwnSession.Presented(http)), ct).ConfigureAwait(false);
         if (!result.IsSuccess)
         {
+            if (ReferenceEquals(result.Error, MfaErrors.SignInEnded))
+            {
+                MfaChallengeCookie.Delete(http.Response); // a terminal failure ends the challenge (CK-1); the body is the same 401
+            }
+
             return result.ToHttpResult(static _ => TypedResults.NoContent());
         }
 

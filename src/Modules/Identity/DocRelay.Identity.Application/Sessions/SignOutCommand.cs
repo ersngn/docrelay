@@ -34,7 +34,7 @@ public sealed class SignOutHandler(ISessionStore sessions, IControlPlaneTransact
     {
         ArgumentNullException.ThrowIfNull(command);
         return await transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped, async ct =>
-            TransactionOutcome.Commit(await sessions.RevokeAsync(command.SessionId, ct).ConfigureAwait(false)),
+            TransactionOutcome.Commit(await sessions.RevokeAsync(command.SessionId, revokedAt: null, ct).ConfigureAwait(false)),
             cancellationToken).ConfigureAwait(false);
     }
 }
