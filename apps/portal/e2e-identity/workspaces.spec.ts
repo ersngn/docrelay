@@ -139,7 +139,9 @@ for (const locale of ["tr", "en"] as const) {
     await expect(page.getByRole("heading", { level: 1, name })).toBeVisible();
     await expect(page.locator("[data-workspace-role=owner]")).toContainText(shell[locale].roles.owner);
     await expect(switcher(page).locator("[data-current-workspace]")).toHaveText(name);
-    await expect(page.getByText(/trial|deneme/i)).toHaveCount(0); // no trial claim (ADR-015 §7)
+    // W01 makes no trial claim of its own (ADR-015 §7). Since B01-T03 the trial is shown only by the owner's usage card,
+    // from Billing's own subscription read; any trial text must be inside that card.
+    await expect(page.getByText(/trial|deneme/i).and(page.locator(":not([data-usage-card] *)"))).toHaveCount(0);
     await shot(page, testInfo, `${locale}-workspace-home`);
 
     // Exactly one logical creation: registry, owner membership, settings, two outbox events, one reservation.

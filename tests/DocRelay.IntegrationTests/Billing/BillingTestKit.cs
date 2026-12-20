@@ -136,12 +136,18 @@ internal sealed class BillingTestKit : IAsyncDisposable
         }, Ct);
     }
 
-    /// <summary>Waits until some session of the isolated database waits on a lock (<c>pg_stat_activity</c>), never a timing assumption.</summary>
-    public async Task WaitForLockWaitAsync()
+    /// <summary>
+    /// Waits until at least <paramref name="sessions"/> sessions of the isolated database wait on a lock
+    /// (<c>pg_stat_activity</c>), never a timing assumption.
+    /// </summary>
+    public async Task WaitForLockWaitAsync(int sessions = 1)
     {
-        for (var attempt = 0; attempt < 400; attempt++)
+        // A deadline, not a count of polls: opening many pooled sessions on a loaded machine can take seconds. It stays
+        // below the runtime statement_timeout (15 s), so a holder never outlives its own waiters' bound.
+        var deadline = System.Diagnostics.Stopwatch.StartNew();
+        while (deadline.Elapsed < TimeSpan.FromSeconds(12))
         {
-            if (await Admin.ScalarAsync<long>(Db, "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'") > 0)
+            if (await Admin.ScalarAsync<long>(Db, "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'") >= sessions)
             {
                 return;
             }
@@ -149,7 +155,7 @@ internal sealed class BillingTestKit : IAsyncDisposable
             await Task.Delay(25, Ct);
         }
 
-        Assert.Fail("No session waited on a lock.");
+        Assert.Fail($"Fewer than {sessions} sessions waited on a lock.");
     }
 
     public async ValueTask DisposeAsync()

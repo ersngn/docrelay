@@ -44,6 +44,26 @@ internal static class BillingFixtures
     public static string Features(IReadOnlyList<string> operations) =>
         JsonSerializer.Serialize(new Dictionary<string, object> { ["operations"] = operations, ["storageOverageBasisPoints"] = 1000 });
 
+    /// <summary>The account counters of one dimension as "committed/reserved".</summary>
+    public static Task<string> CountersAsync(IDatabaseEndpoints db, Guid workspaceId, string dimension) => Admin.ScalarAsync<string>(db,
+        "SELECT committed || '/' || reserved FROM billing.usage_accounts WHERE workspace_id = $1 AND dimension = $2", workspaceId, dimension);
+
+    /// <summary>QR-7 (I-B6): for every account, the ledger sums equal the counters; every reservation key has its ledger rows.</summary>
+    public static async Task AssertLedgerMatchesCountersAsync(IDatabaseEndpoints db, Guid workspaceId)
+    {
+        Assert.Equal(0L, await Admin.ScalarAsync<long>(db, """
+            SELECT count(*) FROM billing.usage_accounts a
+            CROSS JOIN LATERAL (SELECT coalesce(sum(l.committed_delta), 0) AS c, coalesce(sum(l.reserved_delta), 0) AS r FROM billing.usage_ledger l
+                                WHERE l.workspace_id = a.workspace_id AND l.usage_account_id = a.id) t
+            WHERE a.workspace_id = $1 AND (a.committed <> t.c OR a.reserved <> t.r)
+            """, workspaceId));
+        Assert.Equal(0L, await Admin.ScalarAsync<long>(db, """
+            SELECT count(*) FROM billing.usage_reservations r
+            WHERE r.workspace_id = $1 AND NOT EXISTS (SELECT 1 FROM billing.usage_ledger l WHERE l.workspace_id = r.workspace_id
+                AND l.reservation_id = r.id AND l.operation_key = 'r:' || r.idempotency_key)
+            """, workspaceId));
+    }
+
     /// <summary>Rows of every billing tenant table for one workspace: subscriptions, entitlements, accounts, reservations, ledger.</summary>
     public static async Task<(long Subscriptions, long Entitlements, long Accounts, long Reservations, long Ledger)> RowsAsync(IDatabaseEndpoints db, Guid workspaceId) =>
         (await Admin.ScalarAsync<long>(db, "SELECT count(*) FROM billing.subscriptions WHERE workspace_id = $1", workspaceId),

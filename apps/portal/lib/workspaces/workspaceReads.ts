@@ -28,6 +28,8 @@ export interface WorkspaceDetail {
   name: string;
   role: MembershipRole;
   locale: "tr" | "en";
+  /** IANA time zone of the workspace (display of instants; B01-T03 trial end). */
+  timeZone: string;
 }
 
 const COOKIE_VALUE = /^[A-Za-z0-9_-]{1,4096}$/;
@@ -35,15 +37,16 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ROLES: readonly string[] = ["owner", "admin", "member", "viewer"];
 const STATUSES: readonly string[] = ["active", "suspended", "deletion_pending", "deleted"];
 const TIMEOUT_MS = 5_000;
+const TIME_ZONE = /^[A-Za-z0-9_+\/-]{1,64}$/;
 
-interface ReadContext {
+export interface ReadContext {
   cookieValue: string | undefined;
   incoming: Headers;
   apiOrigin: string | undefined;
   send?: typeof fetch;
 }
 
-async function getJson(path: string, { cookieValue, incoming, apiOrigin, send = fetch }: ReadContext): Promise<WorkspaceRead<unknown>> {
+export async function getJson(path: string, { cookieValue, incoming, apiOrigin, send = fetch }: ReadContext): Promise<WorkspaceRead<unknown>> {
   if (cookieValue === undefined || cookieValue === "" || !COOKIE_VALUE.test(cookieValue)) return { status: "signedOut" };
   const origin = parseApiOrigin(apiOrigin);
   if (origin === null) return { status: "unavailable" };
@@ -102,6 +105,7 @@ export async function readWorkspace(context: ReadContext, workspaceId: string): 
   const body = read.value as Partial<WorkspaceDetail> & { status?: unknown };
   return typeof body.id === "string" && body.id.toLowerCase() === workspaceId.toLowerCase() && typeof body.name === "string"
     && typeof body.role === "string" && ROLES.includes(body.role) && (body.locale === "tr" || body.locale === "en") && body.status === "active"
-    ? { status: "ok", value: { id: body.id, name: body.name, role: body.role, locale: body.locale } }
+    && typeof body.timeZone === "string" && TIME_ZONE.test(body.timeZone)
+    ? { status: "ok", value: { id: body.id, name: body.name, role: body.role, locale: body.locale, timeZone: body.timeZone } }
     : { status: "unavailable" };
 }
