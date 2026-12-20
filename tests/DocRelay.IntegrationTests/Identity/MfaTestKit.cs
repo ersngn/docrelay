@@ -60,10 +60,10 @@ internal sealed class MfaTestKit : IAsyncDisposable
         return (email, browser);
     }
 
-    public Task<HttpResponseMessage> StepUpAsync(SessionBrowser browser, string action, string password = SessionTestKit.Passphrase, string? code = null,
+    public Task<HttpResponseMessage> StepUpAsync(SessionBrowser browser, string action, string? passphrase = null, string? code = null,
         Guid? resource = null)
     {
-        var body = new Dictionary<string, object?> { ["action"] = action, ["password"] = password };
+        var body = new Dictionary<string, object?> { ["action"] = action, ["password"] = passphrase ?? SessionTestKit.Passphrase };
         if (code is not null)
         {
             body["mfaCode"] = code;

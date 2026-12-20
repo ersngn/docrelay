@@ -1,0 +1,16 @@
+{
+  "id": "CR-I04-01",
+  "story": "I04",
+  "pullRequest": 93,
+  "approvedBy": "owner (I04 design revision 3.1 approval, 2026-12-20: \"OD-I04-1, 3, 4, 6, 7, 9, 10, 11 and 12 are accepted as proposed\"; \"Approve I04 design revision 3.1 (4ae273b) ... Implement the approved ADR-015 amendment A11 and contract amendment CR-I04-01\")",
+  "approvedOn": "2026-12-20",
+  "reason": "The business step-up grant is action-bound (I04 criterion 3, owner decision D5): POST /me/step-up now takes the required `action` (enum StepUpAction) and the per-action `resourceId`, in its own request schema StepUpGrantRequest, so the platform step-up (POST /platform/step-up, StepUpRequest) is unchanged. stepUp was never served and no client implements it (the portal gateway does not forward it). No other operation or property changes incompatibly; the additive changes are getMfaStatus (GET /me/mfa), StepUpGrantResult.action and descriptions.",
+  "baseRef": "d90c3e8f9cd9351a4b9f86c7fe4324669997c85e",
+  "baseSpecSha256": "3bc22e9a90cb489c226c68c08707dee013b9d4336655379c6537b2d2fdfe2a29",
+  "candidateSpecSha256": "e2c03acdd6caa5adb3ad45b55d507f28389940b065bb04c6f2511c7a711e50d0",
+  "allowedErrors": [
+    "POST /me/step-up added the new required request property `action`"
+  ],
+  "knownWarnings": [],
+  "lifecycle": "Applies only while the base spec equals main at baseRef and the candidate spec equals the reviewed I04-T01 pull request content. Any further change to docs/api/openapi.yaml in the PR, or any change to it on main before the merge, makes it inapplicable (the check then fails until re-pinned and re-approved by the owner). After the I04-T01 pull request merges the base differs, so it can never apply again; remove this file in the next change to the API contract."
+}

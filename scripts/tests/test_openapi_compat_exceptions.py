@@ -146,33 +146,25 @@ class RepositoryExceptionTests(unittest.TestCase):
         self.assertEqual([], sorted(compat.LIMIT_EXEMPTIONS))
         # Exactly the owner-approved exceptions, each with exactly its approved findings. CR-I01-05 (PR #23), CR-I01-08
         # (ADR-015 Amendment A5, PR #37) and CR-W01-01 (ADR-015 Amendment A9.1, PR #41) ended with their merges and were
-        # removed by the next contract change; so was CR-T03-01 (ADR-022 decision 4, PR #75), removed by W02-T01. CR-W02-01 is
-        # ADR-023 (W02-T01, owner approval 2026-12-19): the retentionDays nullability, one finding per operation returning
-        # the shared SettingsView.
-        self.assertEqual(['CR-W02-01.json'], [p.name for p in manifests])
-        value = compat.load_manifest(folder / 'CR-W02-01.json')
-        self.assertEqual(
-            [f'{op} the response property `retentionDays` became nullable for the status `200`' for op in (
-                'GET /workspaces/{workspaceId}/settings', 'PATCH /workspaces/{workspaceId}/settings',
-                'PUT /workspaces/{workspaceId}/retention')],
-            value['allowedErrors'])
-        self.assertEqual('320458ac4de7fd9419cbf0f7fed5d7e6a271eac1', value['baseRef'])
+        # removed by the next contract change; so was CR-T03-01 (ADR-022 decision 4, PR #75), removed by W02-T01, and CR-W02-01
+        # (ADR-023, W02-T01), removed by I04-T01. CR-I04-01 is I04-T01's (ADR-015 A11, owner approval 2026-12-20): the
+        # action-bound business step-up, one finding on its own request schema (the platform step-up is unchanged).
+        self.assertEqual(['CR-I04-01.json'], [p.name for p in manifests])
+        value = compat.load_manifest(folder / 'CR-I04-01.json')
+        self.assertEqual(['POST /me/step-up added the new required request property `action`'], value['allowedErrors'])
+        self.assertEqual('d90c3e8f9cd9351a4b9f86c7fe4324669997c85e', value['baseRef'])
 
-    def test_cr_w02_01_touches_only_retention_days_of_the_settings_view(self):
-        value = compat.load_manifest(ROOT / 'docs/api/compatibility-exceptions/CR-W02-01.json')
-        operations = {'GET /workspaces/{workspaceId}/settings', 'PATCH /workspaces/{workspaceId}/settings', 'PUT /workspaces/{workspaceId}/retention'}
+    def test_cr_i04_01_touches_only_the_business_step_up_action(self):
+        value = compat.load_manifest(ROOT / 'docs/api/compatibility-exceptions/CR-I04-01.json')
         for line in value['allowedErrors']:
             method, path, message = line.split(' ', 2)
-            self.assertIn(f'{method} {path}', operations, line)
-            self.assertEqual('the response property `retentionDays` became nullable for the status `200`', message, line)
-        # Beside the approved changes, any other ERR change is never ignored (an extra breaking change still fails).
+            self.assertEqual('POST /me/step-up', f'{method} {path}', line)
+            self.assertEqual('added the new required request property `action`', message, line)
+        # Beside the approved change, any other ERR change is never ignored (the platform step-up stays breaking).
         changes = [change(line.split(' ', 2)[2], operation=line.split(' ', 2)[0], path=line.split(' ', 2)[1]) for line in value['allowedErrors']]
-        extra = change('the response property `defaultAccessPolicy` became nullable for the status `200`', operation='GET',
-                       path='/workspaces/{workspaceId}/settings')
+        extra = change('added the new required request property `action`', operation='POST', path='/platform/step-up')
         self.assertEqual(value['allowedErrors'], compat.ignore_lines(value, changes + [extra]))
         self.assertFalse(any(compat.ignored_by(line, extra) for line in value['allowedErrors']))
-
-
 
 class NarrownessLimitTests(unittest.TestCase):
     """

@@ -22,6 +22,8 @@ public sealed class MfaTests(PostgresFixture fixture) : IAsyncLifetime
 
     public ValueTask DisposeAsync() => _kit.DisposeAsync();
 
+    private static Dictionary<string, object?> StepUpBody(string action) => new() { ["action"] = action, ["password"] = SessionTestKit.Passphrase };
+
     private Task<HttpResponseMessage> Disable(SessionBrowser browser, string code) =>
         browser.SendAsync(HttpMethod.Post, "/me/mfa/disable", new { code });
 
@@ -714,7 +716,7 @@ public sealed class MfaTests(PostgresFixture fixture) : IAsyncLifetime
             Assert.Equal(HttpStatusCode.OK, confirmed.StatusCode);
         }
 
-        using (var stale = await browser.SendAsync(HttpMethod.Post, "/me/step-up", new { action = StepUpActions.MfaDisable, password = SessionTestKit.Passphrase }))
+        using (var stale = await browser.SendAsync(HttpMethod.Post, "/me/step-up", StepUpBody(StepUpActions.MfaDisable)))
         {
             Assert.Equal(HttpStatusCode.Forbidden, stale.StatusCode);
             Assert.Equal("CSRF_INVALID", await MfaTestKit.CodeOfAsync(stale));
@@ -722,7 +724,7 @@ public sealed class MfaTests(PostgresFixture fixture) : IAsyncLifetime
 
         Assert.Equal(staleToken, browser.CsrfToken);
         await browser.RefreshCsrfAsync();
-        using var fresh = await browser.SendAsync(HttpMethod.Post, "/me/step-up", new { action = StepUpActions.MfaDisable, password = SessionTestKit.Passphrase });
+        using var fresh = await browser.SendAsync(HttpMethod.Post, "/me/step-up", StepUpBody(StepUpActions.MfaDisable));
         Assert.Equal(HttpStatusCode.OK, fresh.StatusCode);
     }
 
