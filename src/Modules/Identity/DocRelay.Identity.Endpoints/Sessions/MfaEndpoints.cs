@@ -63,7 +63,10 @@ public sealed record StepUpResponse(string Action, DateTimeOffset ExpiresAt);
 /// <summary>OpenAPI <c>SessionView</c> and <c>SessionViewPage</c>.</summary>
 public sealed record SessionResponse(Guid Id, DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt, bool Current);
 
-public sealed record SessionPageResponse(IReadOnlyList<SessionResponse> Items, string? NextCursor);
+public sealed record SessionPageResponse(IReadOnlyList<SessionResponse> Items, string? NextCursor)
+{
+    public override string ToString() => $"{nameof(SessionPageResponse)} {{ {Items.Count} items, redacted }}";
+}
 
 /// <summary>OpenAPI <c>MfaStatus</c> (CR-I04-01).</summary>
 public sealed record MfaStatusResponse(bool Enabled);

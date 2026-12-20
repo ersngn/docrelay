@@ -49,6 +49,8 @@ public sealed record SessionValidity(Guid UserId, byte[] StampHash, DateTimeOffs
         ArgumentNullException.ThrowIfNull(account);
         return new(account.Id, SecurityStamps.Hash(account.SecurityStamp), now);
     }
+
+    public override string ToString() => $"{nameof(SessionValidity)} {{ {UserId}, redacted }}";
 }
 
 /// <summary>A grant's exact key: the session, the action and the resource (NULL only for resource-free actions).</summary>
