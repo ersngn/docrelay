@@ -18,7 +18,7 @@ namespace DocRelay.Identity.Infrastructure.Persistence.Migrations
 #pragma warning disable 612, 618
             modelBuilder
                 .HasDefaultSchema("identity")
-                .HasAnnotation("ProductVersion", "10.0.15")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -54,7 +54,7 @@ namespace DocRelay.Identity.Infrastructure.Persistence.Migrations
 
                     b.ToTable("request_quotas", "identity", t =>
                         {
-                            t.HasCheckConstraint("ck_request_quotas_operation", "\"operation\" IN ('register', 'verify_email', 'resend_verification', 'sign_in', 'sign_in_account', 'sign_in_account_client')");
+                            t.HasCheckConstraint("ck_request_quotas_operation", "\"operation\" IN ('register', 'verify_email', 'resend_verification', 'sign_in', 'sign_in_account', 'sign_in_account_client', 'mfa_verify', 'step_up_session', 'mfa_confirm_session')");
 
                             t.HasCheckConstraint("ck_request_quotas_partition_hash", "octet_length(\"partition_hash\") = 32");
 
@@ -233,6 +233,341 @@ namespace DocRelay.Identity.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("ck_consent_records_locale", "\"locale\" IN ('tr', 'en')");
 
                             t.HasCheckConstraint("ck_consent_records_version", "\"version\" ~ '^[A-Za-z0-9._-]{1,40}$'");
+                        });
+                });
+
+            modelBuilder.Entity("DocRelay.Identity.Infrastructure.Mfa.MfaAuthenticatorRow", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id")
+                        .HasColumnOrder(0);
+
+                    b.Property<DateTimeOffset?>("DisabledAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("disabled_at")
+                        .HasColumnOrder(4);
+
+                    b.Property<DateTimeOffset>("EnabledAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("enabled_at")
+                        .HasColumnOrder(3);
+
+                    b.Property<long>("LastUsedStep")
+                        .HasColumnType("bigint")
+                        .HasColumnName("last_used_step")
+                        .HasColumnOrder(2);
+
+                    b.Property<byte[]>("ProtectedSecret")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("protected_secret")
+                        .HasColumnOrder(1);
+
+                    b.HasKey("UserId")
+                        .HasName("pk_mfa_authenticators");
+
+                    b.ToTable("mfa_authenticators", "identity", t =>
+                        {
+                            t.HasCheckConstraint("ck_mfa_authenticators_last_used_step", "\"last_used_step\" >= 0");
+                        });
+                });
+
+            modelBuilder.Entity("DocRelay.Identity.Infrastructure.Mfa.MfaChallengeRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasColumnOrder(0);
+
+                    b.Property<byte[]>("BindingHash")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("binding_hash")
+                        .HasColumnOrder(2);
+
+                    b.Property<DateTimeOffset?>("ConsumedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("consumed_at")
+                        .HasColumnOrder(9);
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasColumnOrder(6)
+                        .HasDefaultValueSql("clock_timestamp()");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at")
+                        .HasColumnOrder(7);
+
+                    b.Property<int>("FailedAttempts")
+                        .HasColumnType("integer")
+                        .HasColumnName("failed_attempts")
+                        .HasColumnOrder(8);
+
+                    b.Property<bool>("RememberMe")
+                        .HasColumnType("boolean")
+                        .HasColumnName("remember_me")
+                        .HasColumnOrder(4);
+
+                    b.Property<Guid?>("ReplacedSessionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("replaced_session_id")
+                        .HasColumnOrder(5);
+
+                    b.Property<byte[]>("StampHash")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("stamp_hash")
+                        .HasColumnOrder(3);
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id")
+                        .HasColumnOrder(1);
+
+                    b.HasKey("Id")
+                        .HasName("pk_mfa_challenges");
+
+                    b.ToTable("mfa_challenges", "identity", t =>
+                        {
+                            t.HasCheckConstraint("ck_mfa_challenges_binding_hash", "octet_length(\"binding_hash\") = 32");
+
+                            t.HasCheckConstraint("ck_mfa_challenges_failed_attempts", "\"failed_attempts\" BETWEEN 0 AND 5");
+
+                            t.HasCheckConstraint("ck_mfa_challenges_id_uuidv7", "COALESCE(uuid_extract_version(\"id\"), 0) = 7");
+
+                            t.HasCheckConstraint("ck_mfa_challenges_stamp_hash", "octet_length(\"stamp_hash\") = 32");
+
+                            t.HasCheckConstraint("ck_mfa_challenges_times", "\"created_at\" < \"expires_at\"");
+                        });
+                });
+
+            modelBuilder.Entity("DocRelay.Identity.Infrastructure.Mfa.MfaFailureBudgetRow", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id")
+                        .HasColumnOrder(0);
+
+                    b.Property<string>("Factor")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("factor")
+                        .HasColumnOrder(1);
+
+                    b.Property<DateTimeOffset?>("CooldownUntil")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("cooldown_until")
+                        .HasColumnOrder(4);
+
+                    b.Property<int>("Failures")
+                        .HasColumnType("integer")
+                        .HasColumnName("failures")
+                        .HasColumnOrder(3);
+
+                    b.Property<DateTimeOffset>("WindowStartedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("window_started_at")
+                        .HasColumnOrder(2);
+
+                    b.HasKey("UserId", "Factor")
+                        .HasName("pk_mfa_failure_budgets");
+
+                    b.ToTable("mfa_failure_budgets", "identity", t =>
+                        {
+                            t.HasCheckConstraint("ck_mfa_failure_budgets_factor", "\"factor\" IN ('totp', 'recovery')");
+
+                            t.HasCheckConstraint("ck_mfa_failure_budgets_failures", "\"failures\" BETWEEN 1 AND 20");
+                        });
+                });
+
+            modelBuilder.Entity("DocRelay.Identity.Infrastructure.Mfa.MfaRecoveryCodeRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasColumnOrder(0);
+
+                    b.Property<string>("CodeHash")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)")
+                        .HasColumnName("code_hash")
+                        .HasColumnOrder(2);
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasColumnOrder(3)
+                        .HasDefaultValueSql("clock_timestamp()");
+
+                    b.Property<DateTimeOffset?>("RevokedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("revoked_at")
+                        .HasColumnOrder(5);
+
+                    b.Property<DateTimeOffset?>("UsedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("used_at")
+                        .HasColumnOrder(4);
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id")
+                        .HasColumnOrder(1);
+
+                    b.HasKey("Id")
+                        .HasName("pk_mfa_recovery_codes");
+
+                    b.HasIndex("UserId")
+                        .HasDatabaseName("ix_mfa_recovery_codes_live_user")
+                        .HasFilter("\"used_at\" IS NULL AND \"revoked_at\" IS NULL");
+
+                    b.ToTable("mfa_recovery_codes", "identity", t =>
+                        {
+                            t.HasCheckConstraint("ck_mfa_recovery_codes_id_uuidv7", "COALESCE(uuid_extract_version(\"id\"), 0) = 7");
+
+                            t.HasCheckConstraint("ck_mfa_recovery_codes_terminal", "\"used_at\" IS NULL OR \"revoked_at\" IS NULL");
+                        });
+                });
+
+            modelBuilder.Entity("DocRelay.Identity.Infrastructure.Mfa.MfaSetupRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasColumnOrder(0);
+
+                    b.Property<DateTimeOffset?>("ConsumedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("consumed_at")
+                        .HasColumnOrder(6);
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasColumnOrder(4)
+                        .HasDefaultValueSql("clock_timestamp()");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at")
+                        .HasColumnOrder(5);
+
+                    b.Property<byte[]>("ProtectedSecret")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("protected_secret")
+                        .HasColumnOrder(3);
+
+                    b.Property<Guid>("SessionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("session_id")
+                        .HasColumnOrder(2);
+
+                    b.Property<DateTimeOffset?>("SupersededAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("superseded_at")
+                        .HasColumnOrder(7);
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id")
+                        .HasColumnOrder(1);
+
+                    b.HasKey("Id")
+                        .HasName("pk_mfa_setups");
+
+                    b.HasIndex("SessionId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_mfa_setups_live_session")
+                        .HasFilter("\"consumed_at\" IS NULL AND \"superseded_at\" IS NULL");
+
+                    b.ToTable("mfa_setups", "identity", t =>
+                        {
+                            t.HasCheckConstraint("ck_mfa_setups_id_uuidv7", "COALESCE(uuid_extract_version(\"id\"), 0) = 7");
+
+                            t.HasCheckConstraint("ck_mfa_setups_times", "\"created_at\" < \"expires_at\"");
+                        });
+                });
+
+            modelBuilder.Entity("DocRelay.Identity.Infrastructure.Mfa.StepUpGrantRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasColumnOrder(0);
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("action")
+                        .HasColumnOrder(3);
+
+                    b.Property<DateTimeOffset?>("ConsumedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("consumed_at")
+                        .HasColumnOrder(7);
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasColumnOrder(5)
+                        .HasDefaultValueSql("clock_timestamp()");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at")
+                        .HasColumnOrder(6);
+
+                    b.Property<Guid?>("ResourceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("resource_id")
+                        .HasColumnOrder(4);
+
+                    b.Property<Guid>("SessionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("session_id")
+                        .HasColumnOrder(1);
+
+                    b.Property<DateTimeOffset?>("SupersededAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("superseded_at")
+                        .HasColumnOrder(8);
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id")
+                        .HasColumnOrder(2);
+
+                    b.HasKey("Id")
+                        .HasName("pk_step_up_grants");
+
+                    b.HasIndex("SessionId", "Action")
+                        .IsUnique()
+                        .HasDatabaseName("ux_step_up_grants_live")
+                        .HasFilter("\"resource_id\" IS NULL AND \"consumed_at\" IS NULL AND \"superseded_at\" IS NULL");
+
+                    b.HasIndex("SessionId", "Action", "ResourceId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_step_up_grants_live_resource")
+                        .HasFilter("\"resource_id\" IS NOT NULL AND \"consumed_at\" IS NULL AND \"superseded_at\" IS NULL");
+
+                    b.ToTable("step_up_grants", "identity", t =>
+                        {
+                            t.HasCheckConstraint("ck_step_up_grants_action", "\"action\" IN ('mfa.setup', 'mfa.disable')");
+
+                            t.HasCheckConstraint("ck_step_up_grants_id_uuidv7", "COALESCE(uuid_extract_version(\"id\"), 0) = 7");
+
+                            t.HasCheckConstraint("ck_step_up_grants_resource", "\"action\" NOT IN ('mfa.setup', 'mfa.disable') OR \"resource_id\" IS NULL");
+
+                            t.HasCheckConstraint("ck_step_up_grants_terminal", "\"consumed_at\" IS NULL OR \"superseded_at\" IS NULL");
+
+                            t.HasCheckConstraint("ck_step_up_grants_times", "\"created_at\" < \"expires_at\"");
                         });
                 });
 
@@ -480,6 +815,80 @@ namespace DocRelay.Identity.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_consent_records_users");
+                });
+
+            modelBuilder.Entity("DocRelay.Identity.Infrastructure.Mfa.MfaAuthenticatorRow", b =>
+                {
+                    b.HasOne("DocRelay.Identity.Infrastructure.Accounts.DocRelayUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_mfa_authenticators_users");
+                });
+
+            modelBuilder.Entity("DocRelay.Identity.Infrastructure.Mfa.MfaChallengeRow", b =>
+                {
+                    b.HasOne("DocRelay.Identity.Infrastructure.Accounts.DocRelayUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_mfa_challenges_users");
+                });
+
+            modelBuilder.Entity("DocRelay.Identity.Infrastructure.Mfa.MfaFailureBudgetRow", b =>
+                {
+                    b.HasOne("DocRelay.Identity.Infrastructure.Accounts.DocRelayUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_mfa_failure_budgets_users");
+                });
+
+            modelBuilder.Entity("DocRelay.Identity.Infrastructure.Mfa.MfaRecoveryCodeRow", b =>
+                {
+                    b.HasOne("DocRelay.Identity.Infrastructure.Accounts.DocRelayUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_mfa_recovery_codes_users");
+                });
+
+            modelBuilder.Entity("DocRelay.Identity.Infrastructure.Mfa.MfaSetupRow", b =>
+                {
+                    b.HasOne("DocRelay.Identity.Infrastructure.Sessions.BusinessSession", null)
+                        .WithMany()
+                        .HasForeignKey("SessionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_mfa_setups_sessions");
+
+                    b.HasOne("DocRelay.Identity.Infrastructure.Accounts.DocRelayUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_mfa_setups_users");
+                });
+
+            modelBuilder.Entity("DocRelay.Identity.Infrastructure.Mfa.StepUpGrantRow", b =>
+                {
+                    b.HasOne("DocRelay.Identity.Infrastructure.Sessions.BusinessSession", null)
+                        .WithMany()
+                        .HasForeignKey("SessionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_step_up_grants_sessions");
+
+                    b.HasOne("DocRelay.Identity.Infrastructure.Accounts.DocRelayUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_step_up_grants_users");
                 });
 
             modelBuilder.Entity("DocRelay.Identity.Infrastructure.Outbound.OutboundMessage", b =>

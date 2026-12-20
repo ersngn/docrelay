@@ -123,6 +123,7 @@ BUS-17,Workspace / Profile / Security Settings,GetProfile,GET,/me,MVP
 BUS-17,Workspace / Profile / Security Settings,UpdateProfile,PATCH,/me,MVP
 BUS-17,Workspace / Profile / Security Settings,ChangePassword,POST,/me/password/change,MVP
 BUS-17,Workspace / Profile / Security Settings,ListSessions,GET,/me/sessions,MVP
+BUS-17,Workspace / Profile / Security Settings,GetMfaStatus,GET,/me/mfa,MVP
 BUS-17,Workspace / Profile / Security Settings,RevokeSession,DELETE,/me/sessions/{sessionId},MVP
 BUS-17,Workspace / Profile / Security Settings,BeginMfaSetup,POST,/me/mfa/setup,MVP
 BUS-17,Workspace / Profile / Security Settings,ConfirmMfa,POST,/me/mfa/confirm,MVP

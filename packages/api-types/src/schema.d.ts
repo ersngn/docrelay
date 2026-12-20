@@ -59,7 +59,7 @@ export interface paths {
         put?: never;
         /**
          * Sign In
-         * @description Enumeration-safe; rate limit; unverified cannot get full session; MFA challenge if enabled. Before I03/I04 the state is always authenticated (pending and MFA-enabled accounts get 401 INVALID_CREDENTIALS; ADR-015 A8.6). Request body at most 8 192 bytes as received (with chunked transfer, chunk framing included; trailer fields are bounded by the request-header limits instead), else 413 PAYLOAD_TOO_LARGE before it is bound (a chunked body already malformed in its first bytes may get 400 VALIDATION_FAILED instead; SEC-BOOTSTRAP-01); JSON only (415 UNSUPPORTED_MEDIA_TYPE).
+         * @description Enumeration-safe; rate limit; unverified cannot get full session. An account with MFA active gets state mfa_required with a challengeId and the __Host-dr-mfa challenge cookie (bound to the browser and the account stamp; 5 minutes; no session), never a session (I04, ADR-015 A11 supersedes A8.6); pending accounts get 401 INVALID_CREDENTIALS. Request body at most 8 192 bytes as received (with chunked transfer, chunk framing included; trailer fields are bounded by the request-header limits instead), else 413 PAYLOAD_TOO_LARGE before it is bound (a chunked body already malformed in its first bytes may get 400 VALIDATION_FAILED instead; SEC-BOOTSTRAP-01); JSON only (415 UNSUPPORTED_MEDIA_TYPE).
          */
         post: operations["signIn"];
         /**
@@ -256,6 +256,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/me/mfa": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Mfa Status
+         * @description Whether MFA is on for the caller's own account (the flag or an active authenticator) (I04, CR-I04-01).
+         */
+        get: operations["getMfaStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/me/mfa/setup": {
         parameters: {
             query?: never;
@@ -287,7 +307,7 @@ export interface paths {
         put?: never;
         /**
          * Confirm Mfa
-         * @description Verify setup; show recovery codes once; no replay storage.
+         * @description Verify a code of the pending secret (setup of this session, unexpired). Recovery codes are shown once and never retrievable; TOTP steps are recorded to prevent replay. Other sessions are revoked and the current session is replaced with the same absolute expiry (new cookie) (I04, CR-I04-01).
          */
         post: operations["confirmMfa"];
         delete?: never;
@@ -307,7 +327,7 @@ export interface paths {
         put?: never;
         /**
          * Step Up
-         * @description Renew recent-auth marker in server session; factor when configured.
+         * @description Issues a five-minute, single-use, server-side step-up grant bound to this session, the action and, for a resource-scoped action, its resource (required, never a wildcard; forbidden for resource-free actions). The password, plus the second factor when MFA is on and the action takes it at step-up (not mfa.disable). Any wrong factor is the same 422 (I04, CR-I04-01).
          */
         post: operations["stepUp"];
         delete?: never;
@@ -3067,7 +3087,7 @@ export interface paths {
         put?: never;
         /**
          * Disable Mfa
-         * @description Fresh auth + MFA; deny when workspace policy requires; invalidate sessions.
+         * @description A live mfa.disable step-up grant of this session (password) plus a TOTP or recovery code in the request; a wrong code commits its failure record (the account budget) and the grant stays. No workspace MFA policy exists (I04 D1). Other sessions are revoked and the current session is replaced with the same absolute expiry (new cookie) (I04, CR-I04-01).
          */
         post: operations["disableMfa"];
         delete?: never;
@@ -3294,6 +3314,27 @@ export interface components {
         StepUpResult: {
             /** Format: date-time */
             expiresAt: string;
+        };
+        /** @description The business step-up (I04, CR-I04-01); the platform step-up keeps StepUpRequest. */
+        StepUpGrantRequest: {
+            action: components["schemas"]["StepUpAction"];
+            /**
+             * Format: uuid
+             * @description Required for a resource-scoped action, forbidden otherwise (server-validated; never a wildcard).
+             */
+            resourceId?: string;
+            password: string;
+            mfaCode?: string;
+        };
+        StepUpGrantResult: {
+            action: string;
+            /** Format: date-time */
+            expiresAt: string;
+        };
+        /** @enum {string} */
+        StepUpAction: "mfa.setup" | "mfa.disable";
+        MfaStatus: {
+            enabled: boolean;
         };
         WorkspaceCreate: {
             name: string;
@@ -6245,6 +6286,131 @@ export interface operations {
             };
         };
     };
+    getMfaStatus: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Accept-Language"?: "tr" | "en";
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MfaStatus"];
+                };
+            };
+            /** @description VALIDATION_FAILED */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        status?: 400;
+                        /** @enum {unknown} */
+                        code?: "VALIDATION_FAILED";
+                    };
+                };
+            };
+            /** @description AUTH_REQUIRED */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        status?: 401;
+                        /** @enum {unknown} */
+                        code?: "AUTH_REQUIRED";
+                    };
+                };
+            };
+            /** @description FORBIDDEN */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        status?: 403;
+                        /** @enum {unknown} */
+                        code?: "FORBIDDEN";
+                    };
+                };
+            };
+            /** @description NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        status?: 404;
+                        /** @enum {unknown} */
+                        code?: "NOT_FOUND";
+                    };
+                };
+            };
+            /** @description RATE_LIMITED */
+            429: {
+                headers: {
+                    /** @description Delay seconds or HTTP-date where applicable. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        status?: 429;
+                        /** @enum {unknown} */
+                        code?: "RATE_LIMITED";
+                    };
+                };
+            };
+            /** @description INTERNAL_ERROR */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        status?: 500;
+                        /** @enum {unknown} */
+                        code?: "INTERNAL_ERROR";
+                    };
+                };
+            };
+            /** @description SERVICE_UNAVAILABLE */
+            503: {
+                headers: {
+                    /** @description Delay seconds or HTTP-date where applicable. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        status?: 503;
+                        /** @enum {unknown} */
+                        code?: "SERVICE_UNAVAILABLE";
+                    };
+                };
+            };
+        };
+    };
     beginMfaSetup: {
         parameters: {
             query?: never;
@@ -6421,6 +6587,8 @@ export interface operations {
             200: {
                 headers: {
                     "Cache-Control"?: "no-store";
+                    /** @description The replacement HttpOnly, Secure business session cookie; no raw secret in JSON. */
+                    "Set-Cookie"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -6497,7 +6665,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description DOMAIN_VALIDATION_FAILED */
+            /** @description DOMAIN_VALIDATION_FAILED (credentials/INVALID) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -6572,7 +6740,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["StepUpRequest"];
+                "application/json": components["schemas"]["StepUpGrantRequest"];
             };
         };
         responses: {
@@ -6583,7 +6751,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["StepUpResult"];
+                    "application/json": components["schemas"]["StepUpGrantResult"];
                 };
             };
             /** @description VALIDATION_FAILED */
@@ -6656,7 +6824,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description DOMAIN_VALIDATION_FAILED */
+            /** @description DOMAIN_VALIDATION_FAILED (credentials/INVALID) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -31476,6 +31644,8 @@ export interface operations {
             204: {
                 headers: {
                     "Cache-Control"?: "no-store";
+                    /** @description The replacement HttpOnly, Secure business session cookie. */
+                    "Set-Cookie"?: string;
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -31550,7 +31720,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description DOMAIN_VALIDATION_FAILED */
+            /** @description DOMAIN_VALIDATION_FAILED (credentials/INVALID) */
             422: {
                 headers: {
                     [name: string]: unknown;

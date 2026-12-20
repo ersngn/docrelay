@@ -84,10 +84,14 @@ public sealed class ApiHostTests(WebApplicationFactory<ApiEntryPoint> factory) :
         Assert.Equal(
             // W01 adds the three Workspaces operations, C01 the six Contacts operations, T02 the nine Templates operations, T03
             // three more, W02 the three workspace settings operations and B01 the three billing reads
-            // (authenticated: none is in the anonymous list below). Ordinal order.
+            // (authenticated: none is in the anonymous list below); I04 the second sign-in step (anonymous) and seven /me
+            // operations. Ordinal order.
             ["DELETE /api/v1/auth/session",
+             "DELETE /api/v1/me/sessions/{sessionId:guid}",
              "GET /api/v1/auth/csrf",
              "GET /api/v1/auth/session",
+             "GET /api/v1/me/mfa",
+             "GET /api/v1/me/sessions",
              "GET /api/v1/workspaces/",
              "GET /api/v1/workspaces/{workspaceId:guid}",
              "GET /api/v1/workspaces/{workspaceId:guid}/billing/prices",
@@ -107,8 +111,13 @@ public sealed class ApiHostTests(WebApplicationFactory<ApiEntryPoint> factory) :
              "PATCH /api/v1/workspaces/{workspaceId:guid}/templates/{templateId:guid}",
              "POST /api/v1/auth/email/resend",
              "POST /api/v1/auth/email/verify",
+             "POST /api/v1/auth/mfa/verify",
              "POST /api/v1/auth/register",
              "POST /api/v1/auth/session",
+             "POST /api/v1/me/mfa/confirm",
+             "POST /api/v1/me/mfa/disable",
+             "POST /api/v1/me/mfa/setup",
+             "POST /api/v1/me/step-up",
              "POST /api/v1/workspaces/",
              "POST /api/v1/workspaces/{workspaceId:guid}/contacts/",
              "POST /api/v1/workspaces/{workspaceId:guid}/contacts/{contactId:guid}/archive",
@@ -131,8 +140,8 @@ public sealed class ApiHostTests(WebApplicationFactory<ApiEntryPoint> factory) :
         // The anonymous routes are exactly the pre-sign-in ones; the session state and sign-out require authorization
         // (an anonymous group would override endpoint authorization: design note I02 §12.2 R2).
         Assert.Equal(
-            ["GET /api/v1/auth/csrf", "POST /api/v1/auth/email/resend", "POST /api/v1/auth/email/verify", "POST /api/v1/auth/register",
-             "POST /api/v1/auth/session"],
+            ["GET /api/v1/auth/csrf", "POST /api/v1/auth/email/resend", "POST /api/v1/auth/email/verify", "POST /api/v1/auth/mfa/verify",
+             "POST /api/v1/auth/register", "POST /api/v1/auth/session"],
             endpoints.Where(e => e.Metadata.GetMetadata<Microsoft.AspNetCore.Authorization.IAllowAnonymous>() is not null).Select(Route).Order(StringComparer.Ordinal));
     }
 }

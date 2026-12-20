@@ -1920,3 +1920,60 @@ as 1 at a later reconciliation stays correct, because an unprovisioned workspace
 
 **Not changed by A10:** §7's other B01 obligations (consume `WorkspaceCreated` idempotently, no cycle), A9.6's U01 handoff
 and its no-purge rule, and every production-readiness gate.
+
+## Amendment A11 — Optional MFA, second-factor challenges and action-bound step-up (owner-approved 2026-12-20)
+
+**Status:** owner-approved design (I04 design note `docs/evidence/I04.md` revision 3.1, `4ae273b`: architect and security
+reviews of revision 1, the owner's focused corrections and one focused re-review, §12), implemented in the I04-T01 PR. The
+contract change is CR-I04-01 (`docs/api/compatibility-exceptions/CR-I04-01.json`).
+
+**A11.1 Sign-in with a second factor (supersedes A8.6's "MFA-enabled accounts get 401").** After a correct password, an
+account with MFA active — the flag **or** an active authenticator, fail-closed — gets `200 {state: mfa_required,
+challengeId}` and the `__Host-dr-mfa` cookie (HttpOnly, Secure, SameSite=Strict, Path=/, Max-Age 5 minutes; a 256-bit
+binding secret under the purpose `DocRelay.Identity.MfaChallenge.v1`, stored only as its SHA-256). No session exists until
+`verifySignInMfa` proves a TOTP or recovery code for that challenge: bound to the browser and to the account's security
+stamp, five minutes, five failures, single use. No quota is consumed after the password check. A8.1's "longer remembered
+sessions wait for MFA" is withdrawn: lifetimes stay idle 30 minutes / absolute 8 hours, and remember-me never extends them.
+
+**A11.2 Factors.** RFC 6238 TOTP (HMAC-SHA1, 6 digits, 30-second steps, ±1 step) on framework primitives only; one step takes
+effect once (a conditional `last_used_step` update). The secret is protected with the A8.5 ring under
+`DocRelay.Identity.Mfa.TotpSecret.v1` and the user id; a secret that cannot be unprotected refuses TOTP without counting it.
+**Data Protection keys must never be purged while a protected MFA secret exists.** Ten recovery codes per enrolment: 9 random
+bytes as 12 Base64URL characters (72 bits), case-sensitive, stored only as salted PBKDF2 over the user id and the code
+(independent of the ring), single use.
+
+**A11.3 Budgets (extends A6/A8.3).** Per account, under the account lock, with the check, the verification and the failure
+record in one always-committed transaction: TOTP at most 10 failures per 24-hour window with a progressive cooldown (1, 5,
+15, 30 minutes, 1, 2, 4 hours); recovery codes at most 20 per window; nothing but the end of the window resets a budget.
+Quota operations `mfa_verify` (per client, on the anonymous verification), `step_up_session` and `mfa_confirm_session` (per
+session). Every limit answers the canonical `429 RATE_LIMITED` with `Retry-After`. **Residuals (development values only):** a
+password holder can guess a TOTP code with ≈ 1.1 % probability per year of continuous attack, and can block the account's
+second factor for up to 24 hours per window, repeatedly; before I03 the owner's only remedy is an open session or waiting. The
+owner accepted this residual for development only; secure account recovery and a lockout-policy review are mandatory before
+production release.
+
+**A11.4 Step-up (criterion "Step-up süresi/eylemi server-side doğrulanır").** `stepUp` issues a five-minute, single-use,
+server-side grant bound to the session, the action and, for a resource-scoped action, its resource (required; an omitted
+resource is never a wildcard). Identity's own operations consume a grant in the same transaction as their effect (consumed
+only by a committed success); endpoint metadata `RequireStepUp(action)` is required on every mapped business operation that
+the contract flags `x-step-up-required: true` (an architecture gate). **Cross-plane consumption by later tenant operations is
+not a general guarantee:** every consuming story must, in its own approved design and before implementing a sensitive
+operation, resolve revocation between consumption and effect, live authorization, resource binding and transaction
+boundaries (obligation SU-OB, `I04.md` §10).
+
+**A11.5 Privileges (extends A8.2).** `docrelay_control` gets exact column grants on `identity.mfa_authenticators`,
+`mfa_setups`, `mfa_recovery_codes`, `mfa_challenges`, `mfa_failure_budgets` and `step_up_grants` (no DELETE) and UPDATE of
+`users.two_factor_enabled`; monotonic triggers stop terminal timestamps, the replay record, attempts and budgets from being
+rewound. Every MFA, step-up and session mutation takes the account row lock first (users → challenge / setup / grant →
+failure budget → authenticator → recovery codes → sessions). The step-up password check reuses RS-32, still the only
+statement selecting `password_hash`. **Residual:** a compromised control credential can additionally disable MFA, insert
+grants and challenges, and read protected secrets (useless without the ring) and recovery-code hashes (PBKDF2).
+
+**A11.6 Policy (D1).** MFA is optional for every business user in development. Platform-administrator and production-
+operator MFA stays mandatory and never depends on `identity.mfa_*`; no workspace-wide requirement without a new decision.
+
+**A11.7 Portal dependency.** `qrcode-generator` 2.0.4 (MIT, no dependencies, no install scripts): pinned, browser-only,
+rendered from its module matrix as SVG elements (I04-T02).
+
+**Launch gates (not closed by A11):** production key management and retention; MFA for production access; threshold tuning,
+notifications and account-targeted denial of service; a recovery procedure when both factors are lost; a CSP; O-1; R-4.

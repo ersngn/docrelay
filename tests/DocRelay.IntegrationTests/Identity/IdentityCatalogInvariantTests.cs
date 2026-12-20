@@ -57,6 +57,31 @@ public sealed class IdentityCatalogInvariantTests(PostgresFixture fixture) : IAs
     [InlineData("""
         GRANT DELETE ON identity.user_tokens TO docrelay_control;
         """, "identity.user_tokens: docrelay_control holds table-level DELETE")]
+    // I04 GR-1 (ADR-015 A11): grants and guards of the MFA tables.
+    [InlineData("""
+        GRANT INSERT (consumed_at) ON identity.step_up_grants TO docrelay_control;
+        """, "identity.step_up_grants: docrelay_control INSERT columns")]
+    [InlineData("""
+        GRANT UPDATE (action) ON identity.step_up_grants TO docrelay_control;
+        """, "identity.step_up_grants: docrelay_control UPDATE columns")]
+    [InlineData("""
+        GRANT DELETE ON identity.mfa_recovery_codes TO docrelay_control;
+        """, "identity.mfa_recovery_codes: docrelay_control holds table-level DELETE")]
+    [InlineData("""
+        GRANT UPDATE (code_hash) ON identity.mfa_recovery_codes TO docrelay_control;
+        """, "identity.mfa_recovery_codes: docrelay_control UPDATE columns")]
+    [InlineData("""
+        GRANT SELECT (protected_secret) ON identity.mfa_authenticators TO docrelay_mailer;
+        """, "identity.mfa_authenticators: docrelay_mailer SELECT columns")]
+    [InlineData("""
+        ALTER TABLE identity.mfa_failure_budgets DISABLE TRIGGER mfa_failure_budgets_guard;
+        """, "identity: unexpected or altered trigger [mfa_failure_budgets|mfa_failure_budgets_guard|D|")]
+    [InlineData("""
+        DROP TRIGGER step_up_grants_guard ON identity.step_up_grants;
+        """, "identity: missing trigger [step_up_grants|step_up_grants_guard|A|")]
+    [InlineData("""
+        GRANT EXECUTE ON FUNCTION identity.mfa_terminal_guard() TO docrelay_control;
+        """, "identity.mfa_terminal_guard: executable by docrelay_control")]
     [InlineData("""
         GRANT SELECT (payload) ON identity.outbound_messages TO docrelay_control;
         """, "identity.outbound_messages: docrelay_control SELECT columns")]

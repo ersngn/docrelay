@@ -83,7 +83,10 @@ public sealed class SessionFaultTests(PostgresFixture fixture) : IAsyncLifetime
             throw new InvalidOperationException("simulated fault after staging the session row");
         }
 
-        public Task<bool> RevokeAsync(Guid sessionId, CancellationToken cancellationToken) => inner.RevokeAsync(sessionId, cancellationToken);
+        public Task<bool> RevokeAsync(Guid sessionId, DateTimeOffset? revokedAt, CancellationToken cancellationToken) => inner.RevokeAsync(sessionId, revokedAt, cancellationToken);
+
+        public Task<CreatedSession?> ReplaceAsync(Guid currentSessionId, Guid accountId, string securityStamp, DateTimeOffset now, TimeSpan minimumRemaining,
+            CancellationToken cancellationToken) => inner.ReplaceAsync(currentSessionId, accountId, securityStamp, now, minimumRemaining, cancellationToken);
     }
 
     private sealed class StampRotatingCredentialStore(ICredentialStore inner) : ICredentialStore

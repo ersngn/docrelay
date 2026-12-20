@@ -14,16 +14,17 @@ namespace DocRelay.UnitTests.Identity;
 public sealed class SessionUnitTests
 {
     [Theory]
-    [InlineData(true, true, true, false, true)]
-    [InlineData(false, false, false, false, false)] // unknown
-    [InlineData(true, false, false, false, false)]  // pending (no password)
-    [InlineData(true, true, false, false, false)]   // wrong password
-    [InlineData(true, true, true, true, false)]     // second factor required (I04)
-    [InlineData(true, false, true, false, false)]   // a verified hash never helps a pending account
-    public void Only_an_existing_confirmed_account_with_a_verified_password_and_no_second_factor_may_sign_in(
-        bool exists, bool confirmed, bool verified, bool twoFactor, bool expected)
+    [InlineData(true, true, true, false, SignInDecision.Session)]
+    [InlineData(false, false, false, false, SignInDecision.Refuse)] // unknown
+    [InlineData(true, false, false, false, SignInDecision.Refuse)]  // pending (no password)
+    [InlineData(true, true, false, false, SignInDecision.Refuse)]   // wrong password
+    [InlineData(true, true, false, true, SignInDecision.Refuse)]    // wrong password never reaches the second factor
+    [InlineData(true, true, true, true, SignInDecision.SecondFactor)] // I04: a challenge, no session
+    [InlineData(true, false, true, false, SignInDecision.Refuse)]   // a verified hash never helps a pending account
+    public void Only_an_existing_confirmed_account_with_a_verified_password_signs_in_and_MFA_accounts_get_a_challenge(
+        bool exists, bool confirmed, bool verified, bool mfaActive, SignInDecision expected)
     {
-        Assert.Equal(expected, SignInPolicy.MaySignIn(exists, confirmed, verified, twoFactor));
+        Assert.Equal(expected, SignInPolicy.Decide(exists, confirmed, verified, mfaActive));
     }
 
     private sealed class CountingHasher : IPasswordHasher<DocRelayUser>

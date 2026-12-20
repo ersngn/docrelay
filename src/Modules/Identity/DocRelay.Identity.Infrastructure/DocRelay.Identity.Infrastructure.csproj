@@ -21,6 +21,8 @@
                       LogicalName="Identity/Migrations/20261208102951_OutboundMailerTerminalSelect/%(Filename)%(Extension)" />
     <EmbeddedResource Include="Persistence/Migrations/Sql/20261208133838_BusinessSessions/*.sql"
                       LogicalName="Identity/Migrations/20261208133838_BusinessSessions/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Persistence/Migrations/Sql/20261220190642_IdentityMfa/*.sql"
+                      LogicalName="Identity/Migrations/20261220190642_IdentityMfa/%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>

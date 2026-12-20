@@ -22,9 +22,9 @@ public sealed partial class OpenApiRouteContractTests(WebApplicationFactory<ApiE
     {
         var operations = ContractOperations();
 
-        // API Specification header: 180 operations (179 + getSignInState, I02, ADR-015 A8.6). Guards the parser against
-        // silently reading nothing.
-        Assert.Equal(180, operations.Count);
+        // API Specification header: 181 operations (179 + getSignInState, I02, ADR-015 A8.6; + getMfaStatus, I04, CR-I04-01).
+        // Guards the parser against silently reading nothing.
+        Assert.Equal(181, operations.Count);
         Assert.Contains("GET /auth/csrf", operations);
     }
 
@@ -54,6 +54,77 @@ public sealed partial class OpenApiRouteContractTests(WebApplicationFactory<ApiE
             .SelectMany(e => (e.Metadata.GetMetadata<HttpMethodMetadata>()?.HttpMethods ?? ["ANY"])
                 .Select(m => $"{m.ToUpperInvariant()} {NormalizeTemplate(e.RoutePattern.RawText![ApiPipeline.BasePath.Length..])}"))
             .ToHashSet(StringComparer.Ordinal);
+
+    /// <summary>
+    /// AR-1 (I04 design §5.10, G-12): every mapped operation the contract flags <c>x-step-up-required: true</c> with
+    /// <c>x-surface: business</c> carries <c>RequireStepUp</c> metadata, and only those do. Platform operations use
+    /// <c>stepUpPlatform</c> and never a business grant.
+    /// </summary>
+    [Fact]
+    public void AR_1_every_mapped_business_step_up_operation_requires_a_grant_and_only_those()
+    {
+        var source = factory.Services.GetRequiredService<EndpointDataSource>();
+        var runtime = RuntimeOperations(source);
+        var flagged = StepUpOperations();
+        var withMetadata = source.Endpoints.OfType<RouteEndpoint>()
+            .Where(static e => e.Metadata.GetMetadata<DocRelay.Identity.Endpoints.Sessions.StepUpRequirement>() is not null)
+            .SelectMany(static e => (e.Metadata.GetMetadata<HttpMethodMetadata>()?.HttpMethods ?? ["ANY"])
+                .Select(m => $"{m.ToUpperInvariant()} {NormalizeTemplate(e.RoutePattern.RawText![ApiPipeline.BasePath.Length..])}"))
+            .ToHashSet(StringComparer.Ordinal);
+
+        Assert.Equal(["POST /me/mfa/disable", "POST /me/mfa/setup"], runtime.Intersect(flagged).Order(StringComparer.Ordinal));
+        Assert.Equal(runtime.Intersect(flagged).Order(StringComparer.Ordinal), withMetadata.Order(StringComparer.Ordinal));
+        Assert.Contains("POST /workspaces/{workspaceId}/owner-transfer", flagged); // a later business consumer (SU-OB)
+        Assert.DoesNotContain("POST /platform/jobs/{jobId}/retry", flagged); // platform: x-surface is not business
+    }
+
+    /// <summary>The contract's business operations flagged <c>x-step-up-required: true</c>.</summary>
+    internal static HashSet<string> StepUpOperations()
+    {
+        var lines = File.ReadAllLines(Path.Combine(RepositoryRoot(), "docs/api/openapi.yaml"));
+        var flagged = new HashSet<string>(StringComparer.Ordinal);
+        string? path = null, operation = null;
+        bool stepUp = false, business = false;
+        void Close()
+        {
+            if (operation is not null && stepUp && business)
+            {
+                flagged.Add(operation);
+            }
+
+            (operation, stepUp, business) = (null, false, false);
+        }
+
+        foreach (var line in lines)
+        {
+            if (PathLine().Match(line) is { Success: true } p)
+            {
+                Close();
+                path = p.Groups[1].Value.Trim('\'', '"');
+            }
+            else if (path is not null && MethodLine().Match(line) is { Success: true } m && HttpMethods.Contains(m.Groups[1].Value))
+            {
+                Close();
+                operation = $"{m.Groups[1].Value.ToUpperInvariant()} {path}";
+            }
+            else if (operation is not null && line.Trim() == "x-step-up-required: true")
+            {
+                stepUp = true;
+            }
+            else if (operation is not null && line.Trim() == "x-surface: business")
+            {
+                business = true;
+            }
+            else if (line.Length > 0 && !char.IsWhiteSpace(line[0]))
+            {
+                Close();
+                path = null;
+            }
+        }
+
+        Close();
+        return flagged;
+    }
 
     internal static HashSet<string> ContractOperations()
     {

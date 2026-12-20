@@ -2,7 +2,7 @@
 
 15 November 2026 | Draft for implementation review
 
-**180 operations / 204 schema components / 33 screen IDs / 12 modules / 33 error codes.** (I02 added `getSignInState` and `SignInState`, ADR-015 A8.6.)
+**181 operations / 208 schema components / 33 screen IDs / 12 modules / 33 error codes.** (I02 added `getSignInState` and `SignInState`, ADR-015 A8.6; I04 added the operation `getMfaStatus` and the schemas `MfaStatus`, `StepUpGrantRequest`, `StepUpGrantResult` and `StepUpAction`, CR-I04-01.)
 
 
 ## Contract status and launch boundary
@@ -216,6 +216,15 @@ Routes relative to `/api/v1`. W = `/workspaces/{workspaceId}` is not used in thi
 - Tables (not direct CRUD contract): identity.users, identity.sessions.
 - Errors: VALIDATION_FAILED, AUTH_REQUIRED, CSRF_INVALID, FORBIDDEN, NOT_FOUND, STATE_CONFLICT, DOMAIN_VALIDATION_FAILED, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
 
+#### GetMfaStatus — GET `/me/mfa`
+
+- Phase: MVP; Screen: BUS-17; Success: 200; Request: none; Response: MfaStatus.
+- Auth: business; permission: `session.self` (Verified business user (own account)); CQRS: `GetMfaStatusQuery`; Validator: none.
+- Filters: none; If-Match: no; Idempotency-Key: False; step-up: False; Location: none.
+- Rule: Whether MFA is on for the caller's own account: the flag or an active authenticator (I04, CR-I04-01).
+- Tables (not direct CRUD contract): identity.users, identity.mfa_authenticators.
+- Errors: VALIDATION_FAILED, AUTH_REQUIRED, FORBIDDEN, NOT_FOUND, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
+
 #### ListSessions — GET `/me/sessions`
 
 - Phase: MVP; Screen: BUS-17; Success: 200; Request: none; Response: SessionViewPage.
@@ -254,11 +263,11 @@ Routes relative to `/api/v1`. W = `/workspaces/{workspaceId}` is not used in thi
 
 #### StepUp — POST `/me/step-up`
 
-- Phase: MVP; Screen: BUS-17; Success: 200; Request: StepUpRequest; Response: StepUpResult.
+- Phase: MVP; Screen: BUS-17; Success: 200; Request: StepUpGrantRequest; Response: StepUpGrantResult.
 - Auth: business; permission: `session.self` (Verified business user (own account)); CQRS: `StepUpCommand`; Validator: `StepUpCommandValidator`.
 - Filters: none; If-Match: no; Idempotency-Key: False; step-up: False; Location: none.
-- Rule: Renew recent-auth marker in server session; factor when configured.
-- Tables (not direct CRUD contract): identity.sessions.
+- Rule: A five-minute, single-use, server-side grant bound to the session, the action and (for a resource-scoped action) its resource, which is required and never a wildcard; the password, plus the second factor when MFA is on and the action takes it at step-up (not `mfa.disable`); any wrong factor is the same 422 `credentials/INVALID` (I04, CR-I04-01, ADR-015 A11).
+- Tables (not direct CRUD contract): identity.users, identity.mfa_authenticators, identity.mfa_recovery_codes, identity.mfa_failure_budgets, identity.step_up_grants, identity.sessions.
 - Errors: VALIDATION_FAILED, AUTH_REQUIRED, CSRF_INVALID, FORBIDDEN, NOT_FOUND, STATE_CONFLICT, DOMAIN_VALIDATION_FAILED, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
 
 #### DisableMfa — POST `/me/mfa/disable`

@@ -16,6 +16,13 @@ public sealed class RedactedRecordTests
         "DocRelay.Identity.Application.Accounts.Consent.ConsentVersions", // the published document versions
         "DocRelay.Identity.Endpoints.AcknowledgedResponse", // the generic acknowledgement text
         "DocRelay.Identity.Endpoints.Sessions.AuthResultResponse", // the constant sign-in state "authenticated"
+        // I04: step-up action names, ids and times only (no secret, code, password or address).
+        "DocRelay.Identity.Application.Mfa.GrantKey", // session id, action name, resource id
+        "DocRelay.Identity.Application.Mfa.StepUpGranted", // action name and expiry
+        "DocRelay.Identity.Domain.Mfa.StepUpActionRule", // the closed action table
+        "DocRelay.Identity.Endpoints.Sessions.SecondFactorResponse", // the constant "mfa_required" and the challenge id (useless without the cookie)
+        "DocRelay.Identity.Endpoints.Sessions.StepUpRequirement", // endpoint metadata: an action name
+        "DocRelay.Identity.Endpoints.Sessions.StepUpResponse", // action name and expiry
         "DocRelay.Identity.Infrastructure.Outbound.Delivery.RelayCycleReport", // counts and a readiness check or setting name
     };
 

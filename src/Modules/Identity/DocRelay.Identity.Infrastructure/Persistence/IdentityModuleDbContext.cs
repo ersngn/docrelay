@@ -2,6 +2,7 @@ using DocRelay.BuildingBlocks.Infrastructure.Persistence;
 using DocRelay.Identity.Infrastructure.Abuse;
 using DocRelay.Identity.Infrastructure.Accounts;
 using DocRelay.Identity.Infrastructure.Consent;
+using DocRelay.Identity.Infrastructure.Mfa;
 using DocRelay.Identity.Infrastructure.Outbound;
 using DocRelay.Identity.Infrastructure.Persistence.Configurations;
 using DocRelay.Identity.Infrastructure.Sessions;
@@ -35,6 +36,18 @@ public sealed class IdentityModuleDbContext(DbContextOptions<IdentityModuleDbCon
 
     internal DbSet<BusinessSession> Sessions => Set<BusinessSession>();
 
+    internal DbSet<MfaAuthenticatorRow> MfaAuthenticators => Set<MfaAuthenticatorRow>();
+
+    internal DbSet<MfaSetupRow> MfaSetups => Set<MfaSetupRow>();
+
+    internal DbSet<MfaRecoveryCodeRow> MfaRecoveryCodes => Set<MfaRecoveryCodeRow>();
+
+    internal DbSet<MfaChallengeRow> MfaChallenges => Set<MfaChallengeRow>();
+
+    internal DbSet<MfaFailureBudgetRow> MfaFailureBudgets => Set<MfaFailureBudgetRow>();
+
+    internal DbSet<StepUpGrantRow> StepUpGrants => Set<StepUpGrantRow>();
+
     /// <summary>
     /// No foreign-key index by convention: the approved schema indexes exactly what it reads (ADR-015 §8: outbound rows
     /// are read by status and lease, never by account; the token row's primary key already starts with its account id).
@@ -54,5 +67,11 @@ public sealed class IdentityModuleDbContext(DbContextOptions<IdentityModuleDbCon
         modelBuilder.ApplyConfiguration(new ConsentRecordConfiguration());
         modelBuilder.ApplyConfiguration(new RequestQuotaWindowConfiguration());
         modelBuilder.ApplyConfiguration(new BusinessSessionConfiguration());
+        modelBuilder.ApplyConfiguration(new MfaAuthenticatorConfiguration());
+        modelBuilder.ApplyConfiguration(new MfaSetupConfiguration());
+        modelBuilder.ApplyConfiguration(new MfaRecoveryCodeConfiguration());
+        modelBuilder.ApplyConfiguration(new MfaChallengeConfiguration());
+        modelBuilder.ApplyConfiguration(new MfaFailureBudgetConfiguration());
+        modelBuilder.ApplyConfiguration(new StepUpGrantConfiguration());
     }
 }

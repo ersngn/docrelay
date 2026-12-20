@@ -89,6 +89,7 @@ public sealed class BodyLimitContractTests(PostgresFixture fixture) : IAsyncLife
     {
         ["POST /api/v1/auth/email/resend"] = 8_192,
         ["POST /api/v1/auth/email/verify"] = 8_192,
+        ["POST /api/v1/auth/mfa/verify"] = 8_192, // I04: the anonymous second sign-in step
         ["POST /api/v1/auth/register"] = 8_192,
         ["POST /api/v1/auth/session"] = 8_192,
     };

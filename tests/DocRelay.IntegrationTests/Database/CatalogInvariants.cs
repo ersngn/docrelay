@@ -78,7 +78,12 @@ internal static class CatalogInvariants
     /// all; access is limited by the exact control-role column grants checked in <see cref="IdentityViolationsAsync"/>.
     /// </summary>
     public static readonly IReadOnlySet<string> GlobalIdentityTables =
-        new HashSet<string>(StringComparer.Ordinal) { "identity.users", "identity.user_tokens", "identity.consent_records", "identity.request_quotas", "identity.sessions" };
+        new HashSet<string>(StringComparer.Ordinal)
+        {
+            "identity.users", "identity.user_tokens", "identity.consent_records", "identity.request_quotas", "identity.sessions",
+            // I04 (ADR-015 A11)
+            "identity.mfa_authenticators", "identity.mfa_setups", "identity.mfa_recovery_codes", "identity.mfa_challenges", "identity.mfa_failure_budgets", "identity.step_up_grants",
+        };
 
     private const string AppSchemaFilter = "n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema'";
 
@@ -537,7 +542,43 @@ internal static class CatalogInvariants
         [
             IdentityCatalogExpectation.Users, IdentityCatalogExpectation.UserTokens, IdentityCatalogExpectation.OutboundMessages,
             IdentityCatalogExpectation.ConsentRecords, IdentityCatalogExpectation.RequestQuotas, IdentityCatalogExpectation.Sessions,
+            IdentityCatalogExpectation.MfaAuthenticators, IdentityCatalogExpectation.MfaSetups, IdentityCatalogExpectation.MfaRecoveryCodes,
+            IdentityCatalogExpectation.MfaChallenges, IdentityCatalogExpectation.MfaFailureBudgets, IdentityCatalogExpectation.StepUpGrants,
         ];
+
+        // I04 (ADR-015 A11): the monotonic guard triggers (exact, ENABLE ALWAYS) and their plain, non-executable functions.
+        await using (var guards = new NpgsqlCommand("""
+            SELECT c.relname || '|' || t.tgname || '|' || t.tgenabled::text || '|' || pg_get_triggerdef(t.oid)
+            FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'identity' AND NOT t.tgisinternal AND t.tgname <> 'users_activation_guard'
+            """, connection, transaction))
+        {
+            var actualGuards = (await ReadStringsAsync(guards)).ToHashSet(StringComparer.Ordinal);
+            violations.AddRange(actualGuards.Except(IdentityCatalogExpectation.MfaGuardTriggers).Select(static g => $"identity: unexpected or altered trigger [{g}]"));
+            violations.AddRange(IdentityCatalogExpectation.MfaGuardTriggers.Except(actualGuards).Select(static g => $"identity: missing trigger [{g}]"));
+        }
+
+        await using (var functions = new NpgsqlCommand("""
+            SELECT p.proname || '|secdef=' || p.prosecdef::text || '|' || coalesce(array_to_string(p.proconfig, ','), '')
+            FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname = 'identity' AND p.proname <> 'users_activation_guard'
+            """, connection, transaction))
+        {
+            var actualFunctions = (await ReadStringsAsync(functions)).ToHashSet(StringComparer.Ordinal);
+            violations.AddRange(actualFunctions.Except(IdentityCatalogExpectation.MfaGuardFunctions).Select(static f => $"identity: unexpected or altered function [{f}]"));
+            violations.AddRange(IdentityCatalogExpectation.MfaGuardFunctions.Except(actualFunctions).Select(static f => $"identity: missing function [{f}]"));
+        }
+
+        await using (var execute = new NpgsqlCommand("""
+            SELECT 'identity.' || p.proname || ': executable by ' || r.rolname
+            FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+            CROSS JOIN pg_roles r
+            WHERE n.nspname = 'identity' AND r.rolname IN ('docrelay_app', 'docrelay_control', 'docrelay_mailer', 'docrelay_scheduler')
+              AND has_function_privilege(r.oid, p.oid, 'EXECUTE')
+            """, connection, transaction))
+        {
+            violations.AddRange(await ReadStringsAsync(execute));
+        }
         var none = new Dictionary<string, string[]>(StringComparer.Ordinal);
         foreach (var table in tables)
         {
@@ -567,6 +608,7 @@ internal static class CatalogInvariants
                  {
                      (DatabaseRoles.Control,
                          new[] { "identity.users", "identity.user_tokens", "identity.outbound_messages", "identity.consent_records", "identity.request_quotas", "identity.sessions",
+                                 "identity.mfa_authenticators", "identity.mfa_setups", "identity.mfa_recovery_codes", "identity.mfa_challenges", "identity.mfa_failure_budgets", "identity.step_up_grants",
                                  "workspace.workspaces", "workspace.memberships", "workspace.creation_requests" },
                          new[] { "identity", "workspace" }),
                      (DatabaseRoles.Mailer, new[] { "identity.outbound_messages" }, new[] { "identity" }),

@@ -369,8 +369,9 @@ paths:
     post:
       operationId: signIn
       summary: Sign In
-      description: Enumeration-safe; rate limit; unverified cannot get full session; MFA challenge if enabled. Before I03/I04 the
-        state is always authenticated (pending and MFA-enabled accounts get 401 INVALID_CREDENTIALS; ADR-015 A8.6). Request body at most 8 192 bytes as received (with chunked transfer, chunk framing included;
+      description: Enumeration-safe; rate limit; unverified cannot get full session. An account with MFA active gets state
+        mfa_required with a challengeId and the __Host-dr-mfa challenge cookie (bound to the browser and the account stamp; 5
+        minutes; no session), never a session (I04, ADR-015 A11 supersedes A8.6); pending accounts get 401 INVALID_CREDENTIALS. Request body at most 8 192 bytes as received (with chunked transfer, chunk framing included;
         trailer fields are bounded by the request-header limits instead), else 413 PAYLOAD_TOO_LARGE before it is bound (a chunked body already malformed in its first bytes may get 400 VALIDATION_FAILED
         instead; SEC-BOOTSTRAP-01); JSON only (415 UNSUPPORTED_MEDIA_TYPE).
       tags:
@@ -846,6 +847,11 @@ paths:
       x-validator: VerifySignInMfaCommandValidator
       x-release-phase: MVP
       x-db-tables:
+      - identity.mfa_challenges
+      - identity.users
+      - identity.mfa_authenticators
+      - identity.mfa_recovery_codes
+      - identity.mfa_failure_budgets
       - identity.sessions
       x-step-up-required: false
       x-surface: business
@@ -2217,6 +2223,145 @@ paths:
       - identity.sessions
       x-step-up-required: false
       x-surface: business
+  /me/mfa:
+    get:
+      operationId: getMfaStatus
+      summary: Get Mfa Status
+      description: Whether MFA is on for the caller's own account (the flag or an active authenticator) (I04, CR-I04-01).
+      tags:
+      - Identity
+      security:
+      - businessCookie: []
+      parameters:
+      - name: Accept-Language
+        in: header
+        required: false
+        schema: *id001
+      responses:
+        '200':
+          description: OK
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MfaStatus'
+        '400':
+          description: VALIDATION_FAILED
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/Problem'
+                - properties:
+                    status:
+                      const: 400
+                    code:
+                      enum:
+                      - VALIDATION_FAILED
+        '401':
+          description: AUTH_REQUIRED
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/Problem'
+                - properties:
+                    status:
+                      const: 401
+                    code:
+                      enum:
+                      - AUTH_REQUIRED
+        '403':
+          description: FORBIDDEN
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/Problem'
+                - properties:
+                    status:
+                      const: 403
+                    code:
+                      enum:
+                      - FORBIDDEN
+        '404':
+          description: NOT_FOUND
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/Problem'
+                - properties:
+                    status:
+                      const: 404
+                    code:
+                      enum:
+                      - NOT_FOUND
+        '429':
+          description: RATE_LIMITED
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/Problem'
+                - properties:
+                    status:
+                      const: 429
+                    code:
+                      enum:
+                      - RATE_LIMITED
+          headers:
+            Retry-After:
+              schema:
+                type: string
+              description: Delay seconds or HTTP-date where applicable.
+        '500':
+          description: INTERNAL_ERROR
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/Problem'
+                - properties:
+                    status:
+                      const: 500
+                    code:
+                      enum:
+                      - INTERNAL_ERROR
+        '503':
+          description: SERVICE_UNAVAILABLE
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/Problem'
+                - properties:
+                    status:
+                      const: 503
+                    code:
+                      enum:
+                      - SERVICE_UNAVAILABLE
+          headers:
+            Retry-After:
+              schema:
+                type: string
+              description: Delay seconds or HTTP-date where applicable.
+      x-permission: session.self
+      x-screen-ids:
+      - BUS-17
+      x-module: Identity
+      x-cqrs: GetMfaStatusQuery
+      x-validator: none
+      x-release-phase: MVP
+      x-db-tables:
+      - identity.users
+      - identity.mfa_authenticators
+      x-step-up-required: false
+      x-surface: business
   /me/mfa/setup:
     post:
       operationId: beginMfaSetup
@@ -2388,14 +2533,19 @@ paths:
       x-validator: Pipeline guards
       x-release-phase: MVP
       x-db-tables:
-      - identity.user_tokens
+      - identity.users
+      - identity.step_up_grants
+      - identity.mfa_setups
+      - identity.sessions
       x-step-up-required: true
       x-surface: business
   /me/mfa/confirm:
     post:
       operationId: confirmMfa
       summary: Confirm Mfa
-      description: Verify setup; show recovery codes once; no replay storage.
+      description: Verify a code of the pending secret (setup of this session, unexpired). Recovery codes are shown once and
+        never retrievable; TOTP steps are recorded to prevent replay. Other sessions are revoked and the current session is
+        replaced with the same absolute expiry (new cookie) (I04, CR-I04-01).
       tags:
       - Identity
       security:
@@ -2421,6 +2571,10 @@ paths:
               schema:
                 type: string
                 const: no-store
+            Set-Cookie:
+              schema:
+                type: string
+              description: The replacement HttpOnly, Secure business session cookie; no raw secret in JSON.
           content:
             application/json:
               schema:
@@ -2492,7 +2646,7 @@ paths:
                       enum:
                       - STATE_CONFLICT
         '422':
-          description: DOMAIN_VALIDATION_FAILED
+          description: DOMAIN_VALIDATION_FAILED (credentials/INVALID)
           content:
             application/problem+json:
               schema:
@@ -2561,8 +2715,11 @@ paths:
       x-validator: ConfirmMfaCommandValidator
       x-release-phase: MVP
       x-db-tables:
-      - identity.user_tokens
       - identity.users
+      - identity.mfa_setups
+      - identity.mfa_authenticators
+      - identity.mfa_recovery_codes
+      - identity.sessions
       x-step-up-required: false
       x-surface: business
       requestBody:
@@ -2575,7 +2732,10 @@ paths:
     post:
       operationId: stepUp
       summary: Step Up
-      description: Renew recent-auth marker in server session; factor when configured.
+      description: Issues a five-minute, single-use, server-side step-up grant bound to this session, the action and, for a
+        resource-scoped action, its resource (required, never a wildcard; forbidden for resource-free actions). The password,
+        plus the second factor when MFA is on and the action takes it at step-up (not mfa.disable). Any wrong factor is the same
+        422 (I04, CR-I04-01).
       tags:
       - Identity
       security:
@@ -2604,7 +2764,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/StepUpResult'
+                $ref: '#/components/schemas/StepUpGrantResult'
         '400':
           description: VALIDATION_FAILED
           content:
@@ -2672,7 +2832,7 @@ paths:
                       enum:
                       - STATE_CONFLICT
         '422':
-          description: DOMAIN_VALIDATION_FAILED
+          description: DOMAIN_VALIDATION_FAILED (credentials/INVALID)
           content:
             application/problem+json:
               schema:
@@ -2741,6 +2901,11 @@ paths:
       x-validator: StepUpCommandValidator
       x-release-phase: MVP
       x-db-tables:
+      - identity.users
+      - identity.mfa_authenticators
+      - identity.mfa_recovery_codes
+      - identity.mfa_failure_budgets
+      - identity.step_up_grants
       - identity.sessions
       x-step-up-required: false
       x-surface: business
@@ -2749,7 +2914,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/StepUpRequest'
+              $ref: '#/components/schemas/StepUpGrantRequest'
   /workspaces:
     get:
       operationId: listWorkspaces
@@ -32263,7 +32428,10 @@ paths:
     post:
       operationId: disableMfa
       summary: Disable Mfa
-      description: Fresh auth + MFA; deny when workspace policy requires; invalidate sessions.
+      description: A live mfa.disable step-up grant of this session (password) plus a TOTP or recovery code in the request;
+        a wrong code commits its failure record (the account budget) and the grant stays. No workspace MFA policy exists (I04
+        D1). Other sessions are revoked and the current session is replaced with the same absolute expiry (new cookie)
+        (I04, CR-I04-01).
       tags:
       - Identity
       security:
@@ -32289,6 +32457,10 @@ paths:
               schema:
                 type: string
                 const: no-store
+            Set-Cookie:
+              schema:
+                type: string
+              description: The replacement HttpOnly, Secure business session cookie.
         '400':
           description: VALIDATION_FAILED
           content:
@@ -32357,7 +32529,7 @@ paths:
                       enum:
                       - STATE_CONFLICT
         '422':
-          description: DOMAIN_VALIDATION_FAILED
+          description: DOMAIN_VALIDATION_FAILED (credentials/INVALID)
           content:
             application/problem+json:
               schema:
@@ -32427,6 +32599,10 @@ paths:
       x-release-phase: MVP
       x-db-tables:
       - identity.users
+      - identity.step_up_grants
+      - identity.mfa_authenticators
+      - identity.mfa_recovery_codes
+      - identity.mfa_failure_budgets
       - identity.sessions
       x-step-up-required: true
       x-surface: business
@@ -33080,6 +33256,55 @@ components:
         expiresAt: *id007
       required:
       - expiresAt
+      additionalProperties: false
+    StepUpGrantRequest:
+      description: The business step-up (I04, CR-I04-01); the platform step-up keeps StepUpRequest.
+      type: object
+      properties:
+        action:
+          $ref: '#/components/schemas/StepUpAction'
+        resourceId:
+          description: Required for a resource-scoped action, forbidden otherwise (server-validated; never a wildcard).
+          type: string
+          format: uuid
+        password:
+          type: string
+          minLength: 1
+          maxLength: 128
+        mfaCode:
+          type: string
+          minLength: 6
+          maxLength: 12
+      required:
+      - action
+      - password
+      additionalProperties: false
+    StepUpGrantResult:
+      type: object
+      properties:
+        action:
+          type: string
+          minLength: 1
+          maxLength: 64
+        expiresAt:
+          type: string
+          format: date-time
+      required:
+      - action
+      - expiresAt
+      additionalProperties: false
+    StepUpAction:
+      type: string
+      enum:
+      - mfa.setup
+      - mfa.disable
+    MfaStatus:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+      required:
+      - enabled
       additionalProperties: false
     WorkspaceCreate:
       type: object

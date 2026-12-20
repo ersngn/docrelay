@@ -112,6 +112,9 @@ public sealed class IdentityEndpoints : IEndpointModule
         SessionEndpoints.MapSignIn(auth, signIn, new SignInQuota(account.PermitLimit, account.Window),
             new SignInQuota(accountClient.PermitLimit, accountClient.Window));
         SessionEndpoints.MapSessionState(api, Limit("GetSignInState", 120, TimeSpan.FromMinutes(1)));
+
+        // I04 (ADR-015 A11): the second sign-in step, step-up, MFA enrolment and removal, and the user's own sessions.
+        MfaEndpoints.Map(api, auth, Limit);
     }
 
     /// <summary>The three anonymous mutations: per-replica limit first, then the shared per-client quota (same numbers).</summary>

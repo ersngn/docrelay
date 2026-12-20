@@ -28,20 +28,30 @@ public enum SignInStatus
     InvalidCredentials,
     RateLimited,
     Unavailable,
+
+    /// <summary>I04: the password verified for an account with MFA active; a challenge was issued, no session.</summary>
+    SecondFactorRequired,
+}
+
+/// <summary>An issued second-factor challenge (I04 design §5.6): its id, the cookie's binding secret and its expiry.</summary>
+public sealed record IssuedChallenge(Guid ChallengeId, byte[] BindingSecret, DateTimeOffset ExpiresAt)
+{
+    public override string ToString() => $"{nameof(IssuedChallenge)} {{ {ChallengeId}, redacted }}";
 }
 
 /// <summary>
 /// The result of a sign-in attempt. Every refusal is <see cref="SignInStatus.InvalidCredentials"/>: the reason (unknown
-/// email, wrong password, pending account) is never distinguished, except that an MFA-enabled account — impossible before
-/// I04 — is flagged for an operational event.
+/// email, wrong password, pending account) is never distinguished. An account with MFA active gets a challenge (I04).
 /// </summary>
-public sealed record SignInOutcome(SignInStatus Status, CreatedSession? Session, TimeSpan RetryAfter, bool RefusedForSecondFactor)
+public sealed record SignInOutcome(SignInStatus Status, CreatedSession? Session, TimeSpan RetryAfter, IssuedChallenge? Challenge)
 {
-    public static SignInOutcome Refused(bool secondFactor = false) => new(SignInStatus.InvalidCredentials, null, TimeSpan.Zero, secondFactor);
+    public static SignInOutcome Refused() => new(SignInStatus.InvalidCredentials, null, TimeSpan.Zero, null);
 
-    public static SignInOutcome Limited(TimeSpan retryAfter) => new(SignInStatus.RateLimited, null, retryAfter, false);
+    public static SignInOutcome Limited(TimeSpan retryAfter) => new(SignInStatus.RateLimited, null, retryAfter, null);
 
-    public static SignInOutcome Unavailable { get; } = new(SignInStatus.Unavailable, null, TimeSpan.Zero, false);
+    public static SignInOutcome Unavailable { get; } = new(SignInStatus.Unavailable, null, TimeSpan.Zero, null);
 
-    public static SignInOutcome SignedIn(CreatedSession session) => new(SignInStatus.SignedIn, session, TimeSpan.Zero, false);
+    public static SignInOutcome SignedIn(CreatedSession session) => new(SignInStatus.SignedIn, session, TimeSpan.Zero, null);
+
+    public static SignInOutcome SecondFactor(IssuedChallenge challenge) => new(SignInStatus.SecondFactorRequired, null, TimeSpan.Zero, challenge);
 }

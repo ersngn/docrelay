@@ -6,6 +6,7 @@ using DocRelay.BuildingBlocks.Endpoints.Http;
 using DocRelay.BuildingBlocks.Endpoints.Problems;
 using DocRelay.BuildingBlocks.Endpoints.Security;
 using DocRelay.Identity.Application.Abuse;
+using DocRelay.Identity.Application.Mfa;
 using DocRelay.Identity.Application.Sessions;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
@@ -22,7 +23,7 @@ public sealed record SignInRequest(string? Email, string? Password, bool? Rememb
     public override string ToString() => $"{nameof(SignInRequest)} {{ redacted }}";
 }
 
-/// <summary>Sign-in response (OpenAPI <c>AuthResult</c>); I02 returns only <c>authenticated</c>.</summary>
+/// <summary>Sign-in response (OpenAPI <c>AuthResult</c>): <c>authenticated</c>, or since I04 <c>mfa_required</c> with a challenge.</summary>
 public sealed record AuthResultResponse(string State)
 {
     public static AuthResultResponse Authenticated { get; } = new("authenticated");
@@ -109,16 +110,13 @@ public static partial class SessionEndpoints
                     .Append(http.Response, session.Handle, session.Persistent ? session.ExpiresAt : null);
                 LogSignedIn(logger, session.SessionId);
                 return TypedResults.Ok(AuthResultResponse.Authenticated);
+            case SignInStatus.SecondFactorRequired:
+                var challenge = outcome.Challenge!;
+                http.RequestServices.GetRequiredService<MfaChallengeCookie>().Append(http.Response, challenge.BindingSecret, MfaLifetimes.Challenge);
+                LogSecondFactorRequired(logger);
+                return TypedResults.Ok(new SecondFactorResponse("mfa_required", challenge.ChallengeId));
             case SignInStatus.InvalidCredentials:
-                if (outcome.RefusedForSecondFactor)
-                {
-                    LogSecondFactorRefused(logger);
-                }
-                else
-                {
-                    LogRefused(logger);
-                }
-
+                LogRefused(logger);
                 return ApiProblem.Result(ErrorCodes.InvalidCredentials);
             case SignInStatus.RateLimited:
                 http.Response.Headers.RetryAfter = ((long)Math.Ceiling(outcome.RetryAfter.TotalSeconds)).ToString(CultureInfo.InvariantCulture);
@@ -144,8 +142,8 @@ public static partial class SessionEndpoints
     [LoggerMessage(EventId = 44002, Level = LogLevel.Information, Message = "Business sign-in refused (invalid credentials)")]
     private static partial void LogRefused(ILogger logger);
 
-    [LoggerMessage(EventId = 44003, Level = LogLevel.Warning, Message = "Business sign-in refused: the account has a second factor, which sign-in does not support yet")]
-    private static partial void LogSecondFactorRefused(ILogger logger);
+    [LoggerMessage(EventId = 44003, Level = LogLevel.Information, Message = "Business sign-in needs a second factor (challenge issued)")]
+    private static partial void LogSecondFactorRequired(ILogger logger);
 
     [LoggerMessage(EventId = 44004, Level = LogLevel.Information, Message = "Business session signed out (revoked by this request: {Revoked})")]
     private static partial void LogSignedOut(ILogger logger, bool revoked);
