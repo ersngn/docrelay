@@ -15,6 +15,8 @@ using Npgsql;
 //   account <email>         the account's activation state and consent records, as JSON
 //   workspace-counts <email>   W01: rows of the account's workspaces (registry, memberships, settings, outbox events), as JSON
 //   remove-memberships <email> W01: marks the account's memberships removed (a stand-in for W04's removal, test data only)
+//   end-trial <email>       B01-T03: ends the internal trial of every workspace the account owns (trial and period end one
+//                           millisecond after the period start, so the effective status is expired; test data only)
 //   add-member <email> <workspace-id> <admin|member|viewer>
 //                           C01-T02: gives the account an active membership with that role in that workspace, or sets
 //                           the role of its existing one (a stand-in for W04's invitations and role changes, test data only)
@@ -36,7 +38,7 @@ if (configuration["DOCRELAY_E2E_THROWAWAY_DATABASE"] != "yes")
 
 if (args is not ([not ("add-member" or "hold-membership"), _] or ["add-member" or "hold-membership", _, _, _]))
 {
-    return Fail("usage: <latest-token|message-count|expired-token|account|workspace-counts|remove-memberships> <email> | add-member <email> <workspace-id> <admin|member|viewer> | hold-membership <email> <workspace-id> <seconds>");
+    return Fail("usage: <latest-token|message-count|expired-token|account|workspace-counts|remove-memberships|end-trial> <email> | add-member <email> <workspace-id> <admin|member|viewer> | hold-membership <email> <workspace-id> <seconds>");
 }
 
 var command = args[0];
@@ -66,6 +68,12 @@ return command switch
     "remove-memberships" => Print((await ExecuteAsync("""
         UPDATE workspace.memberships SET status = 'removed', updated_at = now()
         WHERE user_id = (SELECT id FROM identity.users WHERE normalized_email = upper($1))
+        """, email)).ToString(CultureInfo.InvariantCulture)),
+    "end-trial" => Print((await ExecuteAsync("""
+        UPDATE billing.subscriptions SET trial_end = period_start + interval '1 millisecond', period_end = period_start + interval '1 millisecond'
+        WHERE provider = 'docrelay' AND workspace_id IN (
+            SELECT m.workspace_id FROM workspace.memberships m JOIN identity.users u ON u.id = m.user_id
+            WHERE u.normalized_email = upper($1) AND m.role = 'owner')
         """, email)).ToString(CultureInfo.InvariantCulture)),
     _ => Fail($"unknown command {command}"),
 };

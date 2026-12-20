@@ -62,7 +62,9 @@ export function BusinessShell({
   const base = `/${locale}/w/${workspace.workspaceId}`;
   const navItems = items.map((item) => {
     const href = `${base}${item.path}`;
-    return { key: item.key, label: shell.nav[item.key], href, icon: ICONS[item.key], current: pathname === href || pathname.startsWith(`${href}/`) };
+    // Home is the workspace root: it is current only on itself, never as the prefix of every other page (B01-T03 QA).
+    const current = pathname === href || (item.path !== "" && pathname.startsWith(`${href}/`));
+    return { key: item.key, label: shell.nav[item.key], href, icon: ICONS[item.key], current };
   });
   return (
     <AppShell

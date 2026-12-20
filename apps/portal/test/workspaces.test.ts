@@ -188,12 +188,14 @@ test("a failed or malformed directory read is unavailable, never an empty list",
 });
 
 test("a workspace read trusts only a well-formed active answer for the requested id", async () => {
-  const good = { id: ID, name: "Acme", role: "owner", locale: "tr", status: "active" };
-  assert.deepEqual(await readWorkspace(context(recorder(() => json(200, good)).send), ID), { status: "ok", value: { id: ID, name: "Acme", role: "owner", locale: "tr" } });
+  const good = { id: ID, name: "Acme", role: "owner", locale: "tr", status: "active", timeZone: "Europe/Istanbul" };
+  assert.deepEqual(await readWorkspace(context(recorder(() => json(200, good)).send), ID), { status: "ok", value: { id: ID, name: "Acme", role: "owner", locale: "tr", timeZone: "Europe/Istanbul" } });
   assert.deepEqual(await readWorkspace(context(recorder(() => json(404, {})).send), ID), { status: "none" });
   assert.deepEqual(await readWorkspace(context(recorder(() => json(200, { ...good, id: "0193a1b2-c3d4-7e5f-8a9b-000000000000" })).send), ID), { status: "unavailable" });
   assert.deepEqual(await readWorkspace(context(recorder(() => json(200, { ...good, role: "root" })).send), ID), { status: "unavailable" });
   assert.deepEqual(await readWorkspace(context(recorder(() => json(200, { ...good, status: "suspended" })).send), ID), { status: "unavailable" });
+  assert.deepEqual(await readWorkspace(context(recorder(() => json(200, { ...good, timeZone: undefined })).send), ID), { status: "unavailable" });
+  assert.deepEqual(await readWorkspace(context(recorder(() => json(200, { ...good, timeZone: "Europe/<b>" })).send), ID), { status: "unavailable" });
   const upstream = recorder(() => json(200, good));
   assert.deepEqual(await readWorkspace(context(upstream.send), "../auth/session"), { status: "none" });
   assert.equal(upstream.sent.length, 0); // a malformed selector never reaches the API
@@ -202,7 +204,7 @@ test("a workspace read trusts only a well-formed active answer for the requested
 test("the business membership port maps the API's answer and never invents a membership", async () => {
   const signedIn = async () => ({ status: "signedIn" as const, userId: ID, expiresAt: "x" });
   const ports = (read: Parameters<typeof productionPorts>[1]) => productionPorts(signedIn, read).business;
-  assert.deepEqual(await ports(async () => ({ status: "ok", value: { id: ID, name: "Acme", role: "admin", locale: "en" } })).workspaceMembership(ID),
+  assert.deepEqual(await ports(async () => ({ status: "ok", value: { id: ID, name: "Acme", role: "admin", locale: "en", timeZone: "UTC" } })).workspaceMembership(ID),
     { status: "ok", value: { workspaceId: ID, name: "Acme", role: "admin" } });
   assert.deepEqual(await ports(async () => ({ status: "none" })).workspaceMembership(ID), { status: "none" });
   assert.deepEqual(await ports(async () => ({ status: "signedOut" })).workspaceMembership(ID), { status: "unavailable" });

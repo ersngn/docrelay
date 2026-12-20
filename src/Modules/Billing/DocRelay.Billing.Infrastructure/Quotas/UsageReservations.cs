@@ -17,7 +17,10 @@ namespace DocRelay.Billing.Infrastructure.Quotas;
 /// cause a lost update (QR-14); status changes are conditional on the expected status. Every counter change writes exactly
 /// one ledger row with a port-generated, prefixed key (<c>r:</c>, <c>c:</c>, <c>x:</c>; provisioning uses <c>p:</c>), so no
 /// caller key collides with another. Lock order (one total order): the account of the dimension, then that dimension's
-/// reservation; the entitlement is read, never locked (LK-2). It answers from Billing data only (ADR-019 §2.5.6).
+/// reservation; the entitlement is read, never locked (LK-2). Within one transaction, dimensions are taken in the order of
+/// <see cref="LockOrder"/> (seats, active collections, storage; design §5.7): a call that would lock an earlier dimension
+/// after a later one is refused before it locks anything (LK-4), so no two commands can wait on each other's accounts
+/// (LK-1). It answers from Billing data only (ADR-019 §2.5.6).
 /// </summary>
 public sealed partial class UsageReservations(BillingDbContext db, ITenantUnitOfWork unitOfWork, IWorkspaceScope scope) : IUsageReservations
 {
@@ -27,6 +30,12 @@ public sealed partial class UsageReservations(BillingDbContext db, ITenantUnitOf
     private const string Reserved = "reserved";
     private const string Committed = "committed";
     private const string Released = "released";
+
+    /// <summary>The one dimension order of quota locks (design §5.7): an explicit list, never the enum's integer values.</summary>
+    private static readonly string[] LockOrder = ["seats", "active_collections", "storage_bytes"];
+
+    // The latest dimension this port locked, and the transaction it locked it in (a scope may run several transactions).
+    private (Guid Transaction, int Rank)? _lockedUpTo;
 
     // \z, not $: in .NET "$" also matches before a final line feed (code review M-1, security review L-1).
     [GeneratedRegex(@"\A[A-Za-z0-9:._-]{1,176}\z", RegexOptions.CultureInvariant)]
@@ -71,7 +80,8 @@ public sealed partial class UsageReservations(BillingDbContext db, ITenantUnitOf
         var workspaceId = Enter(cancellationToken);
         return await db.ExecuteInTenantTransactionAsync(async ct =>
         {
-            // 1. Lock the account; no account or no entitlement means the workspace is not provisioned.
+            // 1. Lock the account (in the dimension order); no account or no entitlement means the workspace is not provisioned.
+            EnterDimension(dimension);
             var account = await LockAccountAsync(workspaceId, dimension, ct).ConfigureAwait(false);
             var entitlement = account is null
                 ? null
@@ -158,7 +168,8 @@ public sealed partial class UsageReservations(BillingDbContext db, ITenantUnitOf
                 .SingleOrDefaultAsync(ct).ConfigureAwait(false)
                 ?? throw new InvalidOperationException("Unknown operation key.");
 
-            // 2. Lock the account, then the reservation; re-check the status under both locks.
+            // 2. Lock the account (in the dimension order), then the reservation; re-check the status under both locks.
+            EnterDimension(found.Dimension);
             var account = await LockAccountAsync(workspaceId, found.Dimension, ct).ConfigureAwait(false)
                 ?? throw new InvalidOperationException("The reservation's account is not visible.");
             if (account.Id != found.UsageAccountId)
@@ -225,6 +236,32 @@ public sealed partial class UsageReservations(BillingDbContext db, ITenantUnitOf
         return unitOfWork.IsActive && scope.WorkspaceId is { } id
             ? id
             : throw new InvalidOperationException("Quota reservations run only inside the operation's tenant unit of work.");
+    }
+
+    /// <summary>
+    /// Refuses, before any lock, a dimension that comes before one this port already locked in the same transaction
+    /// (design §5.7); the same dimension again, or a later one, is allowed.
+    /// </summary>
+    private void EnterDimension(string dimension)
+    {
+        var transaction = db.Database.CurrentTransaction?.TransactionId
+            ?? throw new InvalidOperationException("Quota reservations run only inside the operation's tenant unit of work.");
+        var rank = Array.IndexOf(LockOrder, dimension);
+        if (rank < 0)
+        {
+            throw new InvalidOperationException("Unknown quota dimension.");
+        }
+
+        if (_lockedUpTo is { } held && held.Transaction == transaction)
+        {
+            if (rank < held.Rank)
+            {
+                throw new InvalidOperationException(
+                    "Quota dimensions are locked in the order seats, active collections, storage within one transaction.");
+            }
+        }
+
+        _lockedUpTo = (transaction, rank);
     }
 
     private static void ValidateKey(string operationKey)

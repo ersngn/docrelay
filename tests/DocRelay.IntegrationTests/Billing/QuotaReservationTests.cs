@@ -16,7 +16,7 @@ namespace DocRelay.IntegrationTests.Billing;
 /// B01-T02 quota reservations (design §5.6, §5.7; criteria 3 and 4; invariants I-B4..I-B6, I-B8, I-B10) on real PostgreSQL 17.8
 /// with the runtime roles, through the production port in a tenant unit of work, on trials provisioned by the real consumer:
 /// QR-1, QR-2, QR-4, QR-5, QR-7 (after every test), QR-9, QR-11, QR-12, QR-13, QR-14, TI-2 and LK-2. The concurrency matrix
-/// (QR-3, QR-6, QR-10, LK-1, LK-3, AT10-B) is B01-T03. Synthetic data only.
+/// (QR-3, QR-6, QR-10, LK-1, LK-3, LK-4, AT10-B) is in <see cref="QuotaConcurrencyTests"/> (B01-T03). Synthetic data only.
 /// </summary>
 public sealed class QuotaReservationTests(PostgresFixture fixture) : IAsyncLifetime
 {
@@ -45,24 +45,9 @@ public sealed class QuotaReservationTests(PostgresFixture fixture) : IAsyncLifet
 
     private static readonly Guid Resource = Guid.CreateVersion7();
 
-    private Task<string> CountersAsync(Guid workspace, string dimension) => Admin.ScalarAsync<string>(_kit.Db,
-        "SELECT committed || '/' || reserved FROM billing.usage_accounts WHERE workspace_id = $1 AND dimension = $2", workspace, dimension);
+    private Task<string> CountersAsync(Guid workspace, string dimension) => BillingFixtures.CountersAsync(_kit.Db, workspace, dimension);
 
-    /// <summary>QR-7 (I-B6): for every account, the ledger sums equal the counters; every reservation key has its ledger rows.</summary>
-    private async Task AssertLedgerMatchesCountersAsync(Guid workspace)
-    {
-        Assert.Equal(0L, await Admin.ScalarAsync<long>(_kit.Db, """
-            SELECT count(*) FROM billing.usage_accounts a
-            CROSS JOIN LATERAL (SELECT coalesce(sum(l.committed_delta), 0) AS c, coalesce(sum(l.reserved_delta), 0) AS r FROM billing.usage_ledger l
-                                WHERE l.workspace_id = a.workspace_id AND l.usage_account_id = a.id) t
-            WHERE a.workspace_id = $1 AND (a.committed <> t.c OR a.reserved <> t.r)
-            """, workspace));
-        Assert.Equal(0L, await Admin.ScalarAsync<long>(_kit.Db, """
-            SELECT count(*) FROM billing.usage_reservations r
-            WHERE r.workspace_id = $1 AND NOT EXISTS (SELECT 1 FROM billing.usage_ledger l WHERE l.workspace_id = r.workspace_id
-                AND l.reservation_id = r.id AND l.operation_key = 'r:' || r.idempotency_key)
-            """, workspace));
-    }
+    private Task AssertLedgerMatchesCountersAsync(Guid workspace) => BillingFixtures.AssertLedgerMatchesCountersAsync(_kit.Db, workspace);
 
     /// <summary>QR-1 (criterion 3, I-B4): NewStart within, at and over the seat limit (3; the owner holds 1).</summary>
     [Fact]
