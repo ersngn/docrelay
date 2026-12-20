@@ -310,23 +310,67 @@ class ResolverTests(FixtureTest):
         errors = cdp.check(cdp.baseline_graph(), rows, cdp.read_json("progress.json"), cdp.read_json("amendment_progress.json"),
                            cdp.plan_gated_stories(), merged)
         self.assertTrue(any("B01 must depend (transitively) on GATE-OD6" in e for e in errors), errors)
-        self.assertTrue(any("B03 must depend (transitively) on GATE-OD6" in e for e in errors), errors)
+        self.assertFalse(any("B03 must" in e for e in errors), errors)  # B03 still reaches the gate through ADR019-T01
         self.assertFalse(any("D02 must" in e for e in errors), errors)  # D02 still reaches the gate through K01
+        rows = [a for a in rows if not (a["kind"] == "added_dependency" and a["target"] == "B03" and a["depends_on"] == "ADR019-T01")]
+        errors = cdp.check(cdp.baseline_graph(), rows, cdp.read_json("progress.json"), cdp.read_json("amendment_progress.json"),
+                           cdp.plan_gated_stories(), merged)
+        self.assertTrue(any("B03 must depend (transitively) on GATE-OD6" in e for e in errors), errors)
+
+    def test_ADR019_T01_precedes_every_entitlement_port_consumer_and_not_B01(self):
+        # Plan revision 2 (ADR-019 §6 step 3, OD-19-2): the enforcement gates every story that consumes the entitlement
+        # port IEntitlementQuery (ENT-00 §20 gated stories); B01 creates no module cycle and never waits for it.
+        state = cdp.resolve_state(cdp.FileSource(ROOT), merged)
+        for item in ("W03", "K01", "K02", "K04", "K05", "D02", "B03"):
+            self.assertTrue(cdp.reaches(state.graph, item, "ADR019-T01"), item)
+        self.assertFalse(cdp.reaches(state.graph, "B01", "ADR019-T01"))
+        self.assertTrue(cdp.reaches(state.graph, "ADR019-T01", "GATE-OD6"))
+
+    def test_ADR019_T01_held_defers_every_entitlement_port_consumer(self):
+        consumers = ("W03", "K01", "K02", "K04", "K05", "D02", "B03")
+
+        def run(drop=None):
+            fx = self.fixture()
+            if drop:  # negative control: the consumer without its ADR019-T01 edge
+                fx.write_rows("dependency_amendments.csv", [r for r in fx.rows("dependency_amendments.csv") if not (
+                    r["kind"] == "added_dependency" and r["target"] == drop and r["depends_on"] == "ADR019-T01")])
+            self.assertNext(fx.complete_until("ADR019-T01"), "ADR019-T01")
+            fx.edit_plan(lambda p: p["blockers"].append({"item": "ADR019-T01", "category": "external",
+                                                         "evidence": "docs/billing/PAY-01.md", "requiredAction": "fixture",
+                                                         "release": {"type": "manual"}, "independentProgress": True}))
+            selected = []
+            for _ in range(120):
+                result = fx.next()
+                if result["status"] != "NEXT":
+                    break
+                selected.append(result["id"])
+                fx.complete(result["id"])
+            return fx, selected
+
+        fx, selected = run()
+        self.assertEqual([], [s for s in selected if s in consumers or s == "ADR019-T01"], selected)
+        for item in consumers:
+            with self.subTest(item):
+                self.assertFalse(fx.show(item)["plan"]["selectable"])
+        for item in ("W03", "K01"):  # their other prerequisites are complete: only ADR019-T01 holds them
+            self.assertIn({"class": "hard", "item": "ADR019-T01", "overridable": False}, fx.show(item)["plan"]["reasons"])
+            with self.subTest(f"without the {item} edge"):
+                self.assertIn(item, run(drop=item)[1])
 
     def test_T11_a_completion_record_without_GATE_OD6_is_rejected(self):
         fx = self.fixture()
         fx.edit_json("progress.json", lambda d: d["completed"].__setitem__("W03", {"evidence": fx.evidence("W03"), "mergedCommit": fx.merge_commit}))
         state = cdp.resolve_state(fx.src, merged)
-        self.assertTrue(any("W03 complete before amendment prerequisites ['GATE-OD6']" in e for e in state.errors), state.errors)
+        self.assertTrue(any("W03 complete before amendment prerequisites ['ADR019-T01', 'GATE-OD6']" in e for e in state.errors), state.errors)
 
-    def test_OV15_OV16_the_plan_holds_49_items_once_and_no_non_MVP_item(self):
+    def test_OV15_OV16_the_plan_holds_50_items_once_and_no_non_MVP_item(self):
         plan = json.loads((ROOT / ep.PLAN_PATH).read_text(encoding="utf-8"))
         order = ep.plan_order(plan)
-        self.assertEqual(49, len(order))
-        self.assertEqual(49, len(set(order)))
+        self.assertEqual(50, len(order))
+        self.assertEqual(50, len(set(order)))
         state = cdp.resolve_state(cdp.FileSource(ROOT), merged)
         mvp = {r["id"] for r in state.stories if r["phase"] == "MVP"}
-        amendments = {"D01-T04", "G01-T04"}
+        amendments = {"D01-T04", "G01-T04", "ADR019-T01"}
         # BACKLOG-TEST-01: the plan was approved for the MVP stories incomplete at its activation, and a completed entry
         # stays in it. Both expected sets come from the records and stories.csv, never from the plan under test.
         at_activation = set(json.loads(at_baseline("docs/backlog/progress.json"))["completed"])
@@ -337,10 +381,10 @@ class ResolverTests(FixtureTest):
         phases = {r["id"]: r["phase"] for r in state.stories}
         self.assertFalse([e for e in order if phases.get(e, "MVP") != "MVP"])
 
-    def test_the_approved_revision_3_order(self):
+    def test_the_plan_revision_2_order(self):
         plan = json.loads((ROOT / ep.PLAN_PATH).read_text(encoding="utf-8"))
         self.assertEqual(
-            "T01 T02 T03 W02 D01-T04 B01 B02 I04 U01 N01 K01 A01 K02 K03 A02 A03 R00 R02 W03 W04 D01 D02 D03 R01 D04 R03 "
+            "T01 T02 T03 W02 D01-T04 B01 B02 I04 U01 N01 ADR019-T01 K01 A01 K02 K03 A02 A03 R00 R02 W03 W04 D01 D02 D03 R01 D04 R03 "
             "K04 N02 N03 H01 I03 C02 C03 K05 X01 B03 P01 P02 H03 H04 H05 H02 G04 G01-T04 G01 G02 G05 G03 G06".split(),
             ep.plan_order(plan))
 
@@ -381,7 +425,7 @@ class PlanSchemaTests(FixtureTest):
             (lambda p: p.__setitem__("revision", 0), "revision"),
             (lambda p: p.__setitem__("status", "active"), "status"),
             (lambda p: p.__setitem__("scope", "V2"), "scope"),
-            (lambda p: p["approval"].pop("decision"), "approved plan needs"),
+            (lambda p: (p.__setitem__("status", "approved"), p["approval"].pop("decision")), "approved plan needs"),
             (lambda p: p["milestones"][1].__setitem__("id", "M1"), "duplicate milestone id M1"),
             (lambda p: p["milestones"][1].__setitem__("entries", []), "has no entries"),
             (lambda p: p["milestones"][0]["entries"].append("T02"), "duplicate plan entries ['T02']"),
@@ -439,6 +483,15 @@ class SelectionTests(FixtureTest):
         self.assertEqual([], result["selection"]["deferred"])
         self.assertEqual("M1", result["selection"]["milestone"])
 
+    def test_T33b_a_proposed_plan_is_inactive_even_with_ADR_018_accepted(self):
+        fx = self.fixture()
+        fx.edit_plan(lambda p: p.__setitem__("status", "proposed"))
+        with self.assertRaisesRegex(ValueError, "not approved"):
+            fx.next()
+        with self.assertRaisesRegex(ValueError, "not approved"):
+            fx.show("T01")
+        self.assertTrue(fx.validate()[-1].startswith("OK"))  # candidate validation is still available
+
     def test_T33_the_plan_is_inactive_until_ADR_018_is_accepted(self):
         fx = self.fixture(accept=False)
         with self.assertRaisesRegex(ValueError, "not Accepted"):
@@ -493,7 +546,7 @@ class SelectionTests(FixtureTest):
             else:
                 sequence.append(result["status"])
                 break
-        expected = ("T01 T02 T03 W02 D01-T04 [GATE-OD6] B01 B02 I04 U01 N01 K01 A01 K02 K03 A02 A03 R00 R02 W03 W04 "
+        expected = ("T01 T02 T03 W02 D01-T04 [GATE-OD6] B01 B02 I04 U01 N01 ADR019-T01 K01 A01 K02 K03 A02 A03 R00 R02 W03 W04 "
                     "D01 D02 D03 R01 D04 R03 K04 N02 N03 H01 I03 C02 C03 K05 X01 B03 P01 P02 H03 H04 H05 H02 [G04] G04 "
                     "G01-T04 G01 G02 [G05] G05 G03 [G06] G06 COMPLETE").split()
         self.assertEqual(expected, sequence)
@@ -706,7 +759,7 @@ class HardeningTests(FixtureTest):
     def test_H01_show_never_offers_an_override_while_the_queue_is_stopped(self):
         fx = self.fixture()
         fx.complete_until("B01", approve=False)  # CHECKPOINT GATE-OD6 at B01
-        for item in ("I04", "U01", "N01", "K01", "G06"):
+        for item in ("I04", "U01", "N01", "ADR019-T01", "K01", "G06"):
             with self.subTest(item):
                 shown = fx.show(item)
                 self.assertEqual([], self.overridable(shown))
@@ -722,7 +775,7 @@ class HardeningTests(FixtureTest):
     def test_H02_an_order_override_never_moves_an_item_past_an_open_hard_stop_gate(self):
         fx = self.fixture()
         self.assertNext(fx.next(), "T01")
-        for item in ("I04", "U01", "N01", "A01"):  # after B01, which waits on GATE-OD6
+        for item in ("I04", "U01", "N01", "ADR019-T01", "A01"):  # after B01, which waits on GATE-OD6
             with self.subTest(item):
                 shown = fx.show(item)
                 self.assertEqual([], self.overridable(shown))
@@ -737,9 +790,11 @@ class HardeningTests(FixtureTest):
                 with self.assertRaisesRegex(ValueError, f"gatePolicy {gate} must be"):
                     fx.validate()
         fx = self.fixture()
-        rows = [r for r in fx.rows("dependency_amendments.csv") if r["id"] != "GATE-OD6" and r["depends_on"] != "GATE-OD6"]
+        rows = [r for r in fx.rows("dependency_amendments.csv")
+                if r["id"] not in ("GATE-OD6", "ADR019-T01") and r["depends_on"] not in ("GATE-OD6", "ADR019-T01")]
         fx.write_rows("dependency_amendments.csv", rows)
         fx.edit_plan(lambda p: p["gatePolicy"].pop("GATE-OD6"))
+        fx.edit_plan(lambda p: [m["entries"].remove("ADR019-T01") for m in p["milestones"] if "ADR019-T01" in m["entries"]])
         with self.assertRaisesRegex(ValueError, "hard-stop gate GATE-OD6 must stay registered"):
             fx.validate()
 
@@ -1366,7 +1421,7 @@ class CompatibilityTests(FixtureTest):
             fx.show("NOPE")
         validated = subprocess.run([sys.executable, str(SCRIPTS / "backlog.py"), "validate"], capture_output=True, text=True)
         self.assertEqual(0, validated.returncode, validated.stderr)
-        self.assertIn("49 entries", validated.stdout)
+        self.assertIn("50 entries", validated.stdout)
 
     def test_T23_OV17_selection_is_deterministic_across_hash_seeds(self):
         fx = self.fixture()
