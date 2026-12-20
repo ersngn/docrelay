@@ -51,7 +51,7 @@ export function StepUpDialog({
 }) {
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
-  const [errors, setErrors] = useState<{ password?: string; code?: string }>({});
+  const [errors, setErrors] = useState<{ passphrase?: string; code?: string }>({});
   const [failure, setFailure] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const inFlight = useRef(false);
@@ -67,11 +67,11 @@ export function StepUpDialog({
     event.preventDefault();
     if (inFlight.current) return;
     const factor = normalizeCode(code);
-    const next: { password?: string; code?: string } = {};
-    if (password === "") next.password = copy.stepUp.passwordRequired;
+    const next: { passphrase?: string; code?: string } = {};
+    if (password.length === 0) next.passphrase = copy.stepUp.passwordRequired;
     if (needsCode && !isSecondFactor(factor)) next.code = copy.stepUp.codeRequired;
     setErrors(next);
-    if (next.password !== undefined || next.code !== undefined) return;
+    if (next.passphrase !== undefined || next.code !== undefined) return;
 
     inFlight.current = true;
     setPending(true);
@@ -113,7 +113,7 @@ export function StepUpDialog({
             value={password}
             onChange={(event) => setPassword(event.target.value)}
             required
-            error={errors.password}
+            error={errors.passphrase}
             showLabel={copy.stepUp.showPassword}
             hideLabel={copy.stepUp.hidePassword}
           />

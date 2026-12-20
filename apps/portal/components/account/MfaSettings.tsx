@@ -231,7 +231,7 @@ function SetupDialog({ locale, api, setup, copy, formError, messageOf, onClose, 
           {key !== null && (
             <div className="flex flex-col gap-1">
               <p className="type-body text-dr-muted">{copy.setup.manual}</p>
-              <p className="type-body font-mono break-all select-all" aria-label={copy.setup.manualLabel} data-setup-key>
+              <p className="type-body font-mono break-all select-all" data-setup-key>
                 {key}
               </p>
             </div>
