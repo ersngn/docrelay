@@ -8,6 +8,9 @@
 - **Story:** F01 — Solution ve CI temeli
 - **Impacted specs:** SAD §02, §04, §14, §17, §18 (D-01, D-02, D-08); API Specification §1.1;
   MARKETING_PRD §Architecture; FIRST_DAY_START §0/§4
+- **Amended by ADR-019 (accepted 2026-12-20):** decision 2's "The module graph must be acyclic" admits only a
+  component registered under ADR-019 §2.2; the project-reference and compiled assembly-reference graphs stay acyclic
+  (ADR-019 §2.1). Effective once ADR019-T01 is merged; until then every module cycle fails. No component is registered yet.
 
 ## Context
 F01 must establish an exact SDK pin, package manager, lockfiles, build/test scripts and CI (CLAUDE.md
@@ -45,7 +48,9 @@ registration. The boundaries are documented in SAD §04 and enforced by `tests/D
 - `BuildingBlocks.Infrastructure` → SharedKernel, BuildingBlocks.Application and reviewed packages
   (`Microsoft.Extensions.{DependencyInjection,Configuration}.Abstractions`). No ASP.NET Core.
 - Hosts reference only module Infrastructure/Endpoints and building blocks, never another host.
-  The module graph must be acyclic.
+- The module graph must be acyclic, except a module-level component registered under ADR-019 §2.2 (amended by
+  ADR-019, accepted 2026-12-20; effective once ADR019-T01 is merged; no component is registered yet). The
+  project-reference and compiled assembly-reference graphs stay acyclic (ADR-019 §2.1).
 - Rules are checked twice: on csproj references, with nested `Directory.Build.*` files and
   `GlobalPackageReference` banned, and on **compiled** assembly references, which catches transitive leaks.
 

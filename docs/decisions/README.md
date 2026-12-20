@@ -3,7 +3,7 @@ Approved ADRs are authoritative; a **Proposed** ADR may be filed here for review
 
 ADR-011 records the owner's Paddle-first design and free founding-interest strategy. Status is **sandbox implementation accepted, live money gated**; do not interpret it as accountant or vendor approval.
 
-ADR-012 records the owner-accepted F01 foundation decisions (2026-11-28): separate `apps/portal` and `apps/marketing`, BuildingBlocks.Endpoints boundaries, xUnit v3 + in-repo architecture tests, .NET 10.0.404 / Node 26 pins, and health endpoints outside the business contract. Its open decisions (D-01, D-02, D-08, licence sign-off) remain open.
+ADR-012 (§2 amended by ADR-019) records the owner-accepted F01 foundation decisions (2026-11-28): separate `apps/portal` and `apps/marketing`, BuildingBlocks.Endpoints boundaries, xUnit v3 + in-repo architecture tests, .NET 10.0.404 / Node 26 pins, and health endpoints outside the business contract. Its open decisions (D-01, D-02, D-08, licence sign-off) remain open.
 
 ADR-013 records the owner-accepted F02 tenant-persistence decisions (2026-11-29). It covers the
 `docrelay_migrator` / `docrelay_app` roles and the Migrator job, the transaction-local workspace scope,
@@ -57,7 +57,18 @@ verification is pending (`docs/architecture/storage-provider-verification-plan.m
 ADR-020 (**Proposed**, 2026-12-11, T01) records five clarifications of the version 1 requirement-field configuration
 contract (`FieldInput`): a 15-digit envelope for number bounds, integer-valued properties written as `1.0`, year 0000
 in date bounds, carriage returns in help texts, and the maximum number of reported validation errors. It is **not
-accepted**: the owner decides each clarification individually. ADR-019 is reserved for the OD-6 module-cycle decision.
+accepted**: the owner decides each clarification individually.
+
+ADR-019 (**Accepted** by the owner 2026-12-20, OD-6, gate `GATE-OD6`) allows a module-graph cycle only as a registered
+component: its edges go through dependency-free Contracts with exact per-edge type allow-lists, event types are used
+only by their handler and its single registration, port implementations inside it obey the leaf rule, and it declares a
+lock order. Project and assembly cycles stay forbidden. Some rules bind every module once enforced, even with an empty
+registry: Contracts types are implemented only by their owning module, every port implementation used by another
+module is checked for dispatch, messaging, job and callback types, service location and invoking members, and module
+DbContexts do not override SaveChanges. A component is added or widened only through an
+owner-approved HIGH design with an independent architect review; no component is registered yet. The enforcement
+(ARCH-C1..C9) is the planned item ADR019-T01 (execution-plan revision 2); the exception is effective only once it is
+merged. It amends ADR-012 §2 and SAD §03.
 
 ADR-022 (**Accepted** by the owner 2026-12-18, T03) records the publish-only template metadata precondition
 (`X-Template-If-Match`) required by owner decision OD-T03-1, its idempotency binding and the compatibility exception
