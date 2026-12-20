@@ -55,8 +55,8 @@ public interface IBillingReadStore
     Task<IReadOnlyList<PriceDetails>> ListEligiblePricesAsync(string region, KeysetPosition? after, int take, CancellationToken cancellationToken);
 
     /// <summary>
-    /// The three counters with their entitlement limits, in the order seats, active collections, storage, read in one statement
-    /// snapshot with the database time; no items when there is no entitlement.
+    /// The three counters with their entitlement limits, in the order seats, active collections, storage, read in one statement,
+    /// and the database time read after it (<c>asOf</c>); no items when there is no entitlement.
     /// </summary>
     Task<UsageDetails> ReadUsageAsync(CancellationToken cancellationToken);
 }

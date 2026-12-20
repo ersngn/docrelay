@@ -28,7 +28,8 @@ public sealed partial class UsageReservations(BillingDbContext db, ITenantUnitOf
     private const string Committed = "committed";
     private const string Released = "released";
 
-    [GeneratedRegex("^[A-Za-z0-9:._-]{1,176}$", RegexOptions.CultureInvariant)]
+    // \z, not $: in .NET "$" also matches before a final line feed (code review M-1, security review L-1).
+    [GeneratedRegex(@"\A[A-Za-z0-9:._-]{1,176}\z", RegexOptions.CultureInvariant)]
     private static partial Regex OperationKeyShape();
 
     public static string Wire(QuotaDimension dimension) => dimension switch
@@ -160,6 +161,10 @@ public sealed partial class UsageReservations(BillingDbContext db, ITenantUnitOf
             // 2. Lock the account, then the reservation; re-check the status under both locks.
             var account = await LockAccountAsync(workspaceId, found.Dimension, ct).ConfigureAwait(false)
                 ?? throw new InvalidOperationException("The reservation's account is not visible.");
+            if (account.Id != found.UsageAccountId)
+            {
+                throw new InvalidOperationException("The locked account is not the reservation's account."); // security review L-3
+            }
             var status = await LockReservationAsync(workspaceId, found.Id, ct).ConfigureAwait(false)
                 ?? throw new InvalidOperationException("The reservation is not visible.");
 
@@ -255,11 +260,18 @@ public sealed partial class UsageReservations(BillingDbContext db, ITenantUnitOf
         return rows.Count == 1 ? rows[0] : null;
     }
 
-    private Task<int> UpdateAccountAsync(Guid accountId, long reservedDelta, long committedDelta, CancellationToken cancellationToken) =>
-        db.UsageAccounts.Where(a => a.Id == accountId).ExecuteUpdateAsync(s => s
+    /// <summary>A relative counter update of the locked account; anything but exactly one row is a failure (security review L-2).</summary>
+    private async Task UpdateAccountAsync(Guid accountId, long reservedDelta, long committedDelta, CancellationToken cancellationToken)
+    {
+        var changed = await db.UsageAccounts.Where(a => a.Id == accountId).ExecuteUpdateAsync(s => s
             .SetProperty(a => a.Reserved, a => a.Reserved + reservedDelta)
             .SetProperty(a => a.Committed, a => a.Committed + committedDelta)
-            .SetProperty(a => a.Version, a => a.Version + 1), cancellationToken);
+            .SetProperty(a => a.Version, a => a.Version + 1), cancellationToken).ConfigureAwait(false);
+        if (changed != 1)
+        {
+            throw new InvalidOperationException("The locked account was not updated.");
+        }
+    }
 
     /// <summary>Inserts one row and stops tracking it, so no stale tracked copy outlives a later set-based update.</summary>
     private async Task SaveAsync(object row, CancellationToken cancellationToken)

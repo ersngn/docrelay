@@ -173,12 +173,12 @@ internal sealed class BillingStore(BillingDbContext db, ITenantUnitOfWork unitOf
         _ = ReadScope;
         return await db.ExecuteInTenantTransactionAsync(async ct =>
         {
-            var now = await BillingClock.NowAsync(db, ct).ConfigureAwait(false);
             var rows = await (
                     from e in db.Entitlements.AsNoTracking()
                     from a in db.UsageAccounts.AsNoTracking()
                     select new { a.Dimension, a.Committed, a.Reserved, e.SeatLimit, e.ActiveCollectionLimit, e.StorageLimitBytes })
                 .ToListAsync(ct).ConfigureAwait(false);
+            var now = await BillingClock.NowAsync(db, ct).ConfigureAwait(false); // after the read: asOf is never older than the data
             var items = new List<UsageItemDetails>(3);
             foreach (var dimension in UsageOrder)
             {

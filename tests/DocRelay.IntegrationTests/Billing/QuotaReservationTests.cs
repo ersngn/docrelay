@@ -1,6 +1,7 @@
 using System.Data.Common;
 using DocRelay.Billing.Contracts;
 using DocRelay.Billing.Infrastructure.Persistence;
+using DocRelay.Billing.Infrastructure.Quotas;
 using DocRelay.BuildingBlocks.Infrastructure.Persistence;
 using DocRelay.IntegrationTests.Database;
 using DocRelay.IntegrationTests.Identity;
@@ -226,7 +227,7 @@ public sealed class QuotaReservationTests(PostgresFixture fixture) : IAsyncLifet
 
         Assert.Equal(["c:c:x", "c:p:seats", "p:seats", "r:c:x", "r:p:seats"], await Admin.ColumnAsync<string>(_kit.Db,
             "SELECT operation_key FROM billing.usage_ledger WHERE workspace_id = $1 AND length(operation_key) < 20 ORDER BY operation_key COLLATE \"C\"", workspace));
-        foreach (var bad in new[] { new string('k', 177), "", "has space", "ünicode", "semi;colon" })
+        foreach (var bad in new[] { new string('k', 177), "", "has space", "ünicode", "semi;colon", "k\n", new string('k', 176) + "\n", "k\r", "\nk" })
         {
             await Assert.ThrowsAsync<ArgumentException>(() => ReserveAsync(workspace, QuotaDimension.StorageBytes, bad, 1));
         }
@@ -252,6 +253,65 @@ public sealed class QuotaReservationTests(PostgresFixture fixture) : IAsyncLifet
         await Assert.ThrowsAnyAsync<ArgumentException>(() => ReserveAsync(workspace, (QuotaDimension)99, "undefined"));
         await Assert.ThrowsAnyAsync<ArgumentException>(() => ReserveAsync(workspace, QuotaDimension.StorageBytes, "undefined-admission", 1, (UsageAdmission)99));
         Assert.Equal((1L, 1L, 3L, 0L, 1L), await BillingFixtures.RowsAsync(_kit.Db, workspace));
+    }
+
+    /// <summary>
+    /// QR-15 (code review M-3): several port calls in one unit of work, as a multi-step command would make: reserve, the same key
+    /// again (AlreadyApplied), commit, release, then a new key; the counters and the ledger stay exact. Exceeded and
+    /// NotProvisioned write nothing at all (no ledger row, no counter version change); an expired reservation (D02's state) can be
+    /// neither reserved again, committed nor released.
+    /// </summary>
+    [Fact]
+    public async Task QR_15_several_calls_in_one_unit_of_work_and_refusals_that_write_nothing()
+    {
+        var workspace = await ProvisionedAsync();
+        var outcomes = await _kit.InUnitOfWorkAsync(workspace, async (port, _, ct) =>
+        {
+            var request = new UsageReservationRequest(QuotaDimension.Seats, UsageAdmission.NewStart, Resource, "one", 1);
+            var first = await port.ReserveAsync(request, ct);
+            var again = await port.ReserveAsync(request, ct);
+            var committed = await port.CommitAsync("one", ct);
+            var released = await port.ReleaseAsync("one", ct);
+            var next = await port.ReserveAsync(request with { OperationKey = "two" }, ct);
+            return (first.Result, again.Result, first.ReservationId == again.ReservationId, committed, released, next.Result);
+        });
+        Assert.Equal((ReservationResult.Reserved, ReservationResult.AlreadyApplied, true, true, true, ReservationResult.Reserved), outcomes);
+        Assert.Equal("1/1", await CountersAsync(workspace, "seats"));
+        await AssertLedgerMatchesCountersAsync(workspace);
+
+        // Refusals write nothing: fill the seats, then Exceeded; NotProvisioned in an unprovisioned workspace.
+        Assert.Equal(ReservationResult.Reserved, (await ReserveAsync(workspace, QuotaDimension.Seats, "three")).Result);
+        const string State = "SELECT (SELECT count(*) FROM billing.usage_ledger WHERE workspace_id = $1) || '|' || (SELECT sum(version) FROM billing.usage_accounts WHERE workspace_id = $1)";
+        var before = await Admin.ScalarAsync<string>(_kit.Db, State, workspace);
+        Assert.Equal(ReservationResult.Exceeded, (await ReserveAsync(workspace, QuotaDimension.Seats, "four")).Result);
+        Assert.Equal(before, await Admin.ScalarAsync<string>(_kit.Db, State, workspace));
+        var (_, bare) = await _kit.WorkspaceAsync();
+        Assert.Equal(ReservationResult.NotProvisioned, (await ReserveAsync(bare, QuotaDimension.StorageBytes, "nothing", 5)).Result);
+        Assert.Equal((0L, 0L, 0L, 0L, 0L), await BillingFixtures.RowsAsync(_kit.Db, bare));
+
+        // An expired reservation (D02 sets the state; B01 has no expiry) is terminal for this port.
+        Assert.Equal(ReservationResult.Reserved, (await ReserveAsync(workspace, QuotaDimension.StorageBytes, "exp", 9)).Result);
+        await Admin.ExecAsync(_kit.Db, "UPDATE billing.usage_reservations SET status = 'expired' WHERE workspace_id = $1 AND idempotency_key = 'exp'", workspace);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => ReserveAsync(workspace, QuotaDimension.StorageBytes, "exp", 9));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => CommitAsync(workspace, "exp"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => ReleaseAsync(workspace, "exp"));
+    }
+
+    /// <summary>
+    /// QR-16 (code review M-3): the bound is overflow-safe at the extreme. With a storage limit of <see cref="long.MaxValue"/> and
+    /// the 10 % allowance, limit × basis points exceeds 64 bits; the port still reserves 10¹⁵ correctly.
+    /// </summary>
+    [Fact]
+    public async Task QR_16_the_bound_is_exact_at_the_largest_limit()
+    {
+        var workspace = await ProvisionedAsync();
+        await Admin.ExecAsync(_kit.Db, "UPDATE billing.entitlements SET storage_limit_bytes = 9223372036854775807 WHERE workspace_id = $1", workspace);
+        Assert.Equal(ReservationResult.Reserved,
+            (await ReserveAsync(workspace, QuotaDimension.StorageBytes, "big", UsageReservations.MaxQuantity, UsageAdmission.ExistingDelivery)).Result);
+        Assert.Equal(ReservationResult.Reserved,
+            (await ReserveAsync(workspace, QuotaDimension.StorageBytes, "big-2", UsageReservations.MaxQuantity)).Result);
+        Assert.Equal($"0/{2 * UsageReservations.MaxQuantity}", await CountersAsync(workspace, "storage_bytes"));
+        await AssertLedgerMatchesCountersAsync(workspace);
     }
 
     /// <summary>
