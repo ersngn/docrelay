@@ -27,12 +27,17 @@ public sealed partial class EntitlementArchitectureTests
         Assert.Equal("DocRelay.Billing.Contracts", contracts.GetName().Name);
         Assert.DoesNotContain(contracts.GetReferencedAssemblies(), static a => a.Name!.StartsWith("DocRelay.", StringComparison.Ordinal));
         Assert.Equal(
-            ["AssemblyReference", nameof(EntitlementDecision), nameof(EntitlementDimension), nameof(IEntitlementQuery)],
+            // B01-T02 (design §5.6) adds the quota contract: plain enums, sealed records and one interface (ADR-019 §2.4).
+            ["AssemblyReference", nameof(EntitlementDecision), nameof(EntitlementDimension), nameof(IEntitlementQuery), nameof(IUsageReservations),
+             nameof(QuotaDimension), nameof(ReservationResult), nameof(UsageAdmission), nameof(UsageReservationOutcome), nameof(UsageReservationRequest)],
             contracts.GetExportedTypes().Select(static t => t.Name).Order(StringComparer.Ordinal));
         Assert.True(typeof(EntitlementDecision).IsEnum);
         Assert.True(typeof(EntitlementDimension) is { IsSealed: true, IsClass: true });
         Assert.Empty(typeof(EntitlementDimension).GetConstructors(BindingFlags.Public | BindingFlags.Instance));
         Assert.True(typeof(IEntitlementQuery).IsInterface);
+        Assert.True(typeof(IUsageReservations).IsInterface);
+        Assert.All(new[] { typeof(QuotaDimension), typeof(UsageAdmission), typeof(ReservationResult) }, static t => Assert.True(t.IsEnum));
+        Assert.All(new[] { typeof(UsageReservationRequest), typeof(UsageReservationOutcome) }, static t => Assert.True(t is { IsSealed: true, IsClass: true }));
     }
 
     [Fact]

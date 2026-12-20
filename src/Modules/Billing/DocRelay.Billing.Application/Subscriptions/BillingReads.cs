@@ -16,6 +16,15 @@ public sealed record GetSubscriptionQuery(Guid WorkspaceId) : IQuery<Subscriptio
 /// <summary>listEligiblePrices (BUS-18, <c>billing.read</c>).</summary>
 public sealed record ListEligiblePricesQuery(Guid WorkspaceId, PageRequest Page) : IQuery<Page<PriceDetails>>;
 
+/// <summary>getUsage (BUS-18, BUS-01, <c>billing.usage</c>): the authoritative counters of the workspace.</summary>
+public sealed record GetUsageQuery(Guid WorkspaceId) : IQuery<UsageDetails>;
+
+/// <summary>One <c>UsageItem</c>: the entitlement limit and the committed and reserved counters of a dimension.</summary>
+public sealed record UsageItemDetails(string Dimension, long Limit, long Committed, long Reserved);
+
+/// <summary>The <c>UsageView</c> fields: no items when the workspace is unprovisioned; <see cref="AsOf"/> is the database time.</summary>
+public sealed record UsageDetails(IReadOnlyList<UsageItemDetails> Items, DateTimeOffset AsOf);
+
 /// <summary>The stored state of the workspace's open subscription and the database time read with it.</summary>
 public sealed record SubscriptionSnapshot(
     Guid Id, string Status, Guid PriceId, string Region, DateTimeOffset PeriodEnd, DateTimeOffset? TrialEnd, DateTimeOffset? EndedAt,
@@ -44,20 +53,30 @@ public interface IBillingReadStore
     /// (amount, id) after <paramref name="after"/>.
     /// </summary>
     Task<IReadOnlyList<PriceDetails>> ListEligiblePricesAsync(string region, KeysetPosition? after, int take, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The three counters with their entitlement limits, in the order seats, active collections, storage, read in one statement,
+    /// and the database time read after it (<c>asOf</c>); no items when there is no entitlement.
+    /// </summary>
+    Task<UsageDetails> ReadUsageAsync(CancellationToken cancellationToken);
 }
 
 /// <summary>
-/// The <c>billing.read</c> authorizer (permission matrix: Owner, Admin): the caller's current membership, read through
+/// The <c>billing.read</c> and <c>billing.usage</c> authorizer (permission matrix: Owner, Admin): the caller's current membership, read through
 /// <see cref="IWorkspaceAccessQuery"/>, must be active in an active workspace (else 404: non-member, inactive member, suspended
 /// or foreign workspace) and its role Owner or Admin (else 403). An explicit role list, never <c>MayWrite</c> (AZ-1).
 /// </summary>
 public sealed class BillingReadAuthorizer(IWorkspaceAccessQuery access)
-    : IRequestAuthorizer<GetSubscriptionQuery>, IRequestAuthorizer<ListEligiblePricesQuery>
+    : IRequestAuthorizer<GetSubscriptionQuery>, IRequestAuthorizer<ListEligiblePricesQuery>, IRequestAuthorizer<GetUsageQuery>
 {
     public Task<AuthorizationDecision> AuthorizeAsync(GetSubscriptionQuery request, ICurrentActor actor, CancellationToken cancellationToken) =>
         DecideAsync(request?.WorkspaceId, cancellationToken);
 
     public Task<AuthorizationDecision> AuthorizeAsync(ListEligiblePricesQuery request, ICurrentActor actor, CancellationToken cancellationToken) =>
+        DecideAsync(request?.WorkspaceId, cancellationToken);
+
+    /// <summary><c>billing.usage</c> has the same roles as <c>billing.read</c> (Owner, Admin; permission matrix).</summary>
+    public Task<AuthorizationDecision> AuthorizeAsync(GetUsageQuery request, ICurrentActor actor, CancellationToken cancellationToken) =>
         DecideAsync(request?.WorkspaceId, cancellationToken);
 
     /// <summary>The roles of <c>billing.read</c> and <c>billing.usage</c> (API Specification §permissions).</summary>
@@ -138,6 +157,16 @@ public sealed class ListEligiblePricesHandler(IBillingReadStore store, ICursorPr
 
         var rows = await store.ListEligiblePricesAsync(region, start.Value, query.Page.Limit + 1, cancellationToken).ConfigureAwait(false);
         return CursorPaging.ToPage(rows, query.Page.Limit, static p => PricePosition.Of(p.AmountMinor, p.Id), cursors, binding);
+    }
+}
+
+/// <summary>getUsage (design §5.8): the counters as they are, read-only; <c>items: []</c> when unprovisioned.</summary>
+public sealed class GetUsageHandler(IBillingReadStore store) : IQueryHandler<GetUsageQuery, UsageDetails>
+{
+    public async Task<Result<UsageDetails>> HandleAsync(GetUsageQuery query, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        return await store.ReadUsageAsync(cancellationToken).ConfigureAwait(false);
     }
 }
 

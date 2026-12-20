@@ -12,8 +12,8 @@ namespace DocRelay.Billing.Infrastructure.Persistence;
 /// <summary>
 /// Billing-owned persistence of trial provisioning and the billing reads (B01 design §5.3, §5.8), through
 /// <see cref="BillingDbContext"/>: provisioning joins the delivery's tenant unit of work; the reads run in the request's tenant
-/// transaction of the authorized workspace. It touches <c>billing.*</c> only (AR-1). Raw SQL (inventory): RS-53
-/// <see cref="ClockAsync"/>, <c>clock_timestamp()</c>. Every write is an EF insert of a column set the runtime role is granted;
+/// transaction of the authorized workspace. It touches <c>billing.*</c> only (AR-1). The database time comes from
+/// <see cref="BillingClock"/> (RS-53). Every write is an EF insert of a column set the runtime role is granted;
 /// no row is updated or deleted here.
 /// </summary>
 internal sealed class BillingStore(BillingDbContext db, ITenantUnitOfWork unitOfWork, IWorkspaceScope scope)
@@ -55,12 +55,9 @@ internal sealed class BillingStore(BillingDbContext db, ITenantUnitOfWork unitOf
     public async Task<DateTimeOffset> NowAsync(CancellationToken cancellationToken)
     {
         _ = WorkspaceId;
-        return await db.ExecuteInTenantTransactionAsync(ct => ClockAsync(db, ct), cancellationToken).ConfigureAwait(false);
+        return await db.ExecuteInTenantTransactionAsync(ct => BillingClock.NowAsync(db, ct), cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>RS-53: the database time (standards §14), read inside the current tenant transaction.</summary>
-    private static Task<DateTimeOffset> ClockAsync(BillingDbContext db, CancellationToken cancellationToken) =>
-        db.Database.SqlQuery<DateTimeOffset>($"SELECT clock_timestamp() AS \"Value\"").SingleAsync(cancellationToken);
 
     public async Task InsertTrialAsync(TrialPrice price, DateTimeOffset now, CancellationToken cancellationToken)
     {
@@ -138,7 +135,7 @@ internal sealed class BillingStore(BillingDbContext db, ITenantUnitOfWork unitOf
                 return null;
             }
 
-            var now = await ClockAsync(db, ct).ConfigureAwait(false);
+            var now = await BillingClock.NowAsync(db, ct).ConfigureAwait(false);
             return new SubscriptionSnapshot(row.Id, row.Status, row.PriceId, row.Region, row.PeriodEnd, row.TrialEnd, row.EndedAt,
                 row.CancelAtPeriodEnd, row.GraceUntil, row.Version, now);
         }, cancellationToken).ConfigureAwait(false);
@@ -149,7 +146,7 @@ internal sealed class BillingStore(BillingDbContext db, ITenantUnitOfWork unitOf
         _ = ReadScope;
         return await db.ExecuteInTenantTransactionAsync(async ct =>
         {
-            var now = await ClockAsync(db, ct).ConfigureAwait(false);
+            var now = await BillingClock.NowAsync(db, ct).ConfigureAwait(false);
             var query =
                 from price in db.Prices.AsNoTracking()
                 join version in db.PlanVersions.AsNoTracking() on price.PlanVersionId equals version.Id
@@ -170,6 +167,34 @@ internal sealed class BillingStore(BillingDbContext db, ITenantUnitOfWork unitOf
             return (IReadOnlyList<PriceDetails>)rows;
         }, cancellationToken).ConfigureAwait(false);
     }
+
+    public async Task<UsageDetails> ReadUsageAsync(CancellationToken cancellationToken)
+    {
+        _ = ReadScope;
+        return await db.ExecuteInTenantTransactionAsync(async ct =>
+        {
+            var rows = await (
+                    from e in db.Entitlements.AsNoTracking()
+                    from a in db.UsageAccounts.AsNoTracking()
+                    select new { a.Dimension, a.Committed, a.Reserved, e.SeatLimit, e.ActiveCollectionLimit, e.StorageLimitBytes })
+                .ToListAsync(ct).ConfigureAwait(false);
+            var now = await BillingClock.NowAsync(db, ct).ConfigureAwait(false); // after the read: asOf is never older than the data
+            var items = new List<UsageItemDetails>(3);
+            foreach (var dimension in UsageOrder)
+            {
+                if (rows.SingleOrDefault(r => r.Dimension == dimension) is { } r)
+                {
+                    long limit = dimension switch { "seats" => r.SeatLimit, "active_collections" => r.ActiveCollectionLimit, _ => r.StorageLimitBytes };
+                    items.Add(new UsageItemDetails(dimension, limit, r.Committed, r.Reserved));
+                }
+            }
+
+            return new UsageDetails(items, now);
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>The dimension order of getUsage and of the quota lock order (design §5.7): an explicit list, never enum values.</summary>
+    internal static readonly string[] UsageOrder = ["seats", "active_collections", "storage_bytes"];
 
     private static UsageAccountRow Account(Guid workspaceId, string dimension, long committed, DateTimeOffset now) => new()
     {

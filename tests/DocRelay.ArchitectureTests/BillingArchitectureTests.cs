@@ -78,6 +78,12 @@ public sealed partial class BillingArchitectureTests
             .ToList();
         Assert.Equal(["DocRelay.Workspaces.Infrastructure:WorkspaceBillingProfileQuery"], implementations);
 
+        // B01-T02: the quota port is implemented only by Billing (ADR-019 §2.5.1).
+        var quota = typeof(DocRelay.Billing.Contracts.IUsageReservations);
+        Assert.Equal(["DocRelay.Billing.Infrastructure:UsageReservations"], Assemblies.SelectMany(static a => a.GetTypes())
+            .Where(t => t is { IsClass: true, IsAbstract: false } && quota.IsAssignableFrom(t))
+            .Select(static t => $"{t.Assembly.GetName().Name}:{t.Name}"));
+
         var context = Billing.Single(static a => a.GetName().Name == "DocRelay.Billing.Infrastructure")
             .GetType("DocRelay.Billing.Infrastructure.Persistence.BillingDbContext", throwOnError: true)!;
         Assert.DoesNotContain(context.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly),

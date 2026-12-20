@@ -24,6 +24,8 @@ public sealed class BillingApiTests(PostgresFixture fixture) : IAsyncLifetime
 
     private static string SubscriptionPath(Guid workspaceId) => $"/workspaces/{workspaceId:D}/billing/subscription";
 
+    private static string UsagePath(Guid workspaceId) => $"/workspaces/{workspaceId:D}/billing/usage";
+
     private static string PricesPath(Guid workspaceId, string? query = null) => $"/workspaces/{workspaceId:D}/billing/prices{query}";
 
     private static Task<HttpResponseMessage> GetAsync(SessionBrowser browser, string path, string? language = null) =>
@@ -250,7 +252,7 @@ public sealed class BillingApiTests(PostgresFixture fixture) : IAsyncLifetime
         var outsider = await _kit.Workspaces.SignedInUserAsync(_kit.Host);
         var anonymous = await SessionBrowser.OpenAsync(_kit.Host);
 
-        foreach (var path in new[] { SubscriptionPath(workspace), PricesPath(workspace) })
+        foreach (var path in new[] { SubscriptionPath(workspace), PricesPath(workspace), UsagePath(workspace) })
         {
             foreach (var (browser, expected, code) in new (SessionBrowser, HttpStatusCode, string?)[]
                      {
@@ -274,13 +276,48 @@ public sealed class BillingApiTests(PostgresFixture fixture) : IAsyncLifetime
         }
     }
 
-    /// <summary>AZ-2 (I-B8): the Owner of a suspended workspace gets 404 on both operations.</summary>
+    /// <summary>
+    /// GU-1 (FR-064, design §5.8): getUsage is <c>items: []</c> for an unprovisioned workspace; for a trial it lists seats, active
+    /// collections and storage (that order) with the entitlement limit and the authoritative committed and reserved counters,
+    /// including an open reservation; <c>asOf</c> is the database time; <c>no-store</c>; exactly the UsageView fields.
+    /// </summary>
+    [Fact]
+    public async Task GU_1_getUsage_reports_the_limits_and_counters_of_the_workspace()
+    {
+        var (owner, workspace) = await _kit.WorkspaceAsync();
+        using (var empty = await GetAsync(owner.Browser, UsagePath(workspace)))
+        {
+            Assert.Equal(HttpStatusCode.OK, empty.StatusCode);
+            var body = await WorkspaceTestKit.JsonAsync(empty);
+            Assert.Equal(["items", "asOf"], body.EnumerateObject().Select(static p => p.Name));
+            Assert.Equal(0, body.GetProperty("items").GetArrayLength());
+        }
+
+        Assert.True((await _kit.DeliverAsync(workspace)).IsSuccess);
+        await _kit.InUnitOfWorkAsync(workspace, (port, _, ct) => port.ReserveAsync(
+            new DocRelay.Billing.Contracts.UsageReservationRequest(DocRelay.Billing.Contracts.QuotaDimension.StorageBytes,
+                DocRelay.Billing.Contracts.UsageAdmission.NewStart, Guid.CreateVersion7(), "gu-1", 1234), ct));
+        var before = await Admin.ScalarAsync<DateTime>(_kit.Db, "SELECT clock_timestamp()");
+        using var usage = await GetAsync(owner.Browser, UsagePath(workspace), "tr");
+        Assert.Equal(HttpStatusCode.OK, usage.StatusCode);
+        Assert.Contains("no-store", usage.Headers.CacheControl?.ToString() ?? "", StringComparison.Ordinal);
+        var view = await WorkspaceTestKit.JsonAsync(usage);
+        Assert.Equal(["seats|3|1|0", "active_collections|75|0|0", "storage_bytes|25000000000|0|1234"], view.GetProperty("items").EnumerateArray()
+            .Select(static i =>
+            {
+                Assert.Equal(["dimension", "limit", "committed", "reserved"], i.EnumerateObject().Select(static p => p.Name));
+                return $"{i.GetProperty("dimension").GetString()}|{i.GetProperty("limit").GetInt64()}|{i.GetProperty("committed").GetInt64()}|{i.GetProperty("reserved").GetInt64()}";
+            }));
+        Assert.True(view.GetProperty("asOf").GetDateTimeOffset().UtcDateTime >= before);
+    }
+
+    /// <summary>AZ-2 (I-B8): the Owner of a suspended workspace gets 404 on every billing read.</summary>
     [Fact]
     public async Task AZ_2_a_suspended_workspace_is_404_even_for_its_owner()
     {
         var (owner, workspace) = await ProvisionedAsync();
         await Admin.ExecAsync(_kit.Db, "UPDATE workspace.workspaces SET status = 'suspended' WHERE id = $1", workspace);
-        foreach (var path in new[] { SubscriptionPath(workspace), PricesPath(workspace) })
+        foreach (var path in new[] { SubscriptionPath(workspace), PricesPath(workspace), UsagePath(workspace) })
         {
             using var response = await GetAsync(owner.Browser, path);
             Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
