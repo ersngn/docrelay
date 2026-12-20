@@ -1,4 +1,5 @@
 using DocRelay.Billing.Application.Trials;
+using DocRelay.Billing.Contracts;
 using DocRelay.BuildingBlocks.Application.Messaging;
 using DocRelay.BuildingBlocks.Application.Results;
 using DocRelay.BuildingBlocks.Application.Tenancy;
@@ -109,6 +110,29 @@ internal sealed class BillingTestKit : IAsyncDisposable
             }
 
             return result.IsSuccess ? TransactionOutcome.Commit(result) : TransactionOutcome.Rollback(result);
+        }, Ct);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="work"/> with the quota port (and the scope's services) in one tenant unit of work of
+    /// <paramref name="host"/> (default: the kit's host) scoped to <paramref name="workspaceId"/>, as a gated command would.
+    /// It commits unless <paramref name="rollback"/>; <paramref name="beforeCommit"/> runs after the work, before the commit.
+    /// </summary>
+    public async Task<T> InUnitOfWorkAsync<T>(Guid workspaceId, Func<IUsageReservations, IServiceProvider, CancellationToken, Task<T>> work,
+        bool rollback = false, Func<Task>? beforeCommit = null, TestApiHost? host = null)
+    {
+        using var scope = (host ?? Host).Services.CreateScope();
+        scope.ServiceProvider.GetRequiredService<WorkspaceScope>().Enter(workspaceId);
+        var port = scope.ServiceProvider.GetRequiredService<IUsageReservations>();
+        return await scope.ServiceProvider.GetRequiredService<ITenantUnitOfWork>().ExecuteAsync(async ct =>
+        {
+            var result = await work(port, scope.ServiceProvider, ct);
+            if (beforeCommit is not null)
+            {
+                await beforeCommit();
+            }
+
+            return rollback ? TransactionOutcome.Rollback(result) : TransactionOutcome.Commit(result);
         }, Ct);
     }
 

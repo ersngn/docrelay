@@ -357,6 +357,9 @@ public sealed partial class BackendStandardsTests
             // B01-T01: trial provisioning's inserts, inside ExecuteInTenantTransactionAsync work joined to the delivery job's
             // CompleteJob unit of work (it refuses to run without an active one).
             "DocRelay.Billing.Infrastructure.Persistence.BillingStore",
+            // B01-T02: the reservation and ledger inserts, inside ExecuteInTenantTransactionAsync work joined to the caller's tenant
+            // unit of work (it refuses to run without an active one).
+            "DocRelay.Billing.Infrastructure.Quotas.UsageReservations",
             "DocRelay.BuildingBlocks.Infrastructure.ControlPlane.ControlPlaneTransaction",
             "DocRelay.BuildingBlocks.Infrastructure.Jobs.OutboxPublishJob",
             "DocRelay.BuildingBlocks.Infrastructure.Messaging.Outbox",

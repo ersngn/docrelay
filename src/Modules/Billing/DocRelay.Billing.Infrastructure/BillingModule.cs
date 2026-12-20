@@ -3,6 +3,7 @@ using DocRelay.Billing.Application.Trials;
 using DocRelay.Billing.Contracts;
 using DocRelay.Billing.Infrastructure.Entitlements;
 using DocRelay.Billing.Infrastructure.Persistence;
+using DocRelay.Billing.Infrastructure.Quotas;
 using DocRelay.BuildingBlocks.Application.Pagination;
 using DocRelay.BuildingBlocks.Infrastructure.Cqrs;
 using DocRelay.BuildingBlocks.Infrastructure.Messaging;
@@ -17,7 +18,8 @@ namespace DocRelay.Billing.Infrastructure;
 /// <summary>
 /// Composition of the Billing module (B01-T01): the tenant context, the production entitlement provider
 /// (<see cref="SubscriptionEntitlementQuery"/>, replacing ENT-00's default), the <c>billing.trial-provisioning</c> consumer of
-/// <see cref="WorkspaceCreated"/>, and getSubscription and listEligiblePrices with their <c>billing.read</c> authorizer.
+/// <see cref="WorkspaceCreated"/>, getSubscription and listEligiblePrices (<c>billing.read</c>), and (B01-T02) the quota
+/// reservation port and getUsage (<c>billing.usage</c>).
 /// Nothing connects at startup.
 /// </summary>
 public sealed class BillingModule : IModule
@@ -53,5 +55,11 @@ public sealed class BillingModule : IModule
         services.AddRequestAuthorizer<GetSubscriptionQuery, BillingReadAuthorizer>();
         services.AddQueryHandler<ListEligiblePricesQuery, Page<PriceDetails>, ListEligiblePricesHandler>();
         services.AddRequestAuthorizer<ListEligiblePricesQuery, BillingReadAuthorizer>();
+
+        // B01-T02 (design §5.6, §5.8): the quota reservation port (no production caller yet; each consumer story adds its own)
+        // and getUsage.
+        services.AddScoped<IUsageReservations, UsageReservations>();
+        services.AddQueryHandler<GetUsageQuery, UsageDetails, GetUsageHandler>();
+        services.AddRequestAuthorizer<GetUsageQuery, BillingReadAuthorizer>();
     }
 }

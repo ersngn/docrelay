@@ -83,7 +83,7 @@ public sealed class ApiHostTests(WebApplicationFactory<ApiEntryPoint> factory) :
         Assert.Equal(global::DocRelay.Identity.Endpoints.Sessions.BusinessSessionAuthenticationHandler.SchemeName, defaultScheme?.Name);
         Assert.Equal(
             // W01 adds the three Workspaces operations, C01 the six Contacts operations, T02 the nine Templates operations, T03
-            // three more, W02 the three workspace settings operations and B01 the two billing reads
+            // three more, W02 the three workspace settings operations and B01 the three billing reads
             // (authenticated: none is in the anonymous list below). Ordinal order.
             ["DELETE /api/v1/auth/session",
              "GET /api/v1/auth/csrf",
@@ -92,6 +92,7 @@ public sealed class ApiHostTests(WebApplicationFactory<ApiEntryPoint> factory) :
              "GET /api/v1/workspaces/{workspaceId:guid}",
              "GET /api/v1/workspaces/{workspaceId:guid}/billing/prices",
              "GET /api/v1/workspaces/{workspaceId:guid}/billing/subscription",
+             "GET /api/v1/workspaces/{workspaceId:guid}/billing/usage",
              "GET /api/v1/workspaces/{workspaceId:guid}/contacts/",
              "GET /api/v1/workspaces/{workspaceId:guid}/contacts/{contactId:guid}",
              "GET /api/v1/workspaces/{workspaceId:guid}/settings",
