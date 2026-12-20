@@ -173,6 +173,25 @@
       ],
       "verification": "Post-merge main push runs: 50485467342 on 5e4307e (W02-T01; full cross-stack), 50492730235 on 777c9dd (W02-T02), 50495409933 on 6ff17a5 (W02-T03), CI gate success. Each merge tree equals its reviewed head (dd9c284, c14febf, a89e6a9). PR CI: #79 50481510284 and 50485459746; #80 50490905253 and 50492720558; #81 50494193915 and 50495400486. Negative controls: W02-T01 17/17, W02-T02 9/9, W02-T03 3/3.",
       "laterNote": "Not closed by W02: K01 obligations (materialize the applicable defaults when a collection is created; no activated collection, link, reminder, delivery or retention path reads workspace settings, time zone or locale; ADR-023 decision 7); N02 (the reminder validation port by dependency inversion, the same answer for unknown and foreign ids, default-policy removal); P01/D-03 (retention editing only with an approved range); W03/W04 and H04 (the lock order registry → membership → settings, registry locks FOR NO KEY UPDATE only, no runtime UPDATE of status; ADR-023 decision 8); production readiness (T02.md §22.16 and T02-T01.md §21.3, including O-1/GW-1) and R-4 before production release; follow-ups: the shell marks Home current on every workspace sub-page; TJ16's 404 assertions (T03-T03 L-1)."
+    },
+    "B01": {
+      "evidence": "docs/evidence/B01.md",
+      "pr": "#89, #90, #91",
+      "mergedCommit": "03b455a5b4fef99243c0df9f33fe68d0b3538989",
+      "taskPrs": {
+        "B01-T01": "#89 fd6e2d8fc869e66034d27b32ea76cbc4ee5b173d",
+        "B01-T02": "#90 2a17e920740ff2afe69583aca5886a21198bac40",
+        "B01-T03": "#91 03b455a5b4fef99243c0df9f33fe68d0b3538989"
+      },
+      "scope": "Owner-approved B01 design (revision 3, 2026-12-20, c1fe20d; OD-B01-1..8; ADR-015 amendment A10): the Billing migration (global unpublished, inactive catalogue; tenant subscriptions, entitlements, usage accounts, reservations and ledger under RLS); one 14-day internal trial per workspace from WorkspaceCreated (billing.trial-provisioning; region TR/TRY or global/USD from the declared billing country); SubscriptionEntitlementQuery replacing NoEntitlementQuery (fail closed after the trial); getSubscription and listEligiblePrices (empty for the inactive catalogue); IUsageReservations reserve/commit/release under row locks with the bounded existing-delivery allowance and the port-enforced dimension order seats → active collections → storage; getUsage; BUS-18 Billing & usage and the workspace home usage card (Owner/Admin; TR/EN). No checkout, live price, payment provider, webhook, contract change or commercial gate.",
+      "criteria": [
+        "14 gün trial seeded price ile oluşur — B01-T01: PV-0..PV-7 (the real Worker path; one trial ever; fail-closed); B01-T03 BL1",
+        "TR TRY ve global USD uygun ülke ile seçilir — B01-T01: PV-1, PV-4, RG-1, PR-2 (declared country only; not verified for paid activation, B03)",
+        "Reserved/committed kota race safe — B01-T02: QR-1, QR-2, QR-4, QR-5, QR-7, QR-9, QR-11..QR-16, LK-2, TI-2; B01-T03: QR-3, QR-6, QR-10, LK-1 (with a reversed-order 40P01 control), LK-3, LK-4",
+        "Mevcut teslim politikası yeni activation'dan ayrılır — B01's half: QR-2 and AT10-B; the send and upload paths are K02's and D02's (AT-10, API-07 shared)"
+      ],
+      "verification": "Post-merge main push runs: 50612604232 on fd6e2d8 (B01-T01), 50623609808 on 2a17e92 (B01-T02), 50645082687 on 03b455a (B01-T03), CI gate success. Each merge tree equals its reviewed head (1ae9b5e, b1e68f4, 5293853). PR CI: #89 50606254036, 50608384231, 50609410663, 50610384814; #90 50615632963, 50616725116; #91 50640375288. Negative controls: B01-T01 15/15, B01-T02 11/11, B01-T03 11/11.",
+      "laterNote": "Not closed by B01: RECON-01 (consumer backfill and pre-B01 reconciliation, a mandatory gate before the first deployment outside development; ADR-015 A10); B03 (non-trial statuses, grace, CreateCheckout, SubscriptionChanged, a verified invoice country, a possible SubscriptionView amendment, the B01-T01 §7 review handoffs); the quota consumers W03, K02, K04, K05, D02 (AT-10 and API-07 end to end); ADR019-T01 before W03 (the Billing ↔ Workspaces component); H01 (the usage card on the dashboard); production readiness including O-1 and R-4; the TJ16 follow-up; every commercial gate (0/2, 0/13)."
     }
   },
   "blocked": {},
