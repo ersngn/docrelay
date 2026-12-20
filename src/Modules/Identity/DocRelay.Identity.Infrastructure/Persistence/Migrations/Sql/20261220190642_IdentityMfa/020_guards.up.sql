@@ -39,8 +39,10 @@ BEGIN
     END IF;
   END LOOP;
   -- Attempts and failures never decrease (a budget only within its window).
-  IF TG_TABLE_NAME = 'mfa_challenges' AND NEW.failed_attempts < OLD.failed_attempts THEN
-    RAISE EXCEPTION 'identity.mfa_challenges: failed_attempts cannot decrease' USING ERRCODE = 'check_violation';
+  IF TG_TABLE_NAME = 'mfa_challenges' THEN
+    IF NEW.failed_attempts < OLD.failed_attempts THEN
+      RAISE EXCEPTION 'identity.mfa_challenges: failed_attempts cannot decrease' USING ERRCODE = 'check_violation';
+    END IF;
   END IF;
   RETURN NEW;
 END
