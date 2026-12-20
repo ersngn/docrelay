@@ -38,7 +38,8 @@ internal sealed class BillingStore(BillingDbContext db, ITenantUnitOfWork unitOf
     public async Task<TrialPrice?> FindTrialPriceAsync(string region, DateTimeOffset now, CancellationToken cancellationToken)
     {
         _ = WorkspaceId;
-        // Provisioning does not filter on plans.active (OD-B01-1 b): the trial references a real seeded price.
+        // Provisioning does not filter on plans.active or published_at (OD-B01-1 b; deliberate, design §5.3 step 4): the trial
+        // references the real, unpublished seeded price, valid now. Listing eligibility is a separate rule (listEligiblePrices).
         var query =
             from price in db.Prices.AsNoTracking()
             join version in db.PlanVersions.AsNoTracking() on price.PlanVersionId equals version.Id
@@ -153,7 +154,7 @@ internal sealed class BillingStore(BillingDbContext db, ITenantUnitOfWork unitOf
                 from price in db.Prices.AsNoTracking()
                 join version in db.PlanVersions.AsNoTracking() on price.PlanVersionId equals version.Id
                 join plan in db.Plans.AsNoTracking() on version.PlanId equals plan.Id
-                where plan.Active && version.PublishedAt <= now && price.Region == region
+                where plan.Active && version.PublishedAt != null && version.PublishedAt <= now && price.Region == region
                       && price.ValidFrom <= now && (price.ValidTo == null || price.ValidTo > now)
                 select new { price, version, plan };
             if (after is { } position)

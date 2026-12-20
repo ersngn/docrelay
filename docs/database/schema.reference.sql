@@ -777,7 +777,7 @@ CREATE TABLE billing.plan_versions (
   seat_limit integer NOT NULL,
   storage_limit_bytes bigint NOT NULL,
   features jsonb NOT NULL DEFAULT '{}'::jsonb,
-  published_at timestamptz NOT NULL,
+  published_at timestamptz, -- B01: NULL = unpublished hypothesis; listed only when set and not in the future
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (id),
   UNIQUE(plan_id,revision),

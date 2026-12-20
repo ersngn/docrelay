@@ -37,7 +37,11 @@ public sealed class PlanVersionRow
     /// <summary>Canonical JSON: <c>{"operations":[…],"storageOverageBasisPoints":n}</c> (design §5.2).</summary>
     public string Features { get; set; } = "";
 
-    public DateTimeOffset PublishedAt { get; set; }
+    /// <summary>
+    /// When the revision was published (offered), or null while it is an unpublished hypothesis (OD-B01-1 b: every seeded
+    /// revision). Only published revisions of active plans are listed; a trial may reference an unpublished revision.
+    /// </summary>
+    public DateTimeOffset? PublishedAt { get; set; }
 
     public DateTimeOffset CreatedAt { get; set; }
 

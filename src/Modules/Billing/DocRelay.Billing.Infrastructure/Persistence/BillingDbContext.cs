@@ -94,7 +94,7 @@ public sealed class BillingDbContext(DbContextOptions<BillingDbContext> options,
             e.Property(x => x.SeatLimit).HasColumnName("seat_limit").IsRequired();
             e.Property(x => x.StorageLimitBytes).HasColumnName("storage_limit_bytes").IsRequired();
             e.Property(x => x.Features).HasColumnName("features").HasColumnType("jsonb").IsRequired();
-            e.Property(x => x.PublishedAt).HasColumnName("published_at").IsRequired();
+            e.Property(x => x.PublishedAt).HasColumnName("published_at"); // null: unpublished (OD-B01-1 b)
             e.Property(x => x.CreatedAt).HasColumnName("created_at").ValueGeneratedNever();
             e.HasAlternateKey(x => new { x.PlanId, x.Revision }).HasName("uq_billing_plan_versions_revision");
             e.HasOne<PlanRow>().WithMany().HasForeignKey(x => x.PlanId).HasConstraintName("fk_billing_plan_versions_plan_id")

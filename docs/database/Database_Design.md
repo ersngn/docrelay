@@ -1193,7 +1193,7 @@ Immutable entitlement version
 | `seat_limit` | `integer` | Seats |
 | `storage_limit_bytes` | `bigint` | Storage quota |
 | `features` | `jsonb='{}'::jsonb` | Feature flags |
-| `published_at` | `timestamptz` | Effective catalog date |
+| `published_at` | `timestamptz?` | Effective catalog date; B01: null = unpublished hypothesis (the seed); listed only when set and not in the future |
 | `created_at` | `timestamptz=now()` | Oluşturma zamanı (UTC) |
 
 **Constraints:** `UNIQUE(plan_id,revision)`; `CHECK (revision>0 AND active_collection_limit>=0 AND seat_limit>=0 AND storage_limit_bytes>=0)`

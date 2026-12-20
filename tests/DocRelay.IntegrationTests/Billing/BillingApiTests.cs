@@ -37,42 +37,61 @@ public sealed class BillingApiTests(PostgresFixture fixture) : IAsyncLifetime
     }
 
     /// <summary>
-    /// Activates the seeded Business plan (OD-B01-1 keeps it inactive; this is a test catalogue state) and adds a published
-    /// revision 2 with TR prices 300, 100, 200, 200 (a tie) and one global price of 50. Returns the version id and the expected TR
-    /// order: those four and the seeded Business TR price (249000), by (amount, id) in PostgreSQL's uuid order.
-    /// <see cref="RestoreCatalogueAsync"/> undoes it.
+    /// A test catalogue state (OD-B01-1 keeps every plan inactive): the seeded Business and Professional plans are activated, and
+    /// Business gets a published revision 2 with TR prices 300, 100, 200, 200 (a tie) and one global price of 50. Rows that must
+    /// <b>never</b> be listed (code review M-1, security review M-1): the seeded, unpublished revision-1 prices of both active
+    /// plans; a published revision 2 of the still inactive Starter plan, with a valid TR price; a revision 3 published one hour
+    /// in the future, with a valid TR price; a revision-2 TR price valid only from one hour
+    /// ahead; and a revision-2 TR price that expired an hour ago. Returns the created versions and the expected TR order by
+    /// (amount, id) in PostgreSQL's uuid order. <see cref="RestoreCatalogueAsync"/> undoes it.
     /// </summary>
-    private async Task<(Guid Version, List<Guid> TrOrder)> ActiveTestCatalogueAsync()
+    private async Task<(Guid[] Versions, List<Guid> TrOrder)> ActiveTestCatalogueAsync()
     {
-        var version = Guid.CreateVersion7();
-        await Admin.ExecAsync(_kit.Db, "UPDATE billing.plans SET active = true WHERE id = $1", BillingCatalogueSeed.BusinessPlan);
-        await Admin.ExecAsync(_kit.Db, """
-            INSERT INTO billing.plan_versions (id, plan_id, revision, active_collection_limit, seat_limit, storage_limit_bytes, features, published_at, created_at)
-            VALUES ($1, $2, 2, 10, 2, 1000, $3::jsonb, clock_timestamp() - interval '1 day', clock_timestamp())
-            """, version, BillingCatalogueSeed.BusinessPlan, BillingCatalogueSeed.Features);
-        var tr = new List<(long Amount, Guid Id)> { (249_000, BillingCatalogueSeed.BusinessTr) };
+        var published = Guid.CreateVersion7();
+        var future = Guid.CreateVersion7();
+        var inactive = Guid.CreateVersion7();
+        await Admin.ExecAsync(_kit.Db, "UPDATE billing.plans SET active = true WHERE id = ANY ($1)",
+            (object)new[] { BillingCatalogueSeed.BusinessPlan, BillingCatalogueSeed.ProfessionalPlan });
+        foreach (var (version, plan, revision, publishedAt) in new[]
+                 {
+                     (published, BillingCatalogueSeed.BusinessPlan, 2, "clock_timestamp() - interval '1 day'"),
+                     (future, BillingCatalogueSeed.BusinessPlan, 3, "clock_timestamp() + interval '1 hour'"),
+                     (inactive, BillingCatalogueSeed.StarterPlan, 2, "clock_timestamp() - interval '1 day'"), // published, but Starter stays inactive
+                 })
+        {
+            await Admin.ExecAsync(_kit.Db, $"""
+                INSERT INTO billing.plan_versions (id, plan_id, revision, active_collection_limit, seat_limit, storage_limit_bytes, features, published_at, created_at)
+                VALUES ($1, $2, $3, 10, 2, 1000, $4::jsonb, {publishedAt}, clock_timestamp())
+                """, version, plan, revision, BillingCatalogueSeed.Features);
+        }
+
+        var tr = new List<(long Amount, Guid Id)>();
         foreach (var amount in new long[] { 300, 100, 200, 200 })
         {
             var id = Guid.CreateVersion7();
             tr.Add((amount, id));
-            await Admin.ExecAsync(_kit.Db, """
-                INSERT INTO billing.prices (id, plan_version_id, region, currency, interval_code, amount_minor, valid_from, created_at)
-                VALUES ($1, $2, 'tr', 'TRY', 'monthly', $3, clock_timestamp() - interval '1 day', clock_timestamp())
-                """, id, version, amount);
+            await PriceAsync(id, published, "tr", "TRY", amount, "clock_timestamp() - interval '1 day'", "NULL");
         }
 
-        await Admin.ExecAsync(_kit.Db, """
-            INSERT INTO billing.prices (id, plan_version_id, region, currency, interval_code, amount_minor, valid_from, created_at)
-            VALUES ($1, $2, 'global', 'USD', 'monthly', 50, clock_timestamp() - interval '1 day', clock_timestamp())
-            """, Guid.CreateVersion7(), version);
-        return (version, [.. tr.OrderBy(static t => t.Amount).ThenBy(static t => t.Id.ToString("D"), StringComparer.Ordinal).Select(static t => t.Id)]);
+        await PriceAsync(Guid.CreateVersion7(), published, "global", "USD", 50, "clock_timestamp() - interval '1 day'", "NULL");
+        await PriceAsync(Guid.CreateVersion7(), future, "tr", "TRY", 10, "clock_timestamp() - interval '1 day'", "NULL"); // unpublished revision
+        await PriceAsync(Guid.CreateVersion7(), inactive, "tr", "TRY", 40, "clock_timestamp() - interval '1 day'", "NULL"); // inactive plan
+        await PriceAsync(Guid.CreateVersion7(), published, "tr", "TRY", 20, "clock_timestamp() + interval '1 hour'", "NULL"); // not yet valid
+        await PriceAsync(Guid.CreateVersion7(), published, "tr", "TRY", 30, "clock_timestamp() - interval '2 days'", "clock_timestamp() - interval '1 hour'"); // expired
+        return ([published, future, inactive], [.. tr.OrderBy(static t => t.Amount).ThenBy(static t => t.Id.ToString("D"), StringComparer.Ordinal).Select(static t => t.Id)]);
     }
 
-    private async Task RestoreCatalogueAsync(Guid version)
+    private Task PriceAsync(Guid id, Guid version, string region, string currency, long amount, string validFrom, string validTo) =>
+        Admin.ExecAsync(_kit.Db, $"""
+            INSERT INTO billing.prices (id, plan_version_id, region, currency, interval_code, amount_minor, valid_from, valid_to, created_at)
+            VALUES ($1, $2, $3, $4, 'monthly', $5, {validFrom}, {validTo}, clock_timestamp())
+            """, id, version, region, currency, amount);
+
+    private async Task RestoreCatalogueAsync(Guid[] versions)
     {
-        await Admin.ExecAsync(_kit.Db, "DELETE FROM billing.prices WHERE plan_version_id = $1", version);
-        await Admin.ExecAsync(_kit.Db, "DELETE FROM billing.plan_versions WHERE id = $1", version);
-        await Admin.ExecAsync(_kit.Db, "UPDATE billing.plans SET active = false WHERE id = $1", BillingCatalogueSeed.BusinessPlan);
+        await Admin.ExecAsync(_kit.Db, "DELETE FROM billing.prices WHERE plan_version_id = ANY ($1)", (object)versions);
+        await Admin.ExecAsync(_kit.Db, "DELETE FROM billing.plan_versions WHERE id = ANY ($1)", (object)versions);
+        await Admin.ExecAsync(_kit.Db, "UPDATE billing.plans SET active = false");
     }
 
     /// <summary>
@@ -145,23 +164,29 @@ public sealed class BillingApiTests(PostgresFixture fixture) : IAsyncLifetime
     }
 
     /// <summary>
-    /// PR-1 and PR-2: with an active test plan (prices in both regions, one amount tie), a TR workspace lists only its region's
-    /// prices of active plans and published revisions, in stable (amount, id) order across pages of 2 with the scoped cursor; a
-    /// global workspace lists only its own; the inactive seed never appears; a foreign or tampered cursor is 400 INVALID_CURSOR.
+    /// PR-1 and PR-2: with active test plans (prices in both regions, one amount tie), a TR workspace lists only its region's
+    /// currently valid prices of published revisions of active plans, in stable (amount, id) order across pages of 2 with the
+    /// scoped cursor; a global workspace lists only its own; the unpublished seed revisions, a future-published revision, a not
+    /// yet valid and an expired price never appear; a foreign or tampered cursor is 400 INVALID_CURSOR.
     /// </summary>
     [Fact]
     public async Task PR_1_PR_2_active_prices_of_the_subscription_region_page_in_stable_order_with_the_scoped_cursor()
     {
         var (owner, tr) = await ProvisionedAsync("TR");
         var (globalOwner, global) = await ProvisionedAsync("DE");
-        var (version, expected) = await ActiveTestCatalogueAsync();
+        var (versions, expected) = await ActiveTestCatalogueAsync();
         try
         {
             await AssertPagesAsync(owner, tr, globalOwner, global, expected);
+
+            // Activating the trial plan changes nothing for provisioning: a new workspace still gets the seeded, unpublished
+            // Professional TR price, and that price is never listed.
+            var (_, late) = await ProvisionedAsync("TR");
+            Assert.Equal(BillingCatalogueSeed.ProfessionalTr, await Admin.ScalarAsync<Guid>(_kit.Db, "SELECT price_id FROM billing.subscriptions WHERE workspace_id = $1", late));
         }
         finally
         {
-            await RestoreCatalogueAsync(version);
+            await RestoreCatalogueAsync(versions);
         }
     }
 
@@ -193,7 +218,7 @@ public sealed class BillingApiTests(PostgresFixture fixture) : IAsyncLifetime
         using (var globalPage = await GetAsync(globalOwner.Browser, PricesPath(global)))
         {
             var items = (await WorkspaceTestKit.JsonAsync(globalPage)).GetProperty("items");
-            Assert.Equal([(50L, "global", "USD"), (9_900L, "global", "USD")], items.EnumerateArray()
+            Assert.Equal([(50L, "global", "USD")], items.EnumerateArray()
                 .Select(static i => (i.GetProperty("amountMinor").GetInt64(), i.GetProperty("region").GetString(), i.GetProperty("currency").GetString())));
         }
 

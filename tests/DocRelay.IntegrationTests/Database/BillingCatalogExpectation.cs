@@ -6,7 +6,7 @@ namespace DocRelay.IntegrationTests.Database;
 /// Captured once from PostgreSQL 17.8 after migrating <c>20261220074059_BillingTrialsAndUsage</c> and reviewed line by line
 /// against the design:
 /// <list type="bullet">
-/// <item>the global catalogue <c>plans</c>, <c>plan_versions</c>, <c>prices</c>: no workspace column, no RLS (reviewed in
+/// <item>the global catalogue <c>plans</c>, <c>plan_versions</c> (nullable <c>published_at</c>: null is unpublished), <c>prices</c>: no workspace column, no RLS (reviewed in
 /// <see cref="CatalogInvariants.GlobalTablesWithoutRls"/>), the features, region/currency, interval, amount and validity CHECKs,
 /// <c>UNIQUE (plan_version_id, region, interval_code, valid_from)</c>, and <b>SELECT only</b> for the runtime role;</item>
 /// <item>the tenant tables <c>subscriptions</c>, <c>entitlements</c>, <c>usage_accounts</c>, <c>usage_reservations</c> (with
@@ -44,7 +44,7 @@ internal static class BillingCatalogExpectation
         "plan_versions|5|seat_limit|integer|t|",
         "plan_versions|6|storage_limit_bytes|bigint|t|",
         "plan_versions|7|features|jsonb|t|",
-        "plan_versions|8|published_at|timestamp with time zone|t|",
+        "plan_versions|8|published_at|timestamp with time zone|f|",
         "plan_versions|9|created_at|timestamp with time zone|t|",
         "plans|1|id|uuid|t|",
         "plans|2|code|character varying(50)|t|",
@@ -229,6 +229,13 @@ internal static class BillingCatalogExpectation
         "usage_reservations|docrelay_app|INSERT",
         "usage_reservations|docrelay_app|SELECT",
     };
+
+    /// <summary>Security review L-4: the schema has no trigger and no function; a new one (for example a SECURITY DEFINER
+    /// function) must be reviewed and pinned here.</summary>
+    public static IReadOnlySet<string> Triggers { get; } = new HashSet<string>(StringComparer.Ordinal);
+
+    /// <summary>Security review L-4: see <see cref="Triggers"/>.</summary>
+    public static IReadOnlySet<string> Functions { get; } = new HashSet<string>(StringComparer.Ordinal);
 
     /// <summary>Column privileges of roles other than the owner.</summary>
     public static IReadOnlySet<string> ColumnGrants { get; } = new HashSet<string>(StringComparer.Ordinal)

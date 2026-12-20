@@ -40,7 +40,7 @@ public interface IBillingReadStore
     Task<SubscriptionSnapshot?> ReadSubscriptionAsync(CancellationToken cancellationToken);
 
     /// <summary>
-    /// Prices of active plans and published revisions in <paramref name="region"/>, valid at the database time, ordered by
+    /// Prices of active plans and published revisions (<c>published_at</c> set and not in the future) in <paramref name="region"/>, valid at the database time, ordered by
     /// (amount, id) after <paramref name="after"/>.
     /// </summary>
     Task<IReadOnlyList<PriceDetails>> ListEligiblePricesAsync(string region, KeysetPosition? after, int take, CancellationToken cancellationToken);
@@ -148,7 +148,7 @@ public sealed class ListEligiblePricesHandler(IBillingReadStore store, ICursorPr
 public static class PricePosition
 {
     public static KeysetPosition Of(long amountMinor, Guid id) =>
-        new(DateTimeOffset.UnixEpoch.AddTicks(checked(amountMinor)), id);
+        new(DateTimeOffset.UnixEpoch.AddTicks(amountMinor), id);
 
     public static long AmountOf(KeysetPosition position) => (position.Timestamp - DateTimeOffset.UnixEpoch).Ticks;
 

@@ -4,7 +4,8 @@ namespace DocRelay.Billing.Infrastructure.Persistence;
 
 /// <summary>
 /// The catalogue seed (B01 OD-B01-1 b, OD-B01-2, OD-B01-4): SAD §11's plan hypotheses as revision 1, monthly TRY and USD prices
-/// in minor units, no provider ids, and every plan <b>inactive</b>, so nothing is offered, listed or published (ADR-011 §3).
+/// in minor units, no provider ids, every plan <b>inactive</b> and every revision <b>unpublished</b> (<c>published_at</c> null),
+/// so nothing is offered, listed or published (ADR-011 §3; security review M-1: activating a plan later never lists these).
 /// The trial references the Professional revision-1 price of its region regardless of <c>active</c>. Storage is decimal
 /// (1 GB = 10⁹ bytes). Fixed UUIDv5 identifiers (namespace <see cref="Namespace"/>), so every installation has the same ids.
 /// Commercial sign-off later activates a <b>new</b> immutable revision; this seed is never edited in place.
@@ -13,7 +14,7 @@ public static class BillingCatalogueSeed
 {
     public const string Namespace = "6f1c1a4e-0000-4000-8000-000000000b01";
 
-    /// <summary>The time the seed's revisions are published and its prices valid from (a fixed instant before B01).</summary>
+    /// <summary>The time the seed's rows are created and its prices valid from (a fixed instant before B01); never a publication.</summary>
     public static readonly DateTimeOffset Effective = new(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
 
     /// <summary>The eight operations of the seeded plan versions; <c>CreateCheckout</c> is not granted until B03 (OD-B01-4).</summary>
@@ -67,7 +68,7 @@ public static class BillingCatalogueSeed
         SeatLimit = seats,
         StorageLimitBytes = storage,
         Features = Features,
-        PublishedAt = Effective,
+        PublishedAt = null, // unpublished hypothesis (OD-B01-1 b; owner condition 2026-12-20)
         CreatedAt = Effective,
     };
 

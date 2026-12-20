@@ -2969,8 +2969,8 @@
         ],
         [
           "published_at",
-          "timestamptz",
-          "Effective catalog date"
+          "timestamptz?",
+          "Effective catalog date; B01: null = unpublished hypothesis"
         ],
         [
           "created_at",

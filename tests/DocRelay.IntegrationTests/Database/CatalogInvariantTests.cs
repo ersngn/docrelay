@@ -162,7 +162,8 @@ public sealed class CatalogInvariantTests(PostgresFixture db)
             "CREATE POLICY open_all ON billing.subscriptions USING (true);",
             "ALTER TABLE billing.entitlements NO FORCE ROW LEVEL SECURITY;",
             "GRANT DELETE ON billing.usage_ledger TO docrelay_app;",
-            "DROP INDEX billing.ux_billing_subscriptions_internal_trial;"),
+            "DROP INDEX billing.ux_billing_subscriptions_internal_trial;",
+            "CREATE FUNCTION billing.unreviewed() RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SELECT 1';"),
             connection, transaction))
         {
             await setup.ExecuteNonQueryAsync(Ct);
@@ -239,6 +240,7 @@ public sealed class CatalogInvariantTests(PostgresFixture db)
         Assert.True(Has("billing.entitlements: RLS must be ENABLED and FORCED"), "billing FORCE dropped");
         ExpectReviewed("billing", "unexpected or altered table privilege", "usage_ledger|docrelay_app|DELETE");
         ExpectReviewed("billing", "reviewed index missing or altered", "subscriptions|ux_billing_subscriptions_internal_trial|");
+        ExpectReviewed("billing", "unexpected or altered function", "unreviewed|true");
         Expect("parent_ok", "role docrelay_probe_reach holds TRUNCATE");
         Assert.Equal([$"{bad}.parent_ok: role docrelay_probe_reach holds TRUNCATE"],
             violations.Where(v => v.StartsWith($"{bad}.parent_ok:", StringComparison.Ordinal)));

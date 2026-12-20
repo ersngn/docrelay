@@ -726,6 +726,16 @@ internal static class CatalogInvariants
             BillingCatalogExpectation.Columns, BillingCatalogExpectation.Constraints, BillingCatalogExpectation.Indexes));
         violations.AddRange(await AccessViolationsAsync(connection, transaction, BillingCatalogExpectation.Schema,
             BillingCatalogExpectation.Policies, BillingCatalogExpectation.TableGrants, BillingCatalogExpectation.ColumnGrants));
+        violations.AddRange(Diff(BillingCatalogExpectation.Schema, "trigger", BillingCatalogExpectation.Triggers,
+            await ReadStringsAsync(connection, transaction, BillingCatalogExpectation.Schema, """
+                SELECT c.relname || '|' || pg_get_triggerdef(g.oid) || '|' || g.tgenabled::text
+                FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = $1 AND NOT g.tgisinternal
+                """)));
+        violations.AddRange(Diff(BillingCatalogExpectation.Schema, "function", BillingCatalogExpectation.Functions,
+            await ReadStringsAsync(connection, transaction, BillingCatalogExpectation.Schema, """
+                SELECT p.proname || '|' || p.prosecdef::text FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1
+                """)));
         violations.AddRange(await StructureViolationsAsync(connection, transaction, WorkspaceCatalogExpectation.Schema,
             WorkspaceCatalogExpectation.Columns, WorkspaceCatalogExpectation.Constraints, WorkspaceCatalogExpectation.Indexes));
         violations.AddRange(await AccessViolationsAsync(connection, transaction, WorkspaceCatalogExpectation.Schema,

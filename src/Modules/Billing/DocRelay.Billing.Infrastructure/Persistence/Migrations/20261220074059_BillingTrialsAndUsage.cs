@@ -192,7 +192,7 @@ public partial class BillingTrialsAndUsage : Migration
                 seat_limit = table.Column<int>(type: "integer", nullable: false),
                 storage_limit_bytes = table.Column<long>(type: "bigint", nullable: false),
                 features = table.Column<string>(type: "jsonb", nullable: false),
-                published_at = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false),
+                published_at = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: true),
                 created_at = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false)
             },
             constraints: table =>
@@ -263,9 +263,9 @@ public partial class BillingTrialsAndUsage : Migration
             columns: new[] { "id", "active_collection_limit", "created_at", "features", "plan_id", "published_at", "revision", "seat_limit", "storage_limit_bytes" },
             values: new object[,]
             {
-                { new Guid("66dd124e-e17b-57a4-af8b-474cfb8f1028"), 75, new DateTimeOffset(new DateTime(2026, 12, 1, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0)), "{\"operations\":[\"InviteMember\",\"AcceptInvitation\",\"CreateCollectionDraft\",\"SendCollection\",\"ReopenCollection\",\"CreateBatch\",\"RetryBatchItems\",\"InitializeUpload\"],\"storageOverageBasisPoints\":1000}", new Guid("aca56d8e-ac8f-5ca3-abc5-b3edaa85ff27"), new DateTimeOffset(new DateTime(2026, 12, 1, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0)), 1, 3, 25000000000L },
-                { new Guid("7e620d46-92a0-569a-8589-d2f5c19e9461"), 15, new DateTimeOffset(new DateTime(2026, 12, 1, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0)), "{\"operations\":[\"InviteMember\",\"AcceptInvitation\",\"CreateCollectionDraft\",\"SendCollection\",\"ReopenCollection\",\"CreateBatch\",\"RetryBatchItems\",\"InitializeUpload\"],\"storageOverageBasisPoints\":1000}", new Guid("023ae423-c7c7-53de-bb63-6caefa2f8d59"), new DateTimeOffset(new DateTime(2026, 12, 1, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0)), 1, 1, 5000000000L },
-                { new Guid("d28a435c-293d-5cc5-b1d6-1a3d13587140"), 250, new DateTimeOffset(new DateTime(2026, 12, 1, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0)), "{\"operations\":[\"InviteMember\",\"AcceptInvitation\",\"CreateCollectionDraft\",\"SendCollection\",\"ReopenCollection\",\"CreateBatch\",\"RetryBatchItems\",\"InitializeUpload\"],\"storageOverageBasisPoints\":1000}", new Guid("36a73c8f-db29-5a56-991c-c4fd3406e2ba"), new DateTimeOffset(new DateTime(2026, 12, 1, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0)), 1, 10, 100000000000L }
+                { new Guid("66dd124e-e17b-57a4-af8b-474cfb8f1028"), 75, new DateTimeOffset(new DateTime(2026, 12, 1, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0)), "{\"operations\":[\"InviteMember\",\"AcceptInvitation\",\"CreateCollectionDraft\",\"SendCollection\",\"ReopenCollection\",\"CreateBatch\",\"RetryBatchItems\",\"InitializeUpload\"],\"storageOverageBasisPoints\":1000}", new Guid("aca56d8e-ac8f-5ca3-abc5-b3edaa85ff27"), null, 1, 3, 25000000000L },
+                { new Guid("7e620d46-92a0-569a-8589-d2f5c19e9461"), 15, new DateTimeOffset(new DateTime(2026, 12, 1, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0)), "{\"operations\":[\"InviteMember\",\"AcceptInvitation\",\"CreateCollectionDraft\",\"SendCollection\",\"ReopenCollection\",\"CreateBatch\",\"RetryBatchItems\",\"InitializeUpload\"],\"storageOverageBasisPoints\":1000}", new Guid("023ae423-c7c7-53de-bb63-6caefa2f8d59"), null, 1, 1, 5000000000L },
+                { new Guid("d28a435c-293d-5cc5-b1d6-1a3d13587140"), 250, new DateTimeOffset(new DateTime(2026, 12, 1, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0)), "{\"operations\":[\"InviteMember\",\"AcceptInvitation\",\"CreateCollectionDraft\",\"SendCollection\",\"ReopenCollection\",\"CreateBatch\",\"RetryBatchItems\",\"InitializeUpload\"],\"storageOverageBasisPoints\":1000}", new Guid("36a73c8f-db29-5a56-991c-c4fd3406e2ba"), null, 1, 10, 100000000000L }
             });
 
         migrationBuilder.InsertData(

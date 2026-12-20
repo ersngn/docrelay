@@ -53,7 +53,7 @@ public sealed class MigrationHistoryTests
         ["DocRelay.Workspaces.Infrastructure.Persistence.Migrations.WorkspaceRegistry"] = "7535ad09fae070a2710bde3e8d85d027a4bdbb9da7fad12691b7333babf6376c",
         // B01-T01 (design §5.2): the global catalogue with its inactive seed, the five billing tenant tables, and the frozen RLS,
         // grant and foreign-key scripts.
-        ["DocRelay.Billing.Infrastructure.Persistence.Migrations.BillingTrialsAndUsage"] = "28e15139a8d8ab5a16456a2405a7a355a694646b80a34cfc4e55ee82e6ade072",
+        ["DocRelay.Billing.Infrastructure.Persistence.Migrations.BillingTrialsAndUsage"] = "ad22bf9ddc51400014796de55f34759942abe746dc2567a8946e1abe849979ef",
     };
 
     private static readonly List<Type> Migrations = IlCalls.DocRelayAssemblies().SelectMany(static a => a.GetTypes())

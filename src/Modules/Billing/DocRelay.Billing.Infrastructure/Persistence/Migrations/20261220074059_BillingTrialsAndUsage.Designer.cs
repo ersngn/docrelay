@@ -182,7 +182,7 @@ namespace DocRelay.Billing.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("plan_id");
 
-                    b.Property<DateTimeOffset>("PublishedAt")
+                    b.Property<DateTimeOffset?>("PublishedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("published_at");
 
@@ -221,7 +221,6 @@ namespace DocRelay.Billing.Infrastructure.Persistence.Migrations
                             CreatedAt = new DateTimeOffset(new DateTime(2026, 12, 1, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0)),
                             Features = "{\"operations\":[\"InviteMember\",\"AcceptInvitation\",\"CreateCollectionDraft\",\"SendCollection\",\"ReopenCollection\",\"CreateBatch\",\"RetryBatchItems\",\"InitializeUpload\"],\"storageOverageBasisPoints\":1000}",
                             PlanId = new Guid("023ae423-c7c7-53de-bb63-6caefa2f8d59"),
-                            PublishedAt = new DateTimeOffset(new DateTime(2026, 12, 1, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0)),
                             Revision = 1,
                             SeatLimit = 1,
                             StorageLimitBytes = 5000000000L
@@ -233,7 +232,6 @@ namespace DocRelay.Billing.Infrastructure.Persistence.Migrations
                             CreatedAt = new DateTimeOffset(new DateTime(2026, 12, 1, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0)),
                             Features = "{\"operations\":[\"InviteMember\",\"AcceptInvitation\",\"CreateCollectionDraft\",\"SendCollection\",\"ReopenCollection\",\"CreateBatch\",\"RetryBatchItems\",\"InitializeUpload\"],\"storageOverageBasisPoints\":1000}",
                             PlanId = new Guid("aca56d8e-ac8f-5ca3-abc5-b3edaa85ff27"),
-                            PublishedAt = new DateTimeOffset(new DateTime(2026, 12, 1, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0)),
                             Revision = 1,
                             SeatLimit = 3,
                             StorageLimitBytes = 25000000000L
@@ -245,7 +243,6 @@ namespace DocRelay.Billing.Infrastructure.Persistence.Migrations
                             CreatedAt = new DateTimeOffset(new DateTime(2026, 12, 1, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0)),
                             Features = "{\"operations\":[\"InviteMember\",\"AcceptInvitation\",\"CreateCollectionDraft\",\"SendCollection\",\"ReopenCollection\",\"CreateBatch\",\"RetryBatchItems\",\"InitializeUpload\"],\"storageOverageBasisPoints\":1000}",
                             PlanId = new Guid("36a73c8f-db29-5a56-991c-c4fd3406e2ba"),
-                            PublishedAt = new DateTimeOffset(new DateTime(2026, 12, 1, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0)),
                             Revision = 1,
                             SeatLimit = 10,
                             StorageLimitBytes = 100000000000L
