@@ -76,18 +76,52 @@ public sealed class MfaRaceTests(PostgresFixture fixture) : IAsyncLifetime
     private async Task<AccountHold> HoldAsync(Guid userId)
     {
         var connection = new NpgsqlConnection(_kit.Db.AdminConnectionString);
-        await connection.OpenAsync(Ct);
-        var transaction = await connection.BeginTransactionAsync(Ct);
-        await using (var command = new NpgsqlCommand("SELECT 1 FROM identity.users WHERE id = $1 FOR UPDATE", connection, transaction))
+        try
         {
-            command.Parameters.Add(new NpgsqlParameter { Value = userId });
-            await command.ExecuteNonQueryAsync(Ct);
-        }
+            await connection.OpenAsync(Ct);
+            var transaction = await connection.BeginTransactionAsync(Ct);
+            await using (var command = new NpgsqlCommand("SELECT 1 FROM identity.users WHERE id = $1 FOR UPDATE", connection, transaction))
+            {
+                command.Parameters.Add(new NpgsqlParameter { Value = userId });
+                await command.ExecuteNonQueryAsync(Ct);
+            }
 
-        return new AccountHold(connection, transaction);
+            return new AccountHold(connection, transaction);
+        }
+        catch
+        {
+            await connection.DisposeAsync();
+            throw;
+        }
     }
 
-    /// <summary>Waits until at least <paramref name="count"/> control-plane backends wait for a row lock.</summary>
+    /// <summary>Revokes a session in an open transaction (its row stays locked) until committed or disposed.</summary>
+    private async Task<(NpgsqlConnection Connection, NpgsqlTransaction Transaction)> RevokeUncommittedAsync(Guid sessionId)
+    {
+        var connection = new NpgsqlConnection(_kit.Db.AdminConnectionString);
+        try
+        {
+            await connection.OpenAsync(Ct);
+            var transaction = await connection.BeginTransactionAsync(Ct);
+            await using (var command = new NpgsqlCommand("UPDATE identity.sessions SET revoked_at = clock_timestamp() WHERE id = $1", connection, transaction))
+            {
+                command.Parameters.Add(new NpgsqlParameter { Value = sessionId });
+                Assert.Equal(1, await command.ExecuteNonQueryAsync(Ct));
+            }
+
+            return (connection, transaction);
+        }
+        catch
+        {
+            await connection.DisposeAsync();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Waits until at least <paramref name="count"/> control-plane backends of this test's database wait for a row lock (a
+    /// tuple lock or the holding transaction) — the only lock waits these flows have.
+    /// </summary>
     private async Task WaitForWaitersAsync(int count)
     {
         for (var attempt = 0; attempt < 800; attempt++)
@@ -95,6 +129,7 @@ public sealed class MfaRaceTests(PostgresFixture fixture) : IAsyncLifetime
             var waiting = await Admin.ScalarAsync<long>(_kit.Db, """
                 SELECT count(*) FROM pg_stat_activity
                 WHERE datname = current_database() AND usename = 'docrelay_control' AND wait_event_type = 'Lock'
+                  AND wait_event IN ('tuple', 'transactionid')
                 """);
             if (waiting >= count)
             {
@@ -107,14 +142,34 @@ public sealed class MfaRaceTests(PostgresFixture fixture) : IAsyncLifetime
         throw new TimeoutException($"Fewer than {count} requests ever waited for the account lock.\n{_kit.Errors()}");
     }
 
+    /// <summary>Waits until a control-plane backend is blocked by the given backend (pg_blocking_pids), i.e. on its row lock.</summary>
+    private async Task WaitForBlockedByAsync(int blockerPid)
+    {
+        for (var attempt = 0; attempt < 800; attempt++)
+        {
+            var blocked = await Admin.ScalarAsync<long>(_kit.Db, """
+                SELECT count(*) FROM pg_stat_activity
+                WHERE datname = current_database() AND usename = 'docrelay_control' AND $1 = ANY (pg_blocking_pids(pid))
+                """, blockerPid);
+            if (blocked > 0)
+            {
+                return;
+            }
+
+            await Task.Delay(25, Ct);
+        }
+
+        throw new TimeoutException($"No request was ever blocked by the fixture's session-row lock.\n{_kit.Errors()}");
+    }
+
     /// <summary>LG-1: no secret, code, address or password of these flows in any captured log record.</summary>
     private void AssertNothingSecretLogged(MfaTestKit.Enrolled enrolled)
     {
         var texts = _kit.Sessions.Logs.Events.SelectMany(static e => new[] { e.Message, e.Exception?.ToString() ?? "" }.Concat(e.Fields.Values)).ToList();
-        foreach (var sentinel in new[] { Base32.Encode(enrolled.Secret), enrolled.Email, SessionTestKit.Passphrase, "otpauth://" }.Concat(enrolled.RecoveryCodes))
-        {
-            Assert.DoesNotContain(texts, t => t.Contains(sentinel, StringComparison.OrdinalIgnoreCase));
-        }
+        Assert.NotEmpty(texts); // the capture saw these flows (no vacuous pass)
+        var sentinels = new[] { Base32.Encode(enrolled.Secret), enrolled.Email, SessionTestKit.Passphrase, "otpauth://" }.Concat(enrolled.RecoveryCodes).ToList();
+        // A boolean, so that a failure never prints the captured records (they would carry the sentinel).
+        Assert.False(sentinels.Any(sentinel => texts.Any(t => t.Contains(sentinel, StringComparison.OrdinalIgnoreCase))), "a secret, code, address or password was logged");
     }
 
     /// <summary>TO-2: one TOTP code sent twice in parallel (two challenges of one account) takes effect once.</summary>
@@ -377,7 +432,7 @@ public sealed class MfaRaceTests(PostgresFixture fixture) : IAsyncLifetime
         HttpResponseMessage[] answers;
         await using (var hold = await HoldAsync(userId))
         {
-            var racing = new[] { _kit.StepUpAsync(browser, StepUpActions.MfaSetup), _kit.StepUpAsync(browser.On(_kit.Host), StepUpActions.MfaSetup) };
+            var racing = new[] { _kit.StepUpAsync(browser.On(_kit.Host), StepUpActions.MfaSetup), _kit.StepUpAsync(browser.On(_kit.Host), StepUpActions.MfaSetup) };
             await WaitForWaitersAsync(2);
             await hold.ReleaseAsync();
             answers = await Task.WhenAll(racing);
@@ -442,7 +497,7 @@ public sealed class MfaRaceTests(PostgresFixture fixture) : IAsyncLifetime
         AssertNothingSecretLogged(enrolled);
     }
 
-    /// <summary>I04-T01 review M-1: a sign-out that commits while an enrolment waits for the account lock mints no session.</summary>
+    /// <summary>A sign-out that commits while an enrolment still waits for the account lock mints no session (refused early).</summary>
     [Fact]
     public async Task M1_a_sign_out_during_an_enrolment_leaves_no_session()
     {
@@ -465,11 +520,183 @@ public sealed class MfaRaceTests(PostgresFixture fixture) : IAsyncLifetime
             confirmed = await confirm;
         }
 
-        Assert.NotEqual(HttpStatusCode.OK, confirmed.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, confirmed.StatusCode);
         Assert.Null(MfaTestKit.SetCookie(confirmed, SessionBrowser.SessionCookieName));
         Assert.Equal(0L, await _kit.ValidSessionsAsync(email));
         Assert.Equal(0L, await _kit.CountAsync("SELECT count(*) FROM identity.mfa_authenticators WHERE user_id = $1", userId));
         Assert.Equal(0L, await _kit.CountAsync("SELECT count(*) FROM identity.users WHERE id = $1 AND two_factor_enabled", userId));
+    }
+
+    /// <summary>
+    /// I04-T01 review M-1, the exact window: a sign-out commits after the confirmation's replacement read the session and
+    /// before its revoking update (the fixture holds the session row, so the update waits for it). The replacement
+    /// revokes nothing, so it mints nothing: 409, nothing enabled, no session.
+    /// </summary>
+    [Fact]
+    public async Task M1_a_sign_out_committing_inside_the_replacement_mints_no_session()
+    {
+        var (email, browser) = await _kit.SignedInAsync();
+        var (setupId, secret) = await _kit.BeginSetupAsync(browser);
+        var code = await _kit.CodeAsync(secret);
+        var userId = await _kit.UserIdAsync(email);
+        var session = await CurrentSessionAsync(userId);
+
+        HttpResponseMessage confirmed;
+        var (connection, revoke) = (default(NpgsqlConnection), default(NpgsqlTransaction));
+        try
+        {
+            await using (var hold = await HoldAsync(userId))
+            {
+                var confirm = Confirm(browser, setupId, code);
+                await WaitForWaitersAsync(1); // authenticated; at the account lock
+                (connection, revoke) = await RevokeUncommittedAsync(session); // the sign-out, not yet committed
+                await hold.ReleaseAsync();
+                await WaitForBlockedByAsync(connection.ProcessID); // every read passed; the replacement's update waits
+                await revoke.CommitAsync(Ct);
+                confirmed = await confirm;
+            }
+        }
+        finally
+        {
+            if (revoke is not null) await revoke.DisposeAsync();
+            if (connection is not null) await connection.DisposeAsync();
+        }
+
+        Assert.Equal(HttpStatusCode.Conflict, confirmed.StatusCode);
+        Assert.Null(MfaTestKit.SetCookie(confirmed, SessionBrowser.SessionCookieName));
+        Assert.Equal(0L, await _kit.ValidSessionsAsync(email));
+        Assert.Equal(0L, await _kit.CountAsync("SELECT count(*) FROM identity.mfa_authenticators WHERE user_id = $1", userId));
+        Assert.Equal(0L, await _kit.CountAsync("SELECT count(*) FROM identity.users WHERE id = $1 AND two_factor_enabled", userId));
+        Assert.Equal(0L, await _kit.CountAsync("SELECT count(*) FROM identity.mfa_setups WHERE id = $1 AND consumed_at IS NOT NULL", setupId));
+    }
+
+    /// <summary>
+    /// The same window at disable: the replacement finds its session revoked and the whole disable rolls back — MFA stays
+    /// on, the grant and the recovery code stay unspent, and no session is minted. (Disable answers this with a 500, a
+    /// fail-closed outcome recorded in the evidence; confirm answers 409.)
+    /// </summary>
+    [Fact]
+    public async Task M1_a_sign_out_committing_inside_the_disable_replacement_changes_nothing()
+    {
+        var enrolled = await _kit.EnrolledAsync();
+        using (var granted = await _kit.StepUpAsync(enrolled.Browser, StepUpActions.MfaDisable))
+        {
+            _kit.AssertStatus(HttpStatusCode.OK, granted);
+        }
+
+        var userId = await _kit.UserIdAsync(enrolled.Email);
+        var session = await CurrentSessionAsync(userId);
+        HttpResponseMessage disabled;
+        var (connection, revoke) = (default(NpgsqlConnection), default(NpgsqlTransaction));
+        try
+        {
+            await using (var hold = await HoldAsync(userId))
+            {
+                var disable = Disable(enrolled.Browser, enrolled.RecoveryCodes[0]);
+                await WaitForWaitersAsync(1);
+                (connection, revoke) = await RevokeUncommittedAsync(session);
+                await hold.ReleaseAsync();
+                await WaitForBlockedByAsync(connection.ProcessID);
+                await revoke.CommitAsync(Ct);
+                disabled = await disable;
+            }
+        }
+        finally
+        {
+            if (revoke is not null) await revoke.DisposeAsync();
+            if (connection is not null) await connection.DisposeAsync();
+        }
+
+        Assert.False(disabled.IsSuccessStatusCode);
+        Assert.Null(MfaTestKit.SetCookie(disabled, SessionBrowser.SessionCookieName));
+        Assert.Equal(1L, await _kit.CountAsync("SELECT count(*) FROM identity.users WHERE id = $1 AND two_factor_enabled", userId));
+        Assert.Equal(0L, await _kit.CountAsync("SELECT count(*) FROM identity.mfa_recovery_codes WHERE user_id = $1 AND used_at IS NOT NULL", userId));
+        Assert.Equal(1L, await _kit.CountAsync("SELECT count(*) FROM identity.step_up_grants WHERE user_id = $1 AND action = 'mfa.disable' AND consumed_at IS NULL", userId));
+        Assert.Equal(0L, await _kit.ValidSessionsAsync(enrolled.Email));
+    }
+
+    /// <summary>
+    /// CC-2's validator layer: a sign-in that read the credential (the old stamp) while MFA was on locks the account only
+    /// after a disable committed. MFA is off now, so it gets a session — bound to the old stamp and revoked by nothing.
+    /// Only the validator's stamp check refuses it, on first use.
+    /// </summary>
+    [Fact]
+    public async Task CC_2_a_sign_in_racing_disable_gets_a_session_the_validator_refuses()
+    {
+        var enrolled = await _kit.EnrolledAsync();
+        using (var granted = await _kit.StepUpAsync(enrolled.Browser, StepUpActions.MfaDisable))
+        {
+            _kit.AssertStatus(HttpStatusCode.OK, granted);
+        }
+
+        var other = await BrowserAsync();
+        HttpResponseMessage disabled, signedIn;
+        await using (var hold = await HoldAsync(await _kit.UserIdAsync(enrolled.Email)))
+        {
+            var disable = Disable(enrolled.Browser, enrolled.RecoveryCodes[0]);
+            await WaitForWaitersAsync(1);
+            var signIn = other.SignInAsync(enrolled.Email); // reads the credential with the stamp disable will rotate
+            await WaitForWaitersAsync(2);
+            await hold.ReleaseAsync();
+            (disabled, signedIn) = (await disable, await signIn);
+        }
+
+        _kit.AssertStatus(HttpStatusCode.NoContent, disabled);
+        Assert.Equal(HttpStatusCode.OK, signedIn.StatusCode);
+        Assert.Equal("authenticated", (await MfaTestKit.JsonAsync(signedIn)).GetProperty("state").GetString());
+        Assert.NotNull(other.SessionCookie); // a session was minted …
+        Assert.Equal(HttpStatusCode.Unauthorized, await StateOfAsync(other)); // … and is refused on first use
+        Assert.Equal(1L, await _kit.ValidSessionsAsync(enrolled.Email));
+    }
+
+    /// <summary>TO-2, the sign-in × step-up variant: one TOTP code at a challenge and at a step-up in parallel takes effect once.</summary>
+    [Fact]
+    public async Task TO_2_one_code_at_sign_in_and_step_up_in_parallel_has_one_effect()
+    {
+        var enrolled = await _kit.EnrolledAsync();
+        var (device, challenge) = await _kit.ChallengedAsync(enrolled.Email, browser: await BrowserAsync());
+        var code = await _kit.CodeAsync(enrolled.Secret);
+
+        HttpResponseMessage verified, steppedUp;
+        await using (var hold = await HoldAsync(await _kit.UserIdAsync(enrolled.Email)))
+        {
+            var verify = MfaTestKit.VerifyAsync(device, challenge, code);
+            var stepUp = _kit.StepUpAsync(enrolled.Browser.On(_kit.Host), StepUpActions.MfaSetup, code: code);
+            await WaitForWaitersAsync(2);
+            await hold.ReleaseAsync();
+            (verified, steppedUp) = (await verify, await stepUp);
+        }
+
+        var successes = new[] { verified.StatusCode == HttpStatusCode.OK, steppedUp.StatusCode == HttpStatusCode.OK }.Count(static ok => ok);
+        Assert.Equal(1, successes);
+        Assert.Contains(verified.StatusCode, new[] { HttpStatusCode.OK, HttpStatusCode.Unauthorized });
+        Assert.Contains(steppedUp.StatusCode, new[] { HttpStatusCode.OK, HttpStatusCode.UnprocessableEntity });
+        Assert.Equal(verified.StatusCode == HttpStatusCode.OK ? 2L : 1L, await _kit.ValidSessionsAsync(enrolled.Email));
+    }
+
+    /// <summary>
+    /// CH-3 under a held lock: a challenge that expires while its verification waits for the account lock is judged with
+    /// the time read after the lock — refused, even with a recovery code (time-independent), which stays unspent.
+    /// </summary>
+    [Fact]
+    public async Task CH_3_a_challenge_expiring_during_the_lock_wait_is_refused()
+    {
+        var enrolled = await _kit.EnrolledAsync();
+        var (device, challenge) = await _kit.ChallengedAsync(enrolled.Email, browser: await BrowserAsync());
+
+        HttpResponseMessage verified;
+        await using (var hold = await HoldAsync(await _kit.UserIdAsync(enrolled.Email)))
+        {
+            var verify = MfaTestKit.VerifyAsync(device, challenge, enrolled.RecoveryCodes[0]);
+            await WaitForWaitersAsync(1);
+            _kit.Time.Advance(MfaLifetimes.Challenge + TimeSpan.FromSeconds(1));
+            await hold.ReleaseAsync();
+            verified = await verify;
+        }
+
+        Assert.Equal(HttpStatusCode.Unauthorized, verified.StatusCode);
+        Assert.Equal(0L, await _kit.CountAsync("SELECT count(*) FROM identity.mfa_recovery_codes WHERE used_at IS NOT NULL"));
+        Assert.Equal(1L, await _kit.ValidSessionsAsync(enrolled.Email));
     }
 }
 
