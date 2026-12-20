@@ -119,7 +119,7 @@ async function stepUp(page: Page, locale: Locale) {
 }
 
 /** Enrolment from the account page; returns the setup key, the recovery codes and the TOTP step used. */
-async function enrol(page: Page, locale: Locale, testInfo: TestInfo, { failReload = false } = {}) {
+async function enrol(page: Page, locale: Locale, testInfo: TestInfo, { failReload = false, leave = false } = {}) {
   const copy = account[locale];
   await expect(mfaState(page, "off")).toBeVisible();
   await page.getByRole("button", { name: copy.mfa.setUp }).click();
@@ -130,7 +130,7 @@ async function enrol(page: Page, locale: Locale, testInfo: TestInfo, { failReloa
   expect(await runAxe(page), `axe: setup dialog ${locale}`).toEqual([]);
   await page.screenshot({ path: testInfo.outputPath(`setup-${locale}.png`) }); // synthetic QR and key only (not published)
   const secret = (await setup.locator("[data-setup-key]").innerText()).replace(/\s+/g, "");
-  expect(secret).toMatch(/^[A-Z2-7]{16,}$/);
+  expect(/^[A-Z2-7]{16,}$/.test(secret), "the setup key is Base32").toBe(true); // never print the key
 
   // A wrong first code is refused and nothing is enabled; the right one turns MFA on.
   const step = nowStep();
@@ -154,7 +154,7 @@ async function enrol(page: Page, locale: Locale, testInfo: TestInfo, { failReloa
   await expect(codesDialog.locator("[data-recovery-codes] li")).toHaveCount(10);
   const codes = (await codesDialog.locator("[data-recovery-codes] li").allInnerTexts()).map((code) => code.trim());
   expect(codes).toHaveLength(10);
-  for (const code of codes) expect(code).toMatch(/^[A-Za-z0-9_-]{12}$/);
+  expect(codes.every((code) => /^[A-Za-z0-9_-]{12}$/.test(code)), "recovery code shape").toBe(true); // never print a code
   expect(await runAxe(page), `axe: recovery codes ${locale}`).toEqual([]);
   const done = codesDialog.getByRole("button", { name: copy.codes.done });
   await expect(done).toBeDisabled();
@@ -165,6 +165,16 @@ async function enrol(page: Page, locale: Locale, testInfo: TestInfo, { failReloa
   await expect(codesDialog).toBeVisible();
   await expect(codesDialog.getByText(copy.codes.closeBlocked)).toBeVisible();
   await expect(codesDialog.locator("[data-recovery-codes] li")).toHaveCount(10);
+  if (leave) {
+    // Leaving and coming back (back/forward cache or a reload) never shows the codes again (security review L-1).
+    await page.goto("/en/workspaces");
+    await page.goBack();
+    await expect(page.locator("[data-mfa-settings]")).toBeVisible();
+    await expect(page.locator("[data-recovery-codes]")).toHaveCount(0);
+    await expect(page.locator("[data-setup-key]")).toHaveCount(0);
+    expect((await page.content()).includes(codes[0]!), "no code in the restored page").toBe(false);
+    return { secret, codes, step };
+  }
   const download = page.waitForEvent("download");
   await codesDialog.getByRole("button", { name: copy.codes.download }).click();
   const file = await download;
@@ -206,14 +216,14 @@ for (const locale of ["tr", "en"] as const) {
     await expect(page.locator("[data-session-list] [data-session=current]")).toHaveCount(1);
     expect(await runAxe(page), `axe: account ${locale}`).toEqual([]);
 
-    const { secret, codes, step } = await enrol(page, locale, testInfo);
+    const { secret, codes, step } = await enrol(page, locale, testInfo, { failReload: locale === "en" });
 
     // UI-2/UI-3: the URI, the key and the codes never left the page in a request, a URL or web storage, and are gone
     // from the DOM once the dialogs closed.
     for (const value of [secret, ...codes, "otpauth://"]) {
       expect(requests.some((text) => text.includes(value)), "no request carries the URI, the key or a code").toBe(false);
     }
-    expect(page.url()).not.toContain(secret);
+    expect(page.url().includes(secret), "the page URL holds no key").toBe(false);
     const storage = await page.evaluate(() => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]));
     for (const value of [secret, codes[0]!, "otpauth"]) expect(storage.includes(value)).toBe(false);
     const html = await page.content();
@@ -282,7 +292,7 @@ test("M2: a dead challenge returns to the password step; a refused code keeps th
   expect(await passwordStep(page, "en", address)).toBe(200);
   await page.waitForURL(/\/en\/(workspaces|onboarding)$/);
   await page.goto("/en/account");
-  await enrol(page, "en", testInfo, { failReload: true });
+  await enrol(page, "en", testInfo, { leave: true });
 
   const other = await device(browser, testInfo, "b");
   expect(await passwordStep(other.page, "en", address)).toBe(200);

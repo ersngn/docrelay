@@ -6,7 +6,8 @@ import { Button } from "@docrelay/ui/button";
 import { Checkbox } from "@docrelay/ui/checkbox";
 import { Dialog, DialogContent } from "@docrelay/ui/dialog";
 import { TextField } from "@docrelay/ui/text-field";
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { flushSync } from "react-dom";
 
 import type { AccountApi, AccountFailure, MfaSetup, StepUpAction } from "../../lib/account/accountApi.ts";
 import { setupKey } from "../../lib/account/authenticator.ts";
@@ -60,6 +61,17 @@ export function MfaSettings({
   const [pending, setPending] = useState(false);
   /** Bumped whenever the user starts or leaves a flow, so a late BeginMfaSetup answer opens nothing (review F5). */
   const flowGeneration = useRef(0);
+
+  // Leaving the page drops the URI, the key and the codes from the DOM synchronously, before the browser may keep the
+  // page in its back/forward cache: a page restored later never shows them again (security review L-1).
+  useEffect(() => {
+    const leave = () => {
+      flowGeneration.current += 1;
+      flushSync(() => setFlow({ kind: "idle" }));
+    };
+    window.addEventListener("pagehide", leave);
+    return () => window.removeEventListener("pagehide", leave);
+  }, []);
 
   /** Failures every step handles the same way; true when handled. */
   function common(failure: AccountFailure, action: StepUpAction): boolean {
