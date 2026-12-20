@@ -67,12 +67,13 @@ export async function readSubscription(context: ReadContext, workspaceId: string
     : { status: "unavailable" };
 }
 
-/** getUsage; an unprovisioned workspace answers `items: []`. Each dimension at most once. */
+/** getUsage; an unprovisioned workspace answers `items: []`; otherwise all three dimensions, each once. */
 export async function readUsage(context: ReadContext, workspaceId: string): Promise<BillingRead<Usage>> {
   const result = await read(context, workspaceId, "usage");
   if (result.status !== "ok") return result.status === "none" ? { status: "none" } : result;
   const body = result.value as { items?: unknown; asOf?: unknown };
-  if (typeof body !== "object" || body === null || !Array.isArray(body.items) || body.items.length > 3 || !isInstant(body.asOf)) {
+  // Exactly the contract: no items (not provisioned) or all three dimensions; a partial answer is never shown as complete.
+  if (typeof body !== "object" || body === null || !Array.isArray(body.items) || ![0, 3].includes(body.items.length) || !isInstant(body.asOf)) {
     return { status: "unavailable" };
   }
 

@@ -33,15 +33,15 @@ const en = {
     value: "{used} of {limit}",
     reserved: "Includes {reserved} in progress",
     overLimit: "Over the limit",
-    overLimitNote: "Deliveries already in progress may use a small extra allowance. New work is not started above the limit.",
+    overLimitNote: "Storage: uploads for deliveries already in progress may go up to 10 % over the limit; new work is held to the limit.",
   },
   pricing: {
     heading: "Plans and pricing",
     body: "Pricing is not available yet. No payment is taken.",
   },
   unprovisioned: {
-    title: "Your trial is being set up",
-    body: "This usually takes a few moments. Reload the page to check again.",
+    title: "Billing isn't set up for this workspace yet",
+    body: "Reload the page to check again. If this doesn't change, contact support.",
   },
   unavailable: {
     title: "Billing details couldn't be loaded",
@@ -54,7 +54,7 @@ const en = {
     trialEnds: "Trial ends {date}",
     expired: "Trial ended",
     link: "View billing & usage",
-    unprovisioned: "Your trial is being set up.",
+    unprovisioned: "Billing isn't set up yet.",
     unavailable: "Usage couldn't be loaded.",
   },
 };
@@ -89,15 +89,15 @@ const tr: BillingMessages = {
     value: "{used} / {limit}",
     reserved: "{reserved} işlemde olanlar dahil",
     overLimit: "Limit aşıldı",
-    overLimitNote: "Devam eden teslimler küçük bir ek pay kullanabilir. Limitin üzerinde yeni işlem başlatılmaz.",
+    overLimitNote: "Depolama: devam eden teslimlerin yüklemeleri limiti en fazla %10 aşabilir; yeni işlemler limitle sınırlıdır.",
   },
   pricing: {
     heading: "Planlar ve fiyatlar",
     body: "Fiyatlar henüz sunulmuyor. Ödeme alınmaz.",
   },
   unprovisioned: {
-    title: "Deneme süreniz hazırlanıyor",
-    body: "Bu genellikle birkaç saniye sürer. Tekrar kontrol etmek için sayfayı yenileyin.",
+    title: "Bu çalışma alanı için faturalama henüz hazır değil",
+    body: "Tekrar kontrol etmek için sayfayı yenileyin. Durum değişmezse destek ekibine başvurun.",
   },
   unavailable: {
     title: "Faturalama bilgileri yüklenemedi",
@@ -110,7 +110,7 @@ const tr: BillingMessages = {
     trialEnds: "Deneme bitişi: {date}",
     expired: "Deneme sona erdi",
     link: "Faturalama ve kullanımı görüntüle",
-    unprovisioned: "Deneme süreniz hazırlanıyor.",
+    unprovisioned: "Faturalama henüz hazır değil.",
     unavailable: "Kullanım bilgisi yüklenemedi.",
   },
 };

@@ -15,6 +15,12 @@ using Npgsql;
 //   account <email>         the account's activation state and consent records, as JSON
 //   workspace-counts <email>   W01: rows of the account's workspaces (registry, memberships, settings, outbox events), as JSON
 //   remove-memberships <email> W01: marks the account's memberships removed (a stand-in for W04's removal, test data only)
+//   unprovision <email>     B01-T03: deletes every billing row of the workspaces the account owns (the state before the
+//                           trial is provisioned; test data only)
+//   drop-usage <email>      B01-T03: deletes only their usage accounts, reservations and ledger (an inconsistent state that
+//                           the portal must show as unavailable, never as zero usage; test data only)
+//   storage-over-limit <email>  B01-T03: sets their committed storage to the limit + 10 % (the existing-delivery bound;
+//                           test data only)
 //   end-trial <email>       B01-T03: ends the internal trial of every workspace the account owns (trial and period end one
 //                           millisecond after the period start, so the effective status is expired; test data only)
 //   add-member <email> <workspace-id> <admin|member|viewer>
@@ -38,7 +44,7 @@ if (configuration["DOCRELAY_E2E_THROWAWAY_DATABASE"] != "yes")
 
 if (args is not ([not ("add-member" or "hold-membership"), _] or ["add-member" or "hold-membership", _, _, _]))
 {
-    return Fail("usage: <latest-token|message-count|expired-token|account|workspace-counts|remove-memberships|end-trial> <email> | add-member <email> <workspace-id> <admin|member|viewer> | hold-membership <email> <workspace-id> <seconds>");
+    return Fail("usage: <latest-token|message-count|expired-token|account|workspace-counts|remove-memberships|end-trial|unprovision|drop-usage|storage-over-limit> <email> | add-member <email> <workspace-id> <admin|member|viewer> | hold-membership <email> <workspace-id> <seconds>");
 }
 
 var command = args[0];
@@ -73,7 +79,23 @@ return command switch
         UPDATE billing.subscriptions SET trial_end = period_start + interval '1 millisecond', period_end = period_start + interval '1 millisecond'
         WHERE provider = 'docrelay' AND workspace_id IN (
             SELECT m.workspace_id FROM workspace.memberships m JOIN identity.users u ON u.id = m.user_id
-            WHERE u.normalized_email = upper($1) AND m.role = 'owner')
+            WHERE u.normalized_email = upper($1) AND m.role = 'owner' AND m.status = 'active')
+        """, email)).ToString(CultureInfo.InvariantCulture)),
+    "unprovision" => Print((await ExecuteOwnedAsync("""
+        DELETE FROM billing.usage_ledger WHERE workspace_id IN (SELECT id FROM owned);
+        DELETE FROM billing.usage_reservations WHERE workspace_id IN (SELECT id FROM owned);
+        DELETE FROM billing.usage_accounts WHERE workspace_id IN (SELECT id FROM owned);
+        DELETE FROM billing.entitlements WHERE workspace_id IN (SELECT id FROM owned);
+        DELETE FROM billing.subscriptions WHERE workspace_id IN (SELECT id FROM owned)
+        """, email)).ToString(CultureInfo.InvariantCulture)),
+    "drop-usage" => Print((await ExecuteOwnedAsync("""
+        DELETE FROM billing.usage_ledger WHERE workspace_id IN (SELECT id FROM owned);
+        DELETE FROM billing.usage_reservations WHERE workspace_id IN (SELECT id FROM owned);
+        DELETE FROM billing.usage_accounts WHERE workspace_id IN (SELECT id FROM owned)
+        """, email)).ToString(CultureInfo.InvariantCulture)),
+    "storage-over-limit" => Print((await ExecuteOwnedAsync("""
+        UPDATE billing.usage_accounts a SET committed = e.storage_limit_bytes + e.storage_limit_bytes / 10
+        FROM billing.entitlements e WHERE e.workspace_id = a.workspace_id AND a.dimension = 'storage_bytes' AND a.workspace_id IN (SELECT id FROM owned)
         """, email)).ToString(CultureInfo.InvariantCulture)),
     _ => Fail($"unknown command {command}"),
 };
@@ -251,6 +273,23 @@ async Task<int> WorkspaceCountsAsync()
     {
         workspaces = reader.GetInt64(0), memberships = reader.GetInt64(1), settings = reader.GetInt64(2), events = reader.GetInt64(3), reservations = reader.GetInt64(4),
     }));
+}
+
+// Runs each statement (";"-separated) with the CTE "owned" (the account's active owner memberships, $1) in front; returns
+// the rows changed by the last one. B01-T03 billing states, test data only.
+async Task<int> ExecuteOwnedAsync(string statements, string address)
+{
+    var changed = 0;
+    foreach (var statement in statements.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+    {
+        changed = await ExecuteAsync($"""
+            WITH owned AS (SELECT m.workspace_id AS id FROM workspace.memberships m JOIN identity.users u ON u.id = m.user_id
+                           WHERE u.normalized_email = upper($1) AND m.role = 'owner' AND m.status = 'active')
+            {statement}
+            """, address);
+    }
+
+    return changed;
 }
 
 async Task<int> ExecuteAsync(string sql, params object[] values)

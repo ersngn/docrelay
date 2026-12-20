@@ -130,3 +130,40 @@ test("BL3 [tr] an admin sees billing; a member and a viewer have no entry, no ca
     await other.context.close();
   }
 });
+
+test("BL4 [en] the over-limit, unavailable and not-set-up states through the real page and card (fixture states, never zero usage)", async ({ page, context }, testInfo) => {
+  await asClient(context, testInfo);
+  const t = billing.en;
+  const { address, workspaceId } = await ownerWithWorkspace(page, "en", "States Studio");
+  await provisioned(page, billingPath("en", workspaceId), "[data-billing-status=trialing]");
+
+  // Storage at the existing-delivery bound (limit + 10 %): said in text, the bar is full; the other meters are not over.
+  expect(fixture("storage-over-limit", address)).toBe("1");
+  await page.reload();
+  const storage = page.locator("[data-usage-dimension=storage_bytes]");
+  await expect(storage).toHaveAttribute("data-usage-over", "true");
+  await expect(storage.locator("[data-usage-over-label]")).toHaveText(t.usage.overLimit);
+  await expect(storage.locator("[data-usage-value]")).toHaveText(t.usage.value.replace("{used}", "27.5 GB").replace("{limit}", "25 GB"));
+  await expect(storage.getByRole("meter")).toHaveAttribute("aria-valuetext", `${t.usage.value.replace("{used}", "27.5 GB").replace("{limit}", "25 GB")}, ${t.usage.overLimit}`);
+  await expect(page.locator("[data-usage-over=true]")).toHaveCount(1);
+  await shot(page, testInfo, "en-billing-over-limit");
+
+  // A subscription without usage is inconsistent: unavailable on both, never zero usage.
+  expect(Number(fixture("drop-usage", address))).toBeGreaterThan(0);
+  await page.reload();
+  await expect(page.locator("[data-billing-state=unavailable]")).toContainText(t.unavailable.title);
+  await expect(page.getByRole("meter")).toHaveCount(0);
+  await shot(page, testInfo, "en-billing-unavailable");
+  await page.goto(`/en/w/${workspaceId}`);
+  await expect(page.locator("[data-usage-card-state=unavailable]")).toHaveText(t.card.unavailable);
+  await expect(page.getByRole("meter")).toHaveCount(0);
+
+  // No billing rows at all: not set up yet, on both.
+  expect(fixture("unprovision", address)).toBe("1");
+  await page.reload();
+  await expect(page.locator("[data-usage-card-state=unprovisioned]")).toHaveText(t.card.unprovisioned);
+  await page.goto(billingPath("en", workspaceId));
+  await expect(page.locator("[data-billing-state=unprovisioned]")).toContainText(t.unprovisioned.title);
+  await expect(page.getByRole("meter")).toHaveCount(0);
+  await shot(page, testInfo, "en-billing-unprovisioned");
+});

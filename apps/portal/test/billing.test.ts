@@ -69,12 +69,14 @@ test("readUsage accepts exactly the UsageView shape; a malformed answer is unava
   for (const bad of [
     { ...USAGE, asOf: "now" },
     { ...USAGE, items: [...USAGE.items, item] }, // four items
-    { ...USAGE, items: [item, item] }, // a dimension twice
+    { ...USAGE, items: [item, item, USAGE.items[0]!] }, // a dimension twice
     { ...USAGE, items: [{ ...item, dimension: "pages" }] },
     { ...USAGE, items: [{ ...item, committed: -1 }] },
     { ...USAGE, items: [{ ...item, reserved: 1.5 }] },
     { ...USAGE, items: [{ ...item, limit: 2 ** 53 }] }, // beyond the exact integer range of a number
     { ...USAGE, items: [{ ...item, limit: "3" }] },
+    { ...USAGE, items: [item] }, // a partial answer (security review L-1)
+    { ...USAGE, items: USAGE.items.slice(0, 2) },
     { items: "none", asOf: USAGE.asOf },
     null,
   ]) {

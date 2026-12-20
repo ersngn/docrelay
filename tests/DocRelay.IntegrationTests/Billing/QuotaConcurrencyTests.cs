@@ -57,6 +57,17 @@ public sealed class QuotaConcurrencyTests(PostgresFixture fixture) : IAsyncLifet
         WHERE l.workspace_id = $1 AND r.idempotency_key = $2 ORDER BY l.created_at, l.operation_key COLLATE "C"
         """, workspace, key);
 
+    /// <summary>
+    /// The port's own refusal of a commit after a release: exactly its InvalidOperationException, with no database error
+    /// inside (a deadlock or any other failure surfaced through the unit of work would not pass).
+    /// </summary>
+    private static void AssertCommitRefused(Exception? error)
+    {
+        var refused = Assert.IsType<InvalidOperationException>(error);
+        Assert.Equal("A released or expired reservation cannot be committed.", refused.Message);
+        Assert.Null(refused.InnerException);
+    }
+
     private static bool IsDeadlock(Exception? error)
     {
         for (; error is not null; error = error.InnerException)
@@ -78,6 +89,7 @@ public sealed class QuotaConcurrencyTests(PostgresFixture fixture) : IAsyncLifet
     [Fact]
     public async Task QR_3_sixteen_concurrent_reserves_for_the_last_seat_admit_exactly_one()
     {
+        // 17 sessions at once (the holder and 16 racers) within the API runtime pool of 20 (HostDatabaseLimits.Api).
         var workspace = await ProvisionedAsync(); // seats 1/0 of 3 (the owner)
         Task<UsageReservationOutcome>[] racers = [];
         var holder = await ReserveAsync(workspace, QuotaDimension.Seats, "second-to-last", beforeCommit: async () =>
@@ -126,7 +138,7 @@ public sealed class QuotaConcurrencyTests(PostgresFixture fixture) : IAsyncLifet
             commit = Task.Run(() => CommitAsync(workspace, "release-first"), Ct);
             await _kit.WaitForLockWaitAsync();
         }));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => commit!);
+        AssertCommitRefused(await Record.ExceptionAsync(() => commit!));
         Assert.Equal("released", await StatusAsync(workspace, "release-first"));
         Assert.Equal(["r:release-first", "x:release-first"], await LedgerKeysAsync(workspace, "release-first"));
         Assert.Equal("0/0", await CountersAsync(workspace, "active_collections"));
@@ -311,7 +323,7 @@ public sealed class QuotaConcurrencyTests(PostgresFixture fixture) : IAsyncLifet
                 await _kit.WaitForLockWaitAsync(); // B waits on the account
             });
             commitError = await Record.ExceptionAsync(() => b!);
-            Assert.IsType<InvalidOperationException>(commitError); // a released reservation cannot be committed
+            AssertCommitRefused(commitError); // a released reservation cannot be committed; never a deadlock
             Assert.Equal(["r:R", "x:R"], await LedgerKeysAsync(workspace, "R"));
         }
         else
@@ -346,22 +358,43 @@ public sealed class QuotaConcurrencyTests(PostgresFixture fixture) : IAsyncLifet
         const string State = "SELECT (SELECT count(*) FROM billing.usage_ledger WHERE workspace_id = $1) || '|' || (SELECT sum(version) FROM billing.usage_accounts WHERE workspace_id = $1)";
         var before = await Admin.ScalarAsync<string>(_kit.Db, State, workspace);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => _kit.InUnitOfWorkAsync(workspace, async (port, _, ct) =>
+        await AssertOutOfOrderAsync(() => _kit.InUnitOfWorkAsync(workspace, async (port, _, ct) =>
         {
             await port.ReserveAsync(Request(QuotaDimension.StorageBytes, "late-bytes", 10), ct);
             return await port.ReserveAsync(Request(QuotaDimension.Seats, "early-seat"), ct);
         }));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => _kit.InUnitOfWorkAsync(workspace, async (port, _, ct) =>
+        await AssertOutOfOrderAsync(() => _kit.InUnitOfWorkAsync(workspace, async (port, _, ct) =>
         {
             await port.ReserveAsync(Request(QuotaDimension.StorageBytes, "late-bytes", 10), ct);
             return await port.CommitAsync("collection", ct);
         }));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => _kit.InUnitOfWorkAsync(workspace, async (port, _, ct) =>
+        await AssertOutOfOrderAsync(() => _kit.InUnitOfWorkAsync(workspace, async (port, _, ct) =>
         {
             await port.CommitAsync("collection", ct);
             return await port.ReleaseAsync("seat", ct);
         }));
         Assert.Equal(before, await Admin.ScalarAsync<string>(_kit.Db, State, workspace)); // all three rolled back
+
+        // Refused before any lock (code review m-1): another session holds the seat account; the out-of-order call must not
+        // wait for it, it is refused at once.
+        await using (var holder = new NpgsqlConnection(_kit.Db.AdminConnectionString))
+        {
+            await holder.OpenAsync(Ct);
+            await using var hold = await holder.BeginTransactionAsync(Ct);
+            await using (var lockSeats = new NpgsqlCommand(
+                "SELECT id FROM billing.usage_accounts WHERE workspace_id = $1 AND dimension = 'seats' FOR NO KEY UPDATE", holder, hold))
+            {
+                lockSeats.Parameters.Add(new NpgsqlParameter { Value = workspace });
+                await lockSeats.ExecuteScalarAsync(Ct);
+            }
+
+            await AssertOutOfOrderAsync(() => _kit.InUnitOfWorkAsync(workspace, async (port, _, ct) =>
+            {
+                await port.ReserveAsync(Request(QuotaDimension.StorageBytes, "late-bytes", 10), ct);
+                return await port.ReserveAsync(Request(QuotaDimension.Seats, "early-seat"), ct);
+            }).WaitAsync(TimeSpan.FromSeconds(5), Ct)); // a guard after the lock would wait for the holder and time out
+            await hold.RollbackAsync(Ct);
+        }
 
         // In order, the same dimension again, and a new transaction in the same scope.
         using var scope = _kit.Host.Services.CreateScope();
@@ -380,6 +413,13 @@ public sealed class QuotaConcurrencyTests(PostgresFixture fixture) : IAsyncLifet
         Assert.Equal(("2/1", "1/0", "0/20"),
             (await CountersAsync(workspace, "seats"), await CountersAsync(workspace, "active_collections"), await CountersAsync(workspace, "storage_bytes")));
         await BillingFixtures.AssertLedgerMatchesCountersAsync(_kit.Db, workspace);
+    }
+
+    private static async Task AssertOutOfOrderAsync(Func<Task> command)
+    {
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(command);
+        Assert.Equal("Quota dimensions are locked in the order seats, active collections, storage within one transaction.", refused.Message);
+        Assert.Null(refused.InnerException);
     }
 
     /// <summary>
