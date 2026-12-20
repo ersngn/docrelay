@@ -10,6 +10,7 @@ using DocRelay.Workspaces.Application.Directory;
 using DocRelay.Workspaces.Application.Workspaces;
 using DocRelay.Workspaces.Contracts;
 using DocRelay.Workspaces.Infrastructure.Access;
+using DocRelay.Workspaces.Infrastructure.Billing;
 using DocRelay.Workspaces.Infrastructure.Bootstrap;
 using DocRelay.Workspaces.Infrastructure.Directory;
 using DocRelay.Workspaces.Infrastructure.Persistence;
@@ -46,6 +47,8 @@ public sealed class WorkspacesModule : IModule
         // membership guard (RS-37).
         services.AddScoped<IWorkspaceAccessQuery, WorkspaceAccessQuery>();
         services.AddScoped<IWorkspaceMembershipGuard, WorkspaceMembershipGuard>();
+        // B01 (design §5.3): the billing profile of the entered workspace, for Billing's trial provisioning only.
+        services.AddScoped<IWorkspaceBillingProfileQuery, WorkspaceBillingProfileQuery>();
         services.AddScoped<ICreationReservationStore, CreationReservationStore>();
         services.AddScoped<IWorkspaceStore, WorkspaceStore>();
         services.AddScoped<IWorkspaceBootstrapLog, WorkspaceBootstrapLog>();

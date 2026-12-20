@@ -155,7 +155,14 @@ public sealed class CatalogInvariantTests(PostgresFixture db)
             "REVOKE USAGE ON SCHEMA workspace FROM docrelay_control;",
             "GRANT DELETE ON workspace.creation_requests TO docrelay_control;",
             "GRANT SELECT ON workspace.creation_requests TO docrelay_app;",
-            "ALTER POLICY creation_request_self_update ON workspace.creation_requests USING (true);"),
+            "ALTER POLICY creation_request_self_update ON workspace.creation_requests USING (true);",
+            // 33. (B01 CAT-B, design §5.2) the catalogue becomes writable, a tenant table gets an extra policy, loses FORCE or
+            // gains DELETE, and the one-internal-trial index is dropped.
+            "GRANT INSERT ON billing.prices TO docrelay_app;",
+            "CREATE POLICY open_all ON billing.subscriptions USING (true);",
+            "ALTER TABLE billing.entitlements NO FORCE ROW LEVEL SECURITY;",
+            "GRANT DELETE ON billing.usage_ledger TO docrelay_app;",
+            "DROP INDEX billing.ux_billing_subscriptions_internal_trial;"),
             connection, transaction))
         {
             await setup.ExecuteNonQueryAsync(Ct);
@@ -225,6 +232,13 @@ public sealed class CatalogInvariantTests(PostgresFixture db)
         Assert.True(Has("creation_requests|docrelay_control|DELETE"), "reservation DELETE granted");
         Assert.True(Has("creation_requests|docrelay_app|SELECT"), "reservations granted to the runtime role");
         Assert.True(Has("creation_requests|creation_request_self_update|"), "reservation update policy opened");
+        // 33. B01 (CAT-B): each billing rule fires.
+        ExpectReviewed("billing", "unexpected or altered table privilege", "prices|docrelay_app|INSERT");
+        ExpectReviewed("billing", "unexpected or altered policy", "subscriptions|open_all|");
+        Assert.True(Has("billing.subscriptions: must have exactly one policy (found 2)"), "extra billing policy");
+        Assert.True(Has("billing.entitlements: RLS must be ENABLED and FORCED"), "billing FORCE dropped");
+        ExpectReviewed("billing", "unexpected or altered table privilege", "usage_ledger|docrelay_app|DELETE");
+        ExpectReviewed("billing", "reviewed index missing or altered", "subscriptions|ux_billing_subscriptions_internal_trial|");
         Expect("parent_ok", "role docrelay_probe_reach holds TRUNCATE");
         Assert.Equal([$"{bad}.parent_ok: role docrelay_probe_reach holds TRUNCATE"],
             violations.Where(v => v.StartsWith($"{bad}.parent_ok:", StringComparison.Ordinal)));

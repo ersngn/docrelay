@@ -373,14 +373,16 @@ public sealed partial class WorkspaceBootstrapTests(PostgresFixture fixture) : I
             SELECT coalesce(sum((xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %I.%I', n.nspname, c.relname), false, true, '')))[1]::text::bigint), 0)::bigint
             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE c.relkind = 'r' AND n.nspname = 'billing' AND c.relname <> '__ef_migrations_history'
-            """));
+              AND NOT (n.nspname || '.' || c.relname = ANY ($1)) -- B01's seeded, read-only global catalogue is reference data
+            """, (object)CatalogInvariants.GlobalTablesWithoutRls.ToArray()));
         // Nothing outside the schemas W01 writes (workspace, messaging) and the account data (identity) holds a row.
         Assert.Equal(0L, await Admin.ScalarAsync<long>(_kit.Db, """
             SELECT coalesce(sum((xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %I.%I', n.nspname, c.relname), false, true, '')))[1]::text::bigint), 0)::bigint
             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE c.relkind = 'r' AND n.nspname NOT IN ('identity', 'workspace', 'messaging', 'pg_catalog', 'information_schema')
               AND n.nspname NOT LIKE 'pg\_%' AND c.relname <> '__ef_migrations_history'
-            """));
+              AND NOT (n.nspname || '.' || c.relname = ANY ($1))
+            """, (object)CatalogInvariants.GlobalTablesWithoutRls.ToArray()));
     }
 
     /// <summary>

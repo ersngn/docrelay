@@ -51,6 +51,9 @@ public sealed class MigrationHistoryTests
         // W02-T01 (design W02 §5.1, ADR-023): the default reminder policy column and CHECK, and the frozen column-UPDATE grants.
         ["DocRelay.Workspaces.Infrastructure.Persistence.Migrations.WorkspaceSettings"] = "b16596000cd221403939f58023274a87937c28187589fcd4932467d5bce92718",
         ["DocRelay.Workspaces.Infrastructure.Persistence.Migrations.WorkspaceRegistry"] = "7535ad09fae070a2710bde3e8d85d027a4bdbb9da7fad12691b7333babf6376c",
+        // B01-T01 (design §5.2): the global catalogue with its inactive seed, the five billing tenant tables, and the frozen RLS,
+        // grant and foreign-key scripts.
+        ["DocRelay.Billing.Infrastructure.Persistence.Migrations.BillingTrialsAndUsage"] = "28e15139a8d8ab5a16456a2405a7a355a694646b80a34cfc4e55ee82e6ade072",
     };
 
     private static readonly List<Type> Migrations = IlCalls.DocRelayAssemblies().SelectMany(static a => a.GetTypes())
@@ -88,6 +91,7 @@ public sealed class MigrationHistoryTests
             "20261210120103_ContactDirectory",
             "20261214084337_TemplateLibrary", "20261218185644_TemplatePublishing",
             "20261219100813_WorkspaceSettings",
+            "20261220074059_BillingTrialsAndUsage",
         ], ids);
     }
 

@@ -36,13 +36,13 @@ public sealed partial class EntitlementArchitectureTests
     }
 
     [Fact]
-    public void ARCH_E2_the_only_production_provider_is_the_fail_closed_default()
+    public void ARCH_E2_the_only_production_provider_is_the_subscription_provider()
     {
         var implementations = Production.SelectMany(static a => a.GetTypes())
             .Where(static t => t is { IsClass: true, IsAbstract: false } && typeof(IEntitlementQuery).IsAssignableFrom(t))
             .Select(static t => $"{t.Assembly.GetName().Name}:{t.FullName}")
             .ToList();
-        Assert.Equal(["DocRelay.Billing.Infrastructure:DocRelay.Billing.Infrastructure.Entitlements.NoEntitlementQuery"], implementations);
+        Assert.Equal(["DocRelay.Billing.Infrastructure:DocRelay.Billing.Infrastructure.Entitlements.SubscriptionEntitlementQuery"], implementations);
     }
 
     // ---------- ARCH-E3 and its fixture self-test T-10 ----------

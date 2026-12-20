@@ -10,6 +10,8 @@
          OS-independent, Billing/Migrations/{migration id}/{script}. -->
     <EmbeddedResource Include="Persistence/Migrations/Sql/20261128213525_InitialSchema/*.sql"
                       LogicalName="Billing/Migrations/20261128213525_InitialSchema/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Persistence/Migrations/Sql/20261220074059_BillingTrialsAndUsage/*.sql"
+                      LogicalName="Billing/Migrations/20261220074059_BillingTrialsAndUsage/%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

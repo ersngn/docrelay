@@ -19,6 +19,9 @@
       },
       "docrelay.sharedkernel": {
         "type": "Project"
+      },
+      "docrelay.workspaces.contracts": {
+        "type": "Project"
       }
     }
   }

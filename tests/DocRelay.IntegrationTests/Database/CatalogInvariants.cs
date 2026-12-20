@@ -33,8 +33,15 @@ namespace DocRelay.IntegrationTests.Database;
 /// </summary>
 internal static class CatalogInvariants
 {
-    /// <summary>Reviewed global (non-tenant) tables the runtime role may read without RLS. Empty in F02.</summary>
-    public static readonly IReadOnlySet<string> GlobalTablesWithoutRls = new HashSet<string>(StringComparer.Ordinal);
+    /// <summary>
+    /// Reviewed global (non-tenant) tables the runtime role may read without RLS (ADR-013). Empty in F02. B01 (design §5.2,
+    /// owner-approved 2026-12-20): the billing catalogue, which has no workspace column, holds no tenant data and is read-only for
+    /// the runtime role; its exact structure and grants are pinned by <see cref="BillingCatalogExpectation"/>.
+    /// </summary>
+    public static readonly IReadOnlySet<string> GlobalTablesWithoutRls = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "billing.plans", "billing.plan_versions", "billing.prices",
+    };
 
     /// <summary>
     /// Test-only schemas with their own probe registry, exempt from the product-registry FK rule. Reviewed:
@@ -714,6 +721,11 @@ internal static class CatalogInvariants
                 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
                 WHERE n.nspname = $1
                 """)));
+        // B01-T01 (design §5.2; CAT-B): the billing catalogue and tenant tables, their policies and exact grants.
+        violations.AddRange(await StructureViolationsAsync(connection, transaction, BillingCatalogExpectation.Schema,
+            BillingCatalogExpectation.Columns, BillingCatalogExpectation.Constraints, BillingCatalogExpectation.Indexes));
+        violations.AddRange(await AccessViolationsAsync(connection, transaction, BillingCatalogExpectation.Schema,
+            BillingCatalogExpectation.Policies, BillingCatalogExpectation.TableGrants, BillingCatalogExpectation.ColumnGrants));
         violations.AddRange(await StructureViolationsAsync(connection, transaction, WorkspaceCatalogExpectation.Schema,
             WorkspaceCatalogExpectation.Columns, WorkspaceCatalogExpectation.Constraints, WorkspaceCatalogExpectation.Indexes));
         violations.AddRange(await AccessViolationsAsync(connection, transaction, WorkspaceCatalogExpectation.Schema,

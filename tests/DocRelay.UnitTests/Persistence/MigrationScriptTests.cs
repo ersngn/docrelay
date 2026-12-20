@@ -29,6 +29,10 @@ public sealed class MigrationScriptTests
         ["Automation/Migrations/20261128213524_InitialSchema/010_module_schema.up.sql"] = "29e0713ab558f20c089f6ee323ffbe7c27fb716b0ca3daa2a89a8772dc8c4bd3",
         ["Billing/Migrations/20261128213525_InitialSchema/010_module_schema.down.sql"] = "24d7c02d92f1ebb988583e38de012a9decab4fe37dc4b074b312ef5925691ae9",
         ["Billing/Migrations/20261128213525_InitialSchema/010_module_schema.up.sql"] = "da9dbc867442564a3dbc1f6d50ebd5b0944c34ca2f250123d7691fdc31959889",
+        // B01-T01 (design §5.2): RLS on the five billing tenant tables, the runtime grants, and the tenant foreign keys.
+        ["Billing/Migrations/20261220074059_BillingTrialsAndUsage/010_row_level_security.up.sql"] = "9e2df605423cbd609f7feb59d84671954526dc09072b586b99266b3928743ffb",
+        ["Billing/Migrations/20261220074059_BillingTrialsAndUsage/011_grants.up.sql"] = "2d3fdf0dee0b0081fb2bb6aa46c1e34e05f4c9a6399bbe8e3c9efde47c6b69a4",
+        ["Billing/Migrations/20261220074059_BillingTrialsAndUsage/012_foreign_keys.up.sql"] = "68b3c97865bc06ca9c074969ea9bb058fca9bed065438e75a159e09d8a642c0f",
         ["Collections/Migrations/20261128213521_InitialSchema/010_module_schema.down.sql"] = "3e9afca41395432f645924ca497d9bb0b08cfad6d8af71608015c4ddf4045ce6",
         ["Collections/Migrations/20261128213521_InitialSchema/010_module_schema.up.sql"] = "9da10ae2bf0be1005fb23eb4bbc3fc368ae3342335d7557a8de9457b1305bd15",
         ["Contacts/Migrations/20261128213518_InitialSchema/010_module_schema.down.sql"] = "4d458323a3a1c6bb807a4265d3607be20faeb69d3c7913fd07308d1bb2acfc09",

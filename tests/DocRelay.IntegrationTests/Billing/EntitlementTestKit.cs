@@ -18,7 +18,8 @@ namespace DocRelay.IntegrationTests.Billing;
 /// database with the runtime roles, durable idempotency) with
 /// <list type="bullet">
 /// <item><see cref="Default"/>: the production composition, so the probe resolves the production Billing registration
-/// (<see cref="NoEntitlementQuery"/>);</item>
+/// (<see cref="SubscriptionEntitlementQuery"/>; the kit's workspaces are unprovisioned, because no Worker runs, so every gated
+/// operation is refused: "an unprovisioned workspace on the production provider", B01 OD-B01-7);</item>
 /// <item>a controlled host (started on demand) whose port is the test-only <see cref="ControlledEntitlementQuery"/>
 /// (positive control and fault injection).</item>
 /// </list>
@@ -121,6 +122,19 @@ internal sealed class EntitlementTestKit : IAsyncDisposable
                     query_to_xml(format('SELECT count(*) AS c FROM %I.%I', schemaname, tablename), false, true, '')))[1]::text::bigint), 0)::bigint
                 FROM pg_tables WHERE schemaname = 'billing' AND tablename <> '__ef_migrations_history'
                 """));
+
+    /// <summary>
+    /// B01: the rows of every billing <b>tenant</b> table (those with a <c>workspace_id</c> column), all workspaces; the seeded
+    /// global catalogue is excluded.
+    /// </summary>
+    public Task<long> TenantBillingRowsAsync() => Admin.ScalarAsync<long>(Db, """
+        SELECT coalesce(sum((xpath('/row/c/text()',
+            query_to_xml(format('SELECT count(*) AS c FROM %I.%I', t.schemaname, t.tablename), false, true, '')))[1]::text::bigint), 0)::bigint
+        FROM pg_tables t
+        WHERE t.schemaname = 'billing' AND t.tablename <> '__ef_migrations_history'
+          AND EXISTS (SELECT 1 FROM information_schema.columns c
+                      WHERE c.table_schema = t.schemaname AND c.table_name = t.tablename AND c.column_name = 'workspace_id')
+        """);
 
     /// <summary>T-13: the probe runs on the real path (durable store, real tenant unit of work, the intended provider).</summary>
     public static void AssertRealPath(TestApiHost host, Type? provider)

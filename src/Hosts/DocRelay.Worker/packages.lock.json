@@ -386,7 +386,8 @@
         "dependencies": {
           "DocRelay.Billing.Contracts": "[1.0.0, )",
           "DocRelay.Billing.Domain": "[1.0.0, )",
-          "DocRelay.BuildingBlocks.Application": "[1.0.0, )"
+          "DocRelay.BuildingBlocks.Application": "[1.0.0, )",
+          "DocRelay.Workspaces.Contracts": "[1.0.0, )"
         }
       },
       "docrelay.billing.contracts": {
