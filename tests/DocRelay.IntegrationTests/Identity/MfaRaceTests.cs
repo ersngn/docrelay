@@ -167,15 +167,22 @@ public sealed class MfaRaceTests(PostgresFixture fixture) : IAsyncLifetime
     }
 
     /// <summary>
-    /// CH-6: a holder of the challenge id without the browser's cookie gets only its own per-client 429; the challenge and
-    /// the account budget never see a mismatch, and the owner's verification still works.
+    /// CH-6: a holder of the challenge id with another challenge's cookie (its own account's: a binding that exists but does
+    /// not match) gets only its own per-client 429; the challenge and the account budget never see a mismatch, a request
+    /// without any cookie is refused the same way, and the owner's verification still works.
     /// </summary>
     [Fact]
     public async Task CH_6_binding_mismatches_are_limited_per_client_and_never_reach_the_challenge()
     {
         var enrolled = await _kit.EnrolledAsync();
         var (owner, challenge) = await _kit.ChallengedAsync(enrolled.Email, browser: await BrowserAsync());
-        var attacker = await BrowserAsync();
+        var accomplice = await _kit.EnrolledAsync();
+        var (attacker, _) = await _kit.ChallengedAsync(accomplice.Email, browser: await BrowserAsync()); // a real, foreign binding
+        using (var cookieless = await MfaTestKit.VerifyAsync(await BrowserAsync(), challenge, "123456"))
+        {
+            Assert.Equal(HttpStatusCode.Unauthorized, cookieless.StatusCode);
+        }
+
         for (var attempt = 0; attempt < 20; attempt++)
         {
             using var refused = await MfaTestKit.VerifyAsync(attacker, challenge, "123456");
@@ -188,7 +195,7 @@ public sealed class MfaRaceTests(PostgresFixture fixture) : IAsyncLifetime
             Assert.True(limited.Headers.RetryAfter is not null);
         }
 
-        Assert.Equal(0L, await _kit.CountAsync("SELECT failed_attempts::bigint FROM identity.mfa_challenges WHERE id = $1", challenge));
+        Assert.Equal(0L, await _kit.CountAsync("SELECT coalesce(sum(failed_attempts), 0)::bigint FROM identity.mfa_challenges"));
         Assert.Equal(0L, await _kit.CountAsync("SELECT count(*) FROM identity.mfa_failure_budgets"));
         using var verified = await MfaTestKit.VerifyAsync(owner, challenge, await _kit.CodeAsync(enrolled.Secret));
         _kit.AssertStatus(HttpStatusCode.OK, verified);
