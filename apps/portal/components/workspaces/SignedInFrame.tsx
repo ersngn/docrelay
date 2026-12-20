@@ -10,7 +10,8 @@ import { SignOutButton } from "../auth/SignOutButton.tsx";
 
 /*
  * Frame of the signed-in pages outside a workspace (W01 selection and onboarding, AUTH-04): brand, language, theme and
- * sign-out. It shows no workspace, membership or account data; pages render their own, after their server-side checks.
+ * sign-out, and (I04) the link to account security. It shows no workspace, membership or account data; pages render their
+ * own, after their server-side checks.
  */
 export function SignedInFrame({ locale, children }: { locale: Locale; children: ReactNode }) {
   const copy = common[locale];
@@ -23,6 +24,9 @@ export function SignedInFrame({ locale, children }: { locale: Locale; children: 
         <div className="flex flex-wrap items-center gap-2">
           <LocaleSwitch locale={locale} />
           <ThemeSelector labels={copy.theme} />
+          <a href={`/${locale}/account`} className="rounded-dr-md px-2 py-1 type-body font-semibold text-dr-link underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-dr-focus" data-account-link>
+            {chrome.account}
+          </a>
           <SignOutButton locale={locale} label={chrome.signOut} failedText={chrome.signOutFailed} size="sm" />
         </div>
       </header>

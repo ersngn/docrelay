@@ -226,3 +226,15 @@ test("the sign-in page is never cached or indexed, and an unsupported locale is 
   assert.equal(unsupported.status, 404);
   assert.match(await unsupported.text(), /Bu sayfa bulunamad/);
 });
+
+test("account security (I04) is never cached; without a session it redirects to sign-in and returns there", async () => {
+  for (const locale of ["tr", "en"]) {
+    const res = await get(`/${locale}/account`);
+    assert.equal(res.status, 307, locale);
+    assert.match(res.headers.get("cache-control") ?? "", /no-store/);
+    const location = new URL(res.headers.get("location") ?? "", BASE);
+    assert.equal(location.pathname, `/${locale}/login`);
+    assert.equal(location.searchParams.get("returnTo"), `/${locale}/account`);
+  }
+  assert.equal((await get("/de/account")).status, 404);
+});

@@ -33,7 +33,7 @@ export default async function SignInPage({ params, searchParams }: Props) {
     <AuthFrame locale={locale}>
       <SignInForm
         locale={locale}
-        copy={{ signIn: auth.signIn, fieldError: auth.fieldError, formError: auth.formError }}
+        copy={{ signIn: auth.signIn, secondFactor: auth.secondFactor, fieldError: auth.fieldError, formError: auth.formError }}
         destination={destination}
         notice={reason}
         signUpHref={`/${locale}/signup`}

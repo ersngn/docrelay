@@ -35,6 +35,8 @@ export function failureText(failure: Exclude<IdentityFailure, { kind: "validatio
     case "rateLimited": {
       const seconds = failure.retryAfterSeconds;
       if (seconds === null) return copy.rateLimited;
+      // I04 second-factor cooldowns run up to hours: past 90 minutes the wait is given in hours.
+      if (seconds >= 5_400) return copy.rateLimitedHours.replace("{hours}", String(Math.ceil(seconds / 3_600)));
       return seconds >= 90 ? copy.rateLimitedMinutes.replace("{minutes}", String(Math.ceil(seconds / 60))) : copy.rateLimitedSeconds.replace("{seconds}", String(seconds));
     }
     case "unavailable":

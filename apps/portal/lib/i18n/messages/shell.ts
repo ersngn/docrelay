@@ -13,6 +13,7 @@ const en = {
   opsMarker: "Platform operations",
   signOut: "Sign out",
   signOutFailed: "We couldn't sign you out. Try again.",
+  account: "Account security",
   roles: { owner: "Owner", admin: "Admin", member: "Member", viewer: "Viewer" } satisfies Record<MembershipRole, string>,
   nav: {
     home: "Home",
@@ -45,6 +46,7 @@ const tr: ShellMessages = {
   opsMarker: "Platform operasyonları",
   signOut: "Oturumu kapat",
   signOutFailed: "Oturumunuz kapatılamadı. Tekrar deneyin.",
+  account: "Hesap güvenliği",
   roles: { owner: "Sahip", admin: "Yönetici", member: "Üye", viewer: "Görüntüleyici" },
   nav: {
     home: "Ana sayfa",

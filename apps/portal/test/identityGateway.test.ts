@@ -282,3 +282,60 @@ test("a session cookie whose value is not the API's format (or is chunked) is no
   }
   assert.deepEqual(api.sent.map((s) => new Headers(s.init.headers).get("cookie")), [`${BUSINESS_COOKIE}=chunks-2`, null, null, null]);
 });
+
+// ---------- I04-T02: the second sign-in step and the challenge cookie's narrow audience ----------
+
+const MFA = "__Host-dr-mfa";
+const MFA_VALUE = "CfDJ8Synthetic%2BChallenge%2FValue%3D%3D";
+const ALL_COOKIES = `${CSRF_COOKIE}=csrf-token-value; ${BUSINESS_COOKIE}=business-session-value; ${MFA}=${MFA_VALUE}; other=x`;
+
+test("the second sign-in step is allow-listed as POST mfa/verify only", () => {
+  assert.equal(identityOperationPath("POST", ["mfa", "verify"]), "/api/v1/auth/mfa/verify");
+  for (const [method, segments] of [["GET", ["mfa", "verify"]], ["POST", ["mfa"]], ["POST", ["mfa", "verify", "x"]], ["DELETE", ["mfa", "verify"]]] as const) {
+    assert.equal(identityOperationPath(method, segments), null, `${method} ${segments.join("/")}`);
+  }
+});
+
+test("the challenge cookie goes upstream only with the second step; every other operation never carries it", async () => {
+  const verify = apiAnswering(() => Response.json({ state: "authenticated" }));
+  await forwardIdentityRequest(post("mfa/verify", { cookie: ALL_COOKIES }, '{"challengeId":"0f8fad5b-d9cb-469f-a165-70867728950e","code":"123456"}'), ["mfa", "verify"], {
+    apiOrigin: API,
+    fetch: verify.send,
+  });
+  assert.equal(new Headers(verify.sent[0]!.init.headers).get("cookie"), `${CSRF_COOKIE}=csrf-token-value; ${BUSINESS_COOKIE}=business-session-value; ${MFA}=${MFA_VALUE}`);
+
+  for (const [operation, segments] of [["session", ["session"]], ["register", ["register"]]] as const) {
+    const other = apiAnswering(() => Response.json({ state: "authenticated" }));
+    await forwardIdentityRequest(post(operation, { cookie: ALL_COOKIES }), segments, { apiOrigin: API, fetch: other.send });
+    assert.ok(!new Headers(other.sent[0]!.init.headers).get("cookie")!.includes(MFA), operation);
+  }
+});
+
+test("a challenge cookie that is not the API's percent-escaped Base64 is not forwarded", async () => {
+  for (const value of ["has space", "a+b", "a/b", "a=b", "%2Z", "%2b%2f", "x".repeat(1025), "", "plainé"]) {
+    const { send, sent } = apiAnswering(() => new Response(null, { status: 401 }));
+    await forwardIdentityRequest(post("mfa/verify", { cookie: `${MFA}=${value}` }, "{}"), ["mfa", "verify"], { apiOrigin: API, fetch: send });
+    assert.equal(new Headers(sent[0]!.init.headers).get("cookie"), null, JSON.stringify(value.slice(0, 12)));
+  }
+});
+
+test("the challenge cookie comes back only from sign-in (set) and the second step (delete)", async () => {
+  const answer = () => {
+    const headers = new Headers({ "content-type": "application/json" });
+    headers.append("set-cookie", `${MFA}=${MFA_VALUE}; path=/; secure; samesite=strict; httponly; max-age=300`);
+    headers.append("set-cookie", `${BUSINESS_COOKIE}=new; path=/; secure; samesite=lax; httponly`);
+    return new Response('{"state":"mfa_required","challengeId":"0f8fad5b-d9cb-469f-a165-70867728950e"}', { status: 200, headers });
+  };
+  for (const [operation, segments, expected] of [
+    ["session", ["session"], true],
+    ["mfa/verify", ["mfa", "verify"], true],
+    ["register", ["register"], false],
+    ["email/verify", ["email", "verify"], false],
+  ] as const) {
+    const { send } = apiAnswering(answer);
+    const res = await forwardIdentityRequest(post(operation, {}, "{}"), segments, { apiOrigin: API, fetch: send });
+    const cookies = res.headers.getSetCookie();
+    assert.equal(cookies.some((c) => c.startsWith(`${MFA}=`)), expected, operation);
+    assert.ok(cookies.some((c) => c.startsWith(`${BUSINESS_COOKIE}=`)), operation);
+  }
+});
