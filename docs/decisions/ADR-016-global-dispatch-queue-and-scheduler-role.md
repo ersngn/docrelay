@@ -467,7 +467,9 @@ The existing rules keep catching `TO PUBLIC` reachability and PUBLIC grants (W00
     authorizer rule) compares the consumer's inbox ids with the consumer module's effect ids
     (`IConsumerEffectVerifier`) as sets, and counts dead publishes;
   - counts-only status in six exclusive buckets, checked against independently counted totals. This is a consistency
-    check; completeness is defined by the adopting story.
+    check; completeness is defined by the adopting story. For U01 the backfill set is the rows whose UUIDv7 id is older
+    than the cutover (computed as `id < CutoverBound(C)`, because PostgreSQL 17's `uuid_extract_timestamp` reads v1
+    only), and a dead delivery or an unrecorded dead publish anywhere blocks the verdict (U01 §16.2).
 - **Not included:** dead redelivery (`RECON-01`'s explicit, separately approved operator mode); any `SECURITY DEFINER`
   function or new role; any outbox purge.
 - **Deployment:** stop-then-start for a consumer's introduction (U01 §5.4.9).
