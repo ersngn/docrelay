@@ -32,6 +32,7 @@ public sealed class SignInHandler(
     IPasswordVerifier passwords,
     ISessionStore sessions,
     IMfaStore mfa,
+    AccountAdmission admission,
     IVerificationClock clock,
     IControlPlaneTransaction transaction) : ICommandHandler<SignInCommand, SignInOutcome>
 {
@@ -72,6 +73,14 @@ public sealed class SignInHandler(
         var usableHash = credential is { EmailConfirmed: true } ? credential.PasswordHash : null;
         var verified = passwords.Verify(usableHash, command.Password!);
         if (credential is null || SignInPolicy.Decide(true, credential.EmailConfirmed, verified, mfaActive: false) == SignInDecision.Refuse)
+        {
+            return SignInOutcome.Refused();
+        }
+
+        // I04-SEC-01 (owner decision 2, option B): a refused admission after a correct password is exactly the invalid-credential
+        // outcome — the same 401, body and headers as a wrong password — so it never discloses that the password was right.
+        using var lease = admission.TryEnter(AdmissionBucket.Account, credential.AccountId);
+        if (lease is null)
         {
             return SignInOutcome.Refused();
         }

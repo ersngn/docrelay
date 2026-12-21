@@ -129,9 +129,16 @@ public sealed class IdentityEndpoints : IEndpointModule
             .RequireSharedClientQuota(RequestQuotaOperation.Register, register);
 
         var verify = limit("VerifyEmail", 10, TimeSpan.FromMinutes(1));
-        auth.MapPost("/email/verify", static async (VerifyEmailRequest body, IDispatcher dispatcher, CancellationToken ct) =>
-                (await dispatcher.SendAsync(body.ToCommand(), ct).ConfigureAwait(false))
-                    .ToHttpResult(static _ => TypedResults.NoContent()))
+        auth.MapPost("/email/verify", static async (VerifyEmailRequest body, HttpContext http, IDispatcher dispatcher, CancellationToken ct) =>
+            {
+                var result = await dispatcher.SendAsync(body.ToCommand(), ct).ConfigureAwait(false);
+                if (!result.IsSuccess)
+                {
+                    AdmissionRefusal.Mark(http, result.Error);
+                }
+
+                return result.ToHttpResult(static _ => TypedResults.NoContent());
+            })
             .WithRequestBodyLimit(PublicBootstrapBodyLimit)
             .RequireClientRateLimit("VerifyEmail", verify)
             .RequireSharedClientQuota(RequestQuotaOperation.VerifyEmail, verify);

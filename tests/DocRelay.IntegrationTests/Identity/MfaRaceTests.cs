@@ -579,22 +579,59 @@ public sealed class MfaRaceTests(PostgresFixture fixture) : IAsyncLifetime
         Assert.Equal(0L, await _kit.CountAsync("SELECT count(*) FROM identity.mfa_setups WHERE id = $1 AND consumed_at IS NOT NULL", setupId));
     }
 
+    /// <summary>A second, MFA-verified session of the enrolled account on another device (S2).</summary>
+    private async Task<SessionBrowser> SecondDeviceAsync(MfaTestKit.Enrolled enrolled)
+    {
+        var (device, challenge) = await _kit.ChallengedAsync(enrolled.Email, browser: await BrowserAsync());
+        using (var verified = await MfaTestKit.VerifyAsync(device, challenge, await _kit.CodeAsync(enrolled.Secret)))
+        {
+            _kit.AssertStatus(HttpStatusCode.OK, verified);
+        }
+
+        return device;
+    }
+
+    private Task<string> DisableStateAsync(Guid userId) => Admin.ScalarAsync<string>(_kit.Db, """
+        SELECT u.security_stamp || '|' || u.two_factor_enabled
+            || '|' || (SELECT count(*) FROM identity.mfa_recovery_codes c WHERE c.user_id = u.id AND c.used_at IS NULL AND c.revoked_at IS NULL)
+            || '|' || (SELECT count(*) FROM identity.step_up_grants g WHERE g.user_id = u.id AND g.action = 'mfa.disable' AND g.consumed_at IS NULL)
+            || '|' || (SELECT a.last_used_step || '/' || (a.disabled_at IS NULL) FROM identity.mfa_authenticators a WHERE a.user_id = u.id)
+            || '|' || (SELECT coalesce(string_agg(b.factor || b.failures, ','), '') FROM identity.mfa_failure_budgets b WHERE b.user_id = u.id)
+        FROM identity.users u WHERE u.id = $1
+        """, userId);
+
     /// <summary>
-    /// The same window at disable: the replacement finds its session revoked and the whole disable rolls back — MFA stays
-    /// on, the grant and the recovery code stay unspent, and no session is minted. (Disable answers this with a 500, a
-    /// fail-closed outcome recorded in the evidence; confirm answers 409.)
+    /// I04-SEC-01 DS-1/DS-2/DS-2T: the disable lost its race against a revocation of its session — 409 STATE_CONFLICT,
+    /// no cookie, and the whole transaction rolled back: stamp, flag, codes, grant, authenticator and budgets exactly as
+    /// before, the other device's session S2 still valid, the presented session S1 revoked (the revoker won).
+    /// </summary>
+    private async Task AssertDisableLostAsync(HttpResponseMessage disabled, Guid userId, string before, SessionBrowser secondDevice, Guid s1)
+    {
+        _kit.AssertStatus(HttpStatusCode.Conflict, disabled);
+        Assert.Equal("STATE_CONFLICT", await MfaTestKit.CodeOfAsync(disabled));
+        Assert.Null(MfaTestKit.SetCookie(disabled, SessionBrowser.SessionCookieName));
+        Assert.Equal(before, await DisableStateAsync(userId));
+        Assert.Equal(HttpStatusCode.OK, await StateOfAsync(secondDevice)); // RevokeOtherSessions was rolled back
+        Assert.Equal(1L, await _kit.CountAsync("SELECT count(*) FROM identity.sessions WHERE id = $1 AND revoked_at IS NOT NULL", s1));
+    }
+
+    /// <summary>
+    /// DS-1 (W2; the T03 M1 disable test, tightened by I04-SEC-01): a revocation commits while the replacement's revoking
+    /// update waits for the session row. The disable answers 409 and changes nothing (it answered 500 before).
     /// </summary>
     [Fact]
-    public async Task M1_a_sign_out_committing_inside_the_disable_replacement_changes_nothing()
+    public async Task DS_1_a_sign_out_committing_inside_the_disable_replacement_is_a_409_and_changes_nothing()
     {
         var enrolled = await _kit.EnrolledAsync();
+        var secondDevice = await SecondDeviceAsync(enrolled);
         using (var granted = await _kit.StepUpAsync(enrolled.Browser, StepUpActions.MfaDisable))
         {
             _kit.AssertStatus(HttpStatusCode.OK, granted);
         }
 
         var userId = await _kit.UserIdAsync(enrolled.Email);
-        var session = await CurrentSessionAsync(userId);
+        var session = await Admin.ScalarAsync<Guid>(_kit.Db, "SELECT session_id FROM identity.step_up_grants WHERE user_id = $1 AND action = 'mfa.disable'", userId);
+        var before = await DisableStateAsync(userId);
         HttpResponseMessage disabled;
         var (connection, revoke) = (default(NpgsqlConnection), default(NpgsqlTransaction));
         try
@@ -616,12 +653,196 @@ public sealed class MfaRaceTests(PostgresFixture fixture) : IAsyncLifetime
             if (connection is not null) await connection.DisposeAsync();
         }
 
-        Assert.False(disabled.IsSuccessStatusCode);
-        Assert.Null(MfaTestKit.SetCookie(disabled, SessionBrowser.SessionCookieName));
-        Assert.Equal(1L, await _kit.CountAsync("SELECT count(*) FROM identity.users WHERE id = $1 AND two_factor_enabled", userId));
-        Assert.Equal(0L, await _kit.CountAsync("SELECT count(*) FROM identity.mfa_recovery_codes WHERE user_id = $1 AND used_at IS NOT NULL", userId));
+        await AssertDisableLostAsync(disabled, userId, before, secondDevice, session);
+    }
+
+    /// <summary>Holds rows FOR UPDATE on an admin connection (any table, by a filter on user_id) until disposed.</summary>
+    private async Task<AccountHold> HoldRowsAsync(string sql, Guid userId)
+    {
+        var connection = new NpgsqlConnection(_kit.Db.AdminConnectionString);
+        try
+        {
+            await connection.OpenAsync(Ct);
+            var transaction = await connection.BeginTransactionAsync(Ct);
+            await using (var command = new NpgsqlCommand(sql, connection, transaction))
+            {
+                command.Parameters.Add(new NpgsqlParameter { Value = userId });
+                Assert.True(await command.ExecuteNonQueryAsync(Ct) != 0, "the fixture held no row");
+            }
+
+            _heldPid = connection.ProcessID;
+            return new AccountHold(connection, transaction);
+        }
+        catch
+        {
+            await connection.DisposeAsync();
+            throw;
+        }
+    }
+
+    private int _heldPid;
+
+    /// <summary>
+    /// W1 at disable: the factor's write waits at a fixture-held row (after the session checks); a real sign-out of the
+    /// presented session commits meanwhile; on release the grant consumption finds no valid session.
+    /// </summary>
+    private async Task<HttpResponseMessage> DisableAcrossSignOutAsync(MfaTestKit.Enrolled enrolled, string heldRows, string code)
+    {
+        var userId = await _kit.UserIdAsync(enrolled.Email);
+        HttpResponseMessage disabled;
+        await using (var held = await HoldRowsAsync(heldRows, userId))
+        {
+            var disable = Disable(enrolled.Browser, code);
+            await WaitForBlockedByAsync(_heldPid);
+            using (var signedOut = await enrolled.Browser.On(_kit.Host).SendAsync(HttpMethod.Delete, "/auth/session", null))
+            {
+                _kit.AssertStatus(HttpStatusCode.NoContent, signedOut);
+            }
+
+            await held.ReleaseAsync();
+            disabled = await disable;
+        }
+
+        return disabled;
+    }
+
+    /// <summary>DS-2 (W1, recovery code): the code's use waits; the sign-out commits; 409 and nothing changes.</summary>
+    [Fact]
+    public async Task DS_2_a_sign_out_before_the_grant_consumption_is_a_409_and_the_recovery_code_is_not_burnt()
+    {
+        var enrolled = await _kit.EnrolledAsync();
+        var secondDevice = await SecondDeviceAsync(enrolled);
+        using (var granted = await _kit.StepUpAsync(enrolled.Browser, StepUpActions.MfaDisable))
+        {
+            _kit.AssertStatus(HttpStatusCode.OK, granted);
+        }
+
+        var userId = await _kit.UserIdAsync(enrolled.Email);
+        var session = await Admin.ScalarAsync<Guid>(_kit.Db, "SELECT session_id FROM identity.step_up_grants WHERE user_id = $1 AND action = 'mfa.disable'", userId);
+        var before = await DisableStateAsync(userId);
+        var disabled = await DisableAcrossSignOutAsync(enrolled,
+            "SELECT 1 FROM identity.mfa_recovery_codes WHERE user_id = $1 FOR UPDATE", enrolled.RecoveryCodes[0]);
+        await AssertDisableLostAsync(disabled, userId, before, secondDevice, session);
+    }
+
+    /// <summary>DS-2T (W1, TOTP): the step advance waits; the sign-out commits; 409 and the step is not burnt.</summary>
+    [Fact]
+    public async Task DS_2T_a_sign_out_before_the_grant_consumption_is_a_409_and_the_totp_step_is_not_burnt()
+    {
+        var enrolled = await _kit.EnrolledAsync();
+        var secondDevice = await SecondDeviceAsync(enrolled);
+        using (var granted = await _kit.StepUpAsync(enrolled.Browser, StepUpActions.MfaDisable))
+        {
+            _kit.AssertStatus(HttpStatusCode.OK, granted);
+        }
+
+        var userId = await _kit.UserIdAsync(enrolled.Email);
+        var session = await Admin.ScalarAsync<Guid>(_kit.Db, "SELECT session_id FROM identity.step_up_grants WHERE user_id = $1 AND action = 'mfa.disable'", userId);
+        var code = await _kit.CodeAsync(enrolled.Secret);
+        var before = await DisableStateAsync(userId); // includes last_used_step
+        var disabled = await DisableAcrossSignOutAsync(enrolled, "SELECT 1 FROM identity.mfa_authenticators WHERE user_id = $1 FOR UPDATE", code);
+        await AssertDisableLostAsync(disabled, userId, before, secondDevice, session);
+
+        // The step was not burnt: the same code still signs in once (and only once).
+        var (device, challenge) = await _kit.ChallengedAsync(enrolled.Email, browser: await BrowserAsync());
+        using var verified = await MfaTestKit.VerifyAsync(device, challenge, code);
+        _kit.AssertStatus(HttpStatusCode.OK, verified);
+    }
+
+    /// <summary>
+    /// DS-3: failure accounting under the same race — a wrong code waits at its failure write (one earlier failure exists);
+    /// the sign-out commits; the 422 still commits exactly one more failure, and nothing else changes.
+    /// </summary>
+    [Fact]
+    public async Task DS_3_a_wrong_code_racing_a_sign_out_still_commits_its_failure()
+    {
+        var enrolled = await _kit.EnrolledAsync();
+        using (var granted = await _kit.StepUpAsync(enrolled.Browser, StepUpActions.MfaDisable))
+        {
+            _kit.AssertStatus(HttpStatusCode.OK, granted);
+        }
+
+        var userId = await _kit.UserIdAsync(enrolled.Email);
+        var now = await _kit.NowAsync();
+        var wrong = Totp.Code(enrolled.Secret, Totp.StepAt(now) + 1_000);
+        using (var first = await Disable(enrolled.Browser, wrong))
+        {
+            _kit.AssertStatus(HttpStatusCode.UnprocessableEntity, first);
+        }
+
+        Assert.Equal(1L, await _kit.CountAsync("SELECT failures::bigint FROM identity.mfa_failure_budgets WHERE user_id = $1 AND factor = 'totp'", userId));
+        var disabled = await DisableAcrossSignOutAsync(enrolled, "SELECT 1 FROM identity.mfa_failure_budgets WHERE user_id = $1 FOR UPDATE", wrong);
+
+        _kit.AssertStatus(HttpStatusCode.UnprocessableEntity, disabled);
+        Assert.Equal(2L, await _kit.CountAsync("SELECT failures::bigint FROM identity.mfa_failure_budgets WHERE user_id = $1 AND factor = 'totp'", userId));
         Assert.Equal(1L, await _kit.CountAsync("SELECT count(*) FROM identity.step_up_grants WHERE user_id = $1 AND action = 'mfa.disable' AND consumed_at IS NULL", userId));
-        Assert.Equal(0L, await _kit.ValidSessionsAsync(enrolled.Email));
+        Assert.Equal(1L, await _kit.CountAsync("SELECT count(*) FROM identity.users WHERE id = $1 AND two_factor_enabled", userId));
+    }
+
+    /// <summary>
+    /// DS-4: a revoker other than sign-out — another tab of the same browser signs in as account C, which rotates (revokes)
+    /// the presented session S1 under C's lock while disable(S1) waits at its replacement. The rotation is queued first on
+    /// S1's row (FIFO), so the disable's revoking update finds S1 revoked: 409, nothing changes; C's sign-in succeeds.
+    /// </summary>
+    [Fact]
+    public async Task DS_4_a_sign_in_as_another_account_rotating_the_session_makes_disable_a_409()
+    {
+        var enrolled = await _kit.EnrolledAsync();
+        var secondDevice = await SecondDeviceAsync(enrolled);
+        var emailC = await _kit.Sessions.ActivatedAccountAsync(_kit.Host);
+        using (var granted = await _kit.StepUpAsync(enrolled.Browser, StepUpActions.MfaDisable))
+        {
+            _kit.AssertStatus(HttpStatusCode.OK, granted);
+        }
+
+        var userId = await _kit.UserIdAsync(enrolled.Email);
+        var session = await Admin.ScalarAsync<Guid>(_kit.Db, "SELECT session_id FROM identity.step_up_grants WHERE user_id = $1 AND action = 'mfa.disable'", userId);
+        var before = await DisableStateAsync(userId);
+        HttpResponseMessage disabled;
+        HttpResponseMessage signedInAsC;
+        await using (var account = await HoldAsync(userId))
+        {
+            var disable = Disable(enrolled.Browser, enrolled.RecoveryCodes[0]);
+            await WaitForWaitersAsync(1);
+            await using (var row = await HoldRowsAsync("SELECT 1 FROM identity.sessions WHERE id = $1 FOR UPDATE", session))
+            {
+                var otherTab = enrolled.Browser.On(_kit.Host);
+                var signIn = otherTab.SignInAsync(emailC); // presents S1: its rotation revokes S1 (queued first on S1's row)
+                await WaitForSessionUpdatesWaitingAsync(1);
+                await account.ReleaseAsync();
+                await WaitForSessionUpdatesWaitingAsync(2); // the disable's replacement now waits behind the rotation
+                await row.ReleaseAsync();
+                signedInAsC = await signIn;
+                disabled = await disable;
+            }
+        }
+
+        _kit.AssertStatus(HttpStatusCode.OK, signedInAsC);
+        await AssertDisableLostAsync(disabled, userId, before, secondDevice, session);
+    }
+
+    /// <summary>
+    /// Waits until at least <paramref name="count"/> control-plane updates of identity.sessions wait for a row lock (the
+    /// first waits for the fixture's transaction, later ones for the first waiter's tuple lock — so not all name the fixture).
+    /// </summary>
+    private async Task WaitForSessionUpdatesWaitingAsync(long count)
+    {
+        for (var attempt = 0; attempt < 800; attempt++)
+        {
+            var waiting = await Admin.ScalarAsync<long>(_kit.Db, """
+                SELECT count(*) FROM pg_stat_activity
+                WHERE datname = current_database() AND usename = 'docrelay_control' AND wait_event_type = 'Lock'
+                  AND query ILIKE 'UPDATE%identity%sessions%'
+                """);
+            if (waiting >= count)
+            {
+                return;
+            }
+
+            await Task.Delay(25, Ct);
+        }
+
+        throw new TimeoutException($"Fewer than {count} session updates ever waited for the fixture's row.\n{_kit.Errors()}");
     }
 
     /// <summary>
@@ -786,8 +1007,10 @@ public sealed class MfaRaceTests(PostgresFixture fixture) : IAsyncLifetime
 }
 
 /// <summary>
-/// RL-2 (I-M8, atomicity): 30 parallel wrong TOTP codes for one account — five challenges, step-up and disable — queued
-/// behind the account lock and released together. The budget is checked, the code verified and the failure recorded under
+/// RL-2 (I-M8, atomicity; RL-2' since I04-SEC-01): 30 parallel wrong TOTP codes for one account — five challenges,
+/// step-up and disable — sent alternately to two API processes. Each process admits two per account, so four queue behind
+/// the account lock (more than the remaining budget) and the other 26 are refused by admission at once; then the lock is
+/// released. The budget is checked, the code verified and the failure recorded under
 /// that lock, so at most the remaining budget is evaluated: TOTP evaluations are counted through the secret protector
 /// (each evaluation unprotects the secret once), and with a fresh budget the third failure starts the first cooldown, so
 /// exactly three are evaluated and every other request is the canonical 429.
@@ -848,6 +1071,7 @@ public sealed class MfaBruteForceRaceTests(PostgresFixture fixture) : IAsyncLife
         var step = Totp.StepAt(await _kit.NowAsync());
         var wrong = Totp.Code(enrolled.Secret, step + 1_000); // far outside the tolerance: always wrong
         var userId = await _kit.UserIdAsync(enrolled.Email);
+        var replica = await _kit.StartReplicaAsync();
         _evaluations.Reset();
 
         HttpResponseMessage[] answers;
@@ -861,42 +1085,47 @@ public sealed class MfaBruteForceRaceTests(PostgresFixture fixture) : IAsyncLife
                 await command.ExecuteNonQueryAsync(Ct);
             }
 
+            // I04-SEC-01 RL-2': two API processes (each admits two operations per account), requests alternating between
+            // them, so four reach the account lock — more than the remaining budget of three — and the other 26 are refused
+            // by admission at once, while the lock is still held.
+            var hosts = new[] { _kit.Host, replica };
             var racing = new List<Task<HttpResponseMessage>>();
+            var n = 0;
             foreach (var (browser, id) in challenges)
             {
                 for (var i = 0; i < 5; i++)
                 {
-                    racing.Add(MfaTestKit.VerifyAsync(browser.On(_kit.Host), id, wrong));
+                    racing.Add(MfaTestKit.VerifyAsync(browser.On(hosts[n++ % 2]), id, wrong));
                 }
             }
 
             for (var i = 0; i < 3; i++)
             {
-                racing.Add(_kit.StepUpAsync(enrolled.Browser.On(_kit.Host), StepUpActions.MfaSetup, code: wrong));
+                racing.Add(_kit.StepUpAsync(enrolled.Browser.On(hosts[n++ % 2]), StepUpActions.MfaSetup, code: wrong));
             }
 
             for (var i = 0; i < 2; i++)
             {
-                racing.Add(enrolled.Browser.On(_kit.Host).SendAsync(HttpMethod.Post, "/me/mfa/disable", new { code = wrong }));
+                racing.Add(enrolled.Browser.On(hosts[n++ % 2]).SendAsync(HttpMethod.Post, "/me/mfa/disable", new { code = wrong }));
             }
 
-            // The API's control pool has ten connections: once ten requests wait for the lock the pool is exhausted and
-            // the other twenty queue for a connection; all thirty are in flight against one account.
             for (var attempt = 0; ; attempt++)
             {
                 var waiting = await Admin.ScalarAsync<long>(_kit.Db, """
                     SELECT count(*) FROM pg_stat_activity
                     WHERE datname = current_database() AND usename = 'docrelay_control' AND wait_event_type = 'Lock'
                     """);
-                if (waiting >= 10)
+                if (waiting >= 4 && racing.Count(static t => t.IsCompleted) >= 26)
                 {
+                    Assert.Equal(4L, waiting);
                     break;
                 }
 
-                Assert.True(attempt < 800, "the requests never queued for the account lock");
+                Assert.True(attempt < 800, "four requests never queued for the account lock with the rest refused");
                 await Task.Delay(25, Ct);
             }
 
+            Assert.All(racing.Where(static t => t.IsCompleted), static t => Assert.Equal(HttpStatusCode.TooManyRequests, t.Result.StatusCode));
             await hold.RollbackAsync(Ct);
             answers = await Task.WhenAll(racing);
         }

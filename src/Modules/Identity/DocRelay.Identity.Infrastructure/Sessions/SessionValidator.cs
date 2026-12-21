@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using DocRelay.BuildingBlocks.Application.Transactions;
+using DocRelay.Identity.Application.Abuse;
 using DocRelay.Identity.Application.Sessions;
 using DocRelay.Identity.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -20,6 +21,7 @@ public sealed partial class SessionValidator(
     IdentityModuleDbContext db,
     IControlPlaneTransaction transaction,
     IOptions<SessionOptions> options,
+    AccountAdmission admission,
     ILogger<SessionValidator> logger) : ISessionValidator
 {
     public async Task<ValidatedSession?> ValidateAsync(string handle, CancellationToken cancellationToken)
@@ -53,7 +55,12 @@ public sealed partial class SessionValidator(
 
         if (row.RefreshDue)
         {
-            await RefreshLastSeenAsync(row.SessionId, idleMinutes, cancellationToken).ConfigureAwait(false);
+            // I04-SEC-01 §12 O-2: admitted per account; when refused the best-effort refresh is skipped, never waited for.
+            using var lease = admission.TryEnter(AdmissionBucket.Account, row.AccountId);
+            if (lease is not null)
+            {
+                await RefreshLastSeenAsync(row.SessionId, idleMinutes, cancellationToken).ConfigureAwait(false);
+            }
         }
 
         return new ValidatedSession(row.SessionId, row.AccountId, row.ExpiresAt);

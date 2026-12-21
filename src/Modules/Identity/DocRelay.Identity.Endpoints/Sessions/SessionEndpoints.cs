@@ -74,9 +74,11 @@ public static partial class SessionEndpoints
 
     private static async Task<IResult> SignOutAsync(HttpContext http, IDispatcher dispatcher, CancellationToken ct)
     {
-        var result = await dispatcher.SendAsync(new SignOutCommand(SessionId(http) ?? Guid.Empty), ct).ConfigureAwait(false);
+        var account = Guid.TryParse(http.User.FindFirst(ActorClaims.Subject)?.Value, out var subject) ? subject : Guid.Empty;
+        var result = await dispatcher.SendAsync(new SignOutCommand(SessionId(http) ?? Guid.Empty, account), ct).ConfigureAwait(false);
         if (!result.IsSuccess)
         {
+            AdmissionRefusal.Mark(http, result.Error); // refused: 429, the cookie stays and nothing was revoked
             return result.ToHttpResult(static _ => TypedResults.NoContent());
         }
 

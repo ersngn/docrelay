@@ -1,5 +1,6 @@
 using DocRelay.BuildingBlocks.Application.Results;
 using DocRelay.BuildingBlocks.Application.Transactions;
+using DocRelay.Identity.Application.Abuse;
 using DocRelay.Identity.Application.Accounts;
 using DocRelay.Identity.Domain.Verification;
 
@@ -17,7 +18,7 @@ namespace DocRelay.Identity.Application.Verification;
 /// Every outcome is the same acknowledgement. It never changes a confirmed account and never sets a password.
 /// </summary>
 public sealed class VerificationReissue(
-    IAccountStore accounts, IControlPlaneTransaction transaction, VerificationIssuer issuer, IEnumerationDecoy decoy)
+    IAccountStore accounts, IControlPlaneTransaction transaction, VerificationIssuer issuer, IEnumerationDecoy decoy, AccountAdmission admission)
 {
     public Task<AccountSnapshot?> FindAsync(string email, CancellationToken cancellationToken) =>
         transaction.ExecuteAsync(ControlPlaneTransactionOptions.UnscopedRollbackOnly, async ct =>
@@ -27,6 +28,15 @@ public sealed class VerificationReissue(
         AccountSnapshot? found, string? requestedLocale, ReissueTrigger trigger, CancellationToken cancellationToken)
     {
         var target = found is { IsPending: true } ? found.Id : Guid.CreateVersion7();
+
+        // I04-SEC-01 §12 V-2: the Verification bucket before the locking transaction. A refusal takes the existing not-issued
+        // path (the decoy and the same acknowledgement): a 429 would reveal a pending address, since a fresh id never collides.
+        using var lease = admission.TryEnter(AdmissionBucket.Verification, target);
+        if (lease is null)
+        {
+            return Acknowledge(false);
+        }
+
         var issued = await transaction.ExecuteAsync(ControlPlaneTransactionOptions.ForUser(target), async ct =>
         {
             var account = await accounts.ReadForUpdateAsync(target, ct).ConfigureAwait(false);

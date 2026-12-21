@@ -113,13 +113,13 @@ internal sealed class SessionTestKit : IAsyncDisposable
     }
 
     /// <summary>A replica on the same key ring that never generates keys (the production multi-instance shape).</summary>
-    public Task<TestApiHost> StartReplicaAsync(IDictionary<string, string?>? overrides = null)
+    public Task<TestApiHost> StartReplicaAsync(IDictionary<string, string?>? overrides = null, Action<IServiceCollection>? afterComposition = null)
     {
         var replica = new Dictionary<string, string?>(overrides ?? new Dictionary<string, string?>())
         {
             [$"{ApiDataProtectionOptions.SectionName}:GenerateKeys"] = "false",
         };
-        return StartAsync(replica);
+        return StartAsync(replica, afterComposition);
     }
 
     /// <summary>Registers and activates an account through the HTTP API (the token is read from the queued email).</summary>

@@ -18,6 +18,10 @@ namespace DocRelay.IntegrationTests.Identity;
 /// </summary>
 internal sealed class MfaTestKit : IAsyncDisposable
 {
+    private readonly List<TestApiHost> _replicas = [];
+    private IDictionary<string, string?>? _settings;
+    private Action<IServiceCollection>? _composition;
+
     private MfaTestKit(SessionTestKit sessions, TestApiHost host, VerificationTime time)
     {
         Sessions = sessions;
@@ -40,14 +44,24 @@ internal sealed class MfaTestKit : IAsyncDisposable
     {
         var sessions = await SessionTestKit.CreateAsync(fixture, owner);
         var time = new VerificationTime();
-        var host = await sessions.StartAsync(settings, afterComposition: services =>
+        void Compose(IServiceCollection services)
         {
             services.AddSingleton(time);
             services.AddScoped<DatabaseVerificationClock>();
             services.Replace(ServiceDescriptor.Scoped<IVerificationClock, TestVerificationClock>());
             afterComposition?.Invoke(services);
-        });
-        return new MfaTestKit(sessions, host, time);
+        }
+
+        var host = await sessions.StartAsync(settings, afterComposition: Compose);
+        return new MfaTestKit(sessions, host, time) { _settings = settings, _composition = Compose };
+    }
+
+    /// <summary>A second API process on the same database, key ring and test clock (its own pool and admission gate).</summary>
+    public async Task<TestApiHost> StartReplicaAsync()
+    {
+        var replica = await Sessions.StartReplicaAsync(_settings, _composition);
+        _replicas.Add(replica);
+        return replica;
     }
 
     /// <summary>An activated account signed in (no MFA yet).</summary>
@@ -183,6 +197,11 @@ internal sealed class MfaTestKit : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        foreach (var replica in _replicas)
+        {
+            await replica.DisposeAsync();
+        }
+
         await Host.DisposeAsync();
         await Sessions.DisposeAsync();
     }

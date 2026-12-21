@@ -33,7 +33,8 @@ public static class MfaLifetimes
 /// session; a wrong code records the challenge's and the budget's failure. Every refusal is the same 401.
 /// </summary>
 public sealed class VerifySignInMfaHandler(
-    IMfaStore store, SecondFactorCheck factors, ISessionStore sessions, IVerificationClock clock, IControlPlaneTransaction transaction)
+    IMfaStore store, SecondFactorCheck factors, ISessionStore sessions, AccountAdmission admission, IVerificationClock clock,
+    IControlPlaneTransaction transaction)
     : ICommandHandler<VerifySignInMfaCommand, Limitable<CreatedSession>>
 {
     public async Task<Result<Limitable<CreatedSession>>> HandleAsync(VerifySignInMfaCommand command, CancellationToken cancellationToken)
@@ -49,6 +50,13 @@ public sealed class VerifySignInMfaHandler(
         if (peek is not { } found || !CryptographicOperations.FixedTimeEquals(found.BindingHash, SHA256.HashData(binding)))
         {
             return MfaErrors.SignInRefused;
+        }
+
+        // I04-SEC-01: admitted after the binding matched and before the code is evaluated (the refusal says nothing about it).
+        using var lease = admission.TryEnter(AdmissionBucket.Account, found.UserId);
+        if (lease is null)
+        {
+            return AccountAdmission.Refused;
         }
 
         return await transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped, async ct =>
@@ -109,12 +117,19 @@ public static class MfaState
 /// (403 otherwise), MFA must be off (409); then the grant is consumed, an older pending setup of the session superseded,
 /// and a new ring-protected secret stored for 10 minutes. The Key URI is returned once.
 /// </summary>
-public sealed class BeginMfaSetupHandler(IMfaStore store, IMfaSecretProtector protector, IVerificationClock clock, IControlPlaneTransaction transaction)
+public sealed class BeginMfaSetupHandler(
+    IMfaStore store, IMfaSecretProtector protector, AccountAdmission admission, IVerificationClock clock, IControlPlaneTransaction transaction)
     : ICommandHandler<BeginMfaSetupCommand, MfaSetupView>
 {
     public async Task<Result<MfaSetupView>> HandleAsync(BeginMfaSetupCommand command, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(command);
+        using var lease = admission.TryEnter(AdmissionBucket.Account, command.AccountId);
+        if (lease is null)
+        {
+            return AccountAdmission.Refused;
+        }
+
         return await transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped, async ct =>
         {
             var account = await store.LockAccountAsync(command.AccountId, ct).ConfigureAwait(false);
@@ -167,11 +182,18 @@ public sealed class BeginMfaSetupHandler(IMfaStore store, IMfaSecretProtector pr
 /// </summary>
 public sealed class ConfirmMfaHandler(
     IMfaStore store, IMfaSecretProtector protector, IRecoveryCodeHasher hasher, ISessionStore sessions, RequestQuota quota,
-    IVerificationClock clock, IControlPlaneTransaction transaction) : ICommandHandler<ConfirmMfaCommand, Limitable<ConfirmedMfa>>
+    AccountAdmission admission, IVerificationClock clock, IControlPlaneTransaction transaction)
+    : ICommandHandler<ConfirmMfaCommand, Limitable<ConfirmedMfa>>
 {
     public async Task<Result<Limitable<ConfirmedMfa>>> HandleAsync(ConfirmMfaCommand command, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(command);
+        using var lease = admission.TryEnter(AdmissionBucket.Account, command.AccountId); // before the quota: a refusal spends nothing
+        if (lease is null)
+        {
+            return AccountAdmission.Refused;
+        }
+
         var permit = await quota.ConsumeAsync(MfaQuotas.Confirm, command.SessionId.ToString("N"), command.Quota.PermitLimit, command.Quota.Window,
             cancellationToken).ConfigureAwait(false);
         if (permit.Outcome == QuotaOutcome.Limited)
@@ -248,64 +270,77 @@ public sealed class ConfirmMfaHandler(
 }
 
 /// <summary>
-/// <c>disableMfa</c> (design §5.11, option A), one always-committed transaction: the account lock; a live
+/// <c>disableMfa</c> (design §5.11, option A; I04-SEC-01 §3), one transaction, committed except for a lost race: the account lock; a live
 /// <c>mfa.disable</c> grant checked first (403; nothing evaluated); MFA active (409); the session's remaining lifetime
 /// (409); the factor's budget (429); the code. A wrong code commits only its failure record (the grant stays unconsumed;
 /// the budget bounds retries). A correct code consumes the grant and disables MFA: the authenticator, the remaining
-/// recovery codes, the flag and a new stamp, every other session revoked and the current one replaced.
+/// recovery codes, the flag and a new stamp, every other session revoked and the current one replaced. When the presented
+/// session was revoked without the account lock (a sign-out, or a rotation by a sign-in) after the checks — the grant
+/// consumption (W1) or the replacement (W2) then affects no row — the answer is 409 and the whole transaction rolls back.
 /// </summary>
 public sealed class DisableMfaHandler(
-    IMfaStore store, SecondFactorCheck factors, ISessionStore sessions, IVerificationClock clock, IControlPlaneTransaction transaction)
-    : ICommandHandler<DisableMfaCommand, Limitable<CreatedSession>>
+    IMfaStore store, SecondFactorCheck factors, ISessionStore sessions, AccountAdmission admission, IVerificationClock clock,
+    IControlPlaneTransaction transaction) : ICommandHandler<DisableMfaCommand, Limitable<CreatedSession>>
 {
     public async Task<Result<Limitable<CreatedSession>>> HandleAsync(DisableMfaCommand command, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(command);
+        using var lease = admission.TryEnter(AdmissionBucket.Account, command.AccountId);
+        if (lease is null)
+        {
+            return AccountAdmission.Refused;
+        }
+
         return await transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped, async ct =>
-            TransactionOutcome.Commit(await DisableAsync(command, ct).ConfigureAwait(false)), cancellationToken).ConfigureAwait(false);
+        {
+            var (result, conflict) = await DisableAsync(command, ct).ConfigureAwait(false);
+            // I04-SEC-01 §3: only the lost race against a revocation of the presented session rolls back (W1, W2); every
+            // other outcome commits, so a wrong code's failure record is never discarded.
+            return conflict ? TransactionOutcome.Rollback(result) : TransactionOutcome.Commit(result);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<Result<Limitable<CreatedSession>>> DisableAsync(DisableMfaCommand command, CancellationToken ct)
+    private async Task<(Result<Limitable<CreatedSession>> Result, bool Conflict)> DisableAsync(DisableMfaCommand command, CancellationToken ct)
     {
         var account = await store.LockAccountAsync(command.AccountId, ct).ConfigureAwait(false);
         var now = await clock.UtcNowAsync(ct).ConfigureAwait(false);
         if (account is null)
         {
-            return Error.Forbidden;
+            return (Error.Forbidden, false);
         }
 
         var key = new GrantKey(command.SessionId, StepUpActions.MfaDisable, null);
         var validity = SessionValidity.For(account, now);
         if (!await store.HasGrantAsync(key, validity, ct).ConfigureAwait(false))
         {
-            return MfaErrors.StepUpRequired;
+            return (MfaErrors.StepUpRequired, false);
         }
 
         if (!await MfaState.IsActiveAsync(store, account, ct).ConfigureAwait(false))
         {
-            return MfaErrors.StateConflict;
+            return (MfaErrors.StateConflict, false);
         }
 
         if (await store.ValidSessionExpiryAsync(command.SessionId, validity, ct).ConfigureAwait(false) is not { } expiry
             || expiry - now < MfaLifetimes.MinimumReplacement)
         {
-            return MfaErrors.StateConflict;
+            return (MfaErrors.StateConflict, false);
         }
 
         var check = await factors.CheckAsync(account.Id, command.Code!, now, ct).ConfigureAwait(false);
         if (check.Result == FactorResult.Limited)
         {
-            return Limitable<CreatedSession>.Limited(check.RetryAfter);
+            return (Limitable<CreatedSession>.Limited(check.RetryAfter), false);
         }
 
         if (check.Result != FactorResult.Verified)
         {
-            return MfaErrors.InvalidCredentials; // the failure record (if any) commits with this outcome
+            return (MfaErrors.InvalidCredentials, false); // the failure record (if any) commits with this outcome
         }
 
         if (!await store.ConsumeGrantAsync(key, validity, ct).ConfigureAwait(false))
         {
-            throw new InvalidOperationException("The step-up grant changed under the account lock.");
+            return (MfaErrors.StateConflict, true); // W1: the presented session was revoked after the checks above
         }
 
         var stamp = SecurityStamps.New();
@@ -313,9 +348,10 @@ public sealed class DisableMfaHandler(
         await store.RevokeRecoveryCodesAsync(account.Id, now, ct).ConfigureAwait(false);
         await store.SetTwoFactorAsync(account.Id, enabled: false, stamp, ct).ConfigureAwait(false);
         await store.RevokeOtherSessionsAsync(account.Id, command.SessionId, now, ct).ConfigureAwait(false);
-        var replacement = await sessions.ReplaceAsync(command.SessionId, account.Id, stamp, now, MfaLifetimes.MinimumReplacement, ct).ConfigureAwait(false)
-            ?? throw new InvalidOperationException("The session changed under the account lock.");
-        return Limitable<CreatedSession>.Of(replacement);
+        var replacement = await sessions.ReplaceAsync(command.SessionId, account.Id, stamp, now, MfaLifetimes.MinimumReplacement, ct).ConfigureAwait(false);
+        return replacement is null
+            ? (MfaErrors.StateConflict, true) // W2: the revoking update found the presented session already revoked
+            : (Limitable<CreatedSession>.Of(replacement), false);
     }
 }
 
@@ -328,11 +364,18 @@ public sealed class DisableMfaHandler(
 /// </summary>
 public sealed class StepUpHandler(
     IMfaStore store, SecondFactorCheck factors, ICredentialStore credentials, IPasswordVerifier passwords, RequestQuota quota,
-    IVerificationClock clock, IControlPlaneTransaction transaction) : ICommandHandler<StepUpCommand, Limitable<StepUpGranted>>
+    AccountAdmission admission, IVerificationClock clock, IControlPlaneTransaction transaction)
+    : ICommandHandler<StepUpCommand, Limitable<StepUpGranted>>
 {
     public async Task<Result<Limitable<StepUpGranted>>> HandleAsync(StepUpCommand command, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(command);
+        using var lease = admission.TryEnter(AdmissionBucket.Account, command.AccountId); // before the quota: a refusal spends nothing
+        if (lease is null)
+        {
+            return AccountAdmission.Refused;
+        }
+
         var permit = await quota.ConsumeAsync(MfaQuotas.StepUp, command.SessionId.ToString("N"), command.Quota.PermitLimit, command.Quota.Window,
             cancellationToken).ConfigureAwait(false);
         if (permit.Outcome == QuotaOutcome.Limited)
@@ -408,12 +451,18 @@ public sealed class StepUpHandler(
 /// <c>revokeSession</c> (design §5.12): under the account lock, one of the caller's valid sessions is revoked; another
 /// user's, an unknown, a revoked or an expired one is 404 (indistinguishable). The value says whether it was the current one.
 /// </summary>
-public sealed class RevokeSessionHandler(IMfaStore store, IVerificationClock clock, IControlPlaneTransaction transaction)
+public sealed class RevokeSessionHandler(IMfaStore store, AccountAdmission admission, IVerificationClock clock, IControlPlaneTransaction transaction)
     : ICommandHandler<RevokeSessionCommand, bool>
 {
     public async Task<Result<bool>> HandleAsync(RevokeSessionCommand command, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(command);
+        using var lease = admission.TryEnter(AdmissionBucket.Account, command.AccountId);
+        if (lease is null)
+        {
+            return AccountAdmission.Refused;
+        }
+
         return await transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped, async ct =>
         {
             var account = await store.LockAccountAsync(command.AccountId, ct).ConfigureAwait(false);

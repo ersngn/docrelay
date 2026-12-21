@@ -15,6 +15,9 @@ public interface IAccountStore
     /// </summary>
     Task<AccountSnapshot?> ReadForUpdateAsync(Guid accountId, CancellationToken cancellationToken);
 
+    /// <summary>Whether the account exists and is confirmed — an unlocked read (I04-SEC-01 §12 V-1; confirmation is monotonic).</summary>
+    Task<bool> IsConfirmedAsync(Guid accountId, CancellationToken cancellationToken);
+
     /// <summary>Creates a pending account (no password, no display name, unconfirmed) with the framework's user validation.</summary>
     Task<PendingAccountCreation> CreatePendingAsync(NewPendingAccount account, CancellationToken cancellationToken);
 
