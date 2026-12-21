@@ -25,6 +25,8 @@ public sealed class SessionSecurityGateTests
         [
             "DocRelay.Identity.Infrastructure.Accounts.AccountStore.ActivateAsync",
             "DocRelay.Identity.Infrastructure.Accounts.AccountStore.FindByEmailAsync",
+            // I04-SEC-01 §12 V-1: the unlocked confirmed check before verify-email's lock (an existence test; no column read).
+            "DocRelay.Identity.Infrastructure.Accounts.AccountStore.IsConfirmedAsync",
             "DocRelay.Identity.Infrastructure.Accounts.IdentityUserStore.CreateAsync",
             "DocRelay.Identity.Infrastructure.Accounts.IdentityUserStore.FindByEmailAsync",
             "DocRelay.Identity.Infrastructure.Accounts.IdentityUserStore.FindByNameAsync",

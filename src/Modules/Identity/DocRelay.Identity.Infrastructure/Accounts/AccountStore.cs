@@ -40,6 +40,9 @@ public sealed class AccountStore(IdentityModuleDbContext db, UserManager<DocRela
         return rows is [var row] ? new AccountSnapshot(row.Id, row.Email, row.EmailConfirmed, row.Locale, row.ConcurrencyStamp) : null;
     }
 
+    public Task<bool> IsConfirmedAsync(Guid accountId, CancellationToken cancellationToken) =>
+        db.Users.AsNoTracking().AnyAsync(u => u.Id == accountId && u.EmailConfirmed, cancellationToken);
+
     public async Task<PendingAccountCreation> CreatePendingAsync(NewPendingAccount account, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(account);

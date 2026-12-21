@@ -1,5 +1,6 @@
 using DocRelay.BuildingBlocks.Application.Results;
 using DocRelay.BuildingBlocks.Application.Transactions;
+using DocRelay.Identity.Application.Abuse;
 using DocRelay.Identity.Application.Accounts;
 using DocRelay.Identity.Domain.Verification;
 
@@ -17,7 +18,7 @@ namespace DocRelay.Identity.Application.Verification;
 /// Every outcome is the same acknowledgement. It never changes a confirmed account and never sets a password.
 /// </summary>
 public sealed class VerificationReissue(
-    IAccountStore accounts, IControlPlaneTransaction transaction, VerificationIssuer issuer, IEnumerationDecoy decoy)
+    IAccountStore accounts, IControlPlaneTransaction transaction, VerificationIssuer issuer, IEnumerationDecoy decoy, AccountAdmission admission)
 {
     public Task<AccountSnapshot?> FindAsync(string email, CancellationToken cancellationToken) =>
         transaction.ExecuteAsync(ControlPlaneTransactionOptions.UnscopedRollbackOnly, async ct =>
@@ -27,12 +28,23 @@ public sealed class VerificationReissue(
         AccountSnapshot? found, string? requestedLocale, ReissueTrigger trigger, CancellationToken cancellationToken)
     {
         var target = found is { IsPending: true } ? found.Id : Guid.CreateVersion7();
-        var issued = await transaction.ExecuteAsync(ControlPlaneTransactionOptions.ForUser(target), async ct =>
+
+        // I04-SEC-01 §12 V-2: the Verification bucket before the locking transaction. A refusal takes the existing not-issued
+        // path (the decoy and the same acknowledgement): a 429 would reveal a pending address, since a fresh id never collides.
+        var issued = false;
+        using (var lease = admission.TryEnter(AdmissionBucket.Verification, target))
         {
-            var account = await accounts.ReadForUpdateAsync(target, ct).ConfigureAwait(false);
-            return Outcome(await issuer.IssueIfAllowedAsync(target, account, requestedLocale, trigger, ct).ConfigureAwait(false));
-        }, cancellationToken).ConfigureAwait(false);
-        return Acknowledge(issued);
+            if (lease is not null)
+            {
+                issued = await transaction.ExecuteAsync(ControlPlaneTransactionOptions.ForUser(target), async ct =>
+                {
+                    var account = await accounts.ReadForUpdateAsync(target, ct).ConfigureAwait(false);
+                    return Outcome(await issuer.IssueIfAllowedAsync(target, account, requestedLocale, trigger, ct).ConfigureAwait(false));
+                }, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        return Acknowledge(issued); // after the lease is released: the decoy never holds a slot
     }
 
     /// <summary>Commit an issuance; roll back every other decision. The value says whether a token was issued.</summary>

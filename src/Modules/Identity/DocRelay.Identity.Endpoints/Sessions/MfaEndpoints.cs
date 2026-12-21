@@ -115,6 +115,7 @@ public static partial class MfaEndpoints
         var result = await dispatcher.SendAsync(new VerifySignInMfaCommand(body.ChallengeId, body.Code, binding, OwnSession.Presented(http)), ct).ConfigureAwait(false);
         if (!result.IsSuccess)
         {
+            AdmissionRefusal.Mark(http, result.Error);
             if (ReferenceEquals(result.Error, MfaErrors.SignInEnded))
             {
                 MfaChallengeCookie.Delete(http.Response); // a terminal failure ends the challenge (CK-1); the body is the same 401
@@ -146,6 +147,7 @@ public static partial class MfaEndpoints
             body.MfaCode, OwnSession.Quota(http)), ct).ConfigureAwait(false);
         if (!result.IsSuccess)
         {
+            AdmissionRefusal.Mark(http, result.Error);
             return result.ToHttpResult(static _ => TypedResults.NoContent());
         }
 
@@ -161,6 +163,11 @@ public static partial class MfaEndpoints
         }
 
         var result = await dispatcher.SendAsync(new BeginMfaSetupCommand(OwnSession.Id(http), OwnSession.Account(http)), ct).ConfigureAwait(false);
+        if (!result.IsSuccess)
+        {
+            AdmissionRefusal.Mark(http, result.Error);
+        }
+
         return result.ToHttpResult(static s => TypedResults.Ok(new MfaSetupResponse(s.SetupId, s.OtpAuthUri, s.ExpiresAt)));
     }
 
@@ -175,6 +182,7 @@ public static partial class MfaEndpoints
             OwnSession.Quota(http)), ct).ConfigureAwait(false);
         if (!result.IsSuccess)
         {
+            AdmissionRefusal.Mark(http, result.Error);
             return result.ToHttpResult(static _ => TypedResults.NoContent());
         }
 
@@ -200,6 +208,7 @@ public static partial class MfaEndpoints
         var result = await dispatcher.SendAsync(new DisableMfaCommand(OwnSession.Id(http), OwnSession.Account(http), body.Code), ct).ConfigureAwait(false);
         if (!result.IsSuccess)
         {
+            AdmissionRefusal.Mark(http, result.Error);
             return result.ToHttpResult(static _ => TypedResults.NoContent());
         }
 
@@ -254,6 +263,10 @@ public static class OwnSessionEndpoints
         if (result.IsSuccess && result.Value)
         {
             BusinessSessionCookie.Delete(http.Response);
+        }
+        else if (!result.IsSuccess)
+        {
+            AdmissionRefusal.Mark(http, result.Error);
         }
 
         return result.ToHttpResult(static _ => TypedResults.NoContent());

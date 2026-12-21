@@ -1,6 +1,7 @@
 using DocRelay.BuildingBlocks.Application.Cqrs;
 using DocRelay.BuildingBlocks.Application.Results;
 using DocRelay.BuildingBlocks.Application.Transactions;
+using DocRelay.Identity.Application.Abuse;
 using DocRelay.Identity.Application.Accounts.Consent;
 using DocRelay.Identity.Application.Verification;
 using DocRelay.Identity.Domain.Accounts;
@@ -27,6 +28,7 @@ public sealed class VerifyEmailHandler(
     IConsentPolicy consentPolicy,
     IConsentRecorder consentRecorder,
     IConsentDriftLog consentDrift,
+    AccountAdmission admission,
     IControlPlaneTransaction transaction) : ICommandHandler<VerifyEmailCommand, Acknowledgement>
 {
     private static readonly Result<Acknowledgement> Invalid = AccountErrors.InvalidToken;
@@ -74,9 +76,23 @@ public sealed class VerifyEmailHandler(
             return Invalid;
         }
 
+        // I04-SEC-01 §12 V-1: the anonymous Verification bucket, keyed by the token's account id before any database access. A
+        // refusal depends only on the requests in flight for that id, never on the account's existence or state.
+        using var lease = admission.TryEnter(AdmissionBucket.Verification, accountId);
+        if (lease is null)
+        {
+            return AccountAdmission.Refused;
+        }
+
         // No control-plane user: activation writes no outbound row, and the token's account id is only a lookup key.
         return await transaction.ExecuteAsync(ControlPlaneTransactionOptions.Unscoped, async ct =>
         {
+            // A confirmed account is never locked from here (confirmation is monotonic): the same invalid-token answer.
+            if (await accounts.IsConfirmedAsync(accountId, ct).ConfigureAwait(false))
+            {
+                return TransactionOutcome.Rollback(Invalid);
+            }
+
             var account = await accounts.ReadForUpdateAsync(accountId, ct).ConfigureAwait(false);
             if (account is not { IsPending: true })
             {

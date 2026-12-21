@@ -23,7 +23,7 @@ public sealed class EmailVerificationTests(PostgresFixture fixture) : IAsyncLife
     public async ValueTask InitializeAsync()
     {
         db = await IsolatedDatabase.CreateAsync(fixture, nameof(EmailVerificationTests));
-        _h = IdentityHarness.Create(db);
+        _h = IdentityHarness.Create(db, configure: IdentityHarness.UnboundedAdmission); // the N-way activation race
     }
 
     public ValueTask DisposeAsync() => TestCleanup.DisposeAllAsync(_h, db);
