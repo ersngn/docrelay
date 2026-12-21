@@ -198,6 +198,32 @@ public sealed class AuditRecorderValidationTests
         Assert.Equal(declared.Order(StringComparer.Ordinal), AuditCatalog.LegacyRules().Select(static r => r.Action).Order(StringComparer.Ordinal));
     }
 
+    /// <summary>
+    /// CAT-1 portal half (U01-T02, design §5.8, architect m7): the BUS-14 page's catalog (<c>apps/portal/lib/activity/catalog.ts</c>,
+    /// whose TR and EN labels the portal's type check and tests require for every code it lists) holds exactly the production
+    /// catalog's (action, resource type) pairs. A code added here without a portal label fails this backend test; the portal's
+    /// own test reads this catalog the other way round.
+    /// </summary>
+    [Fact]
+    public void CAT_1_the_portal_activity_catalog_equals_the_production_catalog()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "DocRelay.slnx")))
+        {
+            dir = dir.Parent;
+        }
+
+        var source = File.ReadAllText(Path.Combine(dir!.FullName, "apps", "portal", "lib", "activity", "catalog.ts"));
+        var block = System.Text.RegularExpressions.Regex.Match(source, @"export const AUDIT_ACTIONS = \{(?<body>[^}]*)\}").Groups["body"].Value;
+        var portal = System.Text.RegularExpressions.Regex.Matches(block, @"""(?<action>[a-z][a-z0-9_.]*)"": ""(?<resource>[a-z][a-z0-9_-]*)""")
+            .Select(static m => $"{m.Groups["action"].Value}|{m.Groups["resource"].Value}")
+            .Order(StringComparer.Ordinal)
+            .ToList();
+
+        Assert.Equal(14, portal.Count); // the parser found the list
+        Assert.Equal(AuditCatalog.Default.Rules.Select(static r => $"{r.Action}|{r.ResourceType}").Order(StringComparer.Ordinal), portal);
+    }
+
     /// <summary>The v1 contract as it stood at <c>a189780</c> (six properties), for the EV-1 fixtures.</summary>
     private sealed record LegacyV1(string Action, Guid WorkspaceId, Guid ActorUserId, string ResourceType, Guid ResourceId, DateTimeOffset OccurredAt);
 }

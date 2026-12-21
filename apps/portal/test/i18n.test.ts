@@ -33,6 +33,9 @@ const SAME_IN_BOTH = new Set([
   // C01-T02: language names are shown in their own language (endonyms), like the W01 options.
   "contacts.locales.tr",
   "contacts.locales.en",
+  // U01-T02: the technical correlation identifier keeps its name in both languages (support quotes it), and the "no actor" dash.
+  "activity.list.columns.correlation",
+  "activity.actor.none",
 ]);
 
 for (const [namespace, byLocale] of Object.entries(CATALOG)) {
