@@ -39,7 +39,10 @@ public sealed class ConsentAtActivationTests(PostgresFixture fixture) : IAsyncLi
     {
         db = await IsolatedDatabase.CreateAsync(fixture, nameof(ConsentAtActivationTests));
         _h = IdentityHarness.Create(db, configure: services =>
-            services.ConfigureDbContext<IdentityModuleDbContext>(options => options.AddInterceptors(_capture, _fault)));
+        {
+            services.ConfigureDbContext<IdentityModuleDbContext>(options => options.AddInterceptors(_capture, _fault));
+            IdentityHarness.UnboundedAdmission(services); // the N-way activation race (T13)
+        });
     }
 
     public ValueTask DisposeAsync() => TestCleanup.DisposeAllAsync(_h, db);

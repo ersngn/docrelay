@@ -6,6 +6,7 @@ using DocRelay.BuildingBlocks.Application.Results;
 using DocRelay.BuildingBlocks.Application.Transactions;
 using DocRelay.BuildingBlocks.Infrastructure.ControlPlane;
 using DocRelay.BuildingBlocks.Infrastructure.Cqrs;
+using DocRelay.Identity.Application.Abuse;
 using DocRelay.Identity.Application.Accounts;
 using DocRelay.Identity.Application.Accounts.Register;
 using DocRelay.Identity.Application.Accounts.ResendVerification;
@@ -127,6 +128,14 @@ internal sealed class IdentityHarness : IAsyncDisposable
     public const string TermsVersionSetting = "Identity:Consent:TermsVersion";
 
     public const string MarketingVersionSetting = "Identity:Consent:MarketingVersion";
+
+    /// <summary>
+    /// For the I01 tests that race N concurrent activations of one account at the database (the token and account row
+    /// locks must let exactly one win): a fresh, unshared admission gate per handler, so all N contenders still reach the
+    /// row locks. Production shares one gate per process, which refuses all but two per account before the database;
+    /// that bound is tested over HTTP (I04-SEC-01, AccountAdmissionTests PC-5b and PC-5R).
+    /// </summary>
+    public static void UnboundedAdmission(IServiceCollection services) => services.AddTransient<AccountAdmission>();
 
     public static IdentityHarness Create(IDatabaseEndpoints db, bool withTokenKeys = true, bool withKeyDirectory = true,
         string? keyDirectory = null, IDictionary<string, string?>? settings = null, Action<IServiceCollection>? configure = null)
