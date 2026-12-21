@@ -46,6 +46,8 @@ RULES: list[tuple[tuple[str, ...], frozenset[str], str]] = [
     (("docs/api/error_catalog.json",), frozenset({BACKEND}), "error catalog: backend problem catalog and resource tests"),
     (("docs/architecture/storage-remote-validation-matrix.md",), frozenset({BACKEND}), "read by the D01 storage harness tests"),
     (("docs/development/RAW_SQL_INVENTORY.md",), frozenset({BACKEND}), "read by the raw-SQL architecture test"),
+    (("docs/api/endpoint_catalog.csv",), frozenset({BACKEND}),
+     "read by the CT-1 test (U01): every operation's module equals openapi.yaml x-module"),
     (("docs/api/API_Specification.md",), frozenset({BACKEND}),
      "read by the entitlement-dimension drift test (ENT-00 ARCH-E4: gated operations must equal EntitlementDimension)"),
     (("docs/design/tokens.json", "docs/design/tokens.css", "docs/design/tailwind.css"), frozenset({FRONTEND}),
@@ -71,7 +73,7 @@ RULES: list[tuple[tuple[str, ...], frozenset[str], str]] = [
     (("apps/*", "packages/*"), frozenset({FRONTEND}), "frontend application or package"),
     # --- Documentation and repository metadata (no build or test input; the hygiene checks still run).
     (("docs/*.md", "docs/*.svg", "docs/*.png", "docs/*.jpg", "docs/*.pdf", "docs/*.txt"), NONE, "documentation"),
-    (("docs/api/permission_matrix.json", "docs/api/endpoint_catalog.csv", "docs/api/screen_traceability.csv",
+    (("docs/api/permission_matrix.json", "docs/api/screen_traceability.csv",
       "docs/api/Core_Contracts.cs", "docs/database/*", "docs/backlog/*", "docs/compliance/*", "docs/integrations/*",
       "docs/evidence/*"), NONE,
      "reference documentation, evidence or backlog/compliance data (validated by the always-on repository checks)"),

@@ -84,8 +84,10 @@ class PathClassificationTests(unittest.TestCase):
         self.assertTrue(scope.classify_path("docs/api/API_Specification.md")[1].startswith("read by the entitlement"))
         self.assertEqual(scopes_of("docs/api/API_Specification.md", "docs/api/openapi.yaml"), {B, F, C})
         for documentation in ("docs/product/PRD.md", "docs/api/Implementation_Guide.md", "docs/architecture/SAD.md",
-                              "docs/api/permission_matrix.json", "docs/api/endpoint_catalog.csv", "docs/evidence/ENT-00.md"):
+                              "docs/api/permission_matrix.json", "docs/evidence/ENT-00.md"):
             self.assertEqual(scopes_of(documentation), set(), documentation)
+        # U01 CT-1: the endpoint catalog's module column is checked against openapi.yaml by a backend test.
+        self.assertEqual(scopes_of("docs/api/endpoint_catalog.csv"), {B})
 
     def test_12_compatibility_exception(self):
         self.assertEqual(scopes_of("docs/api/compatibility-exceptions/CR-I01-05.json"), {C})
