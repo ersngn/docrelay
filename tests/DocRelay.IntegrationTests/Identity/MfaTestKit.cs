@@ -35,11 +35,12 @@ internal sealed class MfaTestKit : IAsyncDisposable
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    public static async Task<MfaTestKit> CreateAsync(PostgresFixture fixture, string owner, Action<IServiceCollection>? afterComposition = null)
+    public static async Task<MfaTestKit> CreateAsync(PostgresFixture fixture, string owner, Action<IServiceCollection>? afterComposition = null,
+        IDictionary<string, string?>? settings = null)
     {
         var sessions = await SessionTestKit.CreateAsync(fixture, owner);
         var time = new VerificationTime();
-        var host = await sessions.StartAsync(afterComposition: services =>
+        var host = await sessions.StartAsync(settings, afterComposition: services =>
         {
             services.AddSingleton(time);
             services.AddScoped<DatabaseVerificationClock>();
