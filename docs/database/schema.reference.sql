@@ -985,18 +985,25 @@ CREATE TABLE exports.export_artifacts (
 CREATE TABLE audit.audit_events (
   id uuid NOT NULL,
   workspace_id uuid NOT NULL,
+  source_event_id uuid NOT NULL,
   actor_type varchar(48) NOT NULL,
   actor_id uuid,
   action_code varchar(100) NOT NULL,
   resource_type varchar(80) NOT NULL,
   resource_id uuid,
-  correlation_id uuid NOT NULL,
   outcome varchar(30) NOT NULL,
-  metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
-  created_at timestamptz NOT NULL DEFAULT now(),
+  reason_code varchar(100),
+  correlation_id uuid NOT NULL,
+  occurred_at timestamptz NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   PRIMARY KEY (id),
   UNIQUE (workspace_id,id),
-  CHECK (actor_type IN ('user', 'recipient', 'system', 'platform_admin'))
+  CHECK (COALESCE(uuid_extract_version(id)::int, 0) = 7),
+  CHECK (actor_type IN ('user', 'recipient', 'system', 'platform_admin')),
+  CHECK ((action_code COLLATE "C") ~ '^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$'),
+  CHECK ((resource_type COLLATE "C") ~ '^[a-z][a-z0-9_-]*$'),
+  CHECK (outcome IN ('success', 'denied', 'failure')),
+  CHECK (reason_code IS NULL OR (outcome <> 'success' AND (reason_code COLLATE "C") ~ '^[a-z][a-z0-9_.]*$'))
 );
 
 CREATE TABLE audit.admin_events (
@@ -1386,8 +1393,11 @@ ALTER TABLE exports.export_artifacts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE exports.export_artifacts FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_scope ON exports.export_artifacts USING (workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid) WITH CHECK (workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid);
 ALTER TABLE audit.audit_events ADD CONSTRAINT fk_audit_audit_events_workspace FOREIGN KEY (workspace_id) REFERENCES workspace.workspaces(id) ON DELETE RESTRICT;
-CREATE INDEX ix_audit_audit_events_1 ON audit.audit_events (workspace_id,created_at DESC,id DESC);
-CREATE INDEX ix_audit_audit_events_2 ON audit.audit_events (workspace_id,resource_type,resource_id,created_at DESC);
+CREATE UNIQUE INDEX uq_audit_audit_events_source_event ON audit.audit_events (workspace_id,source_event_id);
+CREATE INDEX ix_audit_audit_events_1 ON audit.audit_events (workspace_id,occurred_at DESC,id DESC);
+CREATE INDEX ix_audit_audit_events_2 ON audit.audit_events (workspace_id,resource_id,occurred_at DESC,id DESC);
+-- U01: SELECT and a 12-column INSERT (no created_at) for docrelay_app only; guard triggers audit_events_no_update_delete and
+-- audit_events_no_truncate (ENABLE ALWAYS, restrict_violation) as defence in depth (migration 20261221134312_AuditEvents).
 ALTER TABLE audit.audit_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE audit.audit_events FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_scope ON audit.audit_events USING (workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid) WITH CHECK (workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid);

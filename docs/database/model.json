@@ -3724,7 +3724,7 @@
     },
     "audit.audit_events": {
       "scope": "T",
-      "desc": "Append-only tenant action metadata",
+      "desc": "Append-only tenant action metadata (U01: source event, reason code and occurrence time; no metadata column)",
       "fields": [
         [
           "id",
@@ -3735,6 +3735,11 @@
           "workspace_id",
           "uuid",
           "Tenant sınırı; zorunlu"
+        ],
+        [
+          "source_event_id",
+          "uuid",
+          "Source outbox event id; one row per event"
         ],
         [
           "actor_type",
@@ -3749,12 +3754,12 @@
         [
           "action_code",
           "varchar(100)",
-          "Action"
+          "Allow-listed action code"
         ],
         [
           "resource_type",
           "varchar(80)",
-          "Resource kind"
+          "Allow-listed resource kind"
         ],
         [
           "resource_id",
@@ -3762,33 +3767,42 @@
           "Opaque entity reference"
         ],
         [
-          "correlation_id",
-          "uuid",
-          "Trace correlation"
-        ],
-        [
           "outcome",
           "varchar(30)",
-          "Success/denied/failure"
+          "success/denied/failure"
         ],
         [
-          "metadata",
-          "jsonb='{}'::jsonb",
-          "Allowlisted non-content data"
+          "reason_code",
+          "varchar(100)?",
+          "Allow-listed per action; NULL when success"
+        ],
+        [
+          "correlation_id",
+          "uuid",
+          "Source event envelope correlation id"
+        ],
+        [
+          "occurred_at",
+          "timestamptz",
+          "Event occurrence time (preserved)"
         ],
         [
           "created_at",
-          "timestamptz=now()",
-          "Oluşturma zamanı (UTC)"
+          "timestamptz=clock_timestamp()",
+          "Row write time (UTC); not insertable by the runtime role"
         ]
       ],
-      "keys": [],
+      "keys": [
+        "UNIQUE(workspace_id,source_event_id)",
+        "CHECK (outcome IN ('success','denied','failure'))",
+        "CHECK (reason_code IS NULL OR outcome <> 'success')"
+      ],
       "indexes": [
-        "workspace_id,created_at DESC,id DESC",
-        "workspace_id,resource_type,resource_id,created_at DESC"
+        "workspace_id,occurred_at DESC,id DESC",
+        "workspace_id,resource_id,occurred_at DESC,id DESC"
       ],
       "refs": [],
-      "rules": ""
+      "rules": "Append-only: SELECT and 12-column INSERT for docrelay_app; guard triggers refuse UPDATE, DELETE and TRUNCATE"
     },
     "audit.admin_events": {
       "scope": "G",

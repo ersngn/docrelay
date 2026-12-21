@@ -199,8 +199,10 @@ public sealed class ActivityApiTests(PostgresFixture fixture) : IAsyncLifetime
 
         var admin = await _kit.Settings.MemberAsync("admin");
         var (otherOwner, other) = await _kit.Settings.OtherWorkspaceAsync();
+        await WorkspaceFixtures.AddMemberAsync(_kit.Db, other, _kit.Owner.UserId, "admin"); // same actor, another workspace
         var reuse = new (SessionBrowser Browser, string Query, Guid? Workspace)[]
         {
+            (_kit.Owner.Browser, $"?limit=2&action=workspace.updated&cursor={Uri.EscapeDataString(cursor)}", other),
             (otherOwner.Browser, $"?limit=2&action=workspace.updated&cursor={Uri.EscapeDataString(cursor)}", other),
             (admin.Browser, $"?limit=2&action=workspace.updated&cursor={Uri.EscapeDataString(cursor)}", null),
             (_kit.Owner.Browser, $"?limit=2&cursor={Uri.EscapeDataString(cursor)}", null),
