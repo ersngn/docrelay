@@ -53,7 +53,7 @@ public sealed class VerifySignInMfaHandler(
         }
 
         // I04-SEC-01: admitted after the binding matched and before the code is evaluated (the refusal says nothing about it).
-        using var lease = admission.TryEnter(AdmissionBucket.Account, found.UserId);
+        using var lease = admission.TryEnter(AdmissionOperation.VerifySignInMfa, found.UserId);
         if (lease is null)
         {
             return AccountAdmission.Refused;
@@ -124,7 +124,7 @@ public sealed class BeginMfaSetupHandler(
     public async Task<Result<MfaSetupView>> HandleAsync(BeginMfaSetupCommand command, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(command);
-        using var lease = admission.TryEnter(AdmissionBucket.Account, command.AccountId);
+        using var lease = admission.TryEnter(AdmissionOperation.BeginMfaSetup, command.AccountId);
         if (lease is null)
         {
             return AccountAdmission.Refused;
@@ -188,7 +188,7 @@ public sealed class ConfirmMfaHandler(
     public async Task<Result<Limitable<ConfirmedMfa>>> HandleAsync(ConfirmMfaCommand command, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(command);
-        using var lease = admission.TryEnter(AdmissionBucket.Account, command.AccountId); // before the quota: a refusal spends nothing
+        using var lease = admission.TryEnter(AdmissionOperation.ConfirmMfa, command.AccountId); // before the quota: a refusal spends nothing
         if (lease is null)
         {
             return AccountAdmission.Refused;
@@ -285,7 +285,7 @@ public sealed class DisableMfaHandler(
     public async Task<Result<Limitable<CreatedSession>>> HandleAsync(DisableMfaCommand command, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(command);
-        using var lease = admission.TryEnter(AdmissionBucket.Account, command.AccountId);
+        using var lease = admission.TryEnter(AdmissionOperation.DisableMfa, command.AccountId);
         if (lease is null)
         {
             return AccountAdmission.Refused;
@@ -370,7 +370,7 @@ public sealed class StepUpHandler(
     public async Task<Result<Limitable<StepUpGranted>>> HandleAsync(StepUpCommand command, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(command);
-        using var lease = admission.TryEnter(AdmissionBucket.Account, command.AccountId); // before the quota: a refusal spends nothing
+        using var lease = admission.TryEnter(AdmissionOperation.StepUp, command.AccountId); // before the quota: a refusal spends nothing
         if (lease is null)
         {
             return AccountAdmission.Refused;
@@ -448,8 +448,11 @@ public sealed class StepUpHandler(
 }
 
 /// <summary>
-/// <c>revokeSession</c> (design §5.12): under the account lock, one of the caller's valid sessions is revoked; another
-/// user's, an unknown, a revoked or an expired one is 404 (indistinguishable). The value says whether it was the current one.
+/// <c>revokeSession</c> (design §5.12; I04-SEC-02 §2.2): an unlocked, rollback-only pre-read first — a target that is not
+/// a currently valid session of the caller (unknown, another user's, revoked, expired, idle or of an earlier stamp) is the
+/// same 404 at once, without admission, lock or write (validity never comes back). A valid target takes a Revocation slot
+/// (independent of the account's other operations), then under the account lock the caller's session is revoked — that
+/// locked check stays the authority (a raced revocation is still 404). The value says whether it was the current one.
 /// </summary>
 public sealed class RevokeSessionHandler(IMfaStore store, AccountAdmission admission, IVerificationClock clock, IControlPlaneTransaction transaction)
     : ICommandHandler<RevokeSessionCommand, bool>
@@ -457,7 +460,19 @@ public sealed class RevokeSessionHandler(IMfaStore store, AccountAdmission admis
     public async Task<Result<bool>> HandleAsync(RevokeSessionCommand command, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(command);
-        using var lease = admission.TryEnter(AdmissionBucket.Account, command.AccountId);
+        var valid = await transaction.ExecuteAsync(ControlPlaneTransactionOptions.UnscopedRollbackOnly, async ct =>
+        {
+            var current = await store.FindAccountAsync(command.AccountId, ct).ConfigureAwait(false);
+            var now = await clock.UtcNowAsync(ct).ConfigureAwait(false);
+            return TransactionOutcome.Rollback(current is not null
+                && await store.ValidSessionExpiryAsync(command.TargetSessionId, SessionValidity.For(current, now), ct).ConfigureAwait(false) is not null);
+        }, cancellationToken).ConfigureAwait(false);
+        if (!valid)
+        {
+            return Error.NotFound;
+        }
+
+        using var lease = admission.TryEnter(AdmissionOperation.RevokeSession, command.AccountId);
         if (lease is null)
         {
             return AccountAdmission.Refused;

@@ -78,7 +78,7 @@ public sealed class VerifyEmailHandler(
 
         // I04-SEC-01 §12 V-1: the anonymous Verification bucket, keyed by the token's account id before any database access. A
         // refusal depends only on the requests in flight for that id, never on the account's existence or state.
-        using var lease = admission.TryEnter(AdmissionBucket.Verification, accountId);
+        using var lease = admission.TryEnter(AdmissionOperation.VerifyEmail, accountId);
         if (lease is null)
         {
             return AccountAdmission.Refused;

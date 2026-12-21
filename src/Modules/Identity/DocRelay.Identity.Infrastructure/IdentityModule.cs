@@ -111,6 +111,7 @@ public sealed class IdentityModule : IModule
         services.TryAddScoped<IMfaSecretProtector, UnavailableMfaSecretProtector>(); // the API host registers the ring-backed one
         services.AddSingleton<IRecoveryCodeHasher, RecoveryCodeHasher>();
         services.AddScoped<SecondFactorCheck>();
+        services.AddMetrics(); // I04-SEC-02: IMeterFactory for the refusal counter (idempotent; the hosts register it too)
         services.AddSingleton<AccountAdmission>(); // I04-SEC-01: per process (the control pool it protects is per process)
 
         // Application use cases.

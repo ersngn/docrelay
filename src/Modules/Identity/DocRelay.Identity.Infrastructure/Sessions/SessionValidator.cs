@@ -56,7 +56,7 @@ public sealed partial class SessionValidator(
         if (row.RefreshDue)
         {
             // I04-SEC-01 §12 O-2: admitted per account; when refused the best-effort refresh is skipped, never waited for.
-            using var lease = admission.TryEnter(AdmissionBucket.Account, row.AccountId);
+            using var lease = admission.TryEnter(AdmissionOperation.Refresh, row.AccountId);
             if (lease is not null)
             {
                 await RefreshLastSeenAsync(row.SessionId, idleMinutes, cancellationToken).ConfigureAwait(false);

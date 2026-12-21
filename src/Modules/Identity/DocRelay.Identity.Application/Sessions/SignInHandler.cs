@@ -79,7 +79,7 @@ public sealed class SignInHandler(
 
         // I04-SEC-01 (owner decision 2, option B): a refused admission after a correct password is exactly the invalid-credential
         // outcome — the same 401, body and headers as a wrong password — so it never discloses that the password was right.
-        using var lease = admission.TryEnter(AdmissionBucket.Account, credential.AccountId);
+        using var lease = admission.TryEnter(AdmissionOperation.SignIn, credential.AccountId);
         if (lease is null)
         {
             return SignInOutcome.Refused();

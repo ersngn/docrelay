@@ -340,6 +340,12 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
   email addresses, payloads or SQL parameter values. `LogParameters` and `IncludeErrorDetail` stay off.
 - **Logging uses `LoggerMessage` source generators** with stable event ids.
 - **Tests use synthetic data only.**
+- **Metrics (first introduced by I04-SEC-02):**
+  - instruments are created through the host's `IMeterFactory`, on one meter per module (`DocRelay.<Module>`);
+  - instruments are named `docrelay.<module>.<noun>.<verb>` and carry a unit and a description;
+  - tag names are snake_case, and tag values come only from closed, low-cardinality sets mapped by exhaustive switches;
+  - an identifier (account, workspace, email, address, session, token) is **never** a tag;
+  - exporters, exemplars and trace links need a reviewed decision (SAD §16).
 
 ## 14. Security and concurrency (MUST)
 

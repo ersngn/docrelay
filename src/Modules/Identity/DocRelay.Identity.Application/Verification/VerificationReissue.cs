@@ -32,7 +32,7 @@ public sealed class VerificationReissue(
         // I04-SEC-01 §12 V-2: the Verification bucket before the locking transaction. A refusal takes the existing not-issued
         // path (the decoy and the same acknowledgement): a 429 would reveal a pending address, since a fresh id never collides.
         var issued = false;
-        using (var lease = admission.TryEnter(AdmissionBucket.Verification, target))
+        using (var lease = admission.TryEnter(AdmissionOperation.Reissue, target))
         {
             if (lease is not null)
             {
