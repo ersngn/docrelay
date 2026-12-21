@@ -275,6 +275,35 @@ public sealed class AuditRecorderTests(PostgresFixture fixture) : IAsyncLifetime
         Assert.Equal(0L, await Admin.ScalarAsync<long>(_kit.Db, "SELECT count(*) FROM audit.audit_events WHERE correlation_id = $1", spoofed));
     }
 
+    /// <summary>
+    /// Occurrence-time precision (main run 50887941993): a stored payload whose time has a non-zero seventh fractional digit that a
+    /// PostgreSQL text cast rounds upward (one case across a second boundary), delivered by the real Worker. The audit time is the
+    /// payload time truncated to the microsecond; it differs from the rounded cast (the comparison C3 and AT-1 used before) and
+    /// equals the payload time normalized to six fractional digits exactly.
+    /// </summary>
+    [Theory]
+    [InlineData(1_234_567L, "2026-11-01T08:00:00.1234567+00:00", "2026-11-01 08:00:00.123457", "2026-11-01 08:00:00.123456")]
+    [InlineData(9_999_999L, "2026-11-01T08:00:00.9999999+00:00", "2026-11-01 08:00:01.000000", "2026-11-01 08:00:00.999999")]
+    public async Task A_sub_microsecond_occurrence_time_is_stored_truncated_and_equals_the_normalized_payload_time(
+        long ticks, string payloadText, string roundedCast, string stored)
+    {
+        await _kit.DrainAsync();
+        var at = new DateTimeOffset(2026, 11, 1, 8, 0, 0, TimeSpan.Zero).AddTicks(ticks);
+        var id = await _kit.OutboxAsync(_kit.WorkspaceId,
+            AuditTestKit.LegacyPayload("workspace.updated", _kit.WorkspaceId, Guid.CreateVersion7(), "workspace", _kit.WorkspaceId, at));
+
+        await _kit.CatchUpAndDrainAsync();
+
+        Assert.Equal($"{payloadText}|{roundedCast}|{stored}|false|true", await Admin.ScalarAsync<string>(_kit.Db, """
+            SELECT (m.payload->>'occurredAt')
+                   || '|' || to_char((m.payload->>'occurredAt')::timestamptz AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US')
+                   || '|' || to_char(a.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US')
+                   || '|' || (a.occurred_at = (m.payload->>'occurredAt')::timestamptz)
+                   || '|' || (a.occurred_at = regexp_replace(m.payload->>'occurredAt', '(\.[0-9]{6})[0-9]+', '\1')::timestamptz)
+            FROM audit.audit_events a JOIN messaging.outbox_messages m ON m.id = a.source_event_id WHERE a.source_event_id = $1
+            """, id));
+    }
+
     /// <summary>TN-3 / EV-5 through the real Worker: a stored row with schema version 2 or 0 dead-letters; no audit row.</summary>
     [Fact]
     public async Task TN_3_EV_5_unsupported_stored_versions_dead_letter_without_a_row()
