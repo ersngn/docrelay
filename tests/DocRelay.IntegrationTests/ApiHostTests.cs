@@ -85,7 +85,7 @@ public sealed class ApiHostTests(WebApplicationFactory<ApiEntryPoint> factory) :
             // W01 adds the three Workspaces operations, C01 the six Contacts operations, T02 the nine Templates operations, T03
             // three more, W02 the three workspace settings operations and B01 the three billing reads
             // (authenticated: none is in the anonymous list below); I04 the second sign-in step (anonymous) and seven /me
-            // operations. Ordinal order.
+            // operations; U01 the Workspaces-owned activity list (CR-U01-01). Ordinal order.
             ["DELETE /api/v1/auth/session",
              "DELETE /api/v1/me/sessions/{sessionId:guid}",
              "GET /api/v1/auth/csrf",
@@ -94,6 +94,7 @@ public sealed class ApiHostTests(WebApplicationFactory<ApiEntryPoint> factory) :
              "GET /api/v1/me/sessions",
              "GET /api/v1/workspaces/",
              "GET /api/v1/workspaces/{workspaceId:guid}",
+             "GET /api/v1/workspaces/{workspaceId:guid}/activity",
              "GET /api/v1/workspaces/{workspaceId:guid}/billing/prices",
              "GET /api/v1/workspaces/{workspaceId:guid}/billing/subscription",
              "GET /api/v1/workspaces/{workspaceId:guid}/billing/usage",

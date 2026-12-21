@@ -1,0 +1,1 @@
+GRANT SELECT, INSERT ("id", "workspace_id", "source_event_id", "actor_type", "actor_id", "action_code", "resource_type", "resource_id", "outcome", "reason_code", "correlation_id", "occurred_at") ON TABLE "audit"."audit_events" TO "docrelay_app";

@@ -7,7 +7,8 @@ namespace DocRelay.IntegrationTests.Database;
 /// from main on the capturing commit; P1-FINAL evidence) and reviewed against ADR-016 §6: the global dispatch queue has
 /// no tenant policy, the runtime role may only enqueue, the scheduler reads and leases through column grants, and the
 /// four tenant tables carry the canonical tenant policy. A deliberate schema or privilege change edits this file in the
-/// same reviewed change as the new migration.
+/// same reviewed change as the new migration. U01 (ADR-016 Amendment A1, ADR-015 A12.1): the outbox, inbox and jobs policies
+/// name <c>docrelay_app</c>, and the scheduler reads their metadata columns through narrowed SELECT policies.
 /// </summary>
 internal static class MessagingCatalogExpectation
 {
@@ -131,9 +132,13 @@ internal static class MessagingCatalogExpectation
         "dispatch_queue|dispatch_scheduler_select|true|r|docrelay_scheduler|using=((status)::text = ANY ((ARRAY['queued'::character varying, 'running'::character varying, 'succeeded'::character varying, 'dead'::character varying, 'cancelled'::character varying])::text[]))|check=<null>",
         "dispatch_queue|dispatch_scheduler_update|true|w|docrelay_scheduler|using=((status)::text = ANY ((ARRAY['queued'::character varying, 'running'::character varying])::text[]))|check=(((status)::text = ANY ((ARRAY['queued'::character varying, 'running'::character varying, 'succeeded'::character varying, 'dead'::character varying, 'cancelled'::character varying])::text[])) AND (attempt_count <= max_attempts))",
         "idempotency_requests|tenant_scope|true|*|public|using=(workspace_id = (NULLIF(current_setting('app.workspace_id'::text, true), ''::text))::uuid)|check=(workspace_id = (NULLIF(current_setting('app.workspace_id'::text, true), ''::text))::uuid)",
-        "inbox_messages|tenant_scope|true|*|public|using=(workspace_id = (NULLIF(current_setting('app.workspace_id'::text, true), ''::text))::uuid)|check=(workspace_id = (NULLIF(current_setting('app.workspace_id'::text, true), ''::text))::uuid)",
-        "jobs|tenant_scope|true|*|public|using=(workspace_id = (NULLIF(current_setting('app.workspace_id'::text, true), ''::text))::uuid)|check=(workspace_id = (NULLIF(current_setting('app.workspace_id'::text, true), ''::text))::uuid)",
-        "outbox_messages|tenant_scope|true|*|public|using=(workspace_id = (NULLIF(current_setting('app.workspace_id'::text, true), ''::text))::uuid)|check=(workspace_id = (NULLIF(current_setting('app.workspace_id'::text, true), ''::text))::uuid)",
+        "inbox_messages|tenant_scope|true|*|docrelay_app|using=(workspace_id = (NULLIF(current_setting('app.workspace_id'::text, true), ''::text))::uuid)|check=(workspace_id = (NULLIF(current_setting('app.workspace_id'::text, true), ''::text))::uuid)",
+        "jobs|tenant_scope|true|*|docrelay_app|using=(workspace_id = (NULLIF(current_setting('app.workspace_id'::text, true), ''::text))::uuid)|check=(workspace_id = (NULLIF(current_setting('app.workspace_id'::text, true), ''::text))::uuid)",
+        "outbox_messages|tenant_scope|true|*|docrelay_app|using=(workspace_id = (NULLIF(current_setting('app.workspace_id'::text, true), ''::text))::uuid)|check=(workspace_id = (NULLIF(current_setting('app.workspace_id'::text, true), ''::text))::uuid)",
+        // ADR-016 Amendment A1 (U01): the scheduler's narrowed catch-up reads.
+        "inbox_messages|catch_up_scheduler_select|true|r|docrelay_scheduler|using=((consumer)::text = 'audit.recorder'::text)|check=<null>",
+        "jobs|catch_up_scheduler_select|true|r|docrelay_scheduler|using=(((job_type)::text = 'event.deliver'::text) AND ((idempotency_key)::text ~~ 'deliver:%:audit.recorder'::text))|check=<null>",
+        "outbox_messages|catch_up_scheduler_select|true|r|docrelay_scheduler|using=((event_type)::text = 'audit.audit_requested'::text)|check=<null>",
     };
 
     /// <summary>Every table privilege of a role other than the owner: <c>table|role|privilege</c>.</summary>
@@ -185,6 +190,27 @@ internal static class MessagingCatalogExpectation
         "outbox_messages|available_at|docrelay_app|UPDATE",
         "outbox_messages|published_at|docrelay_app|UPDATE",
         "outbox_messages|status|docrelay_app|UPDATE",
+        // ADR-016 Amendment A1 (U01): metadata only, never payload, correlation, error, attempt or time columns.
+        "inbox_messages|consumer|docrelay_scheduler|SELECT",
+        "inbox_messages|message_id|docrelay_scheduler|SELECT",
+        "inbox_messages|workspace_id|docrelay_scheduler|SELECT",
+        "jobs|id|docrelay_scheduler|SELECT",
+        "jobs|idempotency_key|docrelay_scheduler|SELECT",
+        "jobs|job_type|docrelay_scheduler|SELECT",
+        "jobs|status|docrelay_scheduler|SELECT",
+        "jobs|workspace_id|docrelay_scheduler|SELECT",
+        "outbox_messages|event_type|docrelay_scheduler|SELECT",
+        "outbox_messages|id|docrelay_scheduler|SELECT",
+        "outbox_messages|status|docrelay_scheduler|SELECT",
+        "outbox_messages|workspace_id|docrelay_scheduler|SELECT",
+    };
+
+    /// <summary>ADR-016 §6.5 as amended by Amendment A1: the scheduler's exact column SELECT grants on the catch-up tables.</summary>
+    public static IReadOnlyDictionary<string, string[]> SchedulerCatchUpColumnGrants { get; } = new Dictionary<string, string[]>(StringComparer.Ordinal)
+    {
+        ["inbox_messages"] = ["consumer", "message_id", "workspace_id"],
+        ["jobs"] = ["id", "idempotency_key", "job_type", "status", "workspace_id"],
+        ["outbox_messages"] = ["event_type", "id", "status", "workspace_id"],
     };
 
     /// <summary>The dispatch queue's exact column privileges per role (ADR-016 §6), by privilege.</summary>

@@ -2497,7 +2497,7 @@ export interface paths {
         };
         /**
          * List Activity
-         * @description Resource-scoped metadata; no secrets or content.
+         * @description Resource-scoped metadata; no secrets or content. Owner and Admin only until K01 defines the resource-scoped read for Member and Viewer (403); collectionId is rejected (400 VALIDATION_FAILED) until K01 (CR-U01-01).
          */
         get: operations["listActivity"];
         put?: never;
@@ -4067,6 +4067,11 @@ export interface components {
             /** Format: date-time */
             occurredAt: string;
             reasonCode?: string;
+            actorId: string | null;
+            /** @enum {string} */
+            outcome: "success" | "denied" | "failure";
+            /** Format: uuid */
+            correlationId: string;
         };
         ExportCreate: {
             /** @enum {string} */

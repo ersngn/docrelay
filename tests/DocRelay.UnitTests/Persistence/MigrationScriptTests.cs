@@ -102,6 +102,16 @@ public sealed class MigrationScriptTests
         ["Contacts/Migrations/20261210120103_ContactDirectory/010_row_level_security.up.sql"] = "413438dd768b3c9f296d100098db9c2b67ab5ad443ee4d9817959218c88248df",
         ["Contacts/Migrations/20261210120103_ContactDirectory/011_grants.up.sql"] = "a1ba844742b6cf47f2337e1afa48f0cece414cf199bc1a8ccf3193ae764d8481",
         ["Contacts/Migrations/20261210120103_ContactDirectory/012_foreign_keys.up.sql"] = "a7f75a3156073c115f3dc00e7dbb1842464c0a73421aefadb865e29b2abba55d",
+        // U01-T01 (design §5.1, §5.4 steps 2–3): audit_events RLS, append-only grants and guards, and its registry foreign key;
+        // the messaging tenant_scope reclassification and the narrowed scheduler catch-up read (ADR-016 Amendment A1).
+        ["Audit/Migrations/20261221134312_AuditEvents/010_row_level_security.up.sql"] = "1780f8857d32dc4284a8ad04986b5cdd4c2b1662be4ff2e6d9a82fa5e33af08f",
+        ["Audit/Migrations/20261221134312_AuditEvents/011_grants.up.sql"] = "6e9bb3387450f0795c5498e0d0f38289129484558ac489a2568b7638ad33ab5d",
+        ["Audit/Migrations/20261221134312_AuditEvents/012_append_only_guard.up.sql"] = "5bcfc24cabdcd25c6cd3255860f50117986f7af1b950e81861d7622c8bb92a8e",
+        ["Audit/Migrations/20261221134312_AuditEvents/013_foreign_keys.up.sql"] = "f3f7df47d81201eccea856658a74ba1085938ce9f76c19a2a5f6b74a26079f77",
+        ["Audit/Migrations/20261221134312_AuditEvents/090_drop_append_only_guard.down.sql"] = "f3139aa4084c4a4738a80253b178a61d86f5576b8b82ceb1a5d14a8ecc221c0e",
+        ["Messaging/Migrations/20261221134432_MessagingCatchUpAccess/010_tenant_scope_named_role.up.sql"] = "73e668d4bc4a2f76a901ba6ac8e1f28998e6710928732b59bb40cd922445845e",
+        ["Messaging/Migrations/20261221134432_MessagingCatchUpAccess/011_scheduler_catch_up_read.up.sql"] = "e6262ad62c87278f09c41295df27d56b206b9ba326a138ca9f605461c9513a2d",
+        ["Messaging/Migrations/20261221134432_MessagingCatchUpAccess/090_restore.down.sql"] = "6c03e24fa66bc8cef6e87356786ca898283dbbfd29cc6ec76a9767f6e62334f9",
     };
 
     [Fact]

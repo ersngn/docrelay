@@ -163,7 +163,19 @@ public sealed class CatalogInvariantTests(PostgresFixture db)
             "ALTER TABLE billing.entitlements NO FORCE ROW LEVEL SECURITY;",
             "GRANT DELETE ON billing.usage_ledger TO docrelay_app;",
             "DROP INDEX billing.ux_billing_subscriptions_internal_trial;",
-            "CREATE FUNCTION billing.unreviewed() RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SELECT 1';"),
+            "CREATE FUNCTION billing.unreviewed() RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SELECT 1';",
+            // 34. (U01 BF-4/BF-4b, AP-1..AP-3; ADR-016 A1, ADR-015 A12.1) a catch-up table's tenant_scope back to PUBLIC (rule 4
+            // fires for the scheduler), a widened or re-roled catch-up policy, a payload column or table-level read for the
+            // scheduler; audit rows made updatable, created_at insertable, a guard trigger disabled, the canonical policy narrowed.
+            "ALTER POLICY tenant_scope ON messaging.jobs TO PUBLIC;",
+            "ALTER POLICY catch_up_scheduler_select ON messaging.outbox_messages USING (true);",
+            "ALTER POLICY catch_up_scheduler_select ON messaging.inbox_messages TO docrelay_scheduler, docrelay_mailer;",
+            "GRANT SELECT (payload) ON messaging.jobs TO docrelay_scheduler;",
+            "GRANT SELECT ON messaging.inbox_messages TO docrelay_scheduler;",
+            "GRANT UPDATE ON audit.audit_events TO docrelay_app;",
+            "GRANT INSERT (created_at) ON audit.audit_events TO docrelay_app;",
+            "ALTER TABLE audit.audit_events DISABLE TRIGGER audit_events_no_truncate;",
+            "ALTER POLICY tenant_scope ON audit.audit_events TO docrelay_app;"),
             connection, transaction))
         {
             await setup.ExecuteNonQueryAsync(Ct);
@@ -241,6 +253,17 @@ public sealed class CatalogInvariantTests(PostgresFixture db)
         ExpectReviewed("billing", "unexpected or altered table privilege", "usage_ledger|docrelay_app|DELETE");
         ExpectReviewed("billing", "reviewed index missing or altered", "subscriptions|ux_billing_subscriptions_internal_trial|");
         ExpectReviewed("billing", "unexpected or altered function", "unreviewed|true");
+        // 34. U01: each catch-up and audit rule fires.
+        Assert.True(Has("messaging.jobs: policy tenant_scope is not the canonical tenant_scope policy (roles public)"), "jobs tenant_scope TO PUBLIC");
+        Assert.True(Has("messaging.jobs: TO PUBLIC policy tenant_scope is reachable by role docrelay_scheduler"), "rule 4 on jobs");
+        ExpectReviewed("messaging", "unexpected or altered policy", "outbox_messages|catch_up_scheduler_select|true|r|docrelay_scheduler|using=true|");
+        Assert.True(Has("messaging.inbox_messages: must carry exactly one PERMISSIVE SELECT policy catch_up_scheduler_select for docrelay_scheduler"), "catch-up policy re-roled");
+        Assert.True(Has("messaging.jobs: docrelay_scheduler SELECT columns are [id,idempotency_key,job_type,payload,status,workspace_id]"), "scheduler payload column");
+        Assert.True(Has("role docrelay_scheduler reaches messaging.inbox_messages"), "scheduler table-level read");
+        ExpectReviewed("audit", "unexpected or altered table privilege", "audit_events|docrelay_app|UPDATE");
+        ExpectReviewed("audit", "unexpected or altered column privilege", "audit_events|created_at|docrelay_app|INSERT");
+        ExpectReviewed("audit", "unexpected or altered trigger", "audit_events_no_truncate BEFORE TRUNCATE");
+        Assert.True(Has("audit.audit_events: policy tenant_scope is not the canonical tenant_scope policy (roles docrelay_app)"), "audit policy narrowed");
         Expect("parent_ok", "role docrelay_probe_reach holds TRUNCATE");
         Assert.Equal([$"{bad}.parent_ok: role docrelay_probe_reach holds TRUNCATE"],
             violations.Where(v => v.StartsWith($"{bad}.parent_ok:", StringComparison.Ordinal)));

@@ -27,6 +27,10 @@ public sealed partial class BackendStandardsTests
         "DocRelay.BuildingBlocks.Infrastructure.Jobs.StartJobHandler",
         "DocRelay.BuildingBlocks.Infrastructure.Jobs.CompleteJobHandler",
         "DocRelay.BuildingBlocks.Infrastructure.Jobs.FinalizeDeadJobHandler",
+        // U01 design §5.4 step 5 (focused review R-5): the consumer catch-up requests live next to OutboxPublishJob, because
+        // Outbox.NewJob and EnqueuePointerAsync are internal to BuildingBlocks.Infrastructure (ADR-016 Amendment A1).
+        "DocRelay.BuildingBlocks.Infrastructure.Jobs.ScheduleCatchUpHandler",
+        "DocRelay.BuildingBlocks.Infrastructure.Jobs.VerifyCatchUpHandler",
     };
 
     private static readonly string[] HandlerContracts =

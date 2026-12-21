@@ -74,6 +74,18 @@ internal static class CatalogInvariants
     };
 
     /// <summary>
+    /// ADR-016 Amendment A1 (U01): besides <c>tenant_scope TO docrelay_app</c>, each catch-up table carries exactly one PERMISSIVE
+    /// SELECT policy for <c>docrelay_scheduler</c>, narrowed to the subscribed pair; its exact expression is pinned in
+    /// <see cref="MessagingCatalogExpectation"/>.
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, string> SchedulerCatchUpPolicies = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["messaging.outbox_messages"] = "catch_up_scheduler_select",
+        ["messaging.inbox_messages"] = "catch_up_scheduler_select",
+        ["messaging.jobs"] = "catch_up_scheduler_select",
+    };
+
+    /// <summary>
     /// The global Identity account tables (ADR-015 I01-T01 amendment, owner decision D1): no tenant RLS and no policy at
     /// all; access is limited by the exact control-role column grants checked in <see cref="IdentityViolationsAsync"/>.
     /// </summary>
@@ -147,6 +159,17 @@ internal static class CatalogInvariants
                 }
 
                 policiesOnTable = policiesOnTable.Where(p => p.Name != controlPolicy).ToList();
+            }
+
+            if (SchedulerCatchUpPolicies.TryGetValue(t.Name, out var catchUpPolicy))
+            {
+                var catchUp = policiesOnTable.Where(p => p.Name == catchUpPolicy).ToList();
+                if (catchUp.Count != 1 || !(catchUp[0].Permissive && catchUp[0].Command == "r" && catchUp[0].Roles.SequenceEqual([DatabaseRoles.Scheduler])))
+                {
+                    violations.Add($"{t.Name}: must carry exactly one PERMISSIVE SELECT policy {catchUpPolicy} for {DatabaseRoles.Scheduler}");
+                }
+
+                policiesOnTable = policiesOnTable.Where(p => p.Name != catchUpPolicy).ToList();
             }
 
             if (TemplatesCatalogExpectation.RestrictivePolicies.TryGetValue(t.Name, out var restrictive))
@@ -392,22 +415,40 @@ internal static class CatalogInvariants
         return violations;
     }
 
-    /// <summary>ADR-016 §6.5: the scheduler reaches no relation but the queue, and no schema but messaging.</summary>
+    /// <summary>
+    /// ADR-016 §6.5, amended by Amendment A1 (U01): the scheduler reaches no relation but the queue and, through exactly the
+    /// listed column <c>SELECT</c> grants (no table-level privilege, no other column privilege), the three catch-up tables; and no
+    /// schema but messaging.
+    /// </summary>
     private static async Task<List<string>> SchedulerScopeViolationsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction)
     {
+        if (!await ExistsRoleAsync(connection, transaction, DatabaseRoles.Scheduler))
+        {
+            return [];
+        }
+
         await using var command = new NpgsqlCommand($"""
             SELECT 'role docrelay_scheduler reaches ' || n.nspname || '.' || c.relname
             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S') AND {AppSchemaFilter}
               AND NOT (n.nspname = 'messaging' AND c.relname = 'dispatch_queue')
               AND (has_table_privilege('docrelay_scheduler', c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
-                   OR has_any_column_privilege('docrelay_scheduler', c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))
+                   OR (has_any_column_privilege('docrelay_scheduler', c.oid, 'SELECT, INSERT, UPDATE, REFERENCES')
+                       AND NOT (n.nspname = 'messaging' AND c.relname = ANY ($1))))
             UNION ALL
             SELECT 'role docrelay_scheduler has USAGE on schema ' || n.nspname
             FROM pg_namespace n
             WHERE {AppSchemaFilter} AND n.nspname <> 'messaging' AND has_schema_privilege('docrelay_scheduler', n.oid, 'USAGE, CREATE')
             """, connection, transaction);
-        return await ExistsRoleAsync(connection, transaction, DatabaseRoles.Scheduler) ? await ReadStringsAsync(command) : [];
+        command.Parameters.Add(new NpgsqlParameter { Value = MessagingCatalogExpectation.SchedulerCatchUpColumnGrants.Keys.ToArray() });
+        var violations = await ReadStringsAsync(command);
+        foreach (var (table, columns) in MessagingCatalogExpectation.SchedulerCatchUpColumnGrants)
+        {
+            violations.AddRange(await CompareColumnGrantsAsync(connection, transaction, MessagingCatalogExpectation.Schema, table, DatabaseRoles.Scheduler,
+                new Dictionary<string, string[]>(StringComparer.Ordinal) { ["SELECT"] = columns }));
+        }
+
+        return violations;
     }
 
     private static async Task<HashSet<QueuePolicy>> QueuePoliciesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string schema, string table = "dispatch_queue")
@@ -777,6 +818,26 @@ internal static class CatalogInvariants
         violations.AddRange(Diff(BillingCatalogExpectation.Schema, "function", BillingCatalogExpectation.Functions,
             await ReadStringsAsync(connection, transaction, BillingCatalogExpectation.Schema, """
                 SELECT p.proname || '|' || p.prosecdef::text FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1
+                """)));
+        // U01-T01 (design §5.1; AP-1, AP-3): the audit table, its canonical policy, append-only grants, guard triggers and function.
+        violations.AddRange(await StructureViolationsAsync(connection, transaction, AuditCatalogExpectation.Schema,
+            AuditCatalogExpectation.Columns, AuditCatalogExpectation.Constraints, AuditCatalogExpectation.Indexes));
+        violations.AddRange(await AccessViolationsAsync(connection, transaction, AuditCatalogExpectation.Schema,
+            AuditCatalogExpectation.Policies, AuditCatalogExpectation.TableGrants, AuditCatalogExpectation.ColumnGrants));
+        violations.AddRange(Diff(AuditCatalogExpectation.Schema, "trigger", AuditCatalogExpectation.Triggers,
+            await ReadStringsAsync(connection, transaction, AuditCatalogExpectation.Schema, """
+                SELECT c.relname || '|' || pg_get_triggerdef(g.oid) || '|' || g.tgenabled::text
+                FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = $1 AND NOT g.tgisinternal
+                """)));
+        violations.AddRange(Diff(AuditCatalogExpectation.Schema, "function", AuditCatalogExpectation.Functions,
+            await ReadStringsAsync(connection, transaction, AuditCatalogExpectation.Schema, """
+                SELECT p.proname || '|' || p.prosecdef::text || '|' || coalesce(array_to_string(p.proconfig, ','), '') || '|' || md5(p.prosrc) || '|'
+                       || coalesce((SELECT string_agg(r.rolname, ',' ORDER BY r.rolname) FROM pg_roles r
+                                    WHERE r.rolname IN ('docrelay_app', 'docrelay_control', 'docrelay_mailer', 'docrelay_scheduler')
+                                      AND has_function_privilege(r.oid, p.oid, 'EXECUTE')), '')
+                FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                WHERE n.nspname = $1
                 """)));
         violations.AddRange(await StructureViolationsAsync(connection, transaction, WorkspaceCatalogExpectation.Schema,
             WorkspaceCatalogExpectation.Columns, WorkspaceCatalogExpectation.Constraints, WorkspaceCatalogExpectation.Indexes));

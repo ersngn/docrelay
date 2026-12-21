@@ -27,6 +27,9 @@ public sealed class WorkerSystemActor : ICurrentActor
     public ActorAudience Audience => ActorAudience.System;
 
     public string? SubjectId => SubjectPrefix + "job-runtime";
+
+    /// <summary>Whether <paramref name="actor"/> is the Worker's System actor (the check of every System-actor authorizer).</summary>
+    internal static bool Is(ICurrentActor actor) => actor is WorkerSystemActor && actor.Audience == ActorAudience.System;
 }
 
 /// <summary>
@@ -241,7 +244,9 @@ public sealed class FinalizeDeadJobHandler(MessagingDbContext messaging, ILeaseV
 /// <summary>
 /// <see cref="MessagingJobTypes.OutboxPublish"/>: one delivery job (+ pointer) per registered consumer, then the
 /// outbox row is marked published. Re-running after a crash is safe: delivery jobs are keyed by
-/// <c>deliver:{outbox}:{consumer}</c> (UNIQUE(workspace_id, idempotency_key)).
+/// <c>deliver:{outbox}:{consumer}</c> (UNIQUE(workspace_id, idempotency_key)) and built by <see cref="DeliveryJobs"/>, which the
+/// consumer catch-up uses too: if a catch-up created the job first, this insert fails with 23505, the attempt retries, and the
+/// retry skips the key (U01 design §5.4 step 6).
 /// </summary>
 public sealed class OutboxPublishJob(MessagingDbContext messaging, IntegrationEventRegistry registry, IWorkspaceScope scope,
     JobRuntimeOptions options, TimeProvider clock) : IJobTypeHandler
@@ -263,15 +268,14 @@ public sealed class OutboxPublishJob(MessagingDbContext messaging, IntegrationEv
         var now = clock.GetUtcNow();
         foreach (var consumer in registry.ConsumersOf(message.EventType))
         {
-            var key = $"deliver:{message.Id:N}:{consumer.Consumer}";
+            var key = DeliveryJobs.Key(message.Id, consumer.Consumer);
             if (await messaging.Jobs.AnyAsync(j => j.IdempotencyKey == key, cancellationToken).ConfigureAwait(false))
             {
                 continue;
             }
 
             var deliveryId = Guid.CreateVersion7(now);
-            messaging.Jobs.Add(Outbox.NewJob(deliveryId, workspaceId, MessagingJobTypes.EventDeliver, message.Id, key,
-                System.Text.Json.JsonSerializer.Serialize(new { consumer = consumer.Consumer }), now));
+            messaging.Jobs.Add(DeliveryJobs.For(deliveryId, workspaceId, message.Id, consumer.Consumer, now));
             await messaging.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             await Outbox.EnqueuePointerAsync(messaging, workspaceId, deliveryId, options.MaxAttempts, now, cancellationToken).ConfigureAwait(false);
         }

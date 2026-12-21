@@ -60,6 +60,19 @@ public sealed class WorkspaceRegistryMigrationTests(PostgresFixture db)
                 Assert.Equal(0L, await AdminCountAsync(database, "SELECT count(*) FROM pg_tables WHERE schemaname = 'billing' AND tablename <> '__ef_migrations_history'"));
             }
 
+            // U01-T01: audit.audit_events references the registry, so Audit returns to its schema-only initial migration as well;
+            // this exercises the AuditEvents Down (table, guard triggers and function) on a disposable database. Messaging below
+            // also exercises the MessagingCatchUpAccess Down.
+            await using (var audit = Module(migrator, "Audit"))
+            {
+                var initial = audit.Database.GetMigrations().First();
+                await audit.GetService<IMigrator>().MigrateAsync(initial, cancellationToken: Ct);
+                Assert.Equal([initial], await audit.Database.GetAppliedMigrationsAsync(Ct));
+                Assert.Equal(0L, await AdminCountAsync(database,
+                    "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'audit' AND c.relname <> '__ef_migrations_history' AND c.relkind = 'r'"));
+                Assert.Equal(0L, await AdminCountAsync(database, "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'audit'"));
+            }
+
             // Messaging (F04) references the registry with ON DELETE RESTRICT FKs, so it is rolled back first,
             // in reverse migration order.
             await using (var messaging = Module(migrator, "Messaging"))

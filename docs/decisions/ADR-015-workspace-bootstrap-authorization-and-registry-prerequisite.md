@@ -1977,3 +1977,19 @@ rendered from its module matrix as SVG elements (I04-T02).
 
 **Launch gates (not closed by A11):** production key management and retention; MFA for production access; threshold tuning,
 notifications and account-targeted denial of service; a recovery procedure when both factors are lost; a CSP; O-1; R-4.
+
+## Amendment A12 — U01 audit sink: §9 named-role messaging tables and the A9.6 mechanism (owner-approved 2026-12-21)
+
+Approved with the U01 design (`docs/evidence/U01.md` revision 2.2 at `15a299c`, Appendix A.2); applied in U01-T01.
+
+**A12.1 §9 amendments.** The §9 lead ("exactly the tables below, and nothing else"), rule 1 (`tenant_scope … TO PUBLIC`)
+and the rule 2/5 listing are amended: `messaging.outbox_messages`, `inbox_messages` and `jobs` become named-role tables
+(`tenant_scope TO docrelay_app`, plus the narrowed `catch_up_scheduler_select` `FOR SELECT TO docrelay_scheduler`
+policies of ADR-016 Amendment A1), handled like the rule-2 tables. Rule 4 keeps holding for every remaining `TO PUBLIC`
+table: `messaging.idempotency_requests`, the module tenant tables and `audit.audit_events`, which uses canonical rule 1.
+The catalog invariants (`CatalogInvariants`, `MessagingCatalogExpectation`) are updated with negative fixtures.
+
+**A12.2 A9.6 status.** The U01 backfill mechanism is ADR-016 Amendment A1, adopted for `audit.recorder`. The handoff is
+**verified** only when the completion condition of U01 §5.4.8 has been recorded in the evidence for the database
+concerned. Until then, and until `RECON-01` (A10) is verified, **no outbox purge** may be introduced. D-18 stays open.
+

@@ -27213,7 +27213,8 @@ paths:
     get:
       operationId: listActivity
       summary: List Activity
-      description: Resource-scoped metadata; no secrets or content.
+      description: 'Resource-scoped metadata; no secrets or content. Owner and Admin only until K01 defines the resource-scoped
+        read for Member and Viewer (403); collectionId is rejected (400 VALIDATION_FAILED) until K01 (CR-U01-01).'
       tags:
       - Audit
       security:
@@ -27376,7 +27377,7 @@ paths:
       x-screen-ids:
       - BUS-14
       - BUS-05
-      x-module: Audit
+      x-module: Workspaces
       x-cqrs: ListActivityQuery
       x-validator: ListActivityQueryValidator
       x-release-phase: MVP
@@ -35128,6 +35129,17 @@ components:
           type: string
           minLength: 1
           maxLength: 100
+        actorId:
+          anyOf:
+          - *id004
+          - type: 'null'
+        outcome:
+          type: string
+          enum:
+          - success
+          - denied
+          - failure
+        correlationId: *id004
       required:
       - id
       - actorType
@@ -35135,6 +35147,9 @@ components:
       - resourceType
       - resourceId
       - occurredAt
+      - actorId
+      - outcome
+      - correlationId
       additionalProperties: false
     ExportCreate:
       type: object

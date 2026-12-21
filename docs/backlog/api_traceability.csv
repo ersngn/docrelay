@@ -143,7 +143,7 @@ CreateExport,Exports,POST,/api/v1/workspaces/{workspaceId}/exports,BUS-05 BUS-08
 GetExport,Exports,GET,/api/v1/workspaces/{workspaceId}/exports/{exportId},BUS-15,MVP,X01,exports.read,GetExportQuery
 AuthorizeExportDownload,Exports,POST,/api/v1/workspaces/{workspaceId}/exports/{exportId}/download,BUS-15,MVP,X01,exports.download,AuthorizeExportDownloadCommand
 RevokeExport,Exports,POST,/api/v1/workspaces/{workspaceId}/exports/{exportId}/revoke,BUS-15,MVP,X01,exports.create,RevokeExportCommand
-ListActivity,Audit,GET,/api/v1/workspaces/{workspaceId}/activity,BUS-14 BUS-05,MVP,U01,activity.read,ListActivityQuery
+ListActivity,Workspaces,GET,/api/v1/workspaces/{workspaceId}/activity,BUS-14 BUS-05,MVP,U01,activity.read,ListActivityQuery
 ListPlatformAudit,Audit,GET,/api/v1/platform/audit,ADM-04,MVP,H05,ops.audit.read,ListPlatformAuditQuery
 GetDashboard,Reporting,GET,/api/v1/workspaces/{workspaceId}/dashboard,BUS-01,MVP,H01,collections.read,GetDashboardQuery
 ListHelpArticles,Reporting,GET,/api/v1/workspaces/{workspaceId}/help/articles,BUS-20,MVP,H02,workspace.read,ListHelpArticlesQuery

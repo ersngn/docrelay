@@ -279,7 +279,7 @@ Routes relative to `/api/v1`. W = `/workspaces/{workspaceId}` is not used in thi
 - Tables (not direct CRUD contract): identity.users, identity.sessions.
 - Errors: VALIDATION_FAILED, AUTH_REQUIRED, CSRF_INVALID, FORBIDDEN, STEP_UP_REQUIRED, NOT_FOUND, STATE_CONFLICT, DOMAIN_VALIDATION_FAILED, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
 
-### Workspaces (29)
+### Workspaces (30)
 
 #### ListWorkspaces — GET `/workspaces`
 
@@ -541,6 +541,15 @@ Routes relative to `/api/v1`. W = `/workspaces/{workspaceId}` is not used in thi
 - Rule: Requested only; audit disposition; no deletion.
 - Tables (not direct CRUD contract): workspace.privacy_requests.
 - Errors: VALIDATION_FAILED, AUTH_REQUIRED, CSRF_INVALID, FORBIDDEN, STEP_UP_REQUIRED, NOT_FOUND, IDEMPOTENCY_CONFLICT, OPERATION_IN_PROGRESS, STATE_CONFLICT, VERSION_MISMATCH, DOMAIN_VALIDATION_FAILED, PRECONDITION_REQUIRED, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
+
+#### ListActivity — GET `/workspaces/{workspaceId}/activity`
+
+- Phase: MVP; Screen: BUS-14 BUS-05; Success: 200; Request: none; Response: AuditViewPage.
+- Auth: business; permission: `activity.read` (Owner, Admin, Member scoped; Viewer scoped read; U01: Owner and Admin only until K01 — Member and Viewer get 403, OD-U01-2); CQRS: `ListActivityQuery`; Validator: `ListActivityQueryValidator`.
+- Filters: cursor, limit, collectionId, resourceId, from, to, action; If-Match: no; Idempotency-Key: False; step-up: False; Location: none.
+- Rule: Resource-scoped metadata; no secrets or content. Module: Workspaces, through the Audit read port (CR-U01-01, OD-U01-8). `collectionId` is rejected with 400 `VALIDATION_FAILED` until K01 (OD-U01-12).
+- Tables (not direct CRUD contract): audit.audit_events.
+- Errors: INVALID_CURSOR, VALIDATION_FAILED, AUTH_REQUIRED, FORBIDDEN, NOT_FOUND, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
 
 ### Contacts (19)
 
@@ -1503,16 +1512,7 @@ Routes relative to `/api/v1`. W = `/workspaces/{workspaceId}` is not used in thi
 - Tables (not direct CRUD contract): exports.export_jobs, exports.export_artifacts.
 - Errors: VALIDATION_FAILED, AUTH_REQUIRED, CSRF_INVALID, FORBIDDEN, NOT_FOUND, IDEMPOTENCY_CONFLICT, OPERATION_IN_PROGRESS, STATE_CONFLICT, VERSION_MISMATCH, DOMAIN_VALIDATION_FAILED, PRECONDITION_REQUIRED, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
 
-### Audit (2)
-
-#### ListActivity — GET `/workspaces/{workspaceId}/activity`
-
-- Phase: MVP; Screen: BUS-14 BUS-05; Success: 200; Request: none; Response: AuditViewPage.
-- Auth: business; permission: `activity.read` (Owner, Admin, Member scoped; Viewer scoped read); CQRS: `ListActivityQuery`; Validator: `ListActivityQueryValidator`.
-- Filters: cursor, limit, collectionId, resourceId, from, to, action; If-Match: no; Idempotency-Key: False; step-up: False; Location: none.
-- Rule: Resource-scoped metadata; no secrets or content.
-- Tables (not direct CRUD contract): audit.audit_events.
-- Errors: INVALID_CURSOR, VALIDATION_FAILED, AUTH_REQUIRED, FORBIDDEN, NOT_FOUND, RATE_LIMITED, INTERNAL_ERROR, SERVICE_UNAVAILABLE.
+### Audit (1)
 
 #### ListPlatformAudit — GET `/platform/audit`
 
