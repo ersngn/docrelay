@@ -187,3 +187,22 @@ internal static class WorkspaceBodies
 
     private static Error BodyError(string code) => Error.Validation([new FieldError("body", code)]);
 }
+
+/// <summary>
+/// OpenAPI <c>AuditView</c> (CR-U01-01): identifiers and allow-listed codes only. <c>actorId</c> and <c>resourceId</c> are always
+/// present (null allowed); <c>reasonCode</c> only when set.
+/// </summary>
+public sealed record AuditView(
+    Guid Id,
+    string ActorType,
+    Guid? ActorId,
+    string Action,
+    string ResourceType,
+    Guid? ResourceId,
+    DateTimeOffset OccurredAt,
+    string Outcome,
+    Guid CorrelationId,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ReasonCode);
+
+/// <summary>OpenAPI <c>AuditViewPage</c>.</summary>
+public sealed record AuditViewPage(IReadOnlyList<AuditView> Items, string? NextCursor);

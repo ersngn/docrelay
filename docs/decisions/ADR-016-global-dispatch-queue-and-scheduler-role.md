@@ -10,6 +10,8 @@
   - **Revision 3:** the attempt fence is separate from `version`; `FinalizeDeadJob` is fenced; tests
     Q28–Q33.
 - **Date:** 2026-11-29
+- **Amendment A1 (consumer catch-up):** approved by the owner on 2026-12-21 with the U01 design (revision 2.2,
+  `15a299c`); applied in U01-T01. See the section at the end of this ADR.
 - **Owner:** product/engineering owner. A security review is required before the first production
   environment (ADR-013 deferred decisions).
 - **Story:** F04 — Outbox, inbox ve job runtime (F04-T01..T04)
@@ -427,3 +429,50 @@ The existing rules keep catching `TO PUBLIC` reachability and PUBLIC grants (W00
 - **Introduces one new LOGIN role,** with a credential that must be provisioned and rotated like the
   others. This is a deployment item with D-01.
 - **Pointer and outbox retention stays open under D-05;** terminal rows accumulate until it is decided.
+
+## Amendment A1 — Consumer catch-up (owner-approved 2026-12-21, U01-T01)
+
+- **Status:** approved with the U01 design (`docs/evidence/U01.md` revision 2.2 at `15a299c`, §5.4, Appendix A.1);
+  applied in U01-T01. It is the reviewed mechanism required by ADR-015 A10.
+- **Amends:**
+  - **§1:** `docrelay_scheduler` additionally holds column `SELECT` grants on three messaging tables, metadata columns
+    only, never payloads: `outbox_messages (id, workspace_id, event_type, status)`, `inbox_messages (workspace_id,
+    consumer, message_id)` and `jobs (id, workspace_id, job_type, idempotency_key, status)`. "A worker uses the scheduler
+    connection for queue metadata **only**" is extended to catch-up discovery and status metadata of subscribed pairs.
+  - **§3:** on those three tables exactly one policy applies per role and command. `tenant_scope` changes from
+    `TO PUBLIC` to `TO docrelay_app` (no behaviour change: `docrelay_app` is the only role with privileges there). One
+    `catch_up_scheduler_select` policy (`FOR SELECT TO docrelay_scheduler`) per table is added, narrowed to the
+    subscribed pair: `event_type = 'audit.audit_requested'`; `consumer = 'audit.recorder'`; `job_type = 'event.deliver'
+    AND idempotency_key LIKE 'deliver:%:audit.recorder'`.
+  - **§5:** a second System-actor authorizer, `CatchUpAuthorizer`, enters a workspace only after re-verifying on the
+    scheduler connection that the workspace has catch-up work (missing rows) or rows to verify for a subscribed pair:
+    database-verified provenance. Tenant writes remain `docrelay_app`'s only; "only `docrelay_app` inserts pointers"
+    still holds.
+  - **§6.2:** besides the queue policy, the scheduler's new predicates are restricted to the subscribed event type,
+    consumer and delivery-key pattern; none is an all-rows predicate.
+  - **§6.5** (`SchedulerScopeViolationsAsync`): the scheduler may additionally hold exactly the listed column `SELECT`
+    grants on exactly these three tables.
+  - **§7:** tests Q2 and Q16 are extended for these grants and policies.
+  - **Consequences**, "without any role that can read tenant data": qualified. The scheduler sees cross-tenant
+    **existence and timing metadata of subscribed audit events** (ids, workspace ids, statuses), never their content.
+- **Mechanism** (`DocRelay.BuildingBlocks.Infrastructure.Jobs.ConsumerCatchUp`, Worker only):
+  - reviewed subscriptions in code (the Worker host), equal to the pairs in the policies; a startup check and a catalog
+    test keep them in step;
+  - one shared delivery-job builder (`DeliveryJobs`) for `OutboxPublishJob` and the catch-up;
+  - discovery on the scheduler connection under a session advisory lock (at start, then every 15 minutes; at most 500
+    workspaces per pass, oldest missing row first);
+  - per workspace, `ScheduleCatchUpCommand` creates the missing `deliver:{outbox:N}:{consumer}` jobs idempotently
+    (namespaced transaction lock, `ON CONFLICT DO NOTHING RETURNING`), with pointers only for the jobs it created;
+  - per workspace, `VerifyCatchUpQuery` (implementation decision: a read-only request, not a command; the same
+    authorizer rule) compares the consumer's inbox ids with the consumer module's effect ids
+    (`IConsumerEffectVerifier`) as sets, and counts dead publishes;
+  - counts-only status in six exclusive buckets, checked against independently counted totals. This is a consistency
+    check; completeness is defined by the adopting story. For U01 the backfill set is the rows whose UUIDv7 id is older
+    than the cutover (computed as `id < CutoverBound(C)`, because PostgreSQL 17's `uuid_extract_timestamp` reads v1
+    only), and a dead delivery or an unrecorded dead publish anywhere blocks the verdict (U01 §16.2).
+- **Not included:** dead redelivery (`RECON-01`'s explicit, separately approved operator mode); any `SECURITY DEFINER`
+  function or new role; any outbox purge.
+- **Deployment:** stop-then-start for a consumer's introduction (U01 §5.4.9).
+- **Adoption:** U01 adopts it for (`audit.audit_requested`, `audit.recorder`). `RECON-01` decides on
+  `billing.trial-provisioning`.
+

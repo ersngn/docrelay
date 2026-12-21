@@ -109,10 +109,25 @@ public sealed class DispatchQueueSecurityTests(PostgresFixture fixture) : IAsync
             """));
     }
 
+    /// <summary>
+    /// Q2, amended by ADR-016 Amendment A1 (U01 BF-4/BF-4b): on the three catch-up tables the scheduler holds only the listed
+    /// metadata columns, so every payload, correlation, error, attempt and time column is refused; writes and every other
+    /// tenant table stay refused.
+    /// </summary>
     [Theory]
-    [InlineData("SELECT count(*) FROM messaging.jobs")]
-    [InlineData("SELECT count(*) FROM messaging.outbox_messages")]
-    [InlineData("SELECT count(*) FROM messaging.inbox_messages")]
+    [InlineData("SELECT payload FROM messaging.jobs")]
+    [InlineData("SELECT last_error_code FROM messaging.jobs")]
+    [InlineData("SELECT resource_id FROM messaging.jobs")]
+    [InlineData("SELECT attempt_fence FROM messaging.jobs")]
+    [InlineData("SELECT payload FROM messaging.outbox_messages")]
+    [InlineData("SELECT correlation_id FROM messaging.outbox_messages")]
+    [InlineData("SELECT aggregate_id FROM messaging.outbox_messages")]
+    [InlineData("SELECT created_at FROM messaging.outbox_messages")]
+    [InlineData("SELECT id FROM messaging.inbox_messages")]
+    [InlineData("SELECT processed_at FROM messaging.inbox_messages")]
+    [InlineData("INSERT INTO messaging.inbox_messages (workspace_id, consumer, message_id) VALUES (gen_random_uuid(), 'audit.recorder', gen_random_uuid())")]
+    [InlineData("DELETE FROM messaging.outbox_messages")]
+    [InlineData("UPDATE messaging.outbox_messages SET status = 'dead'")]
     [InlineData("SELECT count(*) FROM messaging.idempotency_requests")]
     [InlineData("SELECT count(*) FROM workspace.workspaces")]
     [InlineData("UPDATE messaging.jobs SET status = 'dead'")]

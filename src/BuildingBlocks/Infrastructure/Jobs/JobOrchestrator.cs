@@ -259,6 +259,7 @@ public static class JobRuntimeServiceCollectionExtensions
         services.AddRequestAuthorizer<StartJobCommand, WorkerJobAuthorizer>();
         services.AddRequestAuthorizer<CompleteJobCommand, WorkerJobAuthorizer>();
         services.AddRequestAuthorizer<FinalizeDeadJobCommand, WorkerJobAuthorizer>();
+        services.AddConsumerCatchUpRuntime(); // ADR-016 Amendment A1 (U01): Worker-only, like the rest of the job runtime
         return services;
     }
 }

@@ -73,6 +73,13 @@ public sealed class WorkspacesModule : IModule
         services.AddRequestValidator<UpdateWorkspaceSettingsCommand, UpdateWorkspaceSettingsCommandValidator>();
         services.AddQueryHandler<GetWorkspaceSettingsQuery, SettingsDetails, GetWorkspaceSettingsHandler>();
         services.AddRequestAuthorizer<GetWorkspaceSettingsQuery, WorkspaceMemberAuthorizer>();
+
+        // U01 (design §5.5, OD-U01-8, CR-U01-01): listActivity over the Audit read port (Audit.Contracts; the existing
+        // Workspaces → Audit edge). Owner and Admin only until K01 (OD-U01-2).
+        services.AddQueryHandler<Application.Activity.ListActivityQuery, BuildingBlocks.Application.Pagination.Page<Application.Activity.ActivityItem>,
+            Application.Activity.ListActivityHandler>();
+        services.AddRequestAuthorizer<Application.Activity.ListActivityQuery, WorkspaceManagerAuthorizer>();
+        services.AddRequestValidator<Application.Activity.ListActivityQuery, ListActivityQueryValidator>();
     }
 
     /// <summary>Reads the bootstrap limits (absent values keep the approved defaults); invalid values fail at startup.</summary>

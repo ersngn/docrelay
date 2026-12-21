@@ -552,17 +552,19 @@ exports,export_artifacts,T,sha256,bytea,False,,,Checksum,,
 exports,export_artifacts,T,expires_at,timestamptz,False,,,Expiry,,
 exports,export_artifacts,T,deleted_at,timestamptz,True,,,Deletion,,
 exports,export_artifacts,T,created_at,timestamptz,False,now(),,Oluşturma zamanı (UTC),,
-audit,audit_events,T,id,uuid,False,,,Uygulamada üretilen UUIDv7; PK,,
-audit,audit_events,T,workspace_id,uuid,False,,,Tenant sınırı; zorunlu,,
-audit,audit_events,T,actor_type,varchar(48),False,,actor_type,Actor category,,
+audit,audit_events,T,id,uuid,False,,,Uygulamada üretilen UUIDv7; PK,,CHECK
+audit,audit_events,T,workspace_id,uuid,False,,,Tenant sınırı; zorunlu,workspace.workspaces,FK
+audit,audit_events,T,source_event_id,uuid,False,,,U01: source outbox event id; UNIQUE (workspace_id, source_event_id) — exactly one row per event,,
+audit,audit_events,T,actor_type,varchar(48),False,,actor_type,Actor category,,CHECK
 audit,audit_events,T,actor_id,uuid,True,,,Opaque actor ID,,
-audit,audit_events,T,action_code,varchar(100),False,,,Action,,
-audit,audit_events,T,resource_type,varchar(80),False,,,Resource kind,,
+audit,audit_events,T,action_code,varchar(100),False,,,Allow-listed action code (AuditCatalog),,CHECK
+audit,audit_events,T,resource_type,varchar(80),False,,,Allow-listed resource kind,,CHECK
 audit,audit_events,T,resource_id,uuid,True,,,Opaque entity reference,,
-audit,audit_events,T,correlation_id,uuid,False,,,Trace correlation,,
-audit,audit_events,T,outcome,varchar(30),False,,,Success/denied/failure,,
-audit,audit_events,T,metadata,jsonb,False,'{}'::jsonb,,Allowlisted non-content data,,
-audit,audit_events,T,created_at,timestamptz,False,now(),,Oluşturma zamanı (UTC),,
+audit,audit_events,T,outcome,varchar(30),False,,,success/denied/failure,,CHECK
+audit,audit_events,T,reason_code,varchar(100),True,,,U01: allow-listed per action; NULL when outcome = success,,CHECK
+audit,audit_events,T,correlation_id,uuid,False,,,The source event's stored envelope correlation id,,
+audit,audit_events,T,occurred_at,timestamptz,False,,,U01: the event's occurrence time (preserved),,
+audit,audit_events,T,created_at,timestamptz,False,clock_timestamp(),,When the row was written (UTC); not insertable by the runtime role,,
 audit,admin_events,G,id,uuid,False,,,Uygulamada üretilen UUIDv7; PK,,
 audit,admin_events,G,admin_user_id,uuid,False,,,Admin identity,identity.users,contract / framework
 audit,admin_events,G,workspace_hint_id,uuid,True,,,Affected workspace,workspace.workspaces,contract / framework

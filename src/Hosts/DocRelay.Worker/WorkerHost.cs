@@ -47,6 +47,10 @@ public static class WorkerHost
         builder.Services.AddDocRelayMessaging(builder.Configuration, durableIdempotency: false);
         builder.Services.AddDocRelayJobRuntime(builder.Configuration);
         builder.Services.AddHostedService<JobOrchestratorService>();
+        // Consumer catch-up (ADR-016 Amendment A1, U01 design §5.4 step 1): the reviewed subscriptions, the same pair the
+        // MessagingCatchUpAccess scheduler policies hard-code (a startup check and a catalog test keep them in step), and the loop.
+        builder.Services.AddConsumerCatchUp(Audit.Contracts.AuditRequested.Name, Audit.Application.AuditRecorder.Consumer);
+        builder.Services.AddHostedService<ConsumerCatchUpService>();
         // Identity email relay (I01-T04, ADR-015 Amendment A7): disabled and claiming nothing until SMTP, the mailer
         // connection, the relay settings and the API's key ring are all present and valid.
         builder.Services.AddIdentityEmailRelay(builder.Configuration, builder.Environment.EnvironmentName);

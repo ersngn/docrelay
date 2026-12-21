@@ -1468,25 +1468,33 @@ PK id; UNIQUE(workspace_id,id); registry FK workspace_id; RLS.
 
 #### `audit.audit_events` — T
 
-Append-only tenant action metadata
+Append-only tenant action metadata. U01 (design `docs/evidence/U01.md` §5.1, OD-U01-7): `metadata` removed; `source_event_id`,
+`reason_code` and `occurred_at` added.
 
 | Column | Type / NULL / default | Description |
 |---|---|---|
 | `id` | `uuid` | Uygulamada üretilen UUIDv7; PK |
 | `workspace_id` | `uuid` | Tenant sınırı; zorunlu |
-| `actor_type` | `@actor_type` | Actor category |
+| `source_event_id` | `uuid` | The source outbox event id; `UNIQUE(workspace_id,source_event_id)` (one row per event) |
+| `actor_type` | `@actor_type` | Actor category (legacy events: `user`) |
 | `actor_id` | `uuid?` | Opaque actor ID |
-| `action_code` | `varchar(100)` | Action |
-| `resource_type` | `varchar(80)` | Resource kind |
+| `action_code` | `varchar(100)` | Allow-listed action code (`AuditCatalog`); pattern CHECK |
+| `resource_type` | `varchar(80)` | Allow-listed resource kind; pattern CHECK |
 | `resource_id` | `uuid?` | Opaque entity reference |
-| `correlation_id` | `uuid` | Trace correlation |
-| `outcome` | `varchar(30)` | Success/denied/failure |
-| `metadata` | `jsonb='{}'::jsonb` | Allowlisted non-content data |
-| `created_at` | `timestamptz=now()` | Oluşturma zamanı (UTC) |
+| `outcome` | `varchar(30)` | `success`/`denied`/`failure` (CHECK) |
+| `reason_code` | `varchar(100)?` | Allow-listed per action and outcome; NULL when `success` (CHECK) |
+| `correlation_id` | `uuid` | The source event's stored envelope correlation id |
+| `occurred_at` | `timestamptz` | The event's occurrence time, preserved |
+| `created_at` | `timestamptz=clock_timestamp()` | When the row was written (UTC); not insertable by the runtime role |
 
-PK id; UNIQUE(workspace_id,id); registry FK workspace_id; RLS.
+PK id; UNIQUE(workspace_id,id); UNIQUE(workspace_id,source_event_id); registry FK workspace_id (ON DELETE RESTRICT); CHECK id is
+UUIDv7; RLS ENABLE + FORCE with the canonical `tenant_scope` policy (TO PUBLIC; ADR-015 §9 rules 1 and 4). Grants: `SELECT` and
+`INSERT` of the 12 columns other than `created_at` to `docrelay_app` only; no `UPDATE`, `DELETE`, `TRUNCATE`, `REFERENCES` or
+`TRIGGER`. Guard triggers `audit_events_no_update_delete` (row) and `audit_events_no_truncate` (statement), ENABLE ALWAYS,
+`restrict_violation`: defence in depth, not immutability (the owner can disable them; a superuser bypasses them).
 
-**Indexes:** `workspace_id,created_at DESC,id DESC`; `workspace_id,resource_type,resource_id,created_at DESC`
+**Indexes:** `workspace_id,occurred_at DESC,id DESC` (list keyset); `workspace_id,resource_id,occurred_at DESC,id DESC`
+(`resourceId` filter); the two unique keys.
 
 #### `audit.admin_events` — G
 

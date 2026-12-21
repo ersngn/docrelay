@@ -81,6 +81,10 @@ public sealed class WorkspacesEndpoints : IEndpointModule
 
         workspaces.MapPatch("/{workspaceId:guid}/settings", UpdateSettingsAsync).RequireIfMatch()
             .RequireClientRateLimit("UpdateWorkspaceSettings", Limit("UpdateWorkspaceSettings", 60, TimeSpan.FromMinutes(1)));
+
+        // U01 (CR-U01-01, OD-U01-8): the workspace's audit activity through the Audit read port; Owner and Admin until K01.
+        workspaces.MapGet("/{workspaceId:guid}/activity", ListActivityAsync)
+            .RequireClientRateLimit("ListActivity", Limit("ListActivity", 120, TimeSpan.FromMinutes(1)));
     }
 
     /// <summary>The concrete resource URI of a workspace (never a template).</summary>
@@ -118,6 +122,23 @@ public sealed class WorkspacesEndpoints : IEndpointModule
         var result = await dispatcher.QueryAsync(new ListWorkspacesQuery(page.Value), ct).ConfigureAwait(false);
         return result.ToHttpResult(static p => TypedResults.Ok(new WorkspaceDirectoryPage(
             p.Items.Select(static e => new WorkspaceDirectoryEntry(e.Id, e.Name, e.Status, e.Role, e.Locale)).ToList(), p.NextCursor)));
+    }
+
+    private static async Task<IResult> ListActivityAsync(
+        Guid workspaceId, string? limit, string? cursor, string? collectionId, string? resourceId, string? from, string? to,
+        [Microsoft.AspNetCore.Mvc.FromQuery(Name = "action")] string? actionCode, IDispatcher dispatcher, CancellationToken ct)
+    {
+        var page = PageQuery.Parse(limit, cursor);
+        if (!page.IsSuccess)
+        {
+            return ApiProblem.Result(page.Error);
+        }
+
+        var result = await dispatcher.QueryAsync(
+            new Application.Activity.ListActivityQuery(workspaceId, page.Value, collectionId, resourceId, from, to, actionCode), ct).ConfigureAwait(false);
+        return result.ToHttpResult(static p => TypedResults.Ok(new AuditViewPage(p.Items.Select(static i => new AuditView(
+            i.Id, i.ActorType, i.ActorId, i.Action, i.ResourceType, i.ResourceId, i.OccurredAt, i.Outcome, i.CorrelationId, i.ReasonCode)).ToList(),
+            p.NextCursor)));
     }
 
     private static async Task<IResult> CreateAsync(CreateWorkspaceRequest body, HttpContext http, IDispatcher dispatcher, CancellationToken ct)

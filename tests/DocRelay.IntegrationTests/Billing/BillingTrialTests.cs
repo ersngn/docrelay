@@ -44,7 +44,7 @@ public sealed class BillingTrialTests(PostgresFixture fixture) : IAsyncLifetime
         var (_, workspace) = await _kit.WorkspaceAsync("TR");
         Assert.Equal((0L, 0L, 0L, 0L, 0L), await BillingFixtures.RowsAsync(_kit.Db, workspace)); // nothing before the delivery
 
-        Assert.Equal(3, await _kit.DrainWorkerAsync()); // two publish jobs, one delivery job
+        Assert.Equal(4, await _kit.DrainWorkerAsync()); // two publish jobs, one delivery job each (B01 trial, U01 audit recorder)
         Assert.Equal("succeeded", await Admin.ScalarAsync<string>(_kit.Db, """
             SELECT j.status FROM messaging.jobs j JOIN messaging.outbox_messages m ON m.id = j.resource_id
             WHERE j.workspace_id = $1 AND j.job_type = 'event.deliver' AND m.event_type = 'workspaces.workspace_created'

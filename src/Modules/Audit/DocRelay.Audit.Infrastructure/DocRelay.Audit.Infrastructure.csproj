@@ -10,6 +10,8 @@
          OS-independent, Audit/Migrations/{migration id}/{script}. -->
     <EmbeddedResource Include="Persistence/Migrations/Sql/20261128213528_InitialSchema/*.sql"
                       LogicalName="Audit/Migrations/20261128213528_InitialSchema/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Persistence/Migrations/Sql/20261221134312_AuditEvents/*.sql"
+                      LogicalName="Audit/Migrations/20261221134312_AuditEvents/%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

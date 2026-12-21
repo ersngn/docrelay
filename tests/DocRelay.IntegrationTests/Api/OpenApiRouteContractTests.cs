@@ -126,6 +126,63 @@ public sealed partial class OpenApiRouteContractTests(WebApplicationFactory<ApiE
         return flagged;
     }
 
+    /// <summary>
+    /// U01 CT-1 (CR-U01-01): the module owning every operation is the same in <c>openapi.yaml</c> (<c>x-module</c>) and in
+    /// <c>endpoint_catalog.csv</c>, so a move such as <c>listActivity</c> Audit → Workspaces (OD-U01-8) cannot be half applied.
+    /// </summary>
+    [Fact]
+    public void Every_operation_module_matches_the_endpoint_catalog()
+    {
+        var contract = new Dictionary<string, string>(StringComparer.Ordinal);
+        string? path = null, method = null;
+        var inPaths = false;
+        foreach (var line in File.ReadAllLines(Path.Combine(RepositoryRoot(), "docs/api/openapi.yaml")))
+        {
+            if (line == "paths:")
+            {
+                inPaths = true;
+                continue;
+            }
+
+            if (!inPaths || (line.Length > 0 && !char.IsWhiteSpace(line[0])))
+            {
+                if (inPaths)
+                {
+                    break;
+                }
+
+                continue;
+            }
+
+            if (PathLine().Match(line) is { Success: true } p)
+            {
+                (path, method) = (p.Groups[1].Value.Trim('\'', '"'), null);
+            }
+            else if (path is not null && MethodLine().Match(line) is { Success: true } m && HttpMethods.Contains(m.Groups[1].Value))
+            {
+                method = m.Groups[1].Value.ToUpperInvariant();
+            }
+            else if (method is not null && line.StartsWith("      x-module: ", StringComparison.Ordinal))
+            {
+                contract[$"{method} {path}"] = line["      x-module: ".Length..].Trim();
+            }
+        }
+
+        using var parser = new Microsoft.VisualBasic.FileIO.TextFieldParser(Path.Combine(RepositoryRoot(), "docs/api/endpoint_catalog.csv"));
+        parser.SetDelimiters(",");
+        parser.HasFieldsEnclosedInQuotes = true;
+        var header = parser.ReadFields()!.Select(static h => h.TrimStart('\uFEFF')).ToList();
+        var catalog = new Dictionary<string, string>(StringComparer.Ordinal);
+        while (parser.ReadFields() is { } row)
+        {
+            catalog[$"{row[header.IndexOf("method")]} {row[header.IndexOf("path")]}"] = row[header.IndexOf("module")];
+        }
+
+        Assert.Equal(ContractOperations().Count, contract.Count); // every operation declares its module
+        Assert.Equal(contract.OrderBy(static e => e.Key, StringComparer.Ordinal), catalog.OrderBy(static e => e.Key, StringComparer.Ordinal));
+        Assert.Equal("Workspaces", contract["GET /workspaces/{workspaceId}/activity"]);
+    }
+
     internal static HashSet<string> ContractOperations()
     {
         var lines = File.ReadAllLines(Path.Combine(RepositoryRoot(), "docs/api/openapi.yaml"));

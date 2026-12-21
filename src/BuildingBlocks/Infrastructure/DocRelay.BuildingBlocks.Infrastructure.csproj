@@ -27,6 +27,8 @@
          OS-independent, Messaging/Migrations/{migration id}/{script}. -->
     <EmbeddedResource Include="Messaging/Migrations/Sql/20261129190027_MessagingSchema/*.sql"
                       LogicalName="Messaging/Migrations/20261129190027_MessagingSchema/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Messaging/Migrations/Sql/20261221134432_MessagingCatchUpAccess/*.sql"
+                      LogicalName="Messaging/Migrations/20261221134432_MessagingCatchUpAccess/%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

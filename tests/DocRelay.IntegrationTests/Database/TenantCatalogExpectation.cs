@@ -23,8 +23,15 @@ internal static class TenantCatalogExpectation
     /// <summary>USING and WITH CHECK of the policy on a registry table (the row that is the current workspace).</summary>
     public const string RegistryPolicy = "(id = (NULLIF(current_setting('app.workspace_id'::text, true), ''::text))::uuid)";
 
-    /// <summary>Shared tables whose policy is restricted to the runtime role (ADR-015 §3, §9).</summary>
-    public static IReadOnlySet<string> RuntimeOnlyPolicyTables { get; } = new HashSet<string>(StringComparer.Ordinal) { "workspace.workspaces", "workspace.memberships" };
+    /// <summary>
+    /// Shared tables whose policy is restricted to the runtime role (ADR-015 §3, §9). U01 (ADR-015 A12.1, ADR-016 Amendment A1):
+    /// the three catch-up messaging tables, which the scheduler reads through its own narrowed policies.
+    /// </summary>
+    public static IReadOnlySet<string> RuntimeOnlyPolicyTables { get; } = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "workspace.workspaces", "workspace.memberships",
+        "messaging.outbox_messages", "messaging.inbox_messages", "messaging.jobs",
+    };
 
     /// <summary>Every application schema: its owner (<c>schema|owner|role</c>) and each privilege of another role (<c>schema|role|privilege</c>). PUBLIC holds none.</summary>
     public static IReadOnlySet<string> SchemaAccess { get; } = new HashSet<string>(StringComparer.Ordinal)

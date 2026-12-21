@@ -73,8 +73,19 @@ public static class WorkspaceTags
 /// re-check on a locked membership row inside the transaction (§5.2).
 /// </summary>
 public sealed class WorkspaceManagerAuthorizer(IWorkspaceAccessQuery access)
-    : IRequestAuthorizer<UpdateWorkspaceCommand>, IRequestAuthorizer<UpdateWorkspaceSettingsCommand>
+    : IRequestAuthorizer<UpdateWorkspaceCommand>, IRequestAuthorizer<UpdateWorkspaceSettingsCommand>,
+      IRequestAuthorizer<Activity.ListActivityQuery>
 {
+    /// <summary>
+    /// <c>listActivity</c> (U01 design §5.5, OD-U01-2): Owner and Admin read all of their workspace's activity; Member and Viewer stay
+    /// default-denied (403) until K01 defines their resource-scoped read; anyone else gets the same 404.
+    /// </summary>
+    public Task<AuthorizationDecision> AuthorizeAsync(Activity.ListActivityQuery request, ICurrentActor actor, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return DecideAsync(request.WorkspaceId, actor, cancellationToken);
+    }
+
     public Task<AuthorizationDecision> AuthorizeAsync(UpdateWorkspaceCommand request, ICurrentActor actor, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
