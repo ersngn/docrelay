@@ -67,8 +67,9 @@ public enum CatchUpBucket
     Anomalous,
 }
 
-/// <summary>Bucket counts for the backfill set (id timestamp before the cutover) and for all rows of the type, plus the set's workspace count.</summary>
-public sealed record CatchUpStatus(IReadOnlyDictionary<CatchUpBucket, long> Set, IReadOnlyDictionary<CatchUpBucket, long> All, long SetWorkspaces)
+/// <summary>Bucket counts for the backfill set (ids before the cutover) and for all rows of the type, and the workspace counts of both.</summary>
+public sealed record CatchUpStatus(IReadOnlyDictionary<CatchUpBucket, long> Set, IReadOnlyDictionary<CatchUpBucket, long> All, long SetWorkspaces,
+    long Workspaces)
 {
     public long SetTotal => Set.Values.Sum();
 
@@ -161,6 +162,7 @@ public sealed class CatchUpQueries(SchedulerDataSource dataSource)
             UNION ALL SELECT 't', true, 'all', count(*) FROM typed
             UNION ALL SELECT 't', true, 'set', count(*) FROM typed WHERE in_set
             UNION ALL SELECT 't', true, 'set_workspaces', count(DISTINCT workspace_id) FROM typed WHERE in_set
+            UNION ALL SELECT 't', true, 'workspaces', count(DISTINCT workspace_id) FROM typed
             """, connection);
         command.Parameters.Add(new NpgsqlParameter { Value = subscription.EventType });
         command.Parameters.Add(new NpgsqlParameter { Value = subscription.Consumer });
@@ -188,7 +190,7 @@ public sealed class CatchUpQueries(SchedulerDataSource dataSource)
             }
         }
 
-        var status = new CatchUpStatus(set, all, totals["set_workspaces"]);
+        var status = new CatchUpStatus(set, all, totals["set_workspaces"], totals["workspaces"]);
 
         // §5.4.7: the buckets are exclusive; a sum that differs from the independently counted total fails the status call.
         if (status.AllTotal != totals["all"] || status.SetTotal != totals["set"])
@@ -199,16 +201,19 @@ public sealed class CatchUpQueries(SchedulerDataSource dataSource)
         return status;
     }
 
-    /// <summary>RS-60: the set's workspaces after <paramref name="after"/>, ascending, at most <paramref name="limit"/> (uncapped paging).</summary>
-    public async Task<IReadOnlyList<Guid>> SetWorkspacesAsync(
-        CatchUpSubscription subscription, DateTimeOffset cutover, Guid after, int limit, CancellationToken cancellationToken)
+    /// <summary>
+    /// RS-60: every workspace with a row of the subscribed type (in the set or not) after <paramref name="after"/>, ascending, at
+    /// most <paramref name="limit"/> (uncapped paging). All of them are verified (owner review U01-R1): a workspace with no set
+    /// row can still hold an unrecorded row whose publish died, which only the tenant check can see.
+    /// </summary>
+    public async Task<IReadOnlyList<Guid>> WorkspacesAsync(CatchUpSubscription subscription, Guid after, int limit, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(subscription);
         return await ReadGuidsAsync("""
             SELECT DISTINCT workspace_id FROM messaging.outbox_messages
-            WHERE event_type = $1 AND (uuid_extract_version(id) IS DISTINCT FROM 7 OR id < $2) AND workspace_id > $3
-            ORDER BY workspace_id LIMIT $4
-            """, cancellationToken, subscription.EventType, CutoverBound(cutover), after, limit).ConfigureAwait(false);
+            WHERE event_type = $1 AND workspace_id > $2
+            ORDER BY workspace_id LIMIT $3
+            """, cancellationToken, subscription.EventType, after, limit).ConfigureAwait(false);
     }
 
     /// <summary>RS-63: the database time (the cutover instant is read with it at Worker start).</summary>
@@ -282,6 +287,7 @@ public sealed class CatchUpQueries(SchedulerDataSource dataSource)
     {
         var milliseconds = cutover.ToUnixTimeMilliseconds() + 1;
         Span<byte> bytes = stackalloc byte[16];
+        bytes.Clear(); // explicit: every byte but the timestamp, version and variant is zero, whatever SkipLocalsInit says
         for (var i = 5; i >= 0; i--)
         {
             bytes[i] = (byte)(milliseconds & 0xFF);
@@ -522,7 +528,7 @@ public static class CatchUpVerdict
             && status.Count(CatchUpBucket.Dead, set: false) == 0 // no dead delivery anywhere, nor a dead publish (below): an operator
             && totals.DeadPublishes == 0 // cutover set too early cannot hide one outside the set (owner acceptance is explicit)
             && !totals.AnyFailed // condition 2: every set workspace verified (R-3) …
-            && totals.WorkspacesVerified == status.SetWorkspaces
+            && totals.WorkspacesVerified == status.Workspaces // every workspace with a row of the type (U01-R1), not only the set's
             && totals.SetInbox == recorded // … the tenant inbox agrees with the scheduler's metadata …
             && totals.SetWithoutEffect == 0 // … every set inbox row has its effect row …
             && totals.EffectWithoutInbox == 0; // … and no effect row lacks its inbox row
@@ -621,7 +627,7 @@ public sealed class ConsumerCatchUp(IServiceScopeFactory scopes, CatchUpQueries 
             var verificationFailed = false;
             while (true)
             {
-                var page = await queries.SetWorkspacesAsync(subscription, instant, after, VerificationPage, cancellationToken).ConfigureAwait(false);
+                var page = await queries.WorkspacesAsync(subscription, after, VerificationPage, cancellationToken).ConfigureAwait(false);
                 if (page.Count == 0)
                 {
                     break;

@@ -113,6 +113,31 @@ public sealed class CatchUpTests(PostgresFixture fixture) : IAsyncLifetime
     }
 
     /// <summary>
+    /// U01-R1 (owner review): a workspace with no row in the cutover set, holding an unrecorded post-cutover event whose publish
+    /// job is dead, must still be verified: workspace A has a fully recorded pre-cutover event; workspace B has only that
+    /// post-cutover row (plus its recorded W01 creation event). A settled pass is not complete and accounts for the dead publish.
+    /// </summary>
+    [Fact]
+    public async Task BF_1b_a_dead_publish_in_a_workspace_outside_the_cutover_set_blocks_completion()
+    {
+        var (history, cutover) = await TimesAsync();
+        await HistoryAsync(_kit.WorkspaceId, 1, history); // workspace A: one pre-cutover event
+        var (_, b) = await _kit.Settings.OtherWorkspaceAsync(); // workspace B: nothing before the cutover
+        await _kit.CatchUpAndDrainAsync(); // A's event and both W01 creation events are recorded
+
+        var dead = await _kit.OutboxAsync(b, AuditTestKit.LegacyPayload(b), await _kit.ClockAsync(), status: "pending"); // after C
+        await _kit.DeadPublishAsync(b, dead);
+
+        var pass = await _kit.PassAsync(cutover);
+        Assert.Equal((1, 1L), (pass.Status!.SetTotal, pass.Status.SetWorkspaces)); // B has no set row
+        Assert.Equal(1, pass.Status.Count(CatchUpBucket.Recorded, set: true));
+        Assert.Equal(1, pass.Status.Count(CatchUpBucket.Unpublished, set: false));
+        Assert.Equal((2L, 2L), (pass.Status.Workspaces, pass.WorkspacesVerified)); // B is verified although outside the set
+        Assert.Equal(1L, pass.DeadPublishes);
+        Assert.False(pass.Complete);
+    }
+
+    /// <summary>
     /// BF-9: the buckets are consistent and every set row is recorded (its inbox row exists), but one audit row was removed by
     /// the superuser fixture: the tenant set check reports it and the pass is not complete.
     /// </summary>
@@ -153,7 +178,7 @@ public sealed class CatchUpTests(PostgresFixture fixture) : IAsyncLifetime
         Assert.Equal(2, status.Count(CatchUpBucket.Recorded, set: true));
         Assert.Equal(1, status.Count(CatchUpBucket.Missing, set: false));
         Assert.Equal(0, status.Count(CatchUpBucket.Missing, set: true));
-        var perfect = new CatchUpVerificationTotals(status.SetWorkspaces, false, 2, 0, 0);
+        var perfect = new CatchUpVerificationTotals(status.Workspaces, false, 2, 0, 0);
         Assert.False(CatchUpVerdict.IsComplete(status, perfect, await _kit.ClockAsync(), cutover));
 
         await _kit.CatchUpAndDrainAsync(); // the skew row is delivered as normal consumption
@@ -341,7 +366,7 @@ public sealed class CatchUpTests(PostgresFixture fixture) : IAsyncLifetime
 
         await _kit.CatchUpAndDrainAsync();
         var pass = await _kit.PassAsync(cutover, verificationPage: 2);
-        Assert.Equal((5L, 5L), (pass.Status!.SetWorkspaces, pass.WorkspacesVerified));
+        Assert.Equal((5L, 5L, 5L), (pass.Status!.SetWorkspaces, pass.Status.Workspaces, pass.WorkspacesVerified));
         Assert.True(pass.Complete);
     }
 

@@ -105,10 +105,10 @@ internal sealed partial class ConsumerCatchUpService(IServiceProvider services, 
         {
             var (setTotal, setRecorded, setUnpublished, setPending, setDead, setMissing, setAnomalous) = (status.SetTotal, S(CatchUpBucket.Recorded),
                 S(CatchUpBucket.Unpublished), S(CatchUpBucket.Pending), S(CatchUpBucket.Dead), S(CatchUpBucket.Missing), S(CatchUpBucket.Anomalous));
-            var (verified, setWorkspaces, withoutEffect, withoutInbox, deadPublishes, complete) = (report.WorkspacesVerified, status.SetWorkspaces,
+            var (verified, workspaces, withoutEffect, withoutInbox, deadPublishes, complete) = (report.WorkspacesVerified, status.Workspaces,
                 report.SetWithoutEffect, report.EffectWithoutInbox, report.DeadPublishes, report.Complete == true);
             LogVerification(logger, consumer, instant, report.PassTime ?? default, setTotal, setRecorded, setUnpublished, setPending, setDead, setMissing, setAnomalous, verified,
-                setWorkspaces, withoutEffect, withoutInbox, deadPublishes, complete);
+                workspaces, withoutEffect, withoutInbox, deadPublishes, complete);
         }
     }
 
@@ -121,9 +121,9 @@ internal sealed partial class ConsumerCatchUpService(IServiceProvider services, 
     [LoggerMessage(Level = LogLevel.Information, Message = "Consumer catch-up {Consumer}: {Workspaces} workspaces scheduled, {Failed} failed, {Created} deliveries created; all rows: unpublished {Unpublished}, recorded {Recorded}, pending {Pending}, dead {Dead}, missing {Missing}, anomalous {Anomalous}")]
     private static partial void LogPass(ILogger logger, string consumer, int workspaces, int failed, int created, long unpublished, long recorded, long pending, long dead, long missing, long anomalous);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Backfill verification {Consumer} before {Cutover:O} at {PassTime:O}: set {Total}, recorded {Recorded}, unpublished {Unpublished}, pending {Pending}, dead {Dead}, missing {Missing}, anomalous {Anomalous}; workspaces verified {Verified} of {SetWorkspaces}; inbox without effect {WithoutEffect}, effect without inbox {WithoutInbox}, dead publishes {DeadPublishes}; pass complete {Complete}")]
+    [LoggerMessage(Level = LogLevel.Information, Message = "Backfill verification {Consumer} before {Cutover:O} at {PassTime:O}: set {Total}, recorded {Recorded}, unpublished {Unpublished}, pending {Pending}, dead {Dead}, missing {Missing}, anomalous {Anomalous}; workspaces verified {Verified} of {Workspaces}; inbox without effect {WithoutEffect}, effect without inbox {WithoutInbox}, dead publishes {DeadPublishes}; pass complete {Complete}")]
     private static partial void LogVerification(ILogger logger, string consumer, DateTimeOffset cutover, DateTimeOffset passTime, long total, long recorded, long unpublished, long pending,
-        long dead, long missing, long anomalous, long verified, long setWorkspaces, long withoutEffect, long withoutInbox, long deadPublishes, bool complete);
+        long dead, long missing, long anomalous, long verified, long workspaces, long withoutEffect, long withoutInbox, long deadPublishes, bool complete);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Consumer catch-up pass failed ({ErrorType}); retrying next pass")]
     private static partial void LogFailure(ILogger logger, string errorType);

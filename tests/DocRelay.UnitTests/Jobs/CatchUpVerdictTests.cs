@@ -24,10 +24,10 @@ public sealed class CatchUpVerdictTests
             }
         }
 
-        return new CatchUpStatus(set, all, setWorkspaces);
+        return new CatchUpStatus(set, all, setWorkspaces, setWorkspaces + 1);
     }
 
-    private static CatchUpVerificationTotals Totals(long verified = 3, bool failed = false, long setInbox = 6, long withoutEffect = 0, long withoutInbox = 0) =>
+    private static CatchUpVerificationTotals Totals(long verified = 4, bool failed = false, long setInbox = 6, long withoutEffect = 0, long withoutInbox = 0) =>
         new(verified, failed, setInbox, withoutEffect, withoutInbox);
 
     [Fact]
@@ -60,10 +60,14 @@ public sealed class CatchUpVerdictTests
         Assert.False(CatchUpVerdict.IsComplete(Status(), Totals(setInbox: 5), Settled, Cutover));
     }
 
-    /// <summary>BF-13: every set workspace must be verified; a capped or failed verification is not complete.</summary>
+    /// <summary>
+    /// BF-13 and U01-R1: every workspace with a row of the type must be verified, not only the set's (Status: 3 set workspaces,
+    /// 4 in all); a capped, set-only or failed verification is not complete.
+    /// </summary>
     [Fact]
-    public void Condition_2_coverage_every_set_workspace_verified()
+    public void Condition_2_coverage_every_workspace_verified()
     {
+        Assert.False(CatchUpVerdict.IsComplete(Status(), Totals(verified: 3), Settled, Cutover)); // set-only coverage
         Assert.False(CatchUpVerdict.IsComplete(Status(), Totals(verified: 2), Settled, Cutover));
         Assert.False(CatchUpVerdict.IsComplete(Status(), Totals(failed: true), Settled, Cutover));
     }
@@ -108,5 +112,29 @@ public sealed class CatchUpVerdictTests
         }
 
         Assert.Equal(cutover.ToUnixTimeMilliseconds() + 1, Convert.ToInt64(Bytes(bound)[..12], 16));
+    }
+
+    /// <summary>
+    /// U01-R3: the exact bound. For a cutover inside millisecond M the bound is the minimum UUIDv7 of M + 1
+    /// (<c>{M+1 as 48-bit hex}-7000-8000-000000000000</c>); the last UUIDv7 of M (<c>…-7fff-bfff-ffffffffffff</c>) sorts below it
+    /// and the first of M + 1 (the bound itself) does not. A cutover exactly on a millisecond rounds up the same way.
+    /// </summary>
+    [Theory]
+    [InlineData(1_798_000_000_123L, 0)]
+    [InlineData(1_798_000_000_123L, 9_999)] // the last tick of the millisecond
+    public void The_cutover_bound_is_the_minimum_uuidv7_of_the_next_millisecond(long milliseconds, int ticks)
+    {
+        var cutover = DateTimeOffset.FromUnixTimeMilliseconds(milliseconds).AddTicks(ticks);
+        var next = (milliseconds + 1).ToString("x12", System.Globalization.CultureInfo.InvariantCulture);
+        var current = milliseconds.ToString("x12", System.Globalization.CultureInfo.InvariantCulture);
+        var bound = CatchUpQueries.CutoverBound(cutover);
+
+        Assert.Equal($"{next[..8]}-{next[8..]}-7000-8000-000000000000", bound.ToString("D"));
+        var lastOfCurrent = Guid.Parse($"{current[..8]}-{current[8..]}-7fff-bfff-ffffffffffff");
+        var firstOfNext = Guid.Parse($"{next[..8]}-{next[8..]}-7000-8000-000000000000");
+        static string Bytes(Guid g) => Convert.ToHexString(g.ToByteArray(bigEndian: true)); // PostgreSQL's bytewise order
+        Assert.True(string.CompareOrdinal(Bytes(lastOfCurrent), Bytes(bound)) < 0);
+        Assert.Equal(0, string.CompareOrdinal(Bytes(firstOfNext), Bytes(bound)));
+        Assert.Equal((7, 0x80), (bound.Version, bound.ToByteArray(bigEndian: true)[8]));
     }
 }
