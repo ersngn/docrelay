@@ -68,6 +68,17 @@ public sealed class CatchUpVerdictTests
         Assert.False(CatchUpVerdict.IsComplete(Status(), Totals(failed: true), Settled, Cutover));
     }
 
+    /// <summary>
+    /// Code review M-1 (a cutover instant set too early): a dead delivery or a dead publish blocks completion even outside the
+    /// set; only an explicit owner acceptance of the listed counts can close it, never the verdict.
+    /// </summary>
+    [Fact]
+    public void Dead_deliveries_or_publishes_anywhere_are_not_complete()
+    {
+        Assert.False(CatchUpVerdict.IsComplete(Status(extra: (CatchUpBucket.Dead, 1, false)), Totals(), Settled, Cutover));
+        Assert.False(CatchUpVerdict.IsComplete(Status(), Totals() with { DeadPublishes = 1 }, Settled, Cutover));
+    }
+
     /// <summary>Late commits: within the settle window after C a pass never reports completion.</summary>
     [Fact]
     public void A_pass_inside_the_settle_window_is_not_complete() =>

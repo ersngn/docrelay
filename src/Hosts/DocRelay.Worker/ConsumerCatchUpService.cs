@@ -22,10 +22,20 @@ internal sealed partial class ConsumerCatchUpService(IServiceProvider services, 
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        // Startup checks (U01 design §5.4 step 1): a subscribed consumer missing from this host, or an unreadable cutover
+        // instant, stops the Worker instead of running a catch-up that could never complete.
         var catchUp = services.GetRequiredService<ConsumerCatchUp>();
+        catchUp.EnsureSubscriptionsRegistered();
+        DateTimeOffset? cutover = null;
+        if (configuration[CutoverSetting] is { Length: > 0 } text)
+        {
+            cutover = DateTimeOffset.TryParse(text, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var parsed)
+                ? parsed
+                : throw new InvalidOperationException($"{CutoverSetting} is not a valid date-time.");
+        }
+
         try
         {
-            catchUp.EnsureSubscriptionsRegistered();
             var started = await services.GetRequiredService<CatchUpQueries>().DatabaseTimeAsync(stoppingToken).ConfigureAwait(false);
             LogStarted(logger, started);
         }
@@ -40,10 +50,6 @@ internal sealed partial class ConsumerCatchUpService(IServiceProvider services, 
             LogFailure(logger, error.GetType().Name);
         }
 
-        var cutover = configuration[CutoverSetting] is { Length: > 0 } text
-            && DateTimeOffset.TryParse(text, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var parsed)
-            ? parsed
-            : (DateTimeOffset?)null;
         while (!stoppingToken.IsCancellationRequested)
         {
             try

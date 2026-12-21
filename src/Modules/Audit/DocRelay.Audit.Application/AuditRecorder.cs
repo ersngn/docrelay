@@ -17,7 +17,10 @@ public sealed record AuditEventRecord(
 /// </summary>
 public interface IAuditEventStore
 {
-    /// <summary>True when the row was appended, false when the source event already has one.</summary>
+    /// <summary>
+    /// True when the row was appended, or when the source event already has exactly this row (a redelivery); false when a
+    /// different row holds the source event (refused: never acknowledged).
+    /// </summary>
     Task<bool> AppendAsync(AuditEventRecord record, CancellationToken cancellationToken);
 }
 
@@ -43,10 +46,10 @@ public sealed class AuditRecorder(IAuditEventStore store, AuditCatalog catalog) 
             return new Error(ErrorCodes.DomainValidationFailed);
         }
 
-        await store.AppendAsync(new AuditEventRecord(
+        var consistent = await store.AppendAsync(new AuditEventRecord(
             context.EventId, AuditActorTypes.User, payload.ActorUserId, payload.Action, payload.ResourceType, payload.ResourceId, outcome,
             payload.ReasonCode, context.Metadata.CorrelationId, payload.OccurredAt), cancellationToken).ConfigureAwait(false);
-        return true;
+        return consistent ? true : new Error(ErrorCodes.DomainValidationFailed); // a different row holds this source event
     }
 
     /// <summary>Rules 1–9 (design §5.2); <see cref="AuditRejection.None"/> when the event may be recorded.</summary>

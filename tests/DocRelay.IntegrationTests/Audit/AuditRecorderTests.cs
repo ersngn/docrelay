@@ -98,11 +98,11 @@ public sealed class AuditRecorderTests(PostgresFixture fixture) : IAsyncLifetime
     [Fact]
     public async Task EX_1_one_source_event_yields_one_row()
     {
-        var eventId = Guid.CreateVersion7();
+        var (eventId, correlation) = (Guid.CreateVersion7(), Guid.CreateVersion7());
         var payload = AuditTestKit.Event(_kit.WorkspaceId);
         for (var i = 0; i < 3; i++)
         {
-            Assert.True((await _kit.DeliverAsync(_kit.WorkspaceId, payload, eventId)).IsSuccess);
+            Assert.True((await _kit.DeliverAsync(_kit.WorkspaceId, payload, eventId, correlation)).IsSuccess);
         }
 
         Assert.Equal(1L, await Admin.ScalarAsync<long>(_kit.Db, "SELECT count(*) FROM audit.audit_events WHERE source_event_id = $1", eventId));
@@ -115,12 +115,12 @@ public sealed class AuditRecorderTests(PostgresFixture fixture) : IAsyncLifetime
     [Fact]
     public async Task EX_2_concurrent_deliveries_of_one_event_write_one_row_without_an_error()
     {
-        var eventId = Guid.CreateVersion7();
+        var (eventId, correlation) = (Guid.CreateVersion7(), Guid.CreateVersion7());
         var payload = AuditTestKit.Event(_kit.WorkspaceId);
         Task<Result<bool>>? second = null;
-        var first = await _kit.DeliverAsync(_kit.WorkspaceId, payload, eventId, beforeCommit: async () =>
+        var first = await _kit.DeliverAsync(_kit.WorkspaceId, payload, eventId, correlation, beforeCommit: async () =>
         {
-            second = _kit.DeliverAsync(_kit.WorkspaceId, payload, eventId);
+            second = _kit.DeliverAsync(_kit.WorkspaceId, payload, eventId, correlation);
             await _kit.Settings.Workspaces.WaitForLockWaitersAsync("transactionid", 1, DocRelay.BuildingBlocks.Infrastructure.Persistence.DatabaseRoles.Runtime);
         });
         Assert.True(first.IsSuccess);
@@ -132,13 +132,37 @@ public sealed class AuditRecorderTests(PostgresFixture fixture) : IAsyncLifetime
     [Fact]
     public async Task EX_3_the_audit_row_commits_or_rolls_back_with_the_delivery()
     {
-        var eventId = Guid.CreateVersion7();
+        var (eventId, correlation) = (Guid.CreateVersion7(), Guid.CreateVersion7());
         var payload = AuditTestKit.Event(_kit.WorkspaceId);
-        Assert.True((await _kit.DeliverAsync(_kit.WorkspaceId, payload, eventId, rollback: true)).IsSuccess);
+        Assert.True((await _kit.DeliverAsync(_kit.WorkspaceId, payload, eventId, correlation, rollback: true)).IsSuccess);
         Assert.Equal(0L, await Admin.ScalarAsync<long>(_kit.Db, "SELECT count(*) FROM audit.audit_events WHERE source_event_id = $1", eventId));
 
-        Assert.True((await _kit.DeliverAsync(_kit.WorkspaceId, payload, eventId)).IsSuccess);
+        Assert.True((await _kit.DeliverAsync(_kit.WorkspaceId, payload, eventId, correlation)).IsSuccess);
         Assert.Equal(1L, await Admin.ScalarAsync<long>(_kit.Db, "SELECT count(*) FROM audit.audit_events WHERE source_event_id = $1", eventId));
+    }
+
+    /// <summary>
+    /// EX-5 (security review m-4): a row already holding a source event id but differing from the event (written by anything
+    /// but the recorder, e.g. a forged row inserted by the runtime role) makes the delivery fail instead of acknowledging the
+    /// event; the identical row of a redelivery is accepted. Negative control: the comparison removed.
+    /// </summary>
+    [Fact]
+    public async Task EX_5_a_different_row_under_the_source_event_id_is_refused()
+    {
+        var (eventId, correlation) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+        var payload = AuditTestKit.Event(_kit.WorkspaceId, _kit.Owner.UserId);
+        await RoleSql.ExecAsync(Runtime, """
+            INSERT INTO audit.audit_events (id, workspace_id, source_event_id, actor_type, actor_id, action_code, resource_type, resource_id, outcome, correlation_id, occurred_at)
+            VALUES ($1, $2, $3, 'user', $4, 'workspace.updated', 'workspace', $2, 'success', $5, $6)
+            """, workspace: _kit.WorkspaceId, values: [Guid.CreateVersion7(), _kit.WorkspaceId, eventId, Guid.CreateVersion7(), correlation, payload.OccurredAt]);
+
+        var refused = await _kit.DeliverAsync(_kit.WorkspaceId, payload, eventId, correlation);
+        Assert.False(refused.IsSuccess);
+        Assert.Equal(ErrorCodes.DomainValidationFailed, refused.Error.Code);
+
+        var other = Guid.CreateVersion7();
+        Assert.True((await _kit.DeliverAsync(_kit.WorkspaceId, payload, other, correlation)).IsSuccess);
+        Assert.True((await _kit.DeliverAsync(_kit.WorkspaceId, payload, other, correlation)).IsSuccess); // the identical redelivery
     }
 
     /// <summary>EX-4: the store fails closed without an active unit of work (and without a scope); nothing is written.</summary>

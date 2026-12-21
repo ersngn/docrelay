@@ -250,9 +250,9 @@ public sealed class CatchUpTests(PostgresFixture fixture) : IAsyncLifetime
         var (history, _) = await TimesAsync();
         var ids = await HistoryAsync(_kit.WorkspaceId, 4, history);
         await using var admin = await _kit.Settings.Workspaces.OpenAdminAsync();
-        await WorkspaceTestKit.AdvisoryAsync(admin, "pg_advisory_lock", CatchUpQueries.LockNamespace, 0);
+        await WorkspaceTestKit.AdvisoryAsync(admin, "pg_advisory_lock", CatchUpQueries.PassLockNamespace, 0);
         Assert.False((await _kit.PassAsync()).Ran);
-        await WorkspaceTestKit.AdvisoryAsync(admin, "pg_advisory_unlock", CatchUpQueries.LockNamespace, 0);
+        await WorkspaceTestKit.AdvisoryAsync(admin, "pg_advisory_unlock", CatchUpQueries.PassLockNamespace, 0);
 
         await using var transaction = await admin.BeginTransactionAsync(Ct);
         await using (var hold = new NpgsqlCommand("SELECT pg_advisory_xact_lock($1, hashtext($2))", admin, transaction))
@@ -389,6 +389,39 @@ public sealed class CatchUpTests(PostgresFixture fixture) : IAsyncLifetime
             workspace: _kit.WorkspaceId, values: [other]));
     }
 
+    /// <summary>
+    /// The effect check under a concurrent delivery (code review M-2; owner condition "concurrent publishing"): a delivery that
+    /// commits its inbox row and its audit row atomically between the check's first effect read and its inbox read is counted
+    /// consistently: no inbox row without its effect and no effect without its inbox row. Negative control: reading the effects
+    /// once (before or after the inbox) instead of around it.
+    /// </summary>
+    [Fact]
+    public async Task BF_9b_a_delivery_committed_between_the_verification_reads_is_counted_consistently()
+    {
+        var (history, cutover) = await TimesAsync();
+        await HistoryAsync(_kit.WorkspaceId, 2, history);
+        await _kit.CatchUpAndDrainAsync();
+        var late = Guid.CreateVersion7(history.AddMinutes(5)); // a set row whose delivery lands during the check
+        var interleave = new Interleave(() => Admin.ExecAsync(_kit.Db, $"""
+            INSERT INTO messaging.inbox_messages (id, workspace_id, consumer, message_id)
+            VALUES ('{Guid.CreateVersion7()}', '{_kit.WorkspaceId}', 'audit.recorder', '{late}');
+            INSERT INTO audit.audit_events (id, workspace_id, source_event_id, actor_type, actor_id, action_code, resource_type, resource_id, outcome, correlation_id, occurred_at)
+            VALUES ('{Guid.CreateVersion7()}', '{_kit.WorkspaceId}', '{late}', 'user', '{Guid.CreateVersion7()}', 'workspace.updated', 'workspace',
+                    '{_kit.WorkspaceId}', 'success', '{Guid.CreateVersion7()}', now());
+            """));
+        var worker = _kit.CustomWorker(services =>
+        {
+            var original = services.Single(static d => d.ServiceType == typeof(DocRelay.BuildingBlocks.Application.Messaging.IConsumerEffectVerifier));
+            services.Remove(original);
+            services.AddScoped<DocRelay.BuildingBlocks.Application.Messaging.IConsumerEffectVerifier>(sp => new InterleavingVerifier(
+                (DocRelay.BuildingBlocks.Application.Messaging.IConsumerEffectVerifier)ActivatorUtilities.CreateInstance(sp, original.ImplementationType!), interleave));
+        });
+
+        var result = await _kit.QueryAsync(new VerifyCatchUpQuery(_kit.WorkspaceId, Consumer, cutover), worker);
+        Assert.Equal(2, interleave.Runs); // two effect reads; the delivery committed after the first
+        Assert.Equal((3L, 0L, 0L), (result.Value.SetInbox, result.Value.SetWithoutEffect, result.Value.EffectWithoutInbox));
+    }
+
     private async Task AssertConvergedAsync(Guid row)
     {
         Assert.Equal("1|1|1|1", await Admin.ScalarAsync<string>(_kit.Db, """
@@ -407,6 +440,33 @@ public sealed class CatchUpTests(PostgresFixture fixture) : IAsyncLifetime
         CREATE CONSTRAINT TRIGGER u01_commit_hold AFTER INSERT ON messaging.jobs DEFERRABLE INITIALLY DEFERRED
           FOR EACH ROW WHEN (NEW.idempotency_key = '{key}') EXECUTE FUNCTION public.u01_commit_hold();
         """);
+
+    /// <summary>Counts the effect reads and runs its action once, after the first.</summary>
+    private sealed class Interleave(Func<Task> action)
+    {
+        public int Runs { get; private set; }
+
+        public async Task OnceAsync()
+        {
+            if (Runs++ == 0)
+            {
+                await action();
+            }
+        }
+    }
+
+    private sealed class InterleavingVerifier(DocRelay.BuildingBlocks.Application.Messaging.IConsumerEffectVerifier inner, Interleave interleave)
+        : DocRelay.BuildingBlocks.Application.Messaging.IConsumerEffectVerifier
+    {
+        public string Consumer => inner.Consumer;
+
+        public async Task<IReadOnlySet<Guid>> ReadSourceEventIdsAsync(CancellationToken cancellationToken)
+        {
+            var ids = await inner.ReadSourceEventIdsAsync(cancellationToken);
+            await interleave.OnceAsync();
+            return ids;
+        }
+    }
 
     private sealed class Actor(ActorAudience audience) : ICurrentActor
     {

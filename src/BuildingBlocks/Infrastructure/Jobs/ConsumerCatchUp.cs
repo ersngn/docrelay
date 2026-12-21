@@ -87,6 +87,9 @@ public sealed class CatchUpQueries(SchedulerDataSource dataSource)
     /// <summary>Namespace of the catch-up advisory locks (session lock per pass, transaction lock per workspace and consumer).</summary>
     public const int LockNamespace = 0x0CA7_C40;
 
+    /// <summary>Namespace of the session lock of one pass (separate from the per-workspace keys, which may hash to any value).</summary>
+    public const int PassLockNamespace = 0x0CA7_C41;
+
     // A published outbox row of the type with no inbox row for the consumer and no delivery job with the exact C# key.
     private const string MissingPredicate = """
         o.event_type = $1 AND o.status = 'published'
@@ -104,7 +107,7 @@ public sealed class CatchUpQueries(SchedulerDataSource dataSource)
         return await ReadGuidsAsync($"""
             SELECT o.workspace_id FROM messaging.outbox_messages o
             WHERE {MissingPredicate}
-            GROUP BY o.workspace_id ORDER BY min(o.id::text), o.workspace_id LIMIT $3
+            GROUP BY o.workspace_id ORDER BY min(o.id::text COLLATE "C"), o.workspace_id LIMIT $3
             """, cancellationToken, subscription.EventType, subscription.Consumer, limit).ConfigureAwait(false);
     }
 
@@ -230,7 +233,7 @@ public sealed class CatchUpQueries(SchedulerDataSource dataSource)
         try
         {
             await using var command = new NpgsqlCommand("SELECT pg_try_advisory_lock($1, 0)", connection);
-            command.Parameters.Add(new NpgsqlParameter { Value = LockNamespace });
+            command.Parameters.Add(new NpgsqlParameter { Value = PassLockNamespace });
             if (await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
             {
                 return new PassLock(connection);
@@ -258,7 +261,7 @@ public sealed class CatchUpQueries(SchedulerDataSource dataSource)
             try
             {
                 await using var unlock = new NpgsqlCommand("SELECT pg_advisory_unlock($1, 0)", _connection);
-                unlock.Parameters.Add(new NpgsqlParameter { Value = LockNamespace });
+                unlock.Parameters.Add(new NpgsqlParameter { Value = PassLockNamespace });
                 await unlock.ExecuteScalarAsync(CancellationToken.None).ConfigureAwait(false);
             }
             finally
@@ -345,7 +348,7 @@ public sealed record VerifyCatchUpQuery(Guid WorkspaceId, string Consumer, DateT
 /// <param name="SetInbox">Inbox rows of the consumer whose message is in the set.</param>
 /// <param name="SetWithoutEffect">Of those, how many have no effect row.</param>
 /// <param name="EffectWithoutInbox">Effect rows with no inbox row of the consumer (any time).</param>
-/// <param name="DeadPublishes">Set rows whose <c>outbox:{id}</c> publish job is dead (R-4).</param>
+/// <param name="DeadPublishes">Unrecorded rows of the type (set or not) whose <c>outbox:{id}</c> publish job is dead (R-4; any one blocks completion).</param>
 public sealed record CatchUpVerification(long SetInbox, long SetWithoutEffect, long EffectWithoutInbox, long DeadPublishes);
 
 /// <summary>
@@ -408,10 +411,12 @@ public sealed class ScheduleCatchUpHandler(MessagingDbContext messaging, IWorksp
                 ct).ConfigureAwait(false);
             var missing = await messaging.Database.SqlQuery<Guid>($"""
                 SELECT o.id AS "Value" FROM messaging.outbox_messages o
-                WHERE o.event_type = {subscription.EventType} AND o.status = 'published'
-                  AND NOT EXISTS (SELECT 1 FROM messaging.inbox_messages i WHERE i.consumer = {subscription.Consumer} AND i.message_id = o.id)
+                WHERE o.workspace_id = {workspaceId} AND o.event_type = {subscription.EventType} AND o.status = 'published'
+                  AND NOT EXISTS (SELECT 1 FROM messaging.inbox_messages i
+                                  WHERE i.workspace_id = o.workspace_id AND i.consumer = {subscription.Consumer} AND i.message_id = o.id)
                   AND NOT EXISTS (SELECT 1 FROM messaging.jobs j
-                                  WHERE j.idempotency_key = 'deliver:' || replace(o.id::text, '-', '') || ':' || {subscription.Consumer})
+                                  WHERE j.workspace_id = o.workspace_id
+                                    AND j.idempotency_key = 'deliver:' || replace(o.id::text, '-', '') || ':' || {subscription.Consumer})
                 ORDER BY o.id LIMIT {Batch}
                 """).ToListAsync(ct).ConfigureAwait(false);
             var created = 0;
@@ -462,13 +467,16 @@ public sealed class VerifyCatchUpHandler(MessagingDbContext messaging, IEnumerab
         {
             var ids = await messaging.Database.SqlQuery<InboxMessage>($"""
                 SELECT message_id AS "MessageId", (uuid_extract_version(message_id) IS DISTINCT FROM 7 OR message_id < {bound}) AS "InSet"
-                FROM messaging.inbox_messages WHERE consumer = {subscription.Consumer}
+                FROM messaging.inbox_messages WHERE workspace_id = {query.WorkspaceId} AND consumer = {subscription.Consumer}
                 """).ToListAsync(ct).ConfigureAwait(false);
             var dead = await messaging.Database.SqlQuery<long>($"""
                 SELECT count(*) AS "Value" FROM messaging.outbox_messages o
-                WHERE o.event_type = {subscription.EventType} AND (uuid_extract_version(o.id) IS DISTINCT FROM 7 OR o.id < {bound})
+                WHERE o.workspace_id = {query.WorkspaceId} AND o.event_type = {subscription.EventType}
                   AND EXISTS (SELECT 1 FROM messaging.jobs j
-                              WHERE j.idempotency_key = 'outbox:' || replace(o.id::text, '-', '') AND j.status = 'dead')
+                              WHERE j.workspace_id = o.workspace_id
+                                AND j.idempotency_key = 'outbox:' || replace(o.id::text, '-', '') AND j.status = 'dead')
+                  AND NOT EXISTS (SELECT 1 FROM messaging.inbox_messages i
+                                  WHERE i.workspace_id = o.workspace_id AND i.consumer = {subscription.Consumer} AND i.message_id = o.id)
                 """).SingleAsync(ct).ConfigureAwait(false);
             return (ids, dead);
         }, cancellationToken).ConfigureAwait(false);
@@ -493,7 +501,8 @@ public sealed class VerifyCatchUpHandler(MessagingDbContext messaging, IEnumerab
 
 /// <summary>The summed tenant verification of one pass (every set workspace, uncapped).</summary>
 /// <param name="AnyFailed">A workspace's verification was refused or failed (the pass cannot be complete).</param>
-public sealed record CatchUpVerificationTotals(long WorkspacesVerified, bool AnyFailed, long SetInbox, long SetWithoutEffect, long EffectWithoutInbox);
+public sealed record CatchUpVerificationTotals(long WorkspacesVerified, bool AnyFailed, long SetInbox, long SetWithoutEffect, long EffectWithoutInbox,
+    long DeadPublishes = 0);
 
 /// <summary>
 /// The completion verdict of one pass (U01 design §5.4.8 conditions 1, 2 and 4; condition 3, two stable passes, is the operator's
@@ -510,6 +519,8 @@ public static class CatchUpVerdict
             && recorded == status.SetTotal // condition 1: every set row recorded, so no unpublished, pending, dead, missing or anomalous one
             && status.Count(CatchUpBucket.Missing, set: false) == 0 // condition 1, independently of the cutover (clock skew, R-2)
             && status.Count(CatchUpBucket.Anomalous, set: false) == 0
+            && status.Count(CatchUpBucket.Dead, set: false) == 0 // no dead delivery anywhere, nor a dead publish (below): an operator
+            && totals.DeadPublishes == 0 // cutover set too early cannot hide one outside the set (owner acceptance is explicit)
             && !totals.AnyFailed // condition 2: every set workspace verified (R-3) …
             && totals.WorkspacesVerified == status.SetWorkspaces
             && totals.SetInbox == recorded // … the tenant inbox agrees with the scheduler's metadata …
@@ -636,7 +647,7 @@ public sealed class ConsumerCatchUp(IServiceScopeFactory scopes, CatchUpQueries 
                 after = page[^1];
             }
 
-            var complete = CatchUpVerdict.IsComplete(status, new CatchUpVerificationTotals(verified, verificationFailed, setInbox, withoutEffect, withoutInbox),
+            var complete = CatchUpVerdict.IsComplete(status, new CatchUpVerificationTotals(verified, verificationFailed, setInbox, withoutEffect, withoutInbox, deadPublishes),
                 passTime, instant);
             reports.Add(new CatchUpPassReport(subscription, true, passTime, scheduled, created, status, verified, withoutEffect, withoutInbox, deadPublishes, complete)
             {
