@@ -680,6 +680,8 @@ public sealed class AccountAdmissionTests(PostgresFixture fixture) : IAsyncLifet
             await WaitForWaitersAsync(2);
             Assert.Equal(2, gate.InFlight(AdmissionBucket.Account, userA));
 
+            // Queued after the two step-ups (WaitForWaitersAsync(2) first): PostgreSQL grants queued row locks first come,
+            // first served, so the step-ups (on S1) run before S1 is revoked and answer 200.
             revokeS1 = Revoke(s2Browser, s1);
             await WaitForWaitersAsync(3); // admitted: it waits at the account lock behind the step-ups
             Assert.Equal(1, gate.InFlight(AdmissionBucket.Revocation, userA));
@@ -910,6 +912,10 @@ public class ThrowingMfaStore : System.Reflection.DispatchProxy
 {
     private IMfaStore _inner = null!;
 
+    /// <summary>
+    /// Process-wide switch: safe because only <see cref="AccountAdmissionFaultTests"/> registers this proxy and xUnit runs
+    /// one class's tests serially. A new user of the proxy must not share it with tests that run in parallel.
+    /// </summary>
     public static (string Member, Guid User)? Fail { get; set; }
 
     public static void Register(IServiceCollection services)
