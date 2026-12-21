@@ -74,7 +74,8 @@ public sealed class AccountAdmissionUnitTests
         var maximum = 0;
         var admitted = 0;
         using var start = new Barrier(16);
-        var workers = Enumerable.Range(0, 16).Select(_ => Task.Run(() =>
+        // Dedicated threads, so the barrier never waits for thread-pool injection.
+        var workers = Enumerable.Range(0, 16).Select(_ => Task.Factory.StartNew(() =>
         {
             start.SignalAndWait(TestContext.Current.CancellationToken);
             for (var i = 0; i < 2_000; i++)
@@ -94,7 +95,7 @@ public sealed class AccountAdmissionUnitTests
 
                 Interlocked.Decrement(ref concurrent);
             }
-        }, TestContext.Current.CancellationToken)).ToArray();
+        }, TestContext.Current.CancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
         await Task.WhenAll(workers);
 
         Assert.InRange(maximum, 1, AccountAdmission.PerKeyLimit);

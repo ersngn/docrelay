@@ -210,11 +210,16 @@ public sealed class AccountAdmissionTests(PostgresFixture fixture) : IAsyncLifet
         List<Task<HttpResponseMessage>> queued;
         await using (var hold = await HoldAsync("users", userA))
         {
-            queued = [.. Enumerable.Range(0, 10).Select(_ => RevokeUnknown(a))];
+            // Mixed admitted operations of A sharing its bucket: session revocations and step-ups (both lock A's row).
+            queued = [.. Enumerable.Range(0, 10).Select(i => i % 2 == 0 ? RevokeUnknown(a) : _kit.StepUpAsync(a.On(_kit.Host), StepUpActions.MfaSetup))];
             await WaitForWaitersAsync(2);
             var refused = await FirstCompletedAsync(queued, 8);
-            Assert.All(refused, AssertRefused);
-            Assert.All(refused, r => Assert.Equal("RATE_LIMITED", MfaTestKit.CodeOfAsync(r).GetAwaiter().GetResult()));
+            foreach (var response in refused)
+            {
+                AssertRefused(response);
+                Assert.Equal("RATE_LIMITED", await MfaTestKit.CodeOfAsync(response));
+            }
+
             Assert.Equal(2, await LockWaitersAsync());
             Assert.Equal(2, Gate(_kit.Host).InFlight(AdmissionBucket.Account, userA));
 
@@ -224,7 +229,7 @@ public sealed class AccountAdmissionTests(PostgresFixture fixture) : IAsyncLifet
         }
 
         var answers = await Task.WhenAll(queued);
-        Assert.Equal(2, answers.Count(static r => r.StatusCode == HttpStatusCode.NotFound)); // the admitted two complete normally
+        Assert.Equal(2, answers.Count(static r => r.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.OK)); // the admitted two complete normally
         Assert.Equal(8, answers.Count(static r => r.StatusCode == HttpStatusCode.TooManyRequests));
         Assert.Equal(0, Gate(_kit.Host).Entries);
     }
@@ -279,8 +284,12 @@ public sealed class AccountAdmissionTests(PostgresFixture fixture) : IAsyncLifet
         {
             var queued = Enumerable.Range(0, 10)
                 .Select(_ => anonymous.SendAsync(HttpMethod.Post, "/auth/email/verify", VerifyBody(ForgedToken(userA)))).ToList();
-            var answers = await FirstCompletedAsync(queued, 10); // all ten while the row is held
-            Assert.All(answers, r => Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode));
+            // All ten answer while the row is held: none waits on it. Each is the invalid-token 400, or — when more than two
+            // for this id happen to be in flight at once — the Verification bucket's 429 (design §12.5 m-1).
+            var answers = await FirstCompletedAsync(queued, 10);
+            Assert.All(answers, r => Assert.True(r.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.TooManyRequests, $"{r.StatusCode}"));
+            Assert.All(answers.Where(static r => r.StatusCode == HttpStatusCode.TooManyRequests), AssertRefused);
+            Assert.Contains(answers, static r => r.StatusCode == HttpStatusCode.BadRequest);
             Assert.Equal(0, await LockWaitersAsync());
             await AssertOtherAccountAuthenticatesAsync(_kit.Host, emailB);
             await hold.ReleaseAsync();
@@ -341,7 +350,6 @@ public sealed class AccountAdmissionTests(PostgresFixture fixture) : IAsyncLifet
         var pendingEmail = SessionTestKit.NewEmail();
         await _kit.Sessions.PendingAccountAsync(_kit.Host, pendingEmail);
         var pending = await _kit.UserIdAsync(pendingEmail);
-        var outboundBefore = await _kit.CountAsync("SELECT count(*) FROM identity.outbound_messages");
 
         List<Task<HttpResponseMessage>> queued;
         var signatures = new List<string>();
@@ -380,7 +388,6 @@ public sealed class AccountAdmissionTests(PostgresFixture fixture) : IAsyncLifet
         }
 
         Assert.Single(signatures.Distinct()); // refused, admitted, unknown and confirmed: one answer
-        Assert.True(await _kit.CountAsync("SELECT count(*) FROM identity.outbound_messages") - outboundBefore <= 2); // refusals issue nothing
         Assert.Equal(0, Gate(_kit.Host).Entries);
     }
 

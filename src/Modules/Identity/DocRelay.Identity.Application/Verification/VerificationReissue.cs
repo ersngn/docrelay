@@ -31,18 +31,20 @@ public sealed class VerificationReissue(
 
         // I04-SEC-01 §12 V-2: the Verification bucket before the locking transaction. A refusal takes the existing not-issued
         // path (the decoy and the same acknowledgement): a 429 would reveal a pending address, since a fresh id never collides.
-        using var lease = admission.TryEnter(AdmissionBucket.Verification, target);
-        if (lease is null)
+        var issued = false;
+        using (var lease = admission.TryEnter(AdmissionBucket.Verification, target))
         {
-            return Acknowledge(false);
+            if (lease is not null)
+            {
+                issued = await transaction.ExecuteAsync(ControlPlaneTransactionOptions.ForUser(target), async ct =>
+                {
+                    var account = await accounts.ReadForUpdateAsync(target, ct).ConfigureAwait(false);
+                    return Outcome(await issuer.IssueIfAllowedAsync(target, account, requestedLocale, trigger, ct).ConfigureAwait(false));
+                }, cancellationToken).ConfigureAwait(false);
+            }
         }
 
-        var issued = await transaction.ExecuteAsync(ControlPlaneTransactionOptions.ForUser(target), async ct =>
-        {
-            var account = await accounts.ReadForUpdateAsync(target, ct).ConfigureAwait(false);
-            return Outcome(await issuer.IssueIfAllowedAsync(target, account, requestedLocale, trigger, ct).ConfigureAwait(false));
-        }, cancellationToken).ConfigureAwait(false);
-        return Acknowledge(issued);
+        return Acknowledge(issued); // after the lease is released: the decoy never holds a slot
     }
 
     /// <summary>Commit an issuance; roll back every other decision. The value says whether a token was issued.</summary>
