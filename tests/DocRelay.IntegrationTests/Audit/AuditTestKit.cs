@@ -178,10 +178,10 @@ internal sealed class AuditTestKit : IAsyncDisposable
     public static string DeliveryKey(Guid outboxId) => DeliveryJobs.Key(outboxId, AuditRecorder.Consumer);
 
     /// <summary>Marks the publish of <paramref name="outboxId"/> dead (outbox stays <c>pending</c>; its <c>outbox:{id}</c> job dead).</summary>
-    public Task DeadPublishAsync(Guid workspace, Guid outboxId) => Admin.ExecAsync(Db, """
+    public Task DeadPublishAsync(Guid workspace, Guid outboxId, string status = "dead") => Admin.ExecAsync(Db, """
         INSERT INTO messaging.jobs (id, workspace_id, job_type, resource_id, idempotency_key, payload, status, last_error_code)
-        VALUES ($1, $2, 'outbox.publish', $3, 'outbox:' || replace($3::text, '-', ''), '{}'::jsonb, 'dead', 'handler_failed')
-        """, Guid.CreateVersion7(), workspace, outboxId);
+        VALUES ($1, $2, 'outbox.publish', $3, 'outbox:' || replace($3::text, '-', ''), '{}'::jsonb, $4, 'handler_failed')
+        """, Guid.CreateVersion7(), workspace, outboxId, status);
 
     /// <summary>Every audit row of <paramref name="workspace"/>: actor, action, resource, outcome, reason, source, correlation, occurrence.</summary>
     public Task<List<string>> RowsAsync(Guid workspace) => Admin.ColumnAsync<string>(Db, """

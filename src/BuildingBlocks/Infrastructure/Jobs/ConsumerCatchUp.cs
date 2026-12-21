@@ -354,7 +354,8 @@ public sealed record VerifyCatchUpQuery(Guid WorkspaceId, string Consumer, DateT
 /// <param name="SetInbox">Inbox rows of the consumer whose message is in the set.</param>
 /// <param name="SetWithoutEffect">Of those, how many have no effect row.</param>
 /// <param name="EffectWithoutInbox">Effect rows with no inbox row of the consumer (any time).</param>
-/// <param name="DeadPublishes">Unrecorded rows of the type (set or not) whose <c>outbox:{id}</c> publish job is dead (R-4; any one blocks completion).</param>
+/// <param name="DeadPublishes">Unrecorded rows of the type (set or not) whose <c>outbox:{id}</c> publish job is terminal without success
+/// (<c>dead</c> or <c>cancelled</c>; R-4; any one blocks completion).</param>
 public sealed record CatchUpVerification(long SetInbox, long SetWithoutEffect, long EffectWithoutInbox, long DeadPublishes);
 
 /// <summary>
@@ -480,7 +481,7 @@ public sealed class VerifyCatchUpHandler(MessagingDbContext messaging, IEnumerab
                 WHERE o.workspace_id = {query.WorkspaceId} AND o.event_type = {subscription.EventType}
                   AND EXISTS (SELECT 1 FROM messaging.jobs j
                               WHERE j.workspace_id = o.workspace_id
-                                AND j.idempotency_key = 'outbox:' || replace(o.id::text, '-', '') AND j.status = 'dead')
+                                AND j.idempotency_key = 'outbox:' || replace(o.id::text, '-', '') AND j.status IN ('dead', 'cancelled'))
                   AND NOT EXISTS (SELECT 1 FROM messaging.inbox_messages i
                                   WHERE i.workspace_id = o.workspace_id AND i.consumer = {subscription.Consumer} AND i.message_id = o.id)
                 """).SingleAsync(ct).ConfigureAwait(false);

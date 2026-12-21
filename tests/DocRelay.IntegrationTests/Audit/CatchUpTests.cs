@@ -117,8 +117,10 @@ public sealed class CatchUpTests(PostgresFixture fixture) : IAsyncLifetime
     /// job is dead, must still be verified: workspace A has a fully recorded pre-cutover event; workspace B has only that
     /// post-cutover row (plus its recorded W01 creation event). A settled pass is not complete and accounts for the dead publish.
     /// </summary>
-    [Fact]
-    public async Task BF_1b_a_dead_publish_in_a_workspace_outside_the_cutover_set_blocks_completion()
+    [Theory]
+    [InlineData("dead")]
+    [InlineData("cancelled")] // focused review R1-m1: a cancelled publish is terminal without success too
+    public async Task BF_1b_a_dead_publish_in_a_workspace_outside_the_cutover_set_blocks_completion(string publishStatus)
     {
         var (history, cutover) = await TimesAsync();
         await HistoryAsync(_kit.WorkspaceId, 1, history); // workspace A: one pre-cutover event
@@ -126,7 +128,7 @@ public sealed class CatchUpTests(PostgresFixture fixture) : IAsyncLifetime
         await _kit.CatchUpAndDrainAsync(); // A's event and both W01 creation events are recorded
 
         var dead = await _kit.OutboxAsync(b, AuditTestKit.LegacyPayload(b), await _kit.ClockAsync(), status: "pending"); // after C
-        await _kit.DeadPublishAsync(b, dead);
+        await _kit.DeadPublishAsync(b, dead, publishStatus);
 
         var pass = await _kit.PassAsync(cutover);
         Assert.Equal((1, 1L), (pass.Status!.SetTotal, pass.Status.SetWorkspaces)); // B has no set row
@@ -134,6 +136,29 @@ public sealed class CatchUpTests(PostgresFixture fixture) : IAsyncLifetime
         Assert.Equal(1, pass.Status.Count(CatchUpBucket.Unpublished, set: false));
         Assert.Equal((2L, 2L), (pass.Status.Workspaces, pass.WorkspacesVerified)); // B is verified although outside the set
         Assert.Equal(1L, pass.DeadPublishes);
+        Assert.False(pass.Complete);
+    }
+
+    /// <summary>
+    /// U01-R1 / focused review R1-m2: a dead delivery of an unrecorded post-cutover row, in a workspace with no row in the
+    /// cutover set, blocks completion through the all-rows status (no tenant count involved).
+    /// </summary>
+    [Fact]
+    public async Task BF_1c_a_dead_delivery_in_a_workspace_outside_the_cutover_set_blocks_completion()
+    {
+        var (history, cutover) = await TimesAsync();
+        await HistoryAsync(_kit.WorkspaceId, 1, history);
+        var (_, b) = await _kit.Settings.OtherWorkspaceAsync();
+        await _kit.CatchUpAndDrainAsync();
+
+        var row = await _kit.OutboxAsync(b, AuditTestKit.LegacyPayload(b), await _kit.ClockAsync()); // after C, published
+        Assert.Equal(1, (await _kit.PassAsync()).DeliveriesCreated);
+        await Admin.ExecAsync(_kit.Db, "UPDATE messaging.jobs SET status = 'dead', last_error_code = 'handler_failed' WHERE idempotency_key = $1",
+            AuditTestKit.DeliveryKey(row));
+
+        var pass = await _kit.PassAsync(cutover);
+        Assert.Equal((0, 1, 0L), (pass.Status!.Count(CatchUpBucket.Dead, set: true), pass.Status.Count(CatchUpBucket.Dead, set: false), pass.DeadPublishes));
+        Assert.Equal((2L, 2L), (pass.Status.Workspaces, pass.WorkspacesVerified));
         Assert.False(pass.Complete);
     }
 
