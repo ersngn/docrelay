@@ -395,10 +395,20 @@ public sealed class BusinessSessionTests(PostgresFixture fixture) : IAsyncLifeti
         var responses = await Task.WhenAll(copies.Select(c => c.SendAsync(HttpMethod.Delete, "/auth/session", null)));
 
         // One request revokes; the others either also authenticated in time (204, zero rows) or arrive after the revocation,
-        // when their session-bound token no longer validates (403 CSRF_INVALID). Never a server error.
+        // when their session-bound token no longer validates (403 CSRF_INVALID). Never a server error. Since I04-SEC-01/02 a
+        // sign-out may also be refused by admission (Revocation bucket, two per account per process): owner-approved
+        // (I04-SEC-02 OD-2) as at most two canonical 429s that keep the cookie and revoke nothing.
         var statuses = string.Join(",", responses.Select(static r => (int)r.StatusCode));
-        Assert.All(responses, r => Assert.True(r.StatusCode is HttpStatusCode.NoContent or HttpStatusCode.Forbidden, statuses));
+        Assert.All(responses, r => Assert.True(r.StatusCode is HttpStatusCode.NoContent or HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests, statuses));
         Assert.Contains(responses, r => r.StatusCode == HttpStatusCode.NoContent);
+        var refused = responses.Where(static r => r.StatusCode == HttpStatusCode.TooManyRequests).ToList();
+        Assert.True(refused.Count <= 2, statuses);
+        Assert.All(refused, static r =>
+        {
+            Assert.Equal(TimeSpan.FromSeconds(1), r.Headers.RetryAfter?.Delta);
+            Assert.False(r.Headers.TryGetValues("Set-Cookie", out var cookies)
+                         && cookies.Any(static c => c.StartsWith(SessionBrowser.SessionCookieName, StringComparison.Ordinal)));
+        });
         Assert.Equal(1L, await SessionRowsAsync("revoked_at IS NOT NULL"));
         foreach (var response in responses)
         {

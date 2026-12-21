@@ -37,7 +37,7 @@ public sealed class SignOutHandler(ISessionStore sessions, AccountAdmission admi
     public async Task<Result<bool>> HandleAsync(SignOutCommand command, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(command);
-        using var lease = admission.TryEnter(AdmissionBucket.Account, command.AccountId);
+        using var lease = admission.TryEnter(AdmissionOperation.SignOut, command.AccountId);
         if (lease is null)
         {
             return AccountAdmission.Refused;

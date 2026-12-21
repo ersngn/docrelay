@@ -163,8 +163,16 @@ public sealed class AccountAdmissionTests(PostgresFixture fixture) : IAsyncLifet
         _kit.AssertStatus(HttpStatusCode.OK, stepUp);
     }
 
-    private Task<HttpResponseMessage> RevokeUnknown(SessionBrowser browser, TestApiHost? host = null) =>
-        browser.On(host ?? _kit.Host).SendAsync(HttpMethod.Delete, $"/me/sessions/{Guid.NewGuid()}", null);
+    /// <summary>
+    /// An Account-bucket occupant: a step-up (it waits at the account lock, then checks the password). Since I04-SEC-02 a
+    /// revocation of an unknown target no longer waits (404 from the pre-read), so it cannot occupy a slot.
+    /// </summary>
+    private Task<HttpResponseMessage> Occupy(SessionBrowser browser, TestApiHost? host = null, CancellationToken? cancellation = null) =>
+        browser.On(host ?? _kit.Host).SendAsync(HttpMethod.Post, "/me/step-up",
+            new Dictionary<string, object?> { ["action"] = StepUpActions.MfaDisable, ["password"] = SessionTestKit.Passphrase }, cancellation: cancellation);
+
+    private Task<HttpResponseMessage> Revoke(SessionBrowser browser, Guid target, CancellationToken? cancellation = null) =>
+        browser.On(_kit.Host).SendAsync(HttpMethod.Delete, $"/me/sessions/{target}", null, cancellation: cancellation);
 
     private static Dictionary<string, object?> VerifyBody(string token) => new()
     {
@@ -206,12 +214,16 @@ public sealed class AccountAdmissionTests(PostgresFixture fixture) : IAsyncLifet
         var (emailA, a) = await _kit.SignedInAsync();
         var emailB = await _kit.Sessions.ActivatedAccountAsync(_kit.Host);
         var userA = await _kit.UserIdAsync(emailA);
+        using (var grant = await _kit.StepUpAsync(a, StepUpActions.MfaSetup))
+        {
+            _kit.AssertStatus(HttpStatusCode.OK, grant); // lets beginMfaSetup past its step-up gate to the account lock
+        }
 
         List<Task<HttpResponseMessage>> queued;
         await using (var hold = await HoldAsync("users", userA))
         {
-            // Mixed admitted operations of A sharing its bucket: session revocations and step-ups (both lock A's row).
-            queued = [.. Enumerable.Range(0, 10).Select(i => i % 2 == 0 ? RevokeUnknown(a) : _kit.StepUpAsync(a.On(_kit.Host), StepUpActions.MfaSetup))];
+            // Mixed Account operations of A sharing its bucket: step-ups and MFA setups (both lock A's row).
+            queued = [.. Enumerable.Range(0, 10).Select(i => i % 2 == 0 ? Occupy(a) : a.On(_kit.Host).SendAsync(HttpMethod.Post, "/me/mfa/setup", null))];
             await WaitForWaitersAsync(2);
             var refused = await FirstCompletedAsync(queued, 8);
             foreach (var response in refused)
@@ -229,7 +241,7 @@ public sealed class AccountAdmissionTests(PostgresFixture fixture) : IAsyncLifet
         }
 
         var answers = await Task.WhenAll(queued);
-        Assert.Equal(2, answers.Count(static r => r.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.OK)); // the admitted two complete normally
+        Assert.Equal(2, answers.Count(static r => r.StatusCode is HttpStatusCode.OK or HttpStatusCode.Forbidden)); // the admitted two complete normally
         Assert.Equal(8, answers.Count(static r => r.StatusCode == HttpStatusCode.TooManyRequests));
         Assert.Equal(0, Gate(_kit.Host).Entries);
     }
@@ -246,11 +258,11 @@ public sealed class AccountAdmissionTests(PostgresFixture fixture) : IAsyncLifet
         List<Task<HttpResponseMessage>> queued;
         await using (var hold = await HoldAsync("users", userA))
         {
-            queued = [.. Enumerable.Range(0, 6).Select(_ => RevokeUnknown(a))];
+            queued = [.. Enumerable.Range(0, 6).Select(_ => Occupy(a))];
             await WaitForWaitersAsync(2);
             Assert.All(await FirstCompletedAsync(queued, 4), AssertRefused);
 
-            var onReplica = new[] { RevokeUnknown(a, replica), RevokeUnknown(a, replica), RevokeUnknown(a, replica) };
+            var onReplica = new[] { Occupy(a, replica), Occupy(a, replica), Occupy(a, replica) };
             queued.AddRange(onReplica);
             await WaitForWaitersAsync(4);
             Assert.All(await FirstCompletedAsync(onReplica, 1), AssertRefused);
@@ -263,7 +275,7 @@ public sealed class AccountAdmissionTests(PostgresFixture fixture) : IAsyncLifet
         }
 
         var answers = await Task.WhenAll(queued);
-        Assert.Equal(4, answers.Count(static r => r.StatusCode == HttpStatusCode.NotFound));
+        Assert.Equal(4, answers.Count(static r => r.StatusCode == HttpStatusCode.OK));
         Assert.Equal(0, Gate(_kit.Host).Entries);
         Assert.Equal(0, Gate(replica).Entries);
     }
@@ -351,6 +363,7 @@ public sealed class AccountAdmissionTests(PostgresFixture fixture) : IAsyncLifet
         await _kit.Sessions.PendingAccountAsync(_kit.Host, pendingEmail);
         var pending = await _kit.UserIdAsync(pendingEmail);
 
+        using var refusals = new RefusalRecorder(_kit.Host);
         List<Task<HttpResponseMessage>> queued;
         var signatures = new List<string>();
         await using (var hold = await HoldAsync("users", pending))
@@ -388,6 +401,7 @@ public sealed class AccountAdmissionTests(PostgresFixture fixture) : IAsyncLifet
         }
 
         Assert.Single(signatures.Distinct()); // refused, admitted, unknown and confirmed: one answer
+        refusals.AssertOnly("reissue", "verification", 8, pending.ToString(), pendingEmail);
         Assert.Equal(0, Gate(_kit.Host).Entries);
     }
 
@@ -402,6 +416,7 @@ public sealed class AccountAdmissionTests(PostgresFixture fixture) : IAsyncLifet
         var emailB = await _kit.Sessions.ActivatedAccountAsync(_kit.Host);
         var userA = await _kit.UserIdAsync(emailA);
         var session = await Admin.ScalarAsync<Guid>(_kit.Db, "SELECT id FROM identity.sessions WHERE user_id = $1 AND revoked_at IS NULL", userA);
+        using var refusals = new RefusalRecorder(_kit.Host);
 
         List<Task<HttpResponseMessage>> queued;
         await using (var hold = await HoldAsync("sessions", session))
@@ -410,6 +425,8 @@ public sealed class AccountAdmissionTests(PostgresFixture fixture) : IAsyncLifet
             await WaitForWaitersAsync(2);
             Assert.All(await FirstCompletedAsync(queued, 8), AssertRefused);
             Assert.Equal(2, await LockWaitersAsync());
+            Assert.Equal(2, Gate(_kit.Host).InFlight(AdmissionBucket.Revocation, userA)); // T-5: the Revocation bucket
+            Assert.Equal(0, Gate(_kit.Host).InFlight(AdmissionBucket.Account, userA));
             Assert.Equal(1L, await _kit.CountAsync("SELECT count(*) FROM identity.sessions WHERE id = $1 AND revoked_at IS NULL", session));
             await AssertOtherAccountAuthenticatesAsync(_kit.Host, emailB);
             await hold.ReleaseAsync();
@@ -420,6 +437,7 @@ public sealed class AccountAdmissionTests(PostgresFixture fixture) : IAsyncLifet
         Assert.Equal(8, answers.Count(static r => r.StatusCode == HttpStatusCode.TooManyRequests));
         Assert.Equal(1L, await _kit.CountAsync("SELECT count(*) FROM identity.sessions WHERE id = $1 AND revoked_at IS NOT NULL", session));
         Assert.Equal(0, Gate(_kit.Host).Entries);
+        refusals.AssertOnly("sign_out", "revocation", 8, userA.ToString(), session.ToString(), emailA);
     }
 
     /// <summary>PC-6R: due last-seen refreshes are bounded; the refused ones are skipped and the requests answer at once.</summary>
@@ -432,6 +450,7 @@ public sealed class AccountAdmissionTests(PostgresFixture fixture) : IAsyncLifet
         var session = await Admin.ScalarAsync<Guid>(_kit.Db, "SELECT id FROM identity.sessions WHERE user_id = $1 AND revoked_at IS NULL", userA);
         await Admin.ExecAsync(_kit.Db, "UPDATE identity.sessions SET last_seen_at = now() - interval '5 minutes' WHERE id = $1", session);
 
+        using var refusals = new RefusalRecorder(_kit.Host);
         List<Task<HttpResponseMessage>> queued;
         await using (var hold = await HoldAsync("sessions", session))
         {
@@ -445,6 +464,7 @@ public sealed class AccountAdmissionTests(PostgresFixture fixture) : IAsyncLifet
 
         Assert.All(await Task.WhenAll(queued), r => Assert.Equal(HttpStatusCode.OK, r.StatusCode));
         Assert.Equal(0, Gate(_kit.Host).Entries);
+        refusals.AssertOnly("refresh", "account", 8, userA.ToString(), session.ToString(), emailA);
     }
 
     /// <summary>
@@ -458,11 +478,12 @@ public sealed class AccountAdmissionTests(PostgresFixture fixture) : IAsyncLifet
         var userA = await _kit.UserIdAsync(emailA);
         var sessionsBefore = await _kit.CountAsync("SELECT count(*) FROM identity.sessions WHERE user_id = $1", userA);
 
+        using var refusals = new RefusalRecorder(_kit.Host);
         List<Task<HttpResponseMessage>> queued;
         string correct, wrong;
         await using (var hold = await HoldAsync("users", userA))
         {
-            queued = [RevokeUnknown(a), RevokeUnknown(a)];
+            queued = [Occupy(a), Occupy(a)];
             await WaitForWaitersAsync(2);
 
             var x = await SessionBrowser.OpenAsync(_kit.Host, Peer());
@@ -486,6 +507,7 @@ public sealed class AccountAdmissionTests(PostgresFixture fixture) : IAsyncLifet
         Assert.Equal(wrong, correct);
         Assert.DoesNotContain("set-cookie: " + SessionBrowser.SessionCookieName, correct, StringComparison.Ordinal);
         Assert.Equal(sessionsBefore, await _kit.CountAsync("SELECT count(*) FROM identity.sessions WHERE user_id = $1", userA));
+        refusals.AssertOnly("sign_in", "account", 1, userA.ToString(), emailA); // server-side only: the answer stayed identical
     }
 
     private async Task<string> SnapshotAsync(Guid userId) => string.Join("|", await Admin.ColumnAsync<string>(_kit.Db, """
@@ -525,7 +547,7 @@ public sealed class AccountAdmissionTests(PostgresFixture fixture) : IAsyncLifet
         List<Task<HttpResponseMessage>> occupying;
         await using (var hold = await HoldAsync("users", userA))
         {
-            occupying = [RevokeUnknown(browser), RevokeUnknown(browser)];
+            occupying = [Occupy(browser), Occupy(browser)];
             await WaitForWaitersAsync(2);
             var before = await SnapshotAsync(userA);
 
@@ -536,8 +558,6 @@ public sealed class AccountAdmissionTests(PostgresFixture fixture) : IAsyncLifet
                 ("beginMfaSetup", () => browser.On(_kit.Host).SendAsync(HttpMethod.Post, "/me/mfa/setup", null)),
                 ("confirmMfa", () => browser.On(_kit.Host).SendAsync(HttpMethod.Post, "/me/mfa/confirm", new { setupId = Guid.CreateVersion7(), code })),
                 ("disableMfa", () => browser.On(_kit.Host).SendAsync(HttpMethod.Post, "/me/mfa/disable", new { code })),
-                ("revokeSession", () => RevokeUnknown(browser)),
-                ("signOut", () => browser.On(_kit.Host).SendAsync(HttpMethod.Delete, "/auth/session", null)),
             };
             foreach (var (name, send) in operations)
             {
@@ -571,24 +591,24 @@ public sealed class AccountAdmissionTests(PostgresFixture fixture) : IAsyncLifet
 
         await using var hold = await HoldAsync("users", userA);
         using var abort = CancellationTokenSource.CreateLinkedTokenSource(Ct);
-        var cancelled = a.On(_kit.Host).SendAsync(HttpMethod.Delete, $"/me/sessions/{Guid.NewGuid()}", null, cancellation: abort.Token);
-        var other = RevokeUnknown(a);
+        var cancelled = Occupy(a, cancellation: abort.Token);
+        var other = Occupy(a);
         await WaitForWaitersAsync(2);
         await abort.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
         await WaitUntilAsync(async () => await LockWaitersAsync() == 1 && gate.InFlight(AdmissionBucket.Account, userA) == 1,
             "the aborted waiter never left the lock queue or never released its slot");
 
-        var again = RevokeUnknown(a); // the freed slot is admitted again: it waits at the same hold
+        var again = Occupy(a); // the freed slot is admitted again: it waits at the same hold
         await WaitForWaitersAsync(2);
-        using (var third = await RevokeUnknown(a).WaitAsync(Bound, Ct))
+        using (var third = await Occupy(a).WaitAsync(Bound, Ct))
         {
             AssertRefused(third);
         }
 
         await hold.ReleaseAsync();
-        Assert.Equal(HttpStatusCode.NotFound, (await other).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await again).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await other).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await again).StatusCode);
         Assert.Equal(0, gate.Entries);
     }
 
@@ -602,7 +622,7 @@ public sealed class AccountAdmissionTests(PostgresFixture fixture) : IAsyncLifet
         var (emailA, a) = await _kit.SignedInAsync();
         var userA = await _kit.UserIdAsync(emailA);
         await using var hold = await HoldAsync("users", userA);
-        var occupying = new[] { RevokeUnknown(a), RevokeUnknown(a) };
+        var occupying = new[] { Occupy(a), Occupy(a) };
         await WaitForWaitersAsync(2);
 
         var anonymous = await SessionBrowser.OpenAsync(_kit.Host, Peer());
@@ -616,11 +636,188 @@ public sealed class AccountAdmissionTests(PostgresFixture fixture) : IAsyncLifet
         await hold.ReleaseAsync();
         await Task.WhenAll(occupying);
     }
+
+    /// <summary>The account's sessions: the browser's own (S1) plus <paramref name="more"/> fresh sign-ins (ids, newest last).</summary>
+    private async Task<(string Email, Guid User, SessionBrowser S1Browser, Guid S1, List<(SessionBrowser Browser, Guid Id)> Others)> SessionsAsync(int more)
+    {
+        var (email, s1Browser) = await _kit.SignedInAsync();
+        var user = await _kit.UserIdAsync(email);
+        var s1 = await Admin.ScalarAsync<Guid>(_kit.Db, "SELECT id FROM identity.sessions WHERE user_id = $1 AND revoked_at IS NULL", user);
+        var others = new List<(SessionBrowser, Guid)>();
+        for (var i = 0; i < more; i++)
+        {
+            var browser = await SessionBrowser.OpenAsync(_kit.Host, Peer());
+            using (var signedIn = await browser.SignInAsync(email))
+            {
+                _kit.AssertStatus(HttpStatusCode.OK, signedIn);
+            }
+
+            await browser.RefreshCsrfAsync();
+            others.Add((browser, await Admin.ScalarAsync<Guid>(_kit.Db,
+                "SELECT id FROM identity.sessions WHERE user_id = $1 AND revoked_at IS NULL ORDER BY id DESC LIMIT 1", user)));
+        }
+
+        return (email, user, s1Browser, s1, others);
+    }
+
+    /// <summary>
+    /// T-1 (I-R1, R-S1 inverted): with A's two Account slots held by waiting step-ups of S1, the owner on S2 still gets a
+    /// Revocation slot: revoking S1 is admitted (it waits at the account lock, then succeeds) and signing out S2 succeeds
+    /// during the hold (it needs no account lock).
+    /// </summary>
+    [Fact]
+    public async Task T_1_account_load_never_takes_revocation_capacity()
+    {
+        var (_, userA, s1Browser, s1, others) = await SessionsAsync(1);
+        var (s2Browser, s2) = others[0];
+        var gate = Gate(_kit.Host);
+
+        List<Task<HttpResponseMessage>> occupying;
+        Task<HttpResponseMessage> revokeS1;
+        await using (var hold = await HoldAsync("users", userA))
+        {
+            occupying = [Occupy(s1Browser), Occupy(s1Browser)];
+            await WaitForWaitersAsync(2);
+            Assert.Equal(2, gate.InFlight(AdmissionBucket.Account, userA));
+
+            // Queued after the two step-ups (WaitForWaitersAsync(2) first): PostgreSQL grants queued row locks first come,
+            // first served, so the step-ups (on S1) run before S1 is revoked and answer 200.
+            revokeS1 = Revoke(s2Browser, s1);
+            await WaitForWaitersAsync(3); // admitted: it waits at the account lock behind the step-ups
+            Assert.Equal(1, gate.InFlight(AdmissionBucket.Revocation, userA));
+
+            using (var signedOut = await s2Browser.On(_kit.Host).SendAsync(HttpMethod.Delete, "/auth/session", null).WaitAsync(Bound, Ct))
+            {
+                _kit.AssertStatus(HttpStatusCode.NoContent, signedOut);
+            }
+
+            Assert.Equal(1L, await _kit.CountAsync("SELECT count(*) FROM identity.sessions WHERE id = $1 AND revoked_at IS NOT NULL", s2));
+            await hold.ReleaseAsync();
+        }
+
+        Assert.All(await Task.WhenAll(occupying), r => Assert.Equal(HttpStatusCode.OK, r.StatusCode));
+        _kit.AssertStatus(HttpStatusCode.NoContent, await revokeS1);
+        Assert.Equal(1L, await _kit.CountAsync("SELECT count(*) FROM identity.sessions WHERE id = $1 AND revoked_at IS NOT NULL", s1));
+        Assert.Equal(0, gate.Entries);
+    }
+
+    /// <summary>
+    /// T-2 (I-R2): every kind of invalid target — unknown, another account's valid session, own revoked, own absolute- and
+    /// idle-expired, own of an earlier stamp — is the same 404 at once (during a hold of A's row), with no admission, no
+    /// lock wait and no refusal counted.
+    /// </summary>
+    [Fact]
+    public async Task T_2_invalid_targets_are_the_same_404_without_admission()
+    {
+        var (_, userA, s1Browser, _, others) = await SessionsAsync(4);
+        var (emailB, _) = await _kit.SignedInAsync();
+        var userB = await _kit.UserIdAsync(emailB);
+        var foreign = await Admin.ScalarAsync<Guid>(_kit.Db, "SELECT id FROM identity.sessions WHERE user_id = $1 AND revoked_at IS NULL", userB);
+        var (revoked, absolute, idle, stale) = (others[0].Id, others[1].Id, others[2].Id, others[3].Id);
+        await Admin.ExecAsync(_kit.Db, "UPDATE identity.sessions SET revoked_at = clock_timestamp() WHERE id = $1", revoked);
+        await Admin.ExecAsync(_kit.Db, "UPDATE identity.sessions SET expires_at = created_at + interval '1 microsecond', last_seen_at = created_at WHERE id = $1", absolute);
+        await Admin.ExecAsync(_kit.Db, "UPDATE identity.sessions SET last_seen_at = now() - interval '31 minutes' WHERE id = $1", idle);
+        await Admin.ExecAsync(_kit.Db, "UPDATE identity.sessions SET security_stamp_hash = sha256(gen_random_uuid()::text::bytea) WHERE id = $1", stale);
+
+        using var refusals = new RefusalRecorder(_kit.Host);
+        var signatures = new List<string>();
+        await using (var hold = await HoldAsync("users", userA))
+        {
+            foreach (var target in new[] { Guid.CreateVersion7(), foreign, revoked, absolute, idle, stale })
+            {
+                using var answer = await Revoke(s1Browser, target).WaitAsync(Bound, Ct);
+                Assert.Equal(HttpStatusCode.NotFound, answer.StatusCode);
+                signatures.Add(await SignatureAsync(answer));
+            }
+
+            Assert.Equal(0, await LockWaitersAsync());
+            Assert.Equal(0, Gate(_kit.Host).Entries);
+            await hold.ReleaseAsync();
+        }
+
+        Assert.Single(signatures.Distinct());
+        Assert.Empty(refusals.Measurements);
+        Assert.Equal(1L, await _kit.CountAsync("SELECT count(*) FROM identity.sessions WHERE id = $1 AND revoked_at IS NULL", foreign));
+    }
+
+    /// <summary>
+    /// T-3, T-4, T-7: three concurrent revocations of a valid S2 — two admitted (they wait at the held account row), the
+    /// third a canonical 429 at once, counted once; with Revocation full an unknown target is still a 404 (pre-read first)
+    /// and an Account operation is still admitted; after release the locked check decides: one 204, one 404.
+    /// </summary>
+    [Fact]
+    public async Task T_3_4_7_the_revocation_bucket_is_bounded_independent_and_the_lock_decides()
+    {
+        var (emailA, userA, s1Browser, _, others) = await SessionsAsync(1);
+        var s2 = others[0].Id;
+        var gate = Gate(_kit.Host);
+        using var refusals = new RefusalRecorder(_kit.Host);
+
+        List<Task<HttpResponseMessage>> revocations;
+        Task<HttpResponseMessage> stepUp;
+        await using (var hold = await HoldAsync("users", userA))
+        {
+            revocations = [Revoke(s1Browser, s2), Revoke(s1Browser, s2), Revoke(s1Browser, s2)];
+            await WaitForWaitersAsync(2);
+            AssertRefused(Assert.Single(await FirstCompletedAsync(revocations, 1)));
+            Assert.Equal(2, gate.InFlight(AdmissionBucket.Revocation, userA));
+
+            using (var unknown = await Revoke(s1Browser, Guid.CreateVersion7()).WaitAsync(Bound, Ct))
+            {
+                Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode); // T-3: not 429
+            }
+
+            stepUp = Occupy(s1Browser); // T-7: Account admission is unaffected by a full Revocation bucket
+            await WaitForWaitersAsync(3);
+            Assert.Equal(1, gate.InFlight(AdmissionBucket.Account, userA));
+            await hold.ReleaseAsync();
+        }
+
+        var answers = await Task.WhenAll(revocations);
+        Assert.Equal(1, answers.Count(static r => r.StatusCode == HttpStatusCode.NoContent));
+        Assert.Equal(1, answers.Count(static r => r.StatusCode == HttpStatusCode.NotFound));
+        Assert.Equal(1, answers.Count(static r => r.StatusCode == HttpStatusCode.TooManyRequests));
+        _kit.AssertStatus(HttpStatusCode.OK, await stepUp);
+        Assert.Equal(1L, await _kit.CountAsync("SELECT count(*) FROM identity.sessions WHERE id = $1 AND revoked_at IS NOT NULL", s2));
+        Assert.Equal(0, gate.Entries);
+        refusals.AssertOnly("revoke_session", "revocation", 1, userA.ToString(), s2.ToString(), emailA);
+
+        var x = await SessionBrowser.OpenAsync(_kit.Host, Peer());
+        using var signIn = await x.SignInAsync(emailA);
+        _kit.AssertStatus(HttpStatusCode.OK, signIn);
+    }
+
+    /// <summary>T-8: an admitted revocation aborted by its client while waiting releases its Revocation slot.</summary>
+    [Fact]
+    public async Task T_8_a_cancelled_revocation_waiter_releases_its_slot()
+    {
+        var (_, userA, s1Browser, _, others) = await SessionsAsync(1);
+        var s2 = others[0].Id;
+        var gate = Gate(_kit.Host);
+
+        await using var hold = await HoldAsync("users", userA);
+        using var abort = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var cancelled = Revoke(s1Browser, s2, abort.Token);
+        await WaitForWaitersAsync(1);
+        Assert.Equal(1, gate.InFlight(AdmissionBucket.Revocation, userA));
+        await abort.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
+        await WaitUntilAsync(async () => await LockWaitersAsync() == 0 && gate.InFlight(AdmissionBucket.Revocation, userA) == 0,
+            "the aborted revocation never left the lock queue or never released its slot");
+
+        var again = Revoke(s1Browser, s2);
+        await WaitForWaitersAsync(1);
+        Assert.Equal(1, gate.InFlight(AdmissionBucket.Revocation, userA));
+        await hold.ReleaseAsync();
+        _kit.AssertStatus(HttpStatusCode.NoContent, await again);
+        Assert.Equal(0, gate.Entries);
+    }
 }
 
 /// <summary>
-/// PC-3 (exceptions): an admitted operation that fails with an exception (500) releases its slot. A store decorator throws
-/// from one member for the test account only.
+/// Lease release on exceptions (I04-SEC-01 PC-3; I04-SEC-02 T-9, T-10, T-11): a store decorator throws from one member for
+/// the test account only — on the step-up path (Account), inside an admitted revocation (Revocation), and in the
+/// revocation's unlocked pre-read (before any admission).
 /// </summary>
 public sealed class AccountAdmissionFaultTests(PostgresFixture fixture) : IAsyncLifetime
 {
@@ -631,39 +828,95 @@ public sealed class AccountAdmissionFaultTests(PostgresFixture fixture) : IAsync
 
     public ValueTask DisposeAsync() => _kit.DisposeAsync();
 
-    [Fact]
-    public async Task PC_3_an_exception_in_the_admitted_section_releases_the_slot()
-    {
-        var (emailA, a) = await _kit.SignedInAsync();
-        var userA = await _kit.UserIdAsync(emailA);
-        var gate = _kit.Host.Services.GetRequiredService<AccountAdmission>();
+    private AccountAdmission Gate => _kit.Host.Services.GetRequiredService<AccountAdmission>();
 
-        ThrowingMfaStore.FailFor = userA;
+    private async Task<HttpStatusCode> WithFaultAsync(string member, Guid user, Func<Task<HttpResponseMessage>> send)
+    {
+        ThrowingMfaStore.Fail = (member, user);
         try
         {
-            for (var i = 0; i < 3; i++) // more failures than the limit: a leaked slot would make the third a 429
-            {
-                using var failed = await a.SendAsync(HttpMethod.Delete, $"/me/sessions/{Guid.NewGuid()}", null);
-                Assert.Equal(HttpStatusCode.InternalServerError, failed.StatusCode);
-            }
+            using var answer = await send();
+            return answer.StatusCode;
         }
         finally
         {
-            ThrowingMfaStore.FailFor = null;
+            ThrowingMfaStore.Fail = null;
+        }
+    }
+
+    /// <summary>T-10: exceptions in admitted Account operations (step-up) release their slots.</summary>
+    [Fact]
+    public async Task PC_3_an_exception_in_an_admitted_account_operation_releases_the_slot()
+    {
+        var (emailA, a) = await _kit.SignedInAsync();
+        var userA = await _kit.UserIdAsync(emailA);
+        for (var i = 0; i < 3; i++) // more failures than the limit: a leaked slot would make the third a 429
+        {
+            Assert.Equal(HttpStatusCode.InternalServerError,
+                await WithFaultAsync(nameof(IMfaStore.LockAccountAsync), userA, () => _kit.StepUpAsync(a, StepUpActions.MfaDisable)));
         }
 
-        Assert.Equal(0, gate.Entries);
-        using var ok = await a.SendAsync(HttpMethod.Delete, $"/me/sessions/{Guid.NewGuid()}", null);
-        Assert.Equal(HttpStatusCode.NotFound, ok.StatusCode);
+        Assert.Equal(0, Gate.Entries);
+        using var ok = await _kit.StepUpAsync(a, StepUpActions.MfaDisable);
+        _kit.AssertStatus(HttpStatusCode.OK, ok);
+    }
+
+    /// <summary>T-9: exceptions inside admitted revocations (valid target) release their Revocation slots.</summary>
+    [Fact]
+    public async Task T_9_an_exception_in_an_admitted_revocation_releases_the_slot()
+    {
+        var (emailA, a) = await _kit.SignedInAsync();
+        var userA = await _kit.UserIdAsync(emailA);
+        var second = await SessionBrowser.OpenAsync(_kit.Host);
+        using (await second.SignInAsync(emailA))
+        {
+        }
+
+        var target = await Admin.ScalarAsync<Guid>(_kit.Db,
+            "SELECT id FROM identity.sessions WHERE user_id = $1 AND revoked_at IS NULL ORDER BY id DESC LIMIT 1", userA);
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.Equal(HttpStatusCode.InternalServerError, await WithFaultAsync(nameof(IMfaStore.RevokeOwnSessionAsync), userA,
+                () => a.SendAsync(HttpMethod.Delete, $"/me/sessions/{target}", null)));
+        }
+
+        Assert.Equal(0, Gate.Entries);
+        using var revoked = await a.SendAsync(HttpMethod.Delete, $"/me/sessions/{target}", null);
+        _kit.AssertStatus(HttpStatusCode.NoContent, revoked);
+    }
+
+    /// <summary>T-11: a failing pre-read is a 500 with no lease taken, no refusal counted and nothing written.</summary>
+    [Fact]
+    public async Task T_11_a_failing_pre_read_takes_no_lease_and_changes_nothing()
+    {
+        var (emailA, a) = await _kit.SignedInAsync();
+        var userA = await _kit.UserIdAsync(emailA);
+        var second = await SessionBrowser.OpenAsync(_kit.Host);
+        using (await second.SignInAsync(emailA))
+        {
+        }
+
+        var target = await Admin.ScalarAsync<Guid>(_kit.Db,
+            "SELECT id FROM identity.sessions WHERE user_id = $1 AND revoked_at IS NULL ORDER BY id DESC LIMIT 1", userA);
+        using var refusals = new RefusalRecorder(_kit.Host);
+        Assert.Equal(HttpStatusCode.InternalServerError, await WithFaultAsync(nameof(IMfaStore.ValidSessionExpiryAsync), userA,
+            () => a.SendAsync(HttpMethod.Delete, $"/me/sessions/{target}", null)));
+        Assert.Equal(0, Gate.Entries);
+        Assert.Empty(refusals.Measurements);
+        Assert.Equal(1L, await _kit.CountAsync("SELECT count(*) FROM identity.sessions WHERE id = $1 AND revoked_at IS NULL", target));
     }
 }
 
-/// <summary>A DispatchProxy decorator over the real <see cref="IMfaStore"/>: <c>RevokeOwnSessionAsync</c> throws for one account.</summary>
+/// <summary>A DispatchProxy decorator over the real <see cref="IMfaStore"/>: one member throws for one account.</summary>
 public class ThrowingMfaStore : System.Reflection.DispatchProxy
 {
     private IMfaStore _inner = null!;
 
-    public static Guid? FailFor { get; set; }
+    /// <summary>
+    /// Process-wide switch: safe because only <see cref="AccountAdmissionFaultTests"/> registers this proxy and xUnit runs
+    /// one class's tests serially. A new user of the proxy must not share it with tests that run in parallel.
+    /// </summary>
+    public static (string Member, Guid User)? Fail { get; set; }
 
     public static void Register(IServiceCollection services)
     {
@@ -680,9 +933,10 @@ public class ThrowingMfaStore : System.Reflection.DispatchProxy
     protected override object? Invoke(System.Reflection.MethodInfo? targetMethod, object?[]? args)
     {
         ArgumentNullException.ThrowIfNull(targetMethod);
-        if (targetMethod.Name == nameof(IMfaStore.RevokeOwnSessionAsync) && args?[1] is SessionValidity validity && validity.UserId == FailFor)
+        if (Fail is { } fail && targetMethod.Name == fail.Member
+            && (args ?? []).Any(a => a is Guid id && id == fail.User || a is SessionValidity v && v.UserId == fail.User))
         {
-            throw new InvalidOperationException("Injected store fault (I04-SEC-01 PC-3).");
+            throw new InvalidOperationException("Injected store fault (I04-SEC-01 PC-3, I04-SEC-02 T-9/T-11).");
         }
 
         try
@@ -695,4 +949,70 @@ public class ThrowingMfaStore : System.Reflection.DispatchProxy
             throw;
         }
     }
+}
+
+/// <summary>
+/// Records the refusal counter of one host only (I04-SEC-02 T-13): the listener accepts the instrument when its meter was
+/// created by that host's <see cref="IMeterFactory"/> (parallel test hosts never mix).
+/// </summary>
+internal sealed class RefusalRecorder : IDisposable
+{
+    private readonly System.Diagnostics.Metrics.MeterListener _listener = new();
+    private readonly List<(long Value, Dictionary<string, string?> Tags)> _measurements = [];
+    private readonly Lock _gate = new();
+
+    public RefusalRecorder(TestApiHost host)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+        var factory = host.Services.GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>();
+        _listener.InstrumentPublished = (instrument, listener) =>
+        {
+            if (ReferenceEquals(instrument.Meter.Scope, factory) && instrument.Name == AccountAdmission.RefusalsInstrument)
+            {
+                listener.EnableMeasurementEvents(instrument);
+            }
+        };
+        _listener.SetMeasurementEventCallback<long>((_, value, tags, _) =>
+        {
+            var copy = new Dictionary<string, string?>(StringComparer.Ordinal);
+            foreach (var tag in tags)
+            {
+                copy[tag.Key] = tag.Value?.ToString();
+            }
+
+            lock (_gate)
+            {
+                _measurements.Add((value, copy));
+            }
+        });
+        _listener.Start();
+    }
+
+    public IReadOnlyList<(long Value, Dictionary<string, string?> Tags)> Measurements
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return [.. _measurements];
+            }
+        }
+    }
+
+    /// <summary>Every measurement is +1 with exactly {operation, bucket} from the closed sets and never an identifier.</summary>
+    public void AssertOnly(string operation, string bucket, int count, params string?[] identifiers)
+    {
+        var all = Measurements;
+        Assert.Equal(count, all.Count);
+        Assert.All(all, m =>
+        {
+            Assert.Equal(1, m.Value);
+            Assert.Equal(["bucket", "operation"], m.Tags.Keys.Order(StringComparer.Ordinal));
+            Assert.Equal(operation, m.Tags["operation"]);
+            Assert.Equal(bucket, m.Tags["bucket"]);
+            Assert.DoesNotContain(m.Tags.Values, v => identifiers.Any(i => i is not null && string.Equals(v, i, StringComparison.OrdinalIgnoreCase)));
+        });
+    }
+
+    public void Dispose() => _listener.Dispose();
 }
