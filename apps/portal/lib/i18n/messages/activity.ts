@@ -29,7 +29,7 @@ const en = {
     loadingMore: "Loading more…",
     loadMore: "Show more",
     refresh: "Refresh",
-    shown: "{count} entries shown",
+    shown: { one: "{count} entry shown", other: "{count} entries shown" },
   },
   actor: {
     you: "You",
@@ -111,7 +111,7 @@ const tr: ActivityMessages = {
     loadingMore: "Daha fazlası yükleniyor…",
     loadMore: "Daha fazla göster",
     refresh: "Yenile",
-    shown: "{count} kayıt gösteriliyor",
+    shown: { one: "{count} kayıt gösteriliyor", other: "{count} kayıt gösteriliyor" },
   },
   actor: {
     you: "Siz",

@@ -111,6 +111,14 @@ test("AC2 [en] filters: the action and the workspace-zone days are sent as API p
   expect(sent.get("to")).toBe(new Date(startOfDay(nextDay(today), ZONE)).toISOString());
   expect(sent.has("collectionId")).toBe(false);
 
+  // A fixed past day, against literal instants (Istanbul is UTC+3 all year): nothing was recorded then.
+  await page.locator("[data-filter-from]").fill("2026-12-01");
+  await page.locator("[data-filter-to]").fill("2026-12-01");
+  await page.locator("[data-filter-apply]").click();
+  await expect(page.getByRole("heading", { name: t.empty.noResultsTitle })).toBeVisible();
+  expect(listRequests.at(-1)!.searchParams.get("from")).toBe("2026-11-30T21:00:00.000Z");
+  expect(listRequests.at(-1)!.searchParams.get("to")).toBe("2026-12-01T21:00:00.000Z");
+
   // A reversed range: an inline error, no request.
   const before = listRequests.length;
   await page.locator("[data-filter-from]").fill(nextDay(today));
@@ -166,7 +174,7 @@ function syntheticEntry(n: number, overrides: Record<string, unknown> = {}) {
   };
 }
 
-test("AC4 [en] states: neutral actors, an unknown action, a denied entry, show more with focus, a failure and retry", async ({ page, context }, testInfo) => {
+test("AC4 [en] states: loading, neutral actors, an unknown action, a denied entry, show more with focus, failure and retry, first use, lost access", async ({ page, context }, testInfo) => {
   await asClient(context, testInfo);
   const t = activity.en;
   const { workspaceId } = await ownerWithWorkspace(page, "en", "States Studio");
@@ -177,17 +185,28 @@ test("AC4 [en] states: neutral actors, an unknown action, a denied entry, show m
     ...Array.from({ length: 22 }, (_, i) => syntheticEntry(4 + i)),
   ];
   const second = [syntheticEntry(26), syntheticEntry(27)];
-  let failNext = false;
+  let mode: "list" | "fail" | "empty" | "forbidden" = "list";
+  let release: (() => void) | null = null;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let firstAnswer = true;
   await page.route(`**/api/v1/workspaces/${workspaceId}/activity**`, async (route: Route) => {
-    if (failNext) {
-      failNext = false;
+    if (firstAnswer) {
+      firstAnswer = false;
+      await held; // the loading state stays until the test has seen it
+    }
+    if (mode === "fail") {
+      mode = "list";
       return route.fulfill({ status: 503, contentType: "application/problem+json", body: JSON.stringify({ code: "SERVICE_UNAVAILABLE" }) });
     }
+    if (mode === "forbidden") return route.fulfill({ status: 403, contentType: "application/problem+json", body: JSON.stringify({ code: "FORBIDDEN" }) });
+    if (mode === "empty") return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: [], nextCursor: null }) });
     const cursor = new URL(route.request().url()).searchParams.get("cursor");
     return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(cursor === "p2" ? { items: second, nextCursor: null } : { items: first, nextCursor: "p2" }) });
   });
 
   await page.goto(activityPath("en", workspaceId));
+  await expect(page.getByRole("status").filter({ hasText: t.list.loading })).toBeVisible();
+  release!();
   const rows = page.locator("[data-activity-table] [data-activity-row]");
   await expect(rows).toHaveCount(25);
   await expect(rows.nth(0).locator("[data-actor=system]")).toContainText(t.actor.types.system);
@@ -209,11 +228,24 @@ test("AC4 [en] states: neutral actors, an unknown action, a denied entry, show m
   await expect(page.locator("[data-activity-table] [data-copy-correlation]").nth(25)).toBeFocused();
   await expect(page.locator("[data-load-more]")).toHaveCount(0);
 
-  // A failed refresh shows the error state; retry recovers.
-  failNext = true;
+  // A failed refresh shows the error state; retry recovers and focus moves to the results, not to the page body.
+  mode = "fail";
   await page.locator("[data-refresh]").click();
   await expect(page.getByRole("heading", { name: t.failures.loadFailed })).toBeVisible();
   await shot(page, testInfo, "en-activity-error");
   await page.locator("[data-retry]").click();
   await expect(rows).toHaveCount(25);
+  await expect(page.locator("[data-activity-results]")).toBeFocused();
+
+  // First use: no entries and no filter.
+  mode = "empty";
+  await page.locator("[data-refresh]").click();
+  await expect(page.getByRole("heading", { name: t.empty.firstTitle })).toBeVisible();
+  await shot(page, testInfo, "en-activity-first-use");
+
+  // Access lost meanwhile (the API answers 403): nothing shown before stays visible.
+  mode = "forbidden";
+  await page.locator("[data-refresh]").click();
+  await expect(page.getByRole("heading", { name: t.failures.forbidden })).toBeVisible();
+  await expect(rows).toHaveCount(0);
 });

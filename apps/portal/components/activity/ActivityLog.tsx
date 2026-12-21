@@ -60,6 +60,9 @@ export function ActivityLog({
   const controller = useRef<AbortController | null>(null);
   // The index of the first entry a "Show more" will add, while that request runs (focus moves there afterwards).
   const focusFrom = useRef<number | null>(null);
+  // A "Try again" removes its own button: focus then moves to the results region once the answer is shown.
+  const focusResults = useRef(false);
+  const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const generationRef = useRef(state.generation);
   const stateRef = useRef(state);
   useEffect(() => {
@@ -78,8 +81,9 @@ export function ActivityLog({
       } else if (result.failure.kind === "unauthenticated") {
         goToSignIn(locale);
       } else {
-        const forbidden = result.failure.kind === "forbidden" || result.failure.kind === "notFound";
-        setState((current) => acceptFailure(current, generation, cursor !== null, forbidden));
+        const failure = result.failure.kind;
+        const kind = failure === "forbidden" || failure === "notFound" || failure === "invalidCursor" ? failure : "other";
+        setState((current) => acceptFailure(current, generation, cursor !== null, kind));
       }
     },
     [api, locale],
@@ -88,7 +92,7 @@ export function ActivityLog({
   const run = useCallback(
     (filter: ActivityFilter) => {
       focusFrom.current = null;
-      setNotice("");
+      announce("");
       const generation = ++generationRef.current;
       setState((current) => startQuery(current, filter, generation));
       void load(generation, filter, null);
@@ -96,11 +100,21 @@ export function ActivityLog({
     [load],
   );
 
-  // First page; aborted on unmount.
+  // First page; aborted (and the pending announcement dropped) on unmount.
   useEffect(() => {
     void load(stateRef.current.generation, stateRef.current.filter, null);
-    return () => controller.current?.abort();
+    return () => {
+      controller.current?.abort();
+      if (noticeTimer.current !== null) clearTimeout(noticeTimer.current);
+    };
   }, [load]);
+
+  // After "Try again": focus moves to the results region when the answer (or the next failure) is shown.
+  useEffect(() => {
+    if (!focusResults.current || state.status === "loading") return;
+    focusResults.current = false;
+    document.querySelector<HTMLElement>("[data-activity-log] [data-activity-results]")?.focus();
+  }, [state.status]);
 
   // "Show more": focus moves to the first newly shown entry (the button disappears on the last page); on failure, to retry.
   useEffect(() => {
@@ -118,9 +132,30 @@ export function ActivityLog({
 
   function apply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const next = filterProblem(draft);
+    // A partly typed date has an empty value; the browser reports it as bad input, so it is never read as "no filter".
+    const partial = (selector: string) => event.currentTarget.querySelector<HTMLInputElement>(selector)?.validity.badInput === true;
+    const next: ReturnType<typeof filterProblem> = partial("[data-filter-from]")
+      ? { field: "fromDay", kind: "invalidDate" }
+      : partial("[data-filter-to]") ? { field: "toDay", kind: "invalidDate" } : filterProblem(draft);
     setProblem(next);
     if (next === null) run(draft);
+  }
+
+  function retry() {
+    focusResults.current = true;
+    run(stateRef.current.filter);
+  }
+
+  /** Polite announcements: cleared first, so the same message (a second copy) is announced again. */
+  function announce(text: string) {
+    if (noticeTimer.current !== null) clearTimeout(noticeTimer.current);
+    setNotice("");
+    if (text !== "") noticeTimer.current = setTimeout(() => setNotice(text), 100);
+  }
+
+  function editDay(field: "fromDay" | "toDay", value: string) {
+    setDraft((current) => ({ ...current, [field]: value }));
+    setProblem(null);
   }
 
   function clear() {
@@ -141,13 +176,14 @@ export function ActivityLog({
   async function copyId(id: string) {
     try {
       await navigator.clipboard.writeText(id);
-      setNotice(copy.correlation.copied);
+      announce(copy.correlation.copied);
     } catch {
-      setNotice(copy.correlation.copyFailed);
+      announce(copy.correlation.copyFailed);
     }
   }
 
-  const status = state.status === "ready" ? fillText(copy.list.shown, { count: state.items.length }) : "";
+  const plural = new Intl.PluralRules(locale).select(state.items.length) === "one" ? "one" : "other";
+  const status = state.status === "ready" ? fillText(copy.list.shown[plural], { count: state.items.length }) : "";
   const problemText = problem === null ? undefined : copy.filters[problem.kind];
 
   return (
@@ -172,7 +208,7 @@ export function ActivityLog({
               type="date"
               value={draft.fromDay}
               error={problem?.field === "fromDay" ? problemText : undefined}
-              onChange={(event) => setDraft((current) => ({ ...current, fromDay: event.target.value }))}
+              onChange={(event) => editDay("fromDay", event.target.value)}
               data-filter-from
             />
           </div>
@@ -182,7 +218,7 @@ export function ActivityLog({
               type="date"
               value={draft.toDay}
               error={problem?.field === "toDay" ? problemText : undefined}
-              onChange={(event) => setDraft((current) => ({ ...current, toDay: event.target.value }))}
+              onChange={(event) => editDay("toDay", event.target.value)}
               data-filter-to
             />
           </div>
@@ -204,19 +240,24 @@ export function ActivityLog({
           </Button>
         </div>
       </form>
-      <p className="sr-only" role="status" aria-live="polite">
-        {notice || status}
+      <p className="sr-only" role="status" aria-live="polite" data-list-status>
+        {status}
       </p>
-      <ActivityBody
-        state={state}
-        copy={copy}
-        locale={locale}
-        timeZone={timeZone}
-        currentUserId={currentUserId}
-        onRetry={() => run(state.filter)}
-        onMore={loadMore}
-        onCopy={copyId}
-      />
+      <p className="sr-only" role="status" aria-live="polite" data-copy-status>
+        {notice}
+      </p>
+      <div tabIndex={-1} className="outline-none" data-activity-results>
+        <ActivityBody
+          state={state}
+          copy={copy}
+          locale={locale}
+          timeZone={timeZone}
+          currentUserId={currentUserId}
+          onRetry={retry}
+          onMore={state.restart ? retry : loadMore}
+          onCopy={copyId}
+        />
+      </div>
     </div>
   );
 }

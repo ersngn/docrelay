@@ -43,14 +43,16 @@ export interface ActivityState {
   items: ActivityEntry[];
   nextCursor: string | null;
   status: ActivityStatus;
+  /** After a refused cursor ("Show more" answered INVALID_CURSOR) a retry starts the query again from the first page. */
+  restart: boolean;
 }
 
 export function initialActivity(filter: ActivityFilter = NO_FILTER): ActivityState {
-  return { generation: 1, filter, items: [], nextCursor: null, status: "loading" };
+  return { generation: 1, filter, items: [], nextCursor: null, status: "loading", restart: false };
 }
 
 export function startQuery(state: ActivityState, filter: ActivityFilter, generation: number = state.generation + 1): ActivityState {
-  return { generation, filter, items: [], nextCursor: null, status: "loading" };
+  return { generation, filter, items: [], nextCursor: null, status: "loading", restart: false };
 }
 
 export function startMore(state: ActivityState): ActivityState {
@@ -66,12 +68,19 @@ export function mergeById(existing: readonly ActivityEntry[], incoming: readonly
 
 export function acceptPage(state: ActivityState, generation: number, page: { items: readonly ActivityEntry[]; nextCursor: string | null }, append: boolean): ActivityState {
   if (generation !== state.generation) return state;
-  return { ...state, items: mergeById(append ? state.items : [], page.items), nextCursor: page.nextCursor, status: "ready" };
+  return { ...state, items: mergeById(append ? state.items : [], page.items), nextCursor: page.nextCursor, status: "ready", restart: false };
 }
 
-export function acceptFailure(state: ActivityState, generation: number, append: boolean, forbidden = false): ActivityState {
+export type ActivityFailureKind = "forbidden" | "notFound" | "invalidCursor" | "other";
+
+/**
+ * A failed page. Lost access (403, or 404 for the first page) hides what was shown. A 404 for a later page is a load failure
+ * (the gateway also answers 404 for a request shape it refuses), and a refused cursor makes the retry restart the query.
+ */
+export function acceptFailure(state: ActivityState, generation: number, append: boolean, kind: ActivityFailureKind = "other"): ActivityState {
   if (generation !== state.generation) return state;
-  return { ...state, status: forbidden ? "forbidden" : append ? "failedMore" : "failed" };
+  if (kind === "forbidden" || (kind === "notFound" && !append)) return { ...state, status: "forbidden", restart: false };
+  return { ...state, status: append ? "failedMore" : "failed", restart: append && kind === "invalidCursor" };
 }
 
 export function isFiltered(filter: ActivityFilter): boolean {
@@ -155,8 +164,10 @@ export type FilterProblem = { field: "fromDay" | "toDay"; kind: "invalidDate" | 
 
 /** Client-side checks before any request: valid days and `from` on or before `to` (the API would answer 400). */
 export function filterProblem(filter: ActivityFilter): FilterProblem | null {
-  if (filter.fromDay !== "" && parseDay(filter.fromDay) === null) return { field: "fromDay", kind: "invalidDate" };
-  if (filter.toDay !== "" && parseDay(filter.toDay) === null) return { field: "toDay", kind: "invalidDate" };
+  // Up to 9998, so the day after the last one (the exclusive `to`) still has four digits and listQuery never throws.
+  const usable = (day: string) => (parseDay(day)?.y ?? Number.POSITIVE_INFINITY) <= 9998;
+  if (filter.fromDay !== "" && !usable(filter.fromDay)) return { field: "fromDay", kind: "invalidDate" };
+  if (filter.toDay !== "" && !usable(filter.toDay)) return { field: "toDay", kind: "invalidDate" };
   if (filter.fromDay !== "" && filter.toDay !== "" && filter.fromDay > filter.toDay) return { field: "toDay", kind: "invalidRange" };
   return null;
 }
@@ -183,7 +194,9 @@ export function listQuery(filter: ActivityFilter, cursor: string | null, timeZon
 
 /** "you" only for the signed-in user's own entries; otherwise the actor type (no membership claim, OD-U01-11). */
 export function actorLabelKey(entry: Pick<ActivityEntry, "actorId" | "actorType">, currentUserId: string): "you" | AuditActorType {
-  return entry.actorId !== null && entry.actorId.toLowerCase() === currentUserId.toLowerCase() ? "you" : entry.actorType;
+  // Only a business user can be the signed-in business user: other identity planes never become "You".
+  const own = entry.actorType === "user" && entry.actorId !== null && entry.actorId.toLowerCase() === currentUserId.toLowerCase();
+  return own ? "you" : entry.actorType;
 }
 
 /** The first eight characters of an opaque id, for display; the full id is always available next to it. */

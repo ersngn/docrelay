@@ -123,6 +123,9 @@ test("invalid days and a start after the end are refused before any request", ()
   assert.deepEqual(filterProblem({ action: "", fromDay: "2026-12-02", toDay: "2026-12-01" }), { field: "toDay", kind: "invalidRange" });
   assert.deepEqual(filterProblem({ action: "", fromDay: "2026-13-01", toDay: "" }), { field: "fromDay", kind: "invalidDate" });
   assert.deepEqual(filterProblem({ action: "", fromDay: "", toDay: "1969-12-31" }), { field: "toDay", kind: "invalidDate" });
+  // The day after the last accepted day still has four digits, so listQuery never throws for an accepted filter (review m5).
+  assert.deepEqual(filterProblem({ action: "", fromDay: "", toDay: "9999-12-31" }), { field: "toDay", kind: "invalidDate" });
+  assert.equal(listQuery({ action: "", fromDay: "", toDay: "9998-12-31" }, null, "UTC").to, "9999-01-01T00:00:00.000Z");
 });
 
 // ---------- OD-U01-11 actor labels ----------
@@ -133,6 +136,9 @@ test("the actor is 'you' only for the signed-in user's own entries; anyone else 
   assert.equal(actorLabelKey(entry({ actorId: OTHER }), ME), "user");
   assert.equal(actorLabelKey(entry({ actorType: "system", actorId: null }), ME), "system");
   assert.equal(actorLabelKey(entry({ actorType: "recipient", actorId: OTHER }), ME), "recipient");
+  // Another identity plane with the same id value is never "You" (security review N-1).
+  assert.equal(actorLabelKey(entry({ actorType: "recipient", actorId: ME }), ME), "recipient");
+  assert.equal(actorLabelKey(entry({ actorType: "platform_admin", actorId: ME }), ME), "platform_admin");
   assert.equal(shortId(OTHER), "0193a1b2");
 });
 
@@ -152,8 +158,16 @@ test("an answer for an older query is dropped; pages merge by id without duplica
   assert.deepEqual(state.items.map((e) => e.id.slice(-2)), ["01", "02"]);
   assert.equal(state.nextCursor, null);
   assert.equal(mergeById([entry()], [entry({ outcome: "failure" })])[0]!.outcome, "success", "the first copy of an immutable entry stays");
-  assert.equal(acceptFailure(state, state.generation, true).status, "failedMore");
-  assert.equal(acceptFailure(state, state.generation, false, true).status, "forbidden");
+  assert.deepEqual([acceptFailure(state, state.generation, true).status, acceptFailure(state, state.generation, true).restart], ["failedMore", false]);
+  assert.equal(acceptFailure(state, state.generation, false, "forbidden").status, "forbidden");
+  assert.equal(acceptFailure(state, state.generation, true, "forbidden").status, "forbidden");
+  assert.equal(acceptFailure(state, state.generation, false, "notFound").status, "forbidden");
+  // A later page's 404 (the gateway refuses shapes with 404 too) is a load failure, not lost access (security review N-2).
+  assert.equal(acceptFailure(state, state.generation, true, "notFound").status, "failedMore");
+  // A refused cursor: the retry restarts the query from the first page (review m1).
+  const refused = acceptFailure(state, state.generation, true, "invalidCursor");
+  assert.deepEqual([refused.status, refused.restart], ["failedMore", true]);
+  assert.equal(startQuery(refused, NO_FILTER).restart, false);
   assert.equal(acceptFailure(state, state.generation - 1, false).status, "ready");
 });
 
@@ -179,7 +193,7 @@ test("the gateway accepts ListActivity with its documented parameters only", () 
   assert.deepEqual(workspaceOperation("get", [W, "activity"], q()), { kind: "activity.list", workspaceId: W, query: "" });
   for (const refused of [
     "collectionId=0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b", `resourceId=${W}`, "limit=0", "limit=101", "action=Contact.Archived", "action=contact",
-    "from=2026-12-01", "to=2026-12-01T00:00:00", "limit=25&limit=25", "unknown=1",
+    "from=2026-12-01", "to=2026-12-01T00:00:00", "limit=25&limit=25", "unknown=1", `action=a.${"b".repeat(99)}`,
   ]) {
     assert.equal(workspaceOperation("GET", [W, "activity"], q(refused)), null, refused);
   }

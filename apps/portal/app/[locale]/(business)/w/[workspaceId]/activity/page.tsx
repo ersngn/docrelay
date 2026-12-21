@@ -38,7 +38,8 @@ export default async function ActivityPage({ params }: Props) {
   if (!canViewActivity(decision.workspace.role)) notFound();
 
   const id = decision.workspace.workspaceId;
-  const [session, workspace] = await Promise.all([currentBusinessSession(), currentWorkspace(id)]);
+  // The route id, as the guard read it: the same cached workspace read, so the role and the time zone come from one answer.
+  const [session, workspace] = await Promise.all([currentBusinessSession(), currentWorkspace(workspaceId)]);
   if (session.status !== "signedIn" || workspace.status !== "ok") {
     return <AccessState locale={locale} surface="business" reason="unavailable" embedded />;
   }
