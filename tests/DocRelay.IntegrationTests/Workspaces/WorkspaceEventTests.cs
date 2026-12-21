@@ -124,10 +124,11 @@ public sealed class WorkspaceEventTests(PostgresFixture fixture) : IAsyncLifetim
             """, id));
         Assert.Equal(["audit.recorder|audit.audit_requested", "billing.trial-provisioning|workspaces.workspace_created"], await Admin.ColumnAsync<string>(_kit.Db,
             "SELECT i.consumer || '|' || m.event_type FROM messaging.inbox_messages i JOIN messaging.outbox_messages m ON m.id = i.message_id ORDER BY 1"));
+        // The payload keeps 100 ns ticks; the stored time is truncated to microseconds, while a text cast would round: truncate first.
         Assert.Equal([$"user|{owner.UserId}|workspace.created|workspace|{id}|success||true|true|true"], await Admin.ColumnAsync<string>(_kit.Db, """
             SELECT a.actor_type || '|' || a.actor_id || '|' || a.action_code || '|' || a.resource_type || '|' || a.resource_id || '|' || a.outcome
                    || '|' || coalesce(a.reason_code, '') || '|' || (a.source_event_id = m.id) || '|' || (a.correlation_id = m.correlation_id)
-                   || '|' || (a.occurred_at = (m.payload->>'occurredAt')::timestamptz)
+                   || '|' || (a.occurred_at = regexp_replace(m.payload->>'occurredAt', '(\.[0-9]{6})[0-9]+', '\1')::timestamptz)
             FROM audit.audit_events a JOIN messaging.outbox_messages m ON m.id = a.source_event_id WHERE a.workspace_id = $1
             """, id));
         Assert.Equal(before, await Admin.ScalarAsync<string>(_kit.Db, AuditRow, id)); // identity, time, payload, correlation unchanged

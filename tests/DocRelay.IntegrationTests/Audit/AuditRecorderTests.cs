@@ -48,9 +48,10 @@ public sealed class AuditRecorderTests(PostgresFixture fixture) : IAsyncLifetime
         }
 
         await _kit.DrainAsync();
+        // The payload keeps 100 ns ticks; the stored time is truncated to microseconds, while a text cast would round: truncate first.
         var expected = await Admin.ScalarAsync<string>(_kit.Db, """
             SELECT 'user|' || (payload->>'actorUserId') || '|workspace.updated|workspace|' || (payload->>'resourceId') || '|success||' || id || '|' || correlation_id
-                   || '|' || to_char((payload->>'occurredAt')::timestamptz AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')
+                   || '|' || to_char(regexp_replace(payload->>'occurredAt', '(\.[0-9]{6})[0-9]+', '\1')::timestamptz AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')
             FROM messaging.outbox_messages WHERE workspace_id = $1 AND event_type = 'audit.audit_requested' AND payload->>'action' = 'workspace.updated'
             """, _kit.WorkspaceId);
         Assert.Contains($"user|{_kit.Owner.UserId}|workspace.updated|workspace|{_kit.WorkspaceId}|", expected, StringComparison.Ordinal);
