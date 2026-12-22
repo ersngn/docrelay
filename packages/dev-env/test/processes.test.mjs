@@ -137,7 +137,7 @@ test("P12: on Linux the start time includes the boot", { skip: process.platform 
 test("P1: a killed supervisor leaves no process, grandchildren included, and nothing outside the groups", async (t) => {
   const w = createWorld(t, { apps: { portal: { grandchild: true }, api: { grandchild: "stubborn" } } }), it = await w.ready();
   const groups = Object.values(w.record()).map((c) => c.leader.pid), before = await table();
-  assert.ok((await w.alive()).length >= 7);
+  await until(async () => (await w.alive()).length >= 7, "grandchildren"); // five applications and two of their own
   it.child.kill("SIGKILL");
   await until(async () => (await w.alive()).length === 0 && !isAlive(w.host(), await table()), "everything gone");
   const now = await table(), started = [...now.values()].filter((p) => p.uid === uid && !before.has(p.pid) && groups.includes(p.pgid));
@@ -381,6 +381,9 @@ def read(until, limit):
             out += data
             if until and until in out: return
 read(b"Ready after", 20)
+for _ in range(200): # the stand-in applications may still be starting
+    if len([l for l in open(os.environ["EVENTS"]) if " ran " in l]) >= 5: break
+    time.sleep(0.05)
 if sys.argv[1] == "ctrl-c":
     os.write(fd, b"\\x03"); read(None, 15)
 elif sys.argv[1] == "close": os.close(fd)
@@ -392,10 +395,10 @@ if sys.argv[1] == "ctrl-c":
     print("EXIT", os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
 `;
 function terminal(w, action, command) {
-  const child = spawn("python3", ["-c", PTY, action, ...command], { stdio: ["ignore", "pipe", "inherit"] });
+  const child = spawn("python3", ["-c", PTY, action, ...command], { stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, EVENTS: join(w.dir, "events.log") } });
   let output = "";
   child.stdout.on("data", (d) => { output += d; });
-  return new Promise((resolve) => child.once("exit", () => resolve(output)));
+  return new Promise((resolve) => child.once("close", () => resolve(output)));
 }
 const startCommand = (w) => [process.execPath, fileURLToPath(new URL("./fake-engine.mjs", import.meta.url)), "start", w.dir];
 

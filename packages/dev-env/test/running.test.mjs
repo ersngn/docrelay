@@ -206,11 +206,12 @@ test("L5: a second start is a success only when the environment is ready", async
   first.child.kill("SIGTERM");
   await first.exit;
   w.set({ faults: {} });
+  w.clear();
   const running = await w.ready();
   const third = w.command("start");
   assert.equal(await third.exit, 0, third.output);
   assert.match(third.output, /already runs[\s\S]*ready/);
-  assert.equal(w.events().filter((e) => /^api ran/.test(e)).length, 2);
+  assert.equal(w.events().filter((e) => /^api ran/.test(e)).length, 1); // the third command started nothing
   await stopped(w, running);
 });
 

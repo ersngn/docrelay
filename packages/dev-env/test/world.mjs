@@ -45,11 +45,19 @@ export function createWorld(t, initial = {}) {
       const it = { child, pid: child.pid, output: "" };
       child.stdout.on("data", (d) => { it.output += d; });
       child.stderr.on("data", (d) => { it.output += d; });
-      it.exit = new Promise((resolve) => child.once("exit", (code, signal) => resolve(code ?? signal)));
+      it.exit = new Promise((resolve) => child.once("close", (code, signal) => resolve(code ?? signal))); // "close", not "exit": only then all output was read
       started.push(it);
       return it;
     },
-    async ready(options) { const it = world.command("start", options); await until(() => /Ready after/.test(it.output) || it.child.exitCode !== null, "ready"); assert.match(it.output, /Ready after/); return it; },
+    async ready(options) {
+      const it = world.command("start", options);
+      await until(() => /Ready after/.test(it.output) || it.child.exitCode !== null, "ready");
+      assert.match(it.output, /Ready after/);
+      // The stand-in checks do not wait for the stand-in applications, which may still be starting on a busy computer.
+      const leaders = Object.entries(world.record()).filter(([name]) => ["api", "worker", "portal", "marketing", "edge"].includes(name));
+      await until(() => leaders.every(([name, { leader }]) => world.events().includes(`${name} ran ${leader.pid}`)), "applications running");
+      return it;
+    },
     /** Every process of the recorded groups, plus stand-in applications of this world anywhere. */
     async alive({ assertOnly = true } = {}) {
       // `assertOnly` also counts members of a recorded group whose leader is gone: they may be ours, so they are never signalled here.

@@ -882,7 +882,7 @@ internal virtual disk is not visible from outside, and its folder on macOS is no
 
 ## 14. Implementation evidence
 Implemented 2026-12-22 on branch `task/DEVX-01-T02-dev-lifecycle`, baseline main `e21f6f95797a6f9168257e33ddecc95d5b2d758f`. **Delivered code: `2ed21b60b439c491112eac1e2fb666f125190986`**; later commits change
-this note only. Machine: owner's Mac (arm64, 16 GB), macOS, Node.js 26.13.1, pnpm 9.15.9, .NET SDK 10.0.405, Docker 29.3.1, Compose 5.1.1, trusted development certificate.
+tests and this note only. Machine: owner's Mac (arm64, 16 GB), macOS, Node.js 26.13.1, pnpm 9.15.9, .NET SDK 10.0.405, Docker 29.3.1, Compose 5.1.1, trusted development certificate.
 
 ### 14.1 Acceptance criteria
 | AC | State | Proof |
@@ -1053,6 +1053,13 @@ should be restarted; its normal quit hung, so the remaining Docker process was e
 | Blockers and Majors after implementation | reviewers: 3 Blockers and 4 Majors in rounds 1–4 (counted once when both reported the same), none from round 5 on |
 | Duration | approval of revision 4 at 15:44, first version for review 16:12, delivered code 19:45 (2026-12-22, local time; includes about 80 minutes of waiting for decisions) |
 | Rework after the first version for review | 10 commits, 3 h 33 min |
-| CI | not run yet when this note was committed; result and minutes are recorded in the pull request |
+| CI | run #431 on `dd681a0`: failed, see 14.10; later results and the minutes are recorded in the pull request |
 
 Results from a single task are anecdotal.
+
+### 14.10 CI
+**Run #431** (`dd681a0`): classification, hygiene, API contract, Portal, Marketing, UI and Identity end-to-end jobs passed. Two jobs failed:
+- **Three tests of `packages/dev-env` on Linux.** They depended on speed: the stand-in checks report "ready" before the stand-in applications have started, and one helper read a program's output before all of it had arrived. The product code was
+  not the cause and is unchanged. The helpers now wait for the applications and for the complete output. To find every such test, all lifecycle files were run with applications that start 0.7 s late; that showed two more, also corrected.
+- **`AccountAdmissionTests.PC_1`**, one of 4,180 .NET tests: at one moment it counted one waiting database session instead of two (`AccountAdmissionTests.cs:239`). This work changes no file below `src/`, `tests/` or `infra/`. No earlier run with this
+  failure was found among those looked at. The cause is **not proven**; the test was not changed. If it recurs, it needs its own investigation.
