@@ -70,8 +70,8 @@ async function start({ name, file, args, cwd, env }) {
  */
 async function stopGroup(entry, limit) {
   const { child, record } = entry;
-  // Recorded members that moved to another group are still ours; they are proven one by one.
-  const elsewhere = (now) => (record?.members ?? []).filter((m) => isAlive(m, now) && now.get(m.pid).pgid !== child.pid);
+  // Recorded members that moved to another group, and all of them after that clean-up, are proven one by one.
+  const elsewhere = (now) => (record?.members ?? []).filter((m) => isAlive(m, now) && (entry.cleaned || now.get(m.pid).pgid !== child.pid));
   const signal = async (name) => { signalOwnChild(child, name); const now = await table(); if (now) { if (!entry.cleaned) signalOrphans(child.pid, now, uid, name); for (const m of elsewhere(now)) signalRecorded(m, now, name); } };
   const gone = async () => { const now = await table(); return now !== null && (entry.cleaned || groupMembers(child.pid, now).length === 0) && elsewhere(now).length === 0; };
   await signal("SIGTERM");

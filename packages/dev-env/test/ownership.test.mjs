@@ -445,24 +445,27 @@ test("the process host: no program runs without a saved identity, and a failed w
 });
 
 test("the process host: a group number is no proof any more once the clean-up after the end is over", { skip: process.platform === "linux" }, async (t) => {
-  // The process list fails (a stand-in `ps`) while an application ends, so its entry stays. What then runs under its number is not signalled.
-  const w = createWorld(t), directory = join(w.dir, "host"), bin = join(w.dir, "bin"), broken = join(w.dir, "ps-fails"), mark = join(w.dir, "pid");
-  for (const dir of [directory, bin]) mkdirSync(dir);
-  writeFileSync(join(bin, "ps"), `#!/bin/sh\n[ -e "${broken}" ] && exit 1\nexec /bin/ps "$@"\n`, { mode: 0o700 });
-  const host = await startHost({ directory, limits: { edge: 300, web: 300, hosts: 300, orphans: 300 }, env: { PATH: `${bin}:${process.env.PATH}` } });
-  t.after(() => host.kill());
-  const child = `const c=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1e3)'],{stdio:'ignore'});require('fs').writeFileSync(${JSON.stringify(mark)},String(c.pid));process.on('SIGUSR2',()=>process.exit(0));setInterval(()=>{},1e3)`;
-  const { leader, exited } = await host.start({ name: "job", file: process.execPath, args: ["-e", child], cwd: "/", env: {} });
-  const pid = Number(await until(() => existsSync(mark) && readFileSync(mark, "utf8"), "member"));
-  t.after(() => { try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } });
-  writeFileSync(broken, "");
-  process.kill(leader.pid, "SIGUSR2");
-  await exited;
-  rmSync(broken);
-  assert.ok(w.json(join(directory, "processes.json")).children.job, "the entry stays");
-  await host.stop(["job"], 300);
-  assert.equal((await table()).get(pid)?.pgid, leader.pid, "left alone; the supervisor reports it");
-  await host.close();
+  // The process list fails (a stand-in `ps`) while an application ends, so its entry stays. Afterwards only a recorded member is ended.
+  for (const recorded of [false, true]) {
+    const w = createWorld(t), directory = join(w.dir, "host"), bin = join(w.dir, "bin"), broken = join(w.dir, "ps-fails"), mark = join(w.dir, "pid");
+    for (const dir of [directory, bin]) mkdirSync(dir);
+    writeFileSync(join(bin, "ps"), `#!/bin/sh\n[ -e "${broken}" ] && exit 1\nexec /bin/ps "$@"\n`, { mode: 0o700 });
+    const host = await startHost({ directory, limits: { edge: 300, web: 300, hosts: 300, orphans: 300 }, env: { PATH: `${bin}:${process.env.PATH}` } });
+    t.after(() => host.kill());
+    const child = `const c=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1e3)'],{stdio:'ignore'});require('fs').writeFileSync(${JSON.stringify(mark)},String(c.pid));process.on('SIGUSR2',()=>process.exit(0));setInterval(()=>{},1e3)`;
+    const { leader, exited } = await host.start({ name: "job", file: process.execPath, args: ["-e", child], cwd: "/", env: {} });
+    const pid = Number(await until(() => existsSync(mark) && readFileSync(mark, "utf8"), "member"));
+    t.after(() => { try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } });
+    if (recorded) await host.refresh();
+    writeFileSync(broken, "");
+    process.kill(leader.pid, "SIGUSR2");
+    await exited;
+    rmSync(broken);
+    assert.ok(w.json(join(directory, "processes.json")).children.job, "the entry stays");
+    await host.stop(["job"], 300);
+    assert.equal((await table()).get(pid)?.pgid, recorded ? undefined : leader.pid, recorded ? "proven by its record: ended" : "left alone; the supervisor reports it");
+    await host.close();
+  }
 });
 
 test("ownership is read from the records only: open runs first, then the latest engine, then nothing", (t) => {
