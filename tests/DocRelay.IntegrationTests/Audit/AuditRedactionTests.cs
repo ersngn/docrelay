@@ -16,12 +16,13 @@ namespace DocRelay.IntegrationTests.Audit;
 
 /// <summary>
 /// U01-T03 RX-1 / API-26 (U01 design §1 criterion 2, §8 RX-1; OD-U01-7): synthetic sentinels in every field the audit producers
-/// handle (workspace name, contact name, email and external reference, template name, description, field key and label, and the
-/// idempotency keys) and in every filter of <c>listActivity</c>, plus sentinel-valued fields of refused <c>AuditRequested</c>
-/// payloads. The production API and the real Worker log at Trace (so Debug is included; Microsoft.AspNetCore at its shipped
+/// handle (workspace name, contact name, email and external reference, template name and description, field keys, labels and
+/// help texts, choice option values and labels, and the idempotency keys), including the producers' 400, 409 and 5xx paths, and
+/// in every filter of <c>listActivity</c>, plus sentinel-valued fields of refused <c>AuditRequested</c> payloads. The production API and the real Worker log at Trace (so Debug is included; Microsoft.AspNetCore at its shipped
 /// Warning) with the EF Core command logs on. No sentinel may appear in an audit row, an audit event payload, an audit delivery
 /// job or inbox row, a successful list response, a 4xx or 5xx problem body, or any log message, structured field, exception or
-/// scope. Every sentinel contains <see cref="Marker"/>, so a partial copy is found too. Synthetic data only.
+/// scope. Every sentinel contains <see cref="Marker"/>, so a partial copy is found too; an encoded copy (base64, hex, URL
+/// encoding) would not be (a known limit of a text scan). Synthetic data only.
 /// </summary>
 public sealed class AuditRedactionTests(PostgresFixture fixture) : IAsyncLifetime
 {
@@ -35,6 +36,7 @@ public sealed class AuditRedactionTests(PostgresFixture fixture) : IAsyncLifetim
     private const string TemplateDescription = "Sentinel description qavrix";
     private const string FieldKey = "sentinel_qavrix";
     private const string FieldLabel = "Sentinel label Qavrix";
+    private const string HelpText = "Sentinel help text qavrix";
     private const string KeyPrefix = "u01-sentinel-qavrix-";
 
     /// <summary>A well-formed action code that passes validation and reaches the database as a query parameter.</summary>
@@ -58,15 +60,28 @@ public sealed class AuditRedactionTests(PostgresFixture fixture) : IAsyncLifetim
     {
         var settings = TemplateTestKit.AdmissionSettings();
         settings["Logging:LogLevel:Default"] = "Trace";
-        settings["Logging:LogLevel:Microsoft.AspNetCore"] = "Warning";
+        settings["Logging:LogLevel:Microsoft.AspNetCore"] = ShippedAspNetCoreLevel();
         _kit = await AuditTestKit.CreateAsync(fixture, nameof(AuditRedactionTests), services =>
         {
+            services.RemoveAll<ILoggerProvider>(); // the captures are the only sinks (no Trace output on the console)
             services.AddSingleton<ILoggerProvider>(_apiLogs);
             services.AddSingleton<ILoggerProvider>(_scopes);
         }, settings);
     }
 
     public ValueTask DisposeAsync() => _kit.DisposeAsync();
+
+    /// <summary>
+    /// The API's shipped level for <c>Microsoft.AspNetCore</c> (read, not assumed; design D-16 pattern). That category is the only
+    /// one below Trace here; at Information it would log the request line with the caller's own query string.
+    /// </summary>
+    private static string ShippedAspNetCoreLevel()
+    {
+        using var shipped = JsonDocument.Parse(File.ReadAllText(Path.Combine(PostgresFixture.RepositoryRoot(), "src", "Hosts", "DocRelay.Api", "appsettings.json")));
+        var level = shipped.RootElement.GetProperty("Logging").GetProperty("LogLevel").GetProperty("Microsoft.AspNetCore").GetString()!;
+        Assert.Equal("Warning", level);
+        return level;
+    }
 
     /// <summary>
     /// RX-1, success path: every emitter runs through the real API with sentinel inputs (all 14 catalog actions are recorded) and
@@ -101,6 +116,7 @@ public sealed class AuditRedactionTests(PostgresFixture fixture) : IAsyncLifetim
 
         await ContactsAsync(browser);
         await TemplatesAsync(browser);
+        var failures = await ProducerFailuresAsync(browser);
 
         await DrainAsync(worker);
 
@@ -113,6 +129,7 @@ public sealed class AuditRedactionTests(PostgresFixture fixture) : IAsyncLifetim
             ("audit inbox rows", await TextAsync("SELECT row_to_json(i)::text FROM messaging.inbox_messages i WHERE consumer = 'audit.recorder'")),
         };
         Assert.All(stored, static s => Assert.NotEmpty(s.Text)); // otherwise the scan would prove nothing
+        stored.AddRange(failures);
 
         var listed = 0;
         foreach (var workspace in new[] { _kit.WorkspaceId, second })
@@ -175,6 +192,7 @@ public sealed class AuditRedactionTests(PostgresFixture fixture) : IAsyncLifetim
         }
 
         // 5xx: the read reaches the database with the sentinel filter as a parameter and fails there (test-only revoke, restored).
+        var beforeFault = _apiLogs.Events.Count;
         await Admin.ExecAsync(_kit.Db, "REVOKE SELECT ON audit.audit_events FROM docrelay_app");
         try
         {
@@ -218,10 +236,62 @@ public sealed class AuditRedactionTests(PostgresFixture fixture) : IAsyncLifetim
         Assert.All(bodies, static b => Assert.NotEmpty(b.Text));
         AssertNoSentinel(bodies.Concat(LogTexts()));
         AssertLiveCapture(worker: true);
-        Assert.Contains(_apiLogs.Events, static e => e.Level == LogLevel.Error && e.Exception is not null); // the 5xx reached the handler
+        // The 5xx came from the activity query itself, after the revoke: EF's failed-command event (20102) and its query failure
+        // carrying the database refusal on the audit table.
+        var afterFault = _apiLogs.Events.Skip(beforeFault).ToList();
+        Assert.Contains(afterFault, static e => e.Level == LogLevel.Error && e.Category == "Microsoft.EntityFrameworkCore.Database.Command" && e.EventId == 20102);
+        Assert.Contains(afterFault, static e => e.Level == LogLevel.Error && e.Category == "Microsoft.EntityFrameworkCore.Query"
+            && e.Exception is Npgsql.PostgresException { SqlState: "42501" } error && error.MessageText.Contains("audit_events", StringComparison.Ordinal));
     }
 
     // ------------------------------------------------------------------------------------------------ producers
+
+    /// <summary>A date field with a sentinel help text, and a single-choice field with sentinel option values and labels.</summary>
+    private static string[] Fields(string suffix) =>
+    [
+        "{\"fieldKey\":" + JsonSerializer.Serialize(FieldKey + suffix) + ",\"label\":" + JsonSerializer.Serialize(FieldLabel + suffix)
+            + ",\"helpText\":" + JsonSerializer.Serialize(HelpText + suffix) + ",\"isRequired\":true,\"position\":0,\"type\":\"date\",\"config\":{\"schemaVersion\":1}}",
+        "{\"fieldKey\":" + JsonSerializer.Serialize(FieldKey + "_choice" + suffix) + ",\"label\":" + JsonSerializer.Serialize(FieldLabel + " choice" + suffix)
+            + ",\"isRequired\":false,\"position\":1,\"type\":\"single_choice\",\"config\":{\"schemaVersion\":1,\"options\":["
+            + "{\"value\":\"sentinel_qavrix_a\",\"label\":\"Sentinel option Qavrix A\"},{\"value\":\"sentinel_qavrix_b\",\"label\":\"Sentinel option Qavrix B\"}]}}",
+    ];
+
+    /// <summary>
+    /// Producer failures with sentinel inputs: a validation 400, a duplicate 409, and a 5xx in the producer's own transaction
+    /// (test-only revoke of the outbox insert, restored), after which nothing of that request is recorded. Returns the bodies.
+    /// </summary>
+    private async Task<List<(string Where, string Text)>> ProducerFailuresAsync(SessionBrowser browser)
+    {
+        var path = $"/workspaces/{_kit.WorkspaceId:D}/contacts";
+        var bodies = new List<(string Where, string Text)>();
+        foreach (var (name, body, status) in new (string, Dictionary<string, object?>, HttpStatusCode)[]
+        {
+            ("contact 400", ContactTestKit.Body(email: ContactName, displayName: ContactName, externalRef: ContactRef), HttpStatusCode.BadRequest),
+            ("contact 409", ContactTestKit.Body(email: ContactEmail.ToUpperInvariant(), displayName: ContactName + " Dup"), HttpStatusCode.Conflict),
+        })
+        {
+            using var response = await browser.SendAsync(HttpMethod.Post, path, body, headers: Key(name.Replace(' ', '-')));
+            Assert.Equal(status, response.StatusCode);
+            bodies.Add((name, await response.Content.ReadAsStringAsync(Ct)));
+        }
+
+        var before = _apiLogs.Events.Count;
+        await Admin.ExecAsync(_kit.Db, "REVOKE INSERT ON messaging.outbox_messages FROM docrelay_app");
+        try
+        {
+            using var fault = await browser.SendAsync(HttpMethod.Post, path,
+                ContactTestKit.Body(email: "fault." + ContactEmail, displayName: ContactName + " Fault", externalRef: ContactRef + "-F"), headers: Key("c01-fault"));
+            Assert.Equal(HttpStatusCode.InternalServerError, fault.StatusCode);
+            bodies.Add(("contact 5xx", await fault.Content.ReadAsStringAsync(Ct)));
+        }
+        finally
+        {
+            await Admin.ExecAsync(_kit.Db, "GRANT INSERT ON messaging.outbox_messages TO docrelay_app");
+        }
+
+        Assert.Contains(_apiLogs.Events.Skip(before), static e => e.Level == LogLevel.Error && e.Exception is not null); // the fault was logged
+        return bodies;
+    }
 
     private async Task ContactsAsync(SessionBrowser browser)
     {
@@ -258,7 +328,7 @@ public sealed class AuditRedactionTests(PostgresFixture fixture) : IAsyncLifetim
         var path = $"/workspaces/{_kit.WorkspaceId:D}/templates";
         Guid id;
         using (var created = await browser.SendAsync(HttpMethod.Post, path,
-            new RawJson(TemplateTestKit.CreateBody(TemplateName, TemplateDescription, TemplateTestKit.Field(FieldKey, 0, FieldLabel))), headers: Key("t02-create")))
+            new RawJson(TemplateTestKit.CreateBody(TemplateName, TemplateDescription, Fields(""))), headers: Key("t02-create")))
         {
             Assert.Equal(HttpStatusCode.Created, created.StatusCode);
             id = (await WorkspaceTestKit.JsonAsync(created)).GetProperty("id").GetGuid();
@@ -279,7 +349,7 @@ public sealed class AuditRedactionTests(PostgresFixture fixture) : IAsyncLifetim
         }
 
         using (var replaced = await browser.SendAsync(HttpMethod.Put, $"{template}/draft",
-            new RawJson(TemplateTestKit.FieldsBody(TemplateTestKit.Field(FieldKey + "_2", 0, FieldLabel + " II"))), headers: IfMatch(await TagAsync($"{template}/draft"))))
+            new RawJson(TemplateTestKit.FieldsBody(Fields("_2"))), headers: IfMatch(await TagAsync($"{template}/draft"))))
         {
             Assert.Equal(HttpStatusCode.OK, replaced.StatusCode);
         }
