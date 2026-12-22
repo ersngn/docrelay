@@ -59,10 +59,12 @@ run and the Worker's own evidence.
 - **Several checkouts** share this one environment; only one can run it at a time. A database that a newer branch migrated is refused by an older one.
 - **A manual environment** (below) keeps running beside it: other project, ports, volume, keys and user secrets. Open manual portals on `127.0.0.1`, not on
   `localhost`: browsers share cookies between ports of the same host name.
-- **Whatever an application starts belongs to the environment** and ends with it: for example an editor that you open from Next.js's error page, unless that editor was already running.
+- **What an application starts belongs to the environment** and ends with it: for example an editor that you open from Next.js's error page, unless that editor was already running. A program that detaches
+  itself completely within seconds may stay.
 - **Logs** are in `~/.docrelay/dev/default.run/<n>/logs`, readable only by you. Port 3444 is internal; do not use it.
 - **Which Docker engine:** each run records the local engine it started on (address and the engine's own id) before it creates anything. Stop and status use that engine, also when
-  you have switched the Docker context since. Another engine is never searched or changed.
+  you have switched the Docker context since. Another engine is never searched or changed. (If the records were deleted, the engine that Docker selects is
+  asked; there, only containers with the random id of your saved state are stopped, and the result stays "unknown".)
 - **What a stop says** comes from looking at the processes and containers again at the very end: "Stopped." (nothing of this environment runs), "Not everything is stopped."
   (with the names of what runs) or "It is not known whether everything is stopped." (for example the recorded engine does not answer). Only the first can end with exit code 0, and
   a start that failed keeps exit code 1 even when it cleaned up completely. Unless everything was seen to be stopped, the run's record stays open and the next `pnpm dev:stop` continues.
@@ -148,6 +150,7 @@ Local development with synthetic data only. None of this is acceptable for a sha
 - **On a computer with several users,** another user could listen on port 3444 during the short moment in which Next.js restarts its server, and would then
   receive what the edge forwards: the edge key, session cookies and submitted passwords. The checks above do not prevent this: such a program can imitate the expected answers.
   It would also receive the edge key without any browser activity, because the regular check sends the key to the port. The key stays valid until the environment stops.
+- **Mailpit has no login.** On a computer with several users, every local user can read the inbox on port 18470, including verification links. Use synthetic addresses only.
 - **The database administrator's password** is visible to you through `docker inspect`, because the PostgreSQL image takes it as a variable.
 
 ## Doctor: check this computer (read-only)

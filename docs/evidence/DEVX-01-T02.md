@@ -1,7 +1,9 @@
 # DEVX-01-T02 — One-command local development environment
 
-**Status: HIGH-risk design, revision 4, approved by the owner on 2026-12-22 (section 12). Implementation in progress.**
-- **Authorization:** owner instruction of 2026-12-22: post-merge verification and design only.
+**Status: implemented; pull request open for the owner's review. This is a work package: it has no `progress.json` entry, and this file is its record.**
+- **Where to look:** sections 1–11 are the approved design, revision 4 (section 12). The owner's amendments during the implementation are in section 13 and take precedence. Results, reviews and open points are in
+  section 14.
+- **Authorization:** owner instructions of 2026-12-22: design, then implementation of revision 4 (section 12), then the amendments of section 13.
 - **Order:** the selector reports `NEXT N01`. The owner scheduled DEVX-01-T02 before N01; this overrides plan order only.
   No backlog or plan record changes.
 - **Risk level:** HIGH (owner decision): secret handling, TLS key use, a trusted-proxy edge, process control.
@@ -820,6 +822,8 @@ Decided by the owner on 2026-12-22, during the reviews of the implementation. Th
 | No proof for 60 s | orderly stop, exit code 1 |
 | The port answers without the key | immediate stop, exit code 1 |
 
+"At once" and "immediate" count from the moment a check notices it: up to about 10 seconds for a port that answers without the key, and at most 15 seconds until forwarding ends. This replaces the 15 seconds of §3.11.
+
 The lease is a time in a file of the run's folder. The edge treats a missing, unreadable, old or impossible (more than 15 s ahead) value as "no", so forwarding also ends when the
 supervisor hangs or is gone, or the file cannot be written. `dev:status` reads the same file. The positive check sends the key to the internal port itself, like the edge does.
 **Residual risk, wider than in revision 4:** a program that took over the port during a Next.js restart (§3.11) therefore receives the key within seconds, without any browser activity, and the key stays
@@ -835,17 +839,20 @@ failure or cancellation still decides the exit code; an incomplete or unknown en
 | Rule | How |
 |---|---|
 | The record says **where** to look | `lock.<n>` holds the Docker engine (local address and the engine's own id), the instance id and the state of the volume, written before anything is created. `processes.json` and `commands.json` name each process: the intention before the start, the identity right after it. A child waits at a gate until its identity is on disk |
-| Fresh answers say **what** runs | `outcome.mjs` asks exactly the recorded engine and the process list; the context of Docker does not matter |
+| Fresh answers say **what** runs | `outcome.mjs` asks exactly the recorded engine and the process list; the context of Docker does not matter. Only when no record exists at all, the engine that Docker selects is asked; containers there are stopped only if they carry the random id of the saved state, and the result stays "unknown" |
 | Engine identity | another id at the same address, a remote address, no answer, or a missing or foreign volume: "unknown", exit code 1, and nothing on that engine is stopped (with a missing volume on the right engine, our labelled containers are) |
-| Processes | a signal needs id, start time and user, or a group whose leader is proven; everything else is only reported |
+| Processes | a signal from a record needs id, start time and user, or a group whose leader is proven; everything else is only reported |
 | Closing | a record is closed only after a "stopped" conclusion. Otherwise it stays, and every later command continues with it |
-| Damaged or missing records | nothing is guessed: stop and status say "unknown", a start refuses a damaged record. When all records are gone, a start is possible, because it checks its ports and foreign database sessions first |
+| Damaged or missing records | nothing is guessed: stop and status say "unknown", a start refuses a damaged record. When all records are gone, a start is possible: it checks its ports and, twice, foreign database sessions, and prints a note. A leftover with neither can be missed (14.7) |
 | Updates | temporary file, `fsync`, rename, `fsync` of the folder. No secret is in a record |
+| While creating | the engine's id is compared again before and after the volume and the containers are created |
+| Hanging process host | ended by its recorded identity: by the supervisor 15 s after its own limits, by `dev:stop` after about two minutes. Its applications are then found through the record |
+| Process list | a signal to a **recorded** process needs a fresh list. The one exception, as in §3.6: the process host, and the supervisor for its Docker commands, signal their own direct child through its handle, and the rest of its group until the first clean-up after its end is over. Members of a group count as ours only while its recorded leader lives, or if they were recorded themselves |
 | One implementation | `outcome.mjs` for start, stop and status; `ending.mjs` for start and stop |
 
 **Full disk (owner decision):** writes for display never stop anything. The lock record, the process record and the key inventory must be written before something new starts, so a start ends in order. While
 running, the lease cannot be renewed, which suspends forwarding and ends the environment after 60 s. The shutdown needs no successful write. `dev:stop` works without its lock when the lock file cannot be
-created: no start can take the lock either, and all its actions may be repeated. Then the record stays open and the exit code is 1.
+created, for lasting errors only (full disk, no write access): no start can take the lock either, and all its actions may be repeated. It looks for a newer run before it stops containers and before it judges the end; if there is one, it ends that run like a normal `dev:stop`. The record stays open and the exit code is 1.
 **Limitation:** closing the record, and any start, need some free space.
 
 ### 13.3 Disk space (new check)
@@ -872,3 +879,180 @@ internal virtual disk is not visible from outside, and its folder on macOS is no
   reported as "NOT MET", never as passed. Every other 500 fails the suite.
 - **Proposed work package PORTAL-FIX-01** (needs its own authorization; order: DEVX-01-T02, PORTAL-FIX-01, N01): "Unsupported locale returns HTTP 500 behind HTTPS edge". Done when these
   addresses answer 404 with the approved not-found page behind HTTPS, the exception above is removed, and E6 passes.
+
+## 14. Implementation evidence
+Implemented 2026-12-22 on branch `task/DEVX-01-T02-dev-lifecycle`, baseline main `e21f6f95797a6f9168257e33ddecc95d5b2d758f`. **Delivered code: `2ed21b60b439c491112eac1e2fb666f125190986`**; later commits change
+this note only. Machine: owner's Mac (arm64, 16 GB), macOS, Node.js 26.13.1, pnpm 9.15.9, .NET SDK 10.0.405, Docker 29.3.1, Compose 5.1.1, trusted development certificate.
+
+### 14.1 Acceptance criteria
+| AC | State | Proof |
+|---|---|---|
+| AC1–AC3 | met | A1, A2, A7, A8, S1, S2; 14.4 and 14.5 |
+| AC4, AC5 | met | A7, A9, A10, K1, K2, S1–S11. A wrong role password or a missing email key can be noticed only after the containers have started, as designed; the applications and migrations have not |
+| AC6, AC7 | met | C1, L1–L5, P1–P12, `ownership.test.mjs`, `stopping.test.mjs`, A9, A11 |
+| AC8 | met | A12, GU10, GU14, X1 |
+| AC9 | met | §5.1; all seven requirements have the tests named there |
+| AC10 | **met except E6 and A13** | 14.4. E6 is not met: existing Portal defect, accepted by the owner (13.4). A13 (Safari) is open: the owner's manual check |
+
+### 14.2 Automated tests
+- **220 tests in `packages/dev-env`: 219 passed, 0 failed, 1 skipped** (P12, for Linux only; CI runs it). One other test runs on macOS only: "a group number is no proof any more". All 79 rows of section 7 for automated tests have at least one test that carries the row's id.
+- Tests were written before or together with the code. For the two findings of review round 4 the failing tests came first and were run against the unchanged code: both failed as described.
+- **Deliberate faults:** 196 single changes to the code, each in a throwaway copy; each must make a named test fail. **All 196 were caught** in the final round on the delivered code. Counter-check: the 140 different test selections used for this all pass in an unchanged copy. Along the way some faults were not caught at first; each led
+  to a stronger or new test.
+- **Repository checks:** 305 script tests, repository hygiene and the CI classification tests passed with all files tracked by Git.
+- **Really full disk:** besides the fault injection, stop, waiting window and recovery after a crash were run on a 40 MB disk image that was completely full. Everything ended, exit code 1, no
+  stack trace; with space again `dev:stop` closed the record. The owner's disk was not filled for this.
+
+### 14.3 What changed against the approved design
+Approved by the owner afterwards: section 13. Smaller differences, for the owner's information:
+| Topic | Design | Implementation |
+|---|---|---|
+| Order of checks | §3.4 | an own step "Database checks" comes before anything that changes an existing database; sessions and migrations are checked again directly before the Migrator |
+| Stopping containers | Compose command | `docker stop` by name, after comparing engine and instance label: needs no file and touches no other container |
+| Missing database | – | only the server's own answer counts; a query to the database `postgres` asks for it |
+| `dev:status` | uptime, log and phase per service | one address per service, the time since "ready", the log folder and notes |
+| Limits | §3.4 | containers up to 10 minutes; "Checks" has no limit of its own, each command in it has one |
+| SIGHUP | §3.9 | the same full stop as Ctrl+C |
+| Files | §6 | also `change`, `disk`, `ending`, `engine`, `execute`, `failure`, `gate`, `host-client`, `identity`, `infrastructure`, `lease`, `outcome`, `reader`, `recovery`, `runs`, `safety`, `signal`, `web`, `write`; no `processes.mjs` |
+| Controls of the real-service rows | A4: "Worker stopped", "API started from `/`"; A9: delete a row | not part of the suite. For A9 it asks for a marker that does not exist instead. That the Templates request needs the development configuration was seen in the design experiments (section 8), not in this suite |
+| Broken states in A10 | "each of S1–S11 on real volumes" | eight states and the lost volume; the others, for example the link (S9), only in the automated tests |
+| Edge key | run folder | in its `config` subfolder, which is removed at the end |
+
+### 14.4 Real services
+Complete run on the delivered code, on a disposable instance with its own project, ports, volume, state and copy of the checkout: **26 of 27 checks passed, 0 failed, E6 not met.**
+
+| Id | Result |
+|---|---|
+| A1 | every listener on loopback only |
+| A2 | Portal and Marketing, Turkish and English, trusted certificate, no override |
+| **E6** | **not met:** `/de/login` answers 500 instead of 404 (13.4) |
+| A3 | registration, email in Mailpit, verification, sign-in (tr, en); sign-out ends the session, the old cookie is refused |
+| A4 | workspace, audit entry written by the Worker, Templates request accepted (tr, en) |
+| A5 | `__Host-` cookies, Secure, HttpOnly; missing token and foreign origin refused; on port 3444 nine forged requests, several with real credentials, cookies and token, and an upgrade refused, nothing changed in the database |
+| A6 | hot reload through the edge; the browser never sees the key |
+| GU11 | real restart of Next.js's server: no direct request got past the guard |
+| GU13 | frozen Portal: forwarding suspended, 503, status 1; resumed after both proofs. No suspension in normal use |
+| A7 | stop and start: marker record, session, secrets and keys unchanged; build reused |
+| B3 | another Docker selection in the terminal: status and stop use the recorded engine |
+| A9 | supervisor killed; host killed; both killed; Portal silent for 60 s; database container stopped: marker, session, keys and volume unchanged after each |
+| A10 | eight broken states refused without any change; the volume and its content survive `docker compose down -v`; a lost volume is reported, not replaced (disposable instance only) |
+| A12 | no secret, key, emailed token or cookie in output, logs, arguments, environments, pages, scripts or build files |
+| A11 | all other containers, volumes, networks and listeners, user secrets, certificates and `~/.docrelay` unchanged |
+
+**Volume identity and content are proven separately:** identity by label and creation time, content by a marker workspace that is read back from the database after every restart, crash and Compose command.
+
+**Measurements** (this run). Conditions: the container images and NuGet packages were already on the Mac, so no download is included; the suite's C1 had interrupted the setup once before, so the measured cold start resumes it.
+Memory is the sum of resident sizes of all applications, so shared pages count more than once; the supervisor and Docker's own virtual machine are not included.
+| | Result |
+|---|---|
+| Cold start (setup with the .NET build) | **59.7 s**, of which the build 39.3 s, containers 6.3 s, Portal and HTTPS 7.2 s |
+| Warm start | **14.3 s** (another run under load: 40.2 s) |
+| Applications, peak | **2.7 GB** |
+| Applications, steady after the user flows | **2.2 GB** (1.3 to 2.2 GB in five runs) |
+| Containers | PostgreSQL 50 MiB, Mailpit 18 MiB |
+| Stop | about 3 s |
+
+### 14.5 Real default instance (decision O5)
+Once on the owner's Mac through `pnpm dev`, `pnpm dev:stop` and `pnpm dev:status`, synthetic data only:
+- First start, a real first setup, 58.3 s (.NET build 41.1 s; from the run's own `run.json`), later starts 14.6 s and 13.6 s. Product code as delivered (`3089e86`); only the acceptance suite changed afterwards.
+- Registration, email, verification, sign-in, workspace and the Worker's audit entry; then stop, start: marker, session, secrets, keys and volume identical; then Ctrl+C.
+- Everything else on the Mac was unchanged, including the manual environment `docrelay-c01-manual` and its folder.
+- **Kept as decided:** volume `docrelay-dev_postgres-data` and `~/.docrelay/dev/default`. The database holds two synthetic accounts and workspaces.
+- The first attempt of this run stopped at the audit entry. The Worker had written it; the check itself looked before the page was drawn. The same mistake explained waits of up to 77 s in
+  earlier suite runs. Corrected in both, then the run was completed.
+
+Output of a later start:
+```
+Starting the DocRelay development environment
+
+  Checks                          0.2 s
+  Note: Disk space: only 5.5 GB free; needs 3 GB, better 10 GB
+  Certificate                     0.0 s
+  Saved state                     0.0 s  existing
+  PostgreSQL and Mailpit          6.2 s
+  Database checks                 0.2 s
+  Database roles                  0.1 s
+  .NET build                      0.3 s  unchanged, reused
+  Migrations                      1.2 s
+  API                             1.3 s
+  Worker                          0.4 s
+  Portal and HTTPS                1.9 s
+  Marketing                       1.2 s
+  Final check                     0.3 s
+
+Ready after 13.6 s.
+
+  Portal      https://localhost:3443
+  Marketing   http://localhost:3401
+  Emails      http://127.0.0.1:18470
+  API         http://127.0.0.1:5480
+  Logs        ~/.docrelay/dev/default.run/3/logs
+
+Stop with Ctrl+C or pnpm dev:stop. Your data stays.
+
+Stopping ...
+Stopped. Your data stays.
+```
+
+### 14.6 Reviews
+`code-reviewer` and `security-reviewer`, independent and read-only, on the actual diffs.
+| Round | Head | Code review | Security review |
+|---|---|---|---|
+| 1 | `c2b0e2a` | 2 Blockers, 9 Minors | 1 Major (same as one Blocker), 8 Minors |
+| 2 | `1432a23` | 1 Major, 5 Minors | no Blocker or Major, 4 Minors |
+| 3 | `55ed799` | 1 Major, 2 Minors | 1 Major (a test that CI would reject), 1 Minor |
+| – | – | owner decision: one shared conclusion (13.2) | |
+| 4 | `b795692` | 1 Blocker, 1 Major, 3 Minors | 1 Major (same), 3 Minors |
+| – | – | owner decision: the run record owns the resources (13.2) | |
+| 5 | `320a5a3` | **no Blocker, no Major**, 6 Minors | **no Blocker, no Major**, 5 Minors |
+| 6 (fixes) | `d56cac5` | no finding above nit | no Blocker, no Major, 2 Minors |
+| 7 (fixes) | `8dd78df` | no finding above nit | no Blocker, no Major, 1 Minor |
+| 8 (fixes) | `7c053d6` | no Blocker, no Major, 1 Minor | no Blocker, no Major, the same Minor |
+| 9 (delivered code) | `2ed21b6` | delta correct, no Blocker or Major; 6 Minors in this note, corrected | no Blocker, Major or Minor in the code; corrections to this note and the guide, made |
+
+Findings that mattered, all fixed:
+- **Interrupted recovery lost the record of a crashed run;** unanswered Docker counted as stopped (round 1).
+- **A failed query was reported as "database missing",** with advice to start over (round 2).
+- **"Stopped" before the containers were examined** (round 3).
+- **After a switched Docker context, stop looked at the wrong engine and said "Stopped";** a run gave up its record although a process was left (round 4).
+
+**Found by an own test, not by a review:** `dev:stop` crashed with an internal error (exit code 2, records kept) when the process list stayed unreadable during a recovery, and it could then have used an outdated list for a
+SIGKILL. It was in the code since the first version. Fixed in `8dd78df`: without a fresh list nothing is signalled.
+
+### 14.7 Open points and known limits
+**For the owner to accept or schedule:**
+- **E6 / PORTAL-FIX-01** (13.4).
+- **A13:** sign in once with Safari.
+- A lock file that somebody deletes by hand while a newer one exists is not noticed.
+- Docker commands other than `up` are not in the run's record. They are short, but the supervisor enforces their time limit: after its crash one can go on until it ends by itself or its container stops.
+- After a start without any records of earlier runs, a leftover process that has neither a port nor a database session stays unnoticed, and a later stop can say "Stopped.". The start prints a note about it.
+- A helper process that moves to its own session within the first 15 seconds, before it was recorded, is neither known nor ended. No program of this environment is known to do that.
+- The names of applications that had to be killed are saved only when a run ends as "stopped". If it ended as "unknown" (Docker silent) or its record could not be written (full disk), `pnpm dev` exits 1 and says so, but a
+  later `dev:stop` that finds everything ended can exit 0.
+- If the process list fails for several seconds, "Had to be killed" can name a process that was in fact left alone; the exit code is 1 and the final look is right.
+
+**Accepted limits** (guide, "Security limits of the local environment"): forwarded headers on port 5480 (O6, local development only, no acceptance for a shared or production environment); programs of the same
+user; takeover of port 3444 during a restart of Next.js on a shared computer, now including the key without browser activity (13.1). Mailpit has no login, so on a shared computer every
+local user can read the synthetic emails with their links; it is the same in the manual environment.
+
+**Not verified:** a real second Docker engine (simulated; the real run used another selection in the terminal); Linux beyond the automated tests in CI; Safari.
+
+### 14.8 Incident during verification
+At 16:15 on 2026-12-22 an acceptance run, together with other work on an already 98 % full disk, used up the free space. Docker Desktop's virtual machine crashed and all containers stopped. The owner chose that it
+should be restarted; its normal quit hung, so the remaining Docker process was ended and Docker reopened.
+- **Nothing was lost:** all 16 other containers and 126 volumes were there afterwards. The containers `docrelay-c01-manual-*` and `docrelay-i01t04-verify-mailpit-1` came back by themselves.
+- **Still stopped,** because they have no restart rule: `t02t03-mail`, `t02t03-pg`, `docrelay-smoke-mail-1796825352`, `docrelay-smoke-pg-1796825352`, `docrelay-i01-1796709137`.
+- **Consequence:** the disk check (13.3), and the suite now needs 4 GB, watches the space and removes its own instance also when it is interrupted.
+
+### 14.9 Measurement (`DEVELOPMENT_WORKFLOW.md` §10)
+| | |
+|---|---|
+| Owner interactions | 8: design instruction; approval of revision 3 with conditions; answer on port 3444 (new design round); approval of revision 4; Docker restart; decisions after review round 3; decisions after round 4; owner prerequisites (SDK, certificate) |
+| Owner rounds that found a Blocker or Major | none so far |
+| Blockers and Majors before implementation | architect review: 10 Majors in round 1, none later |
+| Blockers and Majors after implementation | reviewers: 3 Blockers and 4 Majors in rounds 1–4 (counted once when both reported the same), none from round 5 on |
+| Duration | approval of revision 4 at 15:44, first version for review 16:12, delivered code 19:45 (2026-12-22, local time; includes about 80 minutes of waiting for decisions) |
+| Rework after the first version for review | 10 commits, 3 h 33 min |
+| CI | not run yet when this note was committed; result and minutes are recorded in the pull request |
+
+Results from a single task are anecdotal.
