@@ -132,5 +132,22 @@ Round 1, base `6ff6a71`, head `c82ebab`: `code-reviewer` (Sonnet) and `security-
 | `CreatedAt` as volume identity | Minor (security) | Deferred to the T02 design (section 6) |
 | Nits: `PATH` with `node_modules/.bin`, writable parent directories, invisible characters, import guard, `.DS_Store` | Nit | Fixed. URL passwords containing `@` or `/` are only partly redacted; no check prints URLs |
 
+Round 2, head `ac5d041`, same reviewers: **no open Blocker or Major**; both Majors confirmed closed.
+
+| Finding | Severity | Resolution |
+|---|---|---|
+| Permission problems got advice about Docker contexts and backups | Minor (security) | Fixed: own message naming the path, with `chmod` |
+| A linked `~/.docrelay` got a misleading message | Nit (both) | Fixed: named as a link |
+| An empty answer for the volume counted as described | Nit (security) | Fixed: FAIL |
+| Certificate version not used on Linux; two pnpm guards not asserted | Nit | Fixed |
+
+These last fixes came after round 2 and were checked by the tests and the main session's final diff review only.
+
+The security reviewer also asked for a run on the owner's machine to exercise the version check on a real certificate:
+the line is unchanged ("valid until 2027-03-31, but not trusted on this computer").
+
+**For the owner to accept:** with pnpm 10 or later, `pnpm dev:doctor` may let pnpm install the pinned version before the
+Doctor starts. `node packages/dev-env/src/cli.mjs` avoids this.
+
 ## 8. CI
-Pending.
+The CI result for the final head is reported in PR #105, because a commit cannot contain its own result.

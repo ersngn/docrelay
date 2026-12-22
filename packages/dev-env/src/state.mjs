@@ -14,6 +14,8 @@ import { pass, warn, fail } from "./report.mjs";
 const LABEL = "Saved local state";
 const RECOVER = `Do not delete anything. First check that Docker uses the same context as before ("docker context ls"). Then restore ~/${STATE_DIRECTORY} from your backup, or see "Doctor" in ${DOCS}.`;
 
+const RESTRICT = 'Do not delete anything. Take access away from other users with "chmod go-rwx" on the path named above.';
+
 const stat = (path) => { try { return lstatSync(path); } catch (error) { if (error.code === "ENOENT") return null; throw error; } };
 
 function readManifest(dir) {
@@ -29,27 +31,29 @@ function readManifest(dir) {
   return m?.schemaVersion === 1 && ["initializing", "ready"].includes(m.phase) && volumeOk && entriesOk ? m : null;
 }
 
-/** The first problem with the directory's content, or null. Names come from the validated manifest only. */
+/** The first problem as [detail, fix], or null. Names come from the validated manifest only. */
 function findProblem(dir, manifest, uid) {
   const isPrivate = (info) => (info.mode & 0o077) === 0 && (uid === undefined || info.uid === uid);
-  for (const parent of [join(dir, ".."), join(dir, "../..")]) {
-    if (lstatSync(parent).mode & 0o022) return "a directory above it can be changed by other users";
+  for (const [parent, name] of [[join(dir, "../.."), "~/.docrelay"], [join(dir, ".."), "~/.docrelay/dev"]]) {
+    const info = lstatSync(parent);
+    if (info.isSymbolicLink()) return [`${name} is a link`, "Do not delete anything. Use a real directory in its place, with the same content."];
+    if (info.mode & 0o022) return [`${name} can be changed by other users`, RESTRICT];
   }
-  if (!isPrivate(lstatSync(dir))) return "the state directory is accessible to other users";
-  if (!manifest) return "its manifest is missing or invalid";
+  if (!isPrivate(lstatSync(dir))) return [`~/${STATE_DIRECTORY} is accessible to other users`, RESTRICT];
+  if (!manifest) return ["its manifest is missing or invalid", RECOVER];
   for (const name of manifest.entries) {
     const path = join(dir, name);
     const info = stat(path);
     const usable = info?.isFile() ? info.size > 0 : info?.isDirectory() && isPrivate(info)
       && readdirSync(path).some((child) => { if (child.startsWith(".")) return false; const c = stat(join(path, child)); return c?.isFile() && c.size > 0; });
-    if (info && !info.isSymbolicLink() && !isPrivate(info)) return `"${name}" is accessible to other users`;
-    if (!usable) return `"${name}" is missing, empty or not a regular file or directory`;
+    if (info && !info.isSymbolicLink() && !isPrivate(info)) return [`~/${STATE_DIRECTORY}/${name} is accessible to other users`, RESTRICT];
+    if (!usable) return [`"${name}" is missing, empty or not a regular file or directory`, RECOVER];
   }
   return null;
 }
 
 export function checkState({ home, volume, uid }) {
-  const damaged = (detail) => ({ environment: "damaged", result: fail(LABEL, detail, RECOVER) });
+  const damaged = (detail, fix = RECOVER) => ({ environment: "damaged", result: fail(LABEL, detail, fix) });
   const undecided = (detail) => ({ environment: "unknown", result: warn(LABEL, detail, "Resolve the Docker findings, then run the Doctor again.") });
   const dir = join(home, STATE_DIRECTORY);
   try {
@@ -62,7 +66,7 @@ export function checkState({ home, volume, uid }) {
     }
     const manifest = readManifest(dir);
     const problem = findProblem(dir, manifest, uid);
-    if (problem) return damaged(`incomplete or unsafe: ${problem}`);
+    if (problem) return damaged(`incomplete or unsafe: ${problem[0]}`, problem[1]);
 
     const recorded = manifest.volume;
     if (volume.state === "unknown" || (volume.state === "present" && !volume.createdAt)) return undecided("complete, but the database volume could not be compared");

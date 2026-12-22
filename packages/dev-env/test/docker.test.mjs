@@ -90,4 +90,5 @@ test("an unreadable resource list is never treated as absent", async () => {
   const e = await inspect({ ...volumeListed, "docker volume inspect": fail() });
   assert.deepEqual(e.volume, { state: "present" }); // known to exist, although it could not be described
   assert.equal(statuses(e)["Docker resources"], "FAIL");
+  assert.equal(statuses(await inspect({ ...volumeListed, "docker volume inspect": reply("\n") }))["Docker resources"], "FAIL");
 });

@@ -45,7 +45,8 @@ test("macOS identity list: matching and valid sections", () => {
 
 test("Linux tool report", () => {
   const row = { Thumbprint: "A".repeat(40), X509SubjectAlternativeNameExtension: ["localhost"], ValidityNotBefore: "2026-03-31T14:25:07+03:00",
-    ValidityNotAfter: "2027-03-31T14:25:07+03:00", IsHttpsDevelopmentCertificate: true, IsExportable: true, TrustLevel: "Full" };
+    ValidityNotAfter: "2027-03-31T14:25:07+03:00", IsHttpsDevelopmentCertificate: true, IsExportable: true, Version: 6, TrustLevel: "Full" };
+  assert.equal(status(...parseToolReport(JSON.stringify([{ ...row, Version: 2 }]))), "FAIL");
   assert.equal(status(...parseToolReport(JSON.stringify([row]))), "PASS");
   assert.equal(status(...parseToolReport(JSON.stringify([{ ...row, TrustLevel: "None" }]))), "FAIL");
   assert.equal(status(...parseToolReport(JSON.stringify([{ ...row, TrustLevel: "Partial" }]))), "WARN");

@@ -36,6 +36,7 @@ test("pnpm: the running version comes from the user agent, otherwise from a netw
   assert.equal(direct.calls[0].env.COREPACK_ENABLE_NETWORK, "0");
   for (const prefix of ["npm_config_", "pnpm_config_"]) {
     assert.equal(direct.calls[0].env[`${prefix}manage_package_manager_versions`], "false");
+    assert.equal(direct.calls[0].env[`${prefix}pm_on_fail`], "ignore");
     assert.equal(direct.calls[0].env[`${prefix}registry`], "http://127.0.0.1:9/");
   }
   assert.equal((await checkPnpm(req, {}, fakeRun({ "pnpm --version": fail("missing", null) }).run)).status, "FAIL");

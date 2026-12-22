@@ -41,8 +41,16 @@ test("hidden files do not count as keys, and parents writable by others are refu
   assert.deepEqual(check(home, present), ["FAIL", "damaged"]);
   write(dir, "api-keys/key-2.xml");
   assert.equal(check(home, present)[0], "PASS");
-  chmodSync(join(home, ".docrelay"), 0o777);
-  assert.equal(check(home, present)[0], "FAIL");
+  chmodSync(join(home, ".docrelay"), 0o775); // what a plain mkdir gives with umask 002
+  const { result } = checkState({ home, volume: present, uid: process.getuid() });
+  assert.equal(result.status, "FAIL");
+  assert.match(result.detail, /~\/\.docrelay can be changed by other users/);
+  assert.match(result.fix, /chmod/);
+  assert.doesNotMatch(result.fix, /backup/);
+
+  const moved = tempDir(t);
+  symlinkSync(join(home, ".docrelay"), join(moved, ".docrelay"));
+  assert.match(checkState({ home: moved, volume: present, uid: process.getuid() }).result.detail, /~\/\.docrelay is a link/);
 });
 
 test("interrupted first setup", (t) => {

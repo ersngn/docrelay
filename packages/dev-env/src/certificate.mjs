@@ -73,6 +73,7 @@ export function parseToolReport(text) {
   if (!Array.isArray(rows)) return null;
   return rows.filter((r) => r?.IsHttpsDevelopmentCertificate === true).map((r) => ({
     id: String(r.Thumbprint), notBefore: Date.parse(r.ValidityNotBefore), notAfter: Date.parse(r.ValidityNotAfter),
+    outdated: r.Version < MINIMUM_VERSION,
     localhost: [r.X509SubjectAlternativeNameExtension].flat().includes("localhost"), hasKey: r.IsExportable === true,
     trust: { None: "none", Partial: "partial", Full: "full" }[r.TrustLevel] ?? "unknown",
   }));

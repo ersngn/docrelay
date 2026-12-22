@@ -82,14 +82,14 @@ export async function inspectDocker({ env, run, composeFile }) {
     if (found && found[1] !== PROJECT) conflicts.push(`${kind} ${wanted}`);
   }
   const exists = rows(volumes).some(([name]) => name === VOLUME);
-  const created = exists ? await docker("volume", "inspect", "--format", FORMATS.created, VOLUME) : null;
+  const createdAt = exists ? (await docker("volume", "inspect", "--format", FORMATS.created, VOLUME)).stdout.trim() : null;
   if (conflicts.length > 0) {
     results.push(fail("Docker resources", `not created by the ${PROJECT} project but using its names: ${conflicts.join(", ")}`,
       "Do not delete them: a volume may hold your only copy of its data. Find out what created them first."));
   } else if (exposed.length > 0) {
     results.push(fail("Docker resources", `reachable from other computers, not only from this one: ${[...new Set(exposed)].join(", ")}`,
       "Publish these containers' ports on 127.0.0.1 only."));
-  } else if (created && !created.ok) {
+  } else if (exists && !createdAt) {
     results.push(fail("Docker resources", "the database volume exists, but Docker could not describe it", "Run the Doctor again; restart Docker if this continues."));
   } else if (otherCheckout) {
     results.push(warn("Docker resources", `the ${PROJECT} containers were created from another checkout`, "Use that checkout, or stop its environment there first."));
@@ -97,6 +97,6 @@ export async function inspectDocker({ env, run, composeFile }) {
     results.push(pass("Docker resources", own > 0 ? `${own} ${PROJECT} container(s), no conflicts` : "no conflicts"));
   }
 
-  if (!created) return done({ state: "absent" });
-  return done(created.ok ? { state: "present", createdAt: created.stdout.trim() } : { state: "present" });
+  if (!exists) return done({ state: "absent" });
+  return done(createdAt ? { state: "present", createdAt } : { state: "present" });
 }
