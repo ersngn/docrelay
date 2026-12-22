@@ -116,11 +116,16 @@ export function ActivityLog({
     document.querySelector<HTMLElement>("[data-activity-log] [data-activity-results]")?.focus();
   }, [state.status]);
 
-  // "Show more": focus moves to the first newly shown entry (the button disappears on the last page); on failure, to retry.
+  // "Show more": focus moves to the first newly shown entry (the button disappears on the last page); on failure, to retry;
+  // when access is refused, to the results region (the list and the button are gone).
   useEffect(() => {
     const index = focusFrom.current;
     if (index === null || state.status === "loadingMore") return;
     focusFrom.current = null;
+    if (state.status === "forbidden") {
+      document.querySelector<HTMLElement>("[data-activity-log] [data-activity-results]")?.focus();
+      return;
+    }
     if (state.status === "failedMore") {
       document.querySelector<HTMLElement>("[data-activity-log] [data-retry-more]")?.focus();
       return;
@@ -321,7 +326,7 @@ function ActivityBody({
     return (
       <span className="flex flex-col gap-1" data-actor={key}>
         <span>{key === "you" ? copy.actor.you : copy.actor.types[key]}</span>
-        {key !== "you" && (entry.actorId === null ? <span className="text-dr-muted">{copy.actor.none}</span> : <IdDisclosure id={entry.actorId} label={copy.actor.fullId} />)}
+        {entry.actorId === null ? <span className="text-dr-muted">{copy.actor.none}</span> : <IdDisclosure id={entry.actorId} label={copy.actor.fullId} />}
       </span>
     );
   };

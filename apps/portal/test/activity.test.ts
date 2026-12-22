@@ -159,16 +159,33 @@ test("an answer for an older query is dropped; pages merge by id without duplica
   assert.equal(state.nextCursor, null);
   assert.equal(mergeById([entry()], [entry({ outcome: "failure" })])[0]!.outcome, "success", "the first copy of an immutable entry stays");
   assert.deepEqual([acceptFailure(state, state.generation, true).status, acceptFailure(state, state.generation, true).restart], ["failedMore", false]);
-  assert.equal(acceptFailure(state, state.generation, false, "forbidden").status, "forbidden");
-  assert.equal(acceptFailure(state, state.generation, true, "forbidden").status, "forbidden");
-  assert.equal(acceptFailure(state, state.generation, false, "notFound").status, "forbidden");
-  // A later page's 404 (the gateway refuses shapes with 404 too) is a load failure, not lost access (security review N-2).
-  assert.equal(acceptFailure(state, state.generation, true, "notFound").status, "failedMore");
+  // A transient failure of a later page keeps what was shown and offers a retry.
+  const transient = acceptFailure(state, state.generation, true);
+  assert.deepEqual([transient.items.length, transient.status], [2, "failedMore"]);
+  // 403 and 404 fail closed for the first and for later pages alike: entries and cursor are dropped (U01-T02-R1).
+  for (const kind of ["forbidden", "notFound"] as const) {
+    for (const append of [false, true]) {
+      const refused = acceptFailure({ ...state, nextCursor: "p2" }, state.generation, append, kind);
+      assert.deepEqual([refused.status, refused.items, refused.nextCursor, refused.restart], ["forbidden", [], null, false], `${kind} append=${append}`);
+    }
+  }
   // A refused cursor: the retry restarts the query from the first page (review m1).
-  const refused = acceptFailure(state, state.generation, true, "invalidCursor");
-  assert.deepEqual([refused.status, refused.restart], ["failedMore", true]);
-  assert.equal(startQuery(refused, NO_FILTER).restart, false);
+  const badCursor = acceptFailure(state, state.generation, true, "invalidCursor");
+  assert.deepEqual([badCursor.status, badCursor.restart, badCursor.items.length], ["failedMore", true, 2]);
+  assert.equal(startQuery(badCursor, NO_FILTER).restart, false);
   assert.equal(acceptFailure(state, state.generation - 1, false).status, "ready");
+});
+
+test("a 404 while paging after a successful first page hides every entry shown before (U01-T02-R1)", () => {
+  let state = initialActivity();
+  state = acceptPage(state, state.generation, { items: [entry()], nextCursor: "p2" }, false);
+  assert.deepEqual([state.status, state.items.length], ["ready", 1]);
+  state = startMore(state);
+  state = acceptFailure(state, state.generation, true, "notFound");
+  assert.equal(state.status, "forbidden");
+  assert.deepEqual(state.items, [], "no earlier audit entry stays");
+  assert.equal(state.nextCursor, null, "no cursor to page on with");
+  assert.equal(startMore(state), state, "nothing more can be requested");
 });
 
 test("only well-formed AuditView rows are accepted", () => {

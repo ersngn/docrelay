@@ -51,8 +51,14 @@ for (const locale of ["tr", "en"] as const) {
     const row = page.locator(CREATED);
     await expect(row).toHaveCount(1);
     await expect(row.getByRole("rowheader")).toHaveText(t.actions["workspace.created"]);
-    await expect(row.locator("[data-actor=you]")).toHaveText(t.actor.you);
-    await expect(row.locator("[data-id-disclosure]")).toHaveCount(1); // the resource id only; "You" carries no id
+    // "You", with the shortened actor id and its accessible full-id disclosure (U01-T02-R2).
+    const you = row.locator("[data-actor=you]");
+    await expect(you).toContainText(t.actor.you);
+    await expect(row.locator("[data-id-disclosure]")).toHaveCount(2); // the actor id and the resource id
+    await expect(you.locator("summary")).toContainText(t.actor.fullId);
+    await you.locator("summary").click();
+    await expect(you.locator("code")).toHaveText(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    await expect(you.locator("summary")).toContainText((await you.locator("code").textContent())!.slice(0, 8));
     await expect(row.locator("[data-outcome=success]")).toHaveText(t.outcomes.success);
     await expect(row).toContainText(t.resource.types.workspace);
     await expect(row.locator("time")).toHaveAttribute("datetime", /^\d{4}-\d{2}-\d{2}T/);
@@ -185,7 +191,7 @@ test("AC4 [en] states: loading, neutral actors, an unknown action, a denied entr
     ...Array.from({ length: 22 }, (_, i) => syntheticEntry(4 + i)),
   ];
   const second = [syntheticEntry(26), syntheticEntry(27)];
-  let mode: "list" | "fail" | "empty" | "forbidden" = "list";
+  let mode: "list" | "fail" | "empty" | "forbidden" | "goneOnMore" = "list";
   let release: (() => void) | null = null;
   const held = new Promise<void>((resolve) => (release = resolve));
   let firstAnswer = true;
@@ -201,6 +207,7 @@ test("AC4 [en] states: loading, neutral actors, an unknown action, a denied entr
     if (mode === "forbidden") return route.fulfill({ status: 403, contentType: "application/problem+json", body: JSON.stringify({ code: "FORBIDDEN" }) });
     if (mode === "empty") return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: [], nextCursor: null }) });
     const cursor = new URL(route.request().url()).searchParams.get("cursor");
+    if (mode === "goneOnMore" && cursor !== null) return route.fulfill({ status: 404, contentType: "application/problem+json", body: JSON.stringify({ code: "NOT_FOUND" }) });
     return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(cursor === "p2" ? { items: second, nextCursor: null } : { items: first, nextCursor: "p2" }) });
   });
 
@@ -243,7 +250,22 @@ test("AC4 [en] states: loading, neutral actors, an unknown action, a denied entr
   await expect(page.getByRole("heading", { name: t.empty.firstTitle })).toBeVisible();
   await shot(page, testInfo, "en-activity-first-use");
 
+  // A successful first page, then a 404 while paging (access lost; the gateway's refusal looks the same): every entry
+  // shown before is removed and the no-access state is shown (U01-T02-R1).
+  mode = "goneOnMore";
+  await page.locator("[data-refresh]").click();
+  await expect(rows).toHaveCount(25);
+  await page.locator("[data-load-more]").focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { name: t.failures.forbidden })).toBeVisible();
+  await expect(page.locator("[data-activity-row], [data-activity-card]")).toHaveCount(0);
+  await expect(page.locator("[data-load-more], [data-retry-more]")).toHaveCount(0);
+  await expect(page.locator("[data-activity-results]")).toBeFocused();
+
   // Access lost meanwhile (the API answers 403): nothing shown before stays visible.
+  mode = "list";
+  await page.locator("[data-refresh]").click();
+  await expect(rows).toHaveCount(25);
   mode = "forbidden";
   await page.locator("[data-refresh]").click();
   await expect(page.getByRole("heading", { name: t.failures.forbidden })).toBeVisible();

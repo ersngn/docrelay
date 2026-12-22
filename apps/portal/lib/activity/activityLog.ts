@@ -74,12 +74,14 @@ export function acceptPage(state: ActivityState, generation: number, page: { ite
 export type ActivityFailureKind = "forbidden" | "notFound" | "invalidCursor" | "other";
 
 /**
- * A failed page. Lost access (403, or 404 for the first page) hides what was shown. A 404 for a later page is a load failure
- * (the gateway also answers 404 for a request shape it refuses), and a refused cursor makes the retry restart the query.
+ * A failed page. 403 and 404 fail closed for the first page and for every later page alike (U01-T02-R1): the API answers
+ * 404 when workspace access is lost, and the gateway's 404 for a refused shape cannot be told apart from it, so the loaded
+ * entries and the cursor are dropped and the no-access state is shown. Any other failure keeps what was shown and offers a
+ * retry; a refused cursor makes that retry restart the query from the first page.
  */
 export function acceptFailure(state: ActivityState, generation: number, append: boolean, kind: ActivityFailureKind = "other"): ActivityState {
   if (generation !== state.generation) return state;
-  if (kind === "forbidden" || (kind === "notFound" && !append)) return { ...state, status: "forbidden", restart: false };
+  if (kind === "forbidden" || kind === "notFound") return { ...state, items: [], nextCursor: null, status: "forbidden", restart: false };
   return { ...state, status: append ? "failedMore" : "failed", restart: append && kind === "invalidCursor" };
 }
 
