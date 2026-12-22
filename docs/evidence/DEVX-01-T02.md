@@ -1,7 +1,6 @@
 # DEVX-01-T02 — One-command local development environment
 
-**Status: HIGH-risk design, revision 4, awaiting owner approval. Revision 3 was approved with conditions (section 12); revision 4
-changes only the internal Portal port's trust boundary (§3.11 and the places it names). Nothing in this note is implemented.**
+**Status: HIGH-risk design, revision 4, approved by the owner on 2026-12-22 (section 12). Implementation in progress.**
 - **Authorization:** owner instruction of 2026-12-22: post-merge verification and design only.
 - **Order:** the selector reports `NEXT N01`. The owner scheduled DEVX-01-T02 before N01; this overrides plan order only.
   No backlog or plan record changes.
@@ -720,7 +719,7 @@ O1–O5 were approved on 2026-12-22 for revision 3 (conditions in section 12).
 | O3 | Partial or undetermined certificate trust blocks the start | Approved |
 | O4 | Owner installs the SDK and establishes trust before final acceptance | Approved |
 | O5 | One final run of the real default instance; its state and volume stay | Approved |
-| **O6** | **New:** the API port `127.0.0.1:5480` keeps accepting forwarded headers from local programs (§3.11, residual risk) | **Open.** Recommendation: accept as a documented limit. Closing it needs a product change or a second guard mechanism; the reviewer agrees with accepting it |
+| **O6** | **New:** the API port `127.0.0.1:5480` keeps accepting forwarded headers from local programs (§3.11, residual risk) | Accepted for local development only, under the conditions in section 12 |
 
 ## 10. Risks and estimate
 - **Limits:** Linux gets the U tests in CI, not the real-service suite. Memory with both `next dev` servers is not measured yet (A1 does).
@@ -797,4 +796,12 @@ reviewer stated that they do not change the mechanism.
 **Implementation paused on the same day.** Checking the O1 condition before any code showed the gap described in §3.11. The owner chose a new design round: the
 edge-only guard is approved as the direction, limited to this trust boundary, with an architect review and a renewed approval before implementation.
 
-**Revision 4** (this commit): pending.
+**Revision 4 approved**, 2026-12-22: note commit `dcd5af576981e23e287e17a6a3821f87fe498f85`, baseline main
+`e21f6f95797a6f9168257e33ddecc95d5b2d758f`. O1–O5 and the conditions above stay in force. In addition:
+- **O6 accepted as a documented local-development limitation only:** loopback bindings, synthetic data, local Mailpit delivery, unchanged authentication,
+  authorization, CSRF, origin and cookie protections. It is no acceptance of an equivalent production or shared-environment risk. No second guard.
+- **Residual risks to document without claiming isolation:** programs running as the same operating-system user; takeover of the internal port during a
+  Next.js restart on shared computers.
+- **Fail closed:** losing the guard's verification stops the environment; "ready" needs both the refusal check and the positive check.
+- **Measurements:** cold and warm start, peak and steady memory.
+- **Prerequisites:** the owner reports SDK 10.0.405 and certificate trust as done; recheck in the implementation worktree.
