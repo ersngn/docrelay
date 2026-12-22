@@ -310,7 +310,7 @@ port is reported as a conflict.
 | API database path | one `POST /api/v1/auth/email/verify` with a malformed token answers 400 **and** the database shows a `docrelay_control` session with this run's id. The status alone proves nothing: a body that does not bind also answers 400, without touching the database (measured) |
 | Worker | process alive and a `docrelay_scheduler` session with this run's id. Email relay: with an empty `outbound-keys`, the log of this run must contain event 43002 `key_ring_unavailable`; that is the relay's last check, so it proves the other settings. With a key, a `docrelay_mailer` session with this run's id is required. Event 43001, any other reason, 43012 or silence is not ready |
 | Portal | `/tr/login` and `/en/login` through the edge: 200, matching `lang`, certificate verified with that certificate as the only authority |
-| Internal port closed | directly on 3444, without the key: a page, a CSRF request with forged HTTPS headers, and a WebSocket upgrade are all refused. Repeated by the monitor |
+| Internal port closed | directly on 3444, without the key: a page and a CSRF request with forged HTTPS headers get 403 **with the guard's exact text** (Next.js and the API have their own 403 answers), and an upgrade on `/_next/hmr` with the right `Origin`, which an unguarded server accepts (measured), is closed. Counterpart, once the edge runs: the same upgrade through the edge answers 101 |
 | Marketing | `/tr` and `/en`: 200, matching `lang` |
 
 - **Direct API checks (step 9)** go from the supervisor over loopback HTTP and act as the known proxy: with `X-Forwarded-Proto: https`, and for the
@@ -367,20 +367,36 @@ excludes that.
 - Anything else: 403 with a constant text and `Connection: close`; upgrades and `CONNECT` are closed without an answer. Pages and assets are refused
   as well, so nothing is served over plain HTTP any more.
 - The key header is removed from `rawHeaders`, `headers` and `headersDistinct` in every case. Next.js, its error overlay, the gateway and the API
-  never see it.
-- The file is read on the first request, so helper processes that serve nothing never hold the key. If it cannot be read, everything is refused.
+  do not see it.
+- The file is read on the first request, so helper processes that serve nothing never hold the key. If it cannot be read, everything is refused, also
+  requests from the edge.
 - The guard logs nothing and has no other function: no users, sessions, roles or options.
 
 **The guard does not replace a check.** HTTPS, origin, CSRF and cookie rules of Portal and API stay unchanged and still apply to requests with the key.
 
-**Verified, not assumed.** The guard depends on Node.js internals (event dispatch) and on Next.js passing `NODE_OPTIONS` to its server process. The start
-therefore proves the refusal (§3.8) before the edge opens. The monitor repeats it every 15 seconds, because Next.js can restart its server process. If a request without
-the key is ever answered with anything but the refusal, the environment stops and reports it. A closed port during a restart counts only as "degraded".
+**Verified, not assumed.** The guard depends on Node.js internals (event dispatch) and on Next.js passing `NODE_OPTIONS` to its server process, also
+when it restarts that process (measured: the first request after a restart was refused). The start proves the refusal (§3.8) before the edge opens. The
+monitor then does two things every 15 seconds:
+
+| Monitor request | Result | Meaning |
+|---|---|---|
+| directly, without the key | the guard's refusal | as designed |
+| | any other answer | boundary broken: the environment stops and reports it |
+| | port closed, or no answer within 5 s (compiling, restarting) | "degraded" |
+| through the edge, one cheap request | normal answer | as designed |
+| | refusal, error or no answer | "degraded": for example a restarted server that cannot read the key file refuses everybody while all processes live (measured) |
+
+A lost guard can therefore stay unnoticed for up to 15 seconds.
+
+**Never advertised:** the start summary and `dev:status` show only `https://localhost:3443` for the Portal. A conflict or breach message may name port 3444, but not
+as a link. The one exception is the Portal's own log file, where `next dev` writes its local address.
 
 **Development only:**
-- The guard is never imported by an application or package. Only `pnpm dev` sets `NODE_OPTIONS`, and only for its own `next dev` process.
-- It throws at load when `NODE_ENV` is `production`, so such a process does not start.
-- `next build`, `next start`, the CI jobs and deployments do not know it. No product file changes.
+- **The protection is where it is switched on:** only `pnpm dev` sets the option, and only for its own `next dev` process. No application, package, build script, CI
+  job or deployment refers to the guard, and no product file changes.
+- **If the option ever leaked elsewhere, it fails closed:** without the key-file variable the guard refuses to load; with `NODE_ENV=production`, checked at load
+  and again at the first request, it refuses every request. A check at load alone would not be enough, because `NODE_ENV` is still unset when `next start` loads
+  it (measured).
 
 **Exposure of the key:**
 
@@ -394,10 +410,17 @@ the key is ever answered with anything but the refusal, the environment stops an
 **Residual risk:**
 - **A malicious program running as the same operating-system user is not stopped.** It can read the key file, the saved secrets and the memory of these
   processes, or change the files that are executed. No local mechanism in this scope changes that.
-- **Other users of this computer** cannot read the key and are refused on 3444.
+- **Other users of this computer** cannot read the key file and are refused on 3444. But any local user can listen on 3444 while the Portal does not, for example
+  during a Next.js restart. The edge would then send that program the key, cookies and submitted passwords. The window is short, because the restarted
+  server fails on the busy port and the run stops. It matters only on computers with several users.
+- **Code inside the Portal's server process,** including its packages, is not given the key, but could read the file or the memory. It belongs to the
+  same-user risk.
 - **The API port has the same property and is not covered:** `127.0.0.1:5480` accepts forged forwarded headers from any program on this computer, because
-  the API's known proxy is `127.0.0.1`. This is the approved port and the existing trusted-proxy policy, and the same holds for every manual setup. Such a program still
-  needs valid account credentials. Closing it would need a product change (decision O6).
+  the API's known proxy is `127.0.0.1`. This is the approved port and the existing trusted-proxy policy, and the same holds for every manual setup. Such a program
+  can use the anonymous operations (register, resend, verify) and choose its own rate-limit group; signed-in operations still need valid credentials. It
+  could be closed only by a product change or by a second guard for .NET, which is more scope (decision O6).
+- The guard closes the plain-HTTP path and forged headers. It does not identify browsers: a local program with valid credentials can sign in through the
+  edge like anyone else.
 - Synthetic data only, so the value at risk is low.
 
 ## 4. Invariants and what enforces them
@@ -414,7 +437,7 @@ the key is ever answered with anything but the refusal, the environment stops an
 | I8 | The TLS key is never written by T02 | edge and its imports have no writing function | G2, A12 |
 | I9 | Every listener is on loopback | constants; listener check | G3, A1 |
 | I10 | Secrets are not in arguments, output, logs or environments (exception §5.4) | configuration files | X1, CF1, A12 |
-| I12 | The internal Portal port answers only requests with this run's edge key, and the key reaches neither Next.js, the API, a browser, a log nor an environment | guard, edge, start check, monitor | GU1–GU10, A5, A12 |
+| I12 | The internal Portal port answers only requests with this run's edge key, and the key reaches neither Next.js, the API, a browser, a log nor an environment | guard, edge, start check, monitor | GU1–GU14, A5, A6, A12 |
 | I11 | Resources outside the project `docrelay-dev` are never changed | exact command allowlist with the project name | G1, A11 |
 
 **Convention, not enforced:** the developer does not edit `~/.docrelay/dev` or change the containers by hand while the environment runs, and
@@ -482,7 +505,7 @@ data is lost, and is carried out by the developer. No command performs a recover
 | API | control and runtime passwords, verification key | `PGPASSFILE` with two entries; key in an isolated user-secrets file |
 | Worker | runtime, scheduler and mailer passwords | `PGPASSFILE` with three entries |
 | Edge | TLS key; edge key | reads .NET's file; reads the run's key file |
-| Portal | edge key | the guard reads the run's key file; the application code never receives it |
+| Portal | edge key | the guard reads the run's key file; the application code is not given it |
 | Marketing | none | – |
 
 - **Isolated user secrets:** ASP.NET Core in `Development` reads user secrets that every checkout shares. T02 points `APPDATA` to its own
@@ -505,7 +528,8 @@ same user.
   table in `CI_EXECUTION_POLICY.md`. The workflow file does not change.
 - **Limit:** T02 also relies on backend facts: setting names, event ids, migration folders and `UserSecretsId`. Its tests do not read those files, so
   a backend-only PR that changes one does not run them. The effect is safe: the start fails a readiness check instead of reporting ready. The real-service
-  suite must be run again after such a change.
+  suite must be run again after such a change, and after an upgrade of Next.js or Node.js. A version that no longer honours the guard stops the start instead
+  of opening the port.
 
 ## 6. Exact file changes
 
@@ -547,7 +571,7 @@ fail. Concurrency tests use barriers, not waiting times.
 | S9 | link in place of any checked directory | stop, nothing written | remove the link check |
 | S10 | empty state directory readable by others | stop, nothing written | check only when not empty |
 | S11 | parent, run or build directory owned by another user or writable by others | stop, nothing written | mode check only |
-| K1 | no email key recorded but rows in `outbound_messages`; API key lost after its check but before Marketing | stop, no new key file | remove the row check; record the inventory only at the end |
+| K1 | no usable email key file on disk but rows in `outbound_messages`; API key lost after its check but before Marketing | stop, no new key file | remove the row check; record the inventory only at the end |
 | K2 | email key file present but not recorded, message rows present | start succeeds, key recorded | decide from the manifest alone |
 | B1 | unchanged, changed, added, deleted input; other SDK | skip; build in every other case | stamp by commit id |
 | B2 | input edited while the build runs; build fails | next start builds | hash after the build |
@@ -593,7 +617,7 @@ fail. Concurrency tests use barriers, not waiting times.
 | E3 | upgrade: right path and origin; wrong path; wrong origin; client closes early | forwarded; refused; refused; both sides closed | drop the origin check |
 | E4 | upstream down, slow or closing early; client aborts | 502 or closed; no leaked socket; edge survives | remove the error handlers |
 | E5 | upstream sends HSTS | removed | pass it on |
-| E6 | `/` and a guarded page without a session | redirect stays on `https://localhost:3443` | rewrite `Location` to 3444 |
+| E6 | `/`, a guarded page without a session, and `/de/login` (rewritten by the Portal) | redirect stays on `https://localhost:3443`; bilingual 404 page, no 403 or 502 | rewrite `Location` to 3444 |
 | E7 | `Connection: x-forwarded-proto`; repeated `Host` | edge values reach the Portal; refused | forward `Connection` unchanged |
 
 ### Internal Portal port (revision 4)
@@ -605,9 +629,12 @@ fail. Concurrency tests use barriers, not waiting times.
 | GU4 | right key: handler inspects `headers`, `headersDistinct`, `rawHeaders` | key absent in all three, every other header unchanged | delete it from `headers` only |
 | GU5 | client sends the key header to the edge: any spelling, repeated, named in `Connection`, on requests and upgrades | upstream sees exactly one, the edge's | append instead of replace |
 | GU6 | key file missing, empty, unreadable, removed before the first request | everything refused | pass when the file is missing |
-| GU7 | guard not loaded; guard lost after a server restart | edge never opens; environment stops | skip the start check; skip the monitor check |
-| GU8 | `NODE_ENV=production`; search of `apps/`, other packages, workflow and build scripts for the guard, its variable and its header | process does not start; no reference | import the guard in an app |
+| GU7 | guard not loaded, also with a server that answers its own 403 and closes upgrades on unknown paths; guard lost while running | edge never opens; environment stops | accept any 403; probe another path than `/_next/hmr`; skip the monitor check |
+| GU8 | `NODE_ENV=production` at load, and set only after load; key-file variable missing; search of `apps/`, other packages, workflow and build scripts for the guard, its variable and its header | refuses everything; does not load; no reference | check at load only; import the guard in an app |
 | GU9 | two runs; arguments and environments of all children; output and logs | different keys of 32 bytes; only the path visible | put the key in an environment |
+| GU12 | key file removed, then the server restarted | everything refused; `dev:status` 1, never 0 | monitor without the request through the edge |
+| GU13 | port answers too slowly; port closed | "degraded", environment keeps running | treat a timeout as a breach |
+| GU14 | output of `pnpm dev`, its summary and `dev:status` | no address with port 3444 | print the internal address |
 | GU10 | upstream response, 403, 421, 502 and error texts | never contain the key or its header | echo the header in the 403 |
 
 ### Readiness, database, configuration and guards
@@ -637,7 +664,8 @@ fail. Concurrency tests use barriers, not waiting times.
 | A3 | registration, email in Mailpit, link opens the Portal address, verification, sign-in, sign-out, old cookie refused; TR and EN | reuse the cookie before sign-out: accepted |
 | A4 | workspace creation, then its audit entry visible: the Worker processed it; one signed-in Templates request is not answered 503 | Worker stopped: entry missing; API started from `/`: 503 |
 | A5 | cookies are `__Host-`, `Secure`, `HttpOnly`, invisible to scripts; missing token and foreign origin refused. Directly on 3444: Chromium gets no page; a program with forged headers and a real account's credentials cannot sign in, verify, create a workspace or open an upgrade | same requests through the edge: accepted |
-| A6 | hot reload of a Portal page through the edge (temporary edit in a scratch copy) | edge refuses upgrades: no reload |
+| GU11 | real `next dev` restarts its server (temporary change of `next.config.mjs` in a scratch copy) | restarted server without `NODE_OPTIONS`: refusal check fails |
+| A6 | hot reload of a Portal page through the edge with the guard active (temporary edit in a scratch copy); key absent in the browser's WebSocket headers | edge refuses upgrades: no reload |
 | A7 | stop and start: same user signs in, session valid, workspace present, secrets and keys unchanged, build skipped; `docrelay_mailer` session with the new run id | change one key byte: comparison fails |
 | A8 | second `pnpm dev`; `dev:status` in each state; `dev:stop` twice | – (exit codes are controlled by L4, L5, ST1) |
 | A9 | kill supervisor; kill host; kill both; stop the database container; then recover with data intact | delete one row: data check fails |
@@ -676,6 +704,10 @@ Throwaway containers, synthetic certificates and SDK 10.0.404 in a scratch copy;
 | Revision 4: guard in the real Portal dev server | page with key 200. Without key: page, asset, forged CSRF request, forged sign-in, wrong key, key twice and `Expect: 100-continue` all 403, stub API reached 0 times. Upgrade without key closed, with key 101 |
 | Revision 4: key exposure | not in the page, response headers, 27 scripts, 404 page, log, `.next` folder, nor in arguments or environments of the 3 processes; the stub API did not see the header |
 | Revision 4: implementation trap | Node.js builds `headers` and `headersDistinct` lazily from `rawHeaders`. Changing `rawHeaders` first crashed the server; both must be read before |
+| V-R1: Portal dev server without the guard | upgrade on `/_next/hmr` with the right origin: 101; on an unknown `/_next/` path: no answer |
+| V-R2: Next.js restarts its server process with the guard | new process id; first direct request after the restart refused with the guard's text; page and upgrade with the key work |
+| V-R3: key file removed before a restart | requests with the key refused as well, all processes alive |
+| V-R4: `next start` with a preloaded script | `NODE_ENV` unset at load |
 | Worker without an SMTP host | event 43001, with a scheduler session: the first design would have called it ready |
 
 ## 9. Owner decisions
@@ -688,7 +720,7 @@ O1–O5 were approved on 2026-12-22 for revision 3 (conditions in section 12).
 | O3 | Partial or undetermined certificate trust blocks the start | Approved |
 | O4 | Owner installs the SDK and establishes trust before final acceptance | Approved |
 | O5 | One final run of the real default instance; its state and volume stay | Approved |
-| **O6** | **New:** the API port `127.0.0.1:5480` keeps accepting forwarded headers from local programs (§3.11, residual risk) | **Open.** Recommendation: accept as a documented limit; closing it needs a product change |
+| **O6** | **New:** the API port `127.0.0.1:5480` keeps accepting forwarded headers from local programs (§3.11, residual risk) | **Open.** Recommendation: accept as a documented limit. Closing it needs a product change or a second guard mechanism; the reviewer agrees with accepting it |
 
 ## 10. Risks and estimate
 - **Limits:** Linux gets the U tests in CI, not the real-service suite. Memory with both `next dev` servers is not measured yet (A1 does).
@@ -736,7 +768,20 @@ The reviewer saw no need for a third round if only these corrections change. Rev
 **Still unproven until the acceptance runs:** a really trusted certificate, memory use with both `next dev` servers, the mailer session with a run id, and
 everything on SDK 10.0.405. Decision O5 is carried out only after W1 has passed.
 
-**Round 3, revision 4, focused on §3.11:** pending.
+**Round 3, revision 4 at `795199e`, focused on §3.11: ready for owner approval once V1–V6 are written into the note.** No Blocker, no Major. The reviewer confirmed
+the mechanism against the Next.js sources, unchanged policies, no ADR amendment, and that revision 3 carries N1–N4 correctly. All four requested
+reproductions (V-R1 to V-R4, section 8) gave the expected result, including V-R2, which was required before approval. The corrections below have not been reviewed again; the
+reviewer stated that they do not change the mechanism.
+
+| Finding (all Minor) | Resolution |
+|---|---|
+| V1 The refusal check could pass without the guard | Exact text; upgrade on `/_next/hmr`; counterpart through the edge (§3.8); GU7 |
+| V2 The monitor could report ready while the Portal refuses everybody | Second monitor request; timeouts; 15-second window (§3.11); GU12, GU13 |
+| V3 Production protection overstated | Reworded; second check; missing variable (§3.11); GU8 |
+| V4 Exposure statements inaccurate | Residual risk for other local users and for code in the server process (§3.11, §5.4) |
+| V5 "Never advertise the port" was lost | §3.11; GU14 |
+| V6 The real combination is tested only on request | GU11, extended A6; limit in §5.5 |
+| K1 wording; statements about O6 | Corrected |
 
 ## 12. Owner approval
 **Revision 3 approved with conditions**, 2026-12-22: note commit `8415ac2179df6823b6819495be12baffcbbceedf`, baseline main
@@ -752,4 +797,4 @@ everything on SDK 10.0.405. Decision O5 is carried out only after W1 has passed.
 **Implementation paused on the same day.** Checking the O1 condition before any code showed the gap described in §3.11. The owner chose a new design round: the
 edge-only guard is approved as the direction, limited to this trust boundary, with an architect review and a renewed approval before implementation.
 
-**Revision 4:** pending.
+**Revision 4** (this commit): pending.
