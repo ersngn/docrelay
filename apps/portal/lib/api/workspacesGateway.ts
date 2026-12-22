@@ -27,6 +27,9 @@ import {
  * ReplaceTemplateFields), with the same rules plus route-specific transport (lib/api/templateTransport.ts): field-list
  * bodies streamed up to 16 MiB, metadata bodies read up to 32 KiB, streamed responses with back-pressure, the API's
  * approved deadlines instead of 10 s, cancellation, and one gated read in flight per session.
+ * Since U01-T02 also ListActivity (`GET /workspaces/{id}/activity`, BUS-14; design U01 §5.7): GET only, with `limit`,
+ * `cursor`, `action`, `from` and `to` in their documented shapes. `collectionId` (K01) and `resourceId` (not used by the
+ * page) are not forwarded, so such a query is a 404 here.
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const UUID_TEXT = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
@@ -40,6 +43,11 @@ const IDEMPOTENCY_KEY = /^[\x21-\x7e]{16,120}$/;
 /** One strong entity tag (RFC 9110 etagc): no wildcard, no weak tag, no list. */
 const STRONG_ETAG = /^"[\x21\x23-\x7e]{1,128}"$/;
 const WORKSPACE_LOCATION = new RegExp(`^/api/v1/workspaces/${UUID_TEXT}$`);
+/** An action code as the API validates it (ListActivityValidator), bounded here only to keep the query small. */
+const ACTION_CODE = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/;
+const ACTION_MAX_LENGTH = 100;
+/** An RFC 3339 instant with an explicit offset, as the API accepts it. */
+const INSTANT = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,7})?(?:Z|[+-][0-9]{2}:[0-9]{2})$/;
 
 export type WorkspaceOperation =
   | { kind: "list"; query: string }
@@ -48,6 +56,7 @@ export type WorkspaceOperation =
   | { kind: "update"; id: string }
   | { kind: "settings.get"; id: string }
   | { kind: "settings.update"; id: string }
+  | { kind: "activity.list"; workspaceId: string; query: string }
   | { kind: "contacts.list"; workspaceId: string; query: string }
   | { kind: "contacts.create"; workspaceId: string }
   | { kind: "contacts.get"; workspaceId: string; contactId: string }
@@ -86,6 +95,14 @@ const CONTACT_LIST = {
   cursor: (v: string) => CURSOR.test(v),
   search: (v: string) => v.length <= SEARCH_MAX_LENGTH,
   archived: (v: string) => ARCHIVED.test(v),
+};
+
+const ACTIVITY_LIST = {
+  limit: (v: string) => LIMIT.test(v),
+  cursor: (v: string) => CURSOR.test(v),
+  action: (v: string) => v.length <= ACTION_MAX_LENGTH && ACTION_CODE.test(v),
+  from: (v: string) => INSTANT.test(v),
+  to: (v: string) => INSTANT.test(v),
 };
 
 function contactOperation(upper: string, workspaceId: string, rest: readonly string[], search: URLSearchParams): WorkspaceOperation | null {
@@ -162,6 +179,11 @@ export function workspaceOperation(method: string, segments: readonly string[], 
     if (upper === "GET") return { kind: "settings.get", id: workspaceId };
     if (upper === "PATCH") return { kind: "settings.update", id: workspaceId };
   }
+  // U01-T02 (BUS-14): listActivity, read only.
+  if (segments.length === 2 && segments[1] === "activity" && upper === "GET") {
+    const query = listQuery(search, ACTIVITY_LIST);
+    return query === null ? null : { kind: "activity.list", workspaceId, query };
+  }
   if (segments.length >= 2 && segments[1] === "contacts") return contactOperation(upper, workspaceId, segments.slice(1), search);
   if (segments.length >= 2 && segments[1] === "templates") return templateOperation(upper, workspaceId, segments.slice(1), search);
   return null;
@@ -180,6 +202,8 @@ function upstreamPath(operation: WorkspaceOperation): string {
     case "settings.get":
     case "settings.update":
       return `/api/v1/workspaces/${operation.id}/settings`;
+    case "activity.list":
+      return withQuery(`/api/v1/workspaces/${operation.workspaceId}/activity`, operation.query);
     case "contacts.list":
       return withQuery(`/api/v1/workspaces/${operation.workspaceId}/contacts`, operation.query);
     case "contacts.create":
@@ -222,6 +246,7 @@ const METHOD: Record<WorkspaceOperation["kind"], string> = {
   update: "PATCH",
   "settings.get": "GET",
   "settings.update": "PATCH",
+  "activity.list": "GET",
   "contacts.list": "GET",
   "contacts.create": "POST",
   "contacts.get": "GET",

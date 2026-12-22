@@ -36,7 +36,8 @@ const ITEMS: readonly BusinessNavItem[] = [
   { key: "contacts", path: "/contacts" },
   { key: "templates", path: "/templates" },
   { key: "automation", path: "/automation" },
-  { key: "activity", path: "/activity" },
+  // BUS-14 (U01-T02, OD-U01-2): Owner and Admin until K01 defines the scoped read for Member and Viewer.
+  { key: "activity", path: "/activity", roles: ["owner", "admin"] },
   { key: "exports", path: "/exports" },
   { key: "team", path: "/team" },
   // BUS-18: Owner; Admin views usage.
@@ -52,7 +53,7 @@ const ITEMS: readonly BusinessNavItem[] = [
  * Destinations that exist (owner decision D-13): only these are shown, so no item leads to a page that is not built yet.
  * A story that adds a route adds its key here. Role filtering still applies (presentation only).
  */
-const IMPLEMENTED: ReadonlySet<BusinessNavKey> = new Set<BusinessNavKey>(["home", "contacts", "templates", "billing", "settings"]);
+const IMPLEMENTED: ReadonlySet<BusinessNavKey> = new Set<BusinessNavKey>(["home", "contacts", "templates", "activity", "billing", "settings"]);
 
 export function businessNavigation(role: MembershipRole): BusinessNavItem[] {
   return ITEMS.filter((item) => IMPLEMENTED.has(item.key) && (!item.roles || item.roles.includes(role)));
