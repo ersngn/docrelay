@@ -1,0 +1,66 @@
+// Helpers around fake-engine.mjs: a temporary world, commands as real processes, and waiting for events instead of guessing times.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { groupMembers, processTable } from "../src/identity.mjs";
+import { run } from "../src/run.mjs";
+import { locations } from "../src/settings.mjs";
+import { INSTANCE } from "./fake-engine.mjs";
+
+const ENGINE = fileURLToPath(new URL("./fake-engine.mjs", import.meta.url));
+export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+export const table = () => processTable({ platform: process.platform, run });
+
+export async function until(check, what, limit = 20_000) {
+  for (const end = Date.now() + limit; Date.now() < end; await sleep(25)) { const value = await check(); if (value) return value; }
+  return assert.fail(`not in time: ${what}`);
+}
+
+export function createWorld(t, initial = {}) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "docrelay-world-")));
+  chmodSync(dir, 0o700);
+  const set = (change) => writeFileSync(join(dir, "world.json"), JSON.stringify({ ...JSON.parse(existsSync(join(dir, "world.json")) ? readFileSync(join(dir, "world.json"), "utf8") : "{}"), ...change }));
+  set(initial);
+  writeFileSync(join(dir, "events.log"), "");
+  const places = locations(dir, INSTANCE), started = [];
+  const world = {
+    dir, places, set,
+    read: () => JSON.parse(readFileSync(join(dir, "world.json"), "utf8")),
+    events: () => readFileSync(join(dir, "events.log"), "utf8").trim().split("\n").filter(Boolean),
+    clear: () => writeFileSync(join(dir, "events.log"), ""),
+    json: (path) => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; } },
+    current: () => { const n = Math.max(0, ...["1", "2", "3", "4", "5", "6", "7", "8", "9"].filter((x) => existsSync(join(places.run, `lock.${x}`))).map(Number)); return n; },
+    record: (n = world.current()) => world.json(join(places.run, String(n), "processes.json"))?.children ?? {},
+    host: (n = world.current()) => world.json(join(places.run, String(n), "host.json")),
+    info: (n = world.current()) => world.json(join(places.run, String(n), "run.json")) ?? {},
+    /** Runs a command as its own process, like a terminal does. */
+    command(name, { root, env } = {}) {
+      const child = spawn(process.execPath, [ENGINE, name, dir, ...(root ? [root] : [])], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...env } });
+      const it = { child, pid: child.pid, output: "" };
+      child.stdout.on("data", (d) => { it.output += d; });
+      child.stderr.on("data", (d) => { it.output += d; });
+      it.exit = new Promise((resolve) => child.once("exit", (code, signal) => resolve(code ?? signal)));
+      started.push(it);
+      return it;
+    },
+    async ready(options) { const it = world.command("start", options); await until(() => /Ready after/.test(it.output) || it.child.exitCode !== null, "ready"); assert.match(it.output, /Ready after/); return it; },
+    /** Every process of the recorded groups, plus stand-in applications of this world anywhere. */
+    async alive() {
+      const now = await table(), groups = new Set();
+      for (let n = 1; n < 10; n++) for (const { leader } of Object.values(world.record(n))) groups.add(leader.pid);
+      const ran = world.events().flatMap((e) => (/ ran (\d+)$/.exec(e) ? [Number(RegExp.$1)] : []));
+      return [...new Set([...[...groups].flatMap((g) => groupMembers(g, now).map((p) => p.pid)), ...ran.filter((pid) => now.has(pid))])];
+    },
+  };
+  t.after(async () => {
+    for (const it of started) if (it.child.exitCode === null && it.child.signalCode === null) it.child.kill("SIGKILL");
+    await sleep(50);
+    for (let i = 0; i < 100 && world.host() && (await table())?.get(world.host().pid)?.start === world.host().start; i++) await sleep(50);
+    for (const pid of await world.alive()) try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return world;
+}

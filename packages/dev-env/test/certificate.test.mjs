@@ -28,6 +28,13 @@ test("the best certificate decides; an expired one beside it does not", () => {
   assert.equal(status(cert({ notAfter: NOW - DAY }), cert({ trust: "none" }), cert({ id: "B".repeat(40) })), "PASS");
 });
 
+test("T1, T2: only a certificate that is certainly trusted may start; an early expiry warning may", () => {
+  const blocks = (c) => { const r = evaluateCertificates([c], NOW); return r.status === "FAIL" || r.blocksStart === true; };
+  assert.deepEqual([cert(), cert({ notAfter: NOW + 10 * DAY })].map(blocks), [false, false]);
+  for (const c of [{ trust: "none" }, { trust: "partial" }, { trust: "unknown" }, { notAfter: NOW - 1 }, { localhost: false }, { hasKey: false }, { outdated: true }]) assert.equal(blocks(cert(c)), true, JSON.stringify(c));
+  assert.equal(evaluateCertificates([cert({ trust: "none" }), cert({ id: "B".repeat(40) })], NOW).fingerprint, "B".repeat(40));
+});
+
 test("remediation is a command for the developer, never HTTP", () => {
   const r = evaluateCertificates([cert({ trust: "none" })], NOW);
   assert.match(r.fix, /dotnet dev-certs https --trust/);

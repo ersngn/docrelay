@@ -5,6 +5,7 @@
   "description": "Local development environment tooling (DEVX-01). Node.js built-ins only; never part of a production build.",
   "type": "module",
   "scripts": {
+    "acceptance": "node acceptance/run.mjs",
     "doctor": "node src/cli.mjs",
     "test": "node --test \"test/*.test.mjs\""
   }

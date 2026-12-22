@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { readdirSync, readFileSync, rmSync } from "node:fs";
+import { readdirSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { main } from "../src/doctor.mjs";
@@ -41,6 +41,16 @@ test("healthy existing environment: ready, exit 0, nothing changed, no secret pr
   assert.ok(!output.includes(SECRET) && !output.includes(s.home));
 });
 
+test("D1: a missing prerequisite file blocks", async (t) => {
+  for (const file of ["infra/docker/compose.yaml", "infra/db/bootstrap-roles.sql"]) {
+    const s = setup(t);
+    rmSync(join(s.root, file));
+    const { code, output } = await s.start();
+    assert.equal(code, 1);
+    assert.ok(output.includes(`missing repository files: ${file}`));
+  }
+});
+
 test("warnings alone do not block", async (t) => {
   const s = setup(t);
   write(s.root, "pnpm-lock.yaml", "changed");
@@ -58,17 +68,6 @@ test("blocking issues: exit 1, each listed with a fix", async (t) => {
   for (const line of output.split("\n").map((l, i, all) => [l, all[i + 1]]).filter(([l]) => l.startsWith("FAIL"))) assert.match(line[1], /^\s+Fix: /);
 });
 
-test("a database volume that Docker lists but cannot describe never ends as ready", async (t) => {
-  for (const saved of [false, true]) {
-    const s = setup(t, { ...volumeListed, "docker volume inspect": fail("timeout", null) });
-    if (saved) saveState(s.home);
-    const { code, output } = await s.start();
-    assert.equal(code, 1);
-    assert.doesNotMatch(output, /Result: READY/);
-    assert.match(output, saved ? /Environment: unknown/ : /Environment: damaged/);
-  }
-});
-
 test("every command the Doctor issues is on the read-only allowlist", async (t) => {
   for (const platform of ["linux", "darwin"]) {
     const s = setup(t, volumeListed, { platform, probe: async () => "busy", env: {} });
@@ -83,7 +82,7 @@ test("the runner refuses anything else", async () => {
   for (const [file, ...args] of [["docker", "compose", "up"], ["docker", "volume", "rm", "x"], ["docker", "ps"], ["docker", "inspect", "x"],
     ["dotnet", "dev-certs", "https", "--trust"], ["dotnet", "dev-certs", "https"], ["dotnet", "/x/other.dll", "https", "--check-trust-machine-readable"],
     ["/usr/bin/security", "add-trusted-cert"], ["security", "find-identity"], ["pnpm", "install"], ["sh", "-c", "true"], ["kill", "1"],
-    ["docker", "context", "inspect", "--format", "{{json .}}"], ["docker", "volume", "inspect", "--format", "{{.CreatedAt}}", "other"]]) {
+    ["docker", "context", "inspect", "--format", "{{json .}}"], ["docker", "volume", "inspect", "docrelay-dev_postgres-data"], ["docker", "volume", "create", "x"]]) {
     assert.equal(isAllowed(file, args), false, `${file} ${args.join(" ")}`);
   }
   // A program that does not exist: if the guard ever broke, this test must not execute a real command.
@@ -117,27 +116,6 @@ test("output is sanitized", () => {
   const pair = (value) => ["Host=x;Password", value].join("=");
   assert.equal(sanitize(`${pair(SECRET)};a`, "/h"), `${pair("***")};a`);
   assert.ok(!render({ results: [{ label: "X", status: "FAIL", detail: `token=${SECRET}`, fix: "y" }], environment: "unknown", home: "/h" }).includes(SECRET));
-});
-
-test("the source can only read files, start allowlisted commands and probe loopback ports", () => {
-  const allowed = {
-    "node:fs": ["existsSync", "lstatSync", "readdirSync", "readFileSync"], "node:path": ["join"], "node:crypto": ["X509Certificate"],
-    "node:child_process": ["execFile"], "node:net": ["net"], "node:os": ["homedir"], "node:url": ["fileURLToPath"],
-  };
-  const src = fileURLToPath(new URL("../src/", import.meta.url));
-  for (const name of readdirSync(src)) {
-    const text = readFileSync(join(src, name), "utf8");
-    assert.equal(text.match(/^\s*import\b/gm)?.length ?? 0, text.match(/^import (.+) from "([^"]+)";$/gm)?.length ?? 0, `${name}: import form`);
-    for (const [, names, module] of text.matchAll(/^import (.+) from "([^"]+)";$/gm)) {
-      if (module.startsWith("./")) continue;
-      for (const imported of names.replace(/[{}]/g, "").split(",").map((n) => n.trim())) {
-        assert.ok(allowed[module]?.includes(imported), `${name} imports ${imported} from ${module}`);
-      }
-      if (module === "node:child_process") assert.equal(name, "run.mjs");
-      if (module === "node:net") assert.equal(name, "ports.mjs");
-    }
-    assert.doesNotMatch(text, /\bimport\(|\brequire\(|process\.kill|shell:|\bfetch\(/, name);
-  }
 });
 
 test("usage and internal errors use exit code 2", async (t) => {

@@ -1,0 +1,41 @@
+// The Compose project and the volume of one instance.
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { PSQL } from "./change.mjs";
+import { inspectDocker } from "./docker.mjs";
+import { Stop } from "./failure.mjs";
+import { INSTANCE_LABEL } from "./settings.mjs";
+
+export const newInstanceId = () => randomUUID();
+
+/** @param endpoint the local Docker socket that was checked; every command is pinned to it */
+export function createInfrastructure({ instance, root, run, change, endpoint }) {
+  const env = { DOCKER_HOST: endpoint };
+  const inspect = () => inspectDocker({ env, run, instance });
+  return {
+    inspect,
+    /** Creates the volume and proves it is ours: Docker reports success for an existing volume without changing its label. */
+    async createVolume(instanceId) {
+      const created = await change("docker", ["volume", "create", "--label", `${INSTANCE_LABEL}=${instanceId}`, instance.volume], { env });
+      const { volume } = await inspect();
+      if (!created.ok || volume.state !== "present" || volume.instanceId !== instanceId) throw new Stop("The database volume could not be created as ours.", "Nothing was changed in an existing volume. Run pnpm dev:doctor.");
+    },
+    async up(configuration, seconds, signal) {
+      const reply = await change("docker", ["compose", "-p", instance.project, "-f", join(root, "infra/docker/compose.yaml"),
+        "-f", fileURLToPath(new URL("../compose.dev.yaml", import.meta.url)), "--env-file", join(configuration, "compose.env"),
+        "up", "-d", "--wait", "--wait-timeout", String(seconds), "postgres", "mailpit"], { env, timeout: (seconds + 20) * 1000, signal });
+      if (!reply.ok) throw new Stop("PostgreSQL and Mailpit did not become healthy.", `Look at: docker compose -p ${instance.project} logs. The database volume was not changed.`);
+    },
+    async stop() {
+      const reply = await change("docker", ["compose", "-p", instance.project, "stop", "--timeout", "30"], { env, timeout: 60_000 });
+      return reply.ok;
+    },
+    /** Runs SQL as the container's administrator over standard input; the text is never part of an error. */
+    async sql(text) {
+      const reply = await change("docker", ["exec", "-i", instance.containers[0], ...PSQL], { env, input: text, timeout: 30_000 });
+      if (!reply.ok) throw new Stop("A database query failed.", "Run pnpm dev:status; if PostgreSQL is not healthy, run pnpm dev:stop and pnpm dev again.");
+      return reply.stdout.trim().split("\n").filter(Boolean).map((line) => line.split("|"));
+    },
+  };
+}

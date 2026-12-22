@@ -5,7 +5,8 @@
 // directly from the SDK folder: it opens the certificate store (key included) in memory and is asked for a report only.
 import { X509Certificate } from "node:crypto";
 import { readdirSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { lookAt } from "./safety.mjs";
 import { SECURITY } from "./run.mjs";
 import { pass, warn, fail } from "./report.mjs";
 
@@ -23,7 +24,10 @@ export function evaluateCertificates(certificates, now) {
   return judged.sort((a, b) => rank[a.status] - rank[b.status])[0];
 }
 
-function judge(c, now) {
+/** For `pnpm dev`: only full trust may start. A warning about partial or undetermined trust carries `blocksStart`. */
+const judge = (c, now) => ({ ...decide(c, now), fingerprint: c.id });
+
+function decide(c, now) {
   if (!(now < c.notAfter)) return fail(LABEL, "the .NET development certificate has expired", TRUST);
   if (!(now >= c.notBefore)) return fail(LABEL, "the .NET development certificate is not valid yet", "Check this computer's date and time.");
   const until = new Date(c.notAfter).toISOString().slice(0, 10);
@@ -31,8 +35,8 @@ function judge(c, now) {
   if (!c.hasKey) return fail(LABEL, "the .NET development certificate has no usable private key", TRUST);
   if (c.outdated) return fail(LABEL, "the development certificate was made by an older .NET version, which .NET 10 does not accept", TRUST);
   if (c.trust === "none") return fail(LABEL, `valid until ${until}, but not trusted on this computer`, TRUST);
-  if (c.trust === "partial") return warn(LABEL, `valid until ${until}, but only some programs trust it`, `${TRUST} Then follow the hints it prints about OpenSSL and browser stores.`);
-  if (c.trust !== "full") return warn(LABEL, `valid until ${until}; trust could not be determined`, "Check it yourself: dotnet dev-certs https --check --trust");
+  if (c.trust === "partial") return { ...warn(LABEL, `valid until ${until}, but only some programs trust it`, `${TRUST} Then follow the hints it prints about OpenSSL and browser stores. Until then pnpm dev does not start.`), blocksStart: true };
+  if (c.trust !== "full") return { ...warn(LABEL, `valid until ${until}; trust could not be determined`, "Check it yourself: dotnet dev-certs https --check --trust. Until it is certain, pnpm dev does not start."), blocksStart: true };
   if (c.notAfter - now < 30 * DAY) return warn(LABEL, `trusted, but expires on ${until}`, "Renew it before then with dotnet dev-certs (see the documentation).");
   return pass(LABEL, `valid until ${until} and trusted`);
 }
@@ -91,9 +95,9 @@ function findTool(sdks) {
 }
 
 export async function checkCertificate({ platform, run, now, sdks }) {
-  const unknown = warn(LABEL, "the development certificate could not be checked", platform === "darwin"
+  const unknown = { blocksStart: true, ...warn(LABEL, "the development certificate could not be checked", platform === "darwin"
     ? "Run the Doctor again, or look for a trusted \"localhost\" certificate in Keychain Access."
-    : "Resolve a reported .NET SDK finding first, or check yourself: dotnet dev-certs https --check --trust");
+    : "Resolve a reported .NET SDK finding first, or check yourself: dotnet dev-certs https --check --trust") };
   if (platform === "darwin") {
     const [certificates, list] = await Promise.all([
       run(SECURITY, ["find-certificate", "-a", "-c", "localhost", "-p"]),
@@ -107,4 +111,20 @@ export async function checkCertificate({ platform, run, now, sdks }) {
   const reply = tool && await run("dotnet", [tool, "https", "--check-trust-machine-readable"]);
   const report = reply?.ok ? parseToolReport(reply.stdout) : null;
   return report ? evaluateCertificates(report, now) : unknown;
+}
+
+/**
+ * Where .NET itself keeps the certificate with its key. `pnpm dev` lets the edge read this file in memory; nothing exports or copies
+ * the key. The path is .NET's implementation detail: if it changes, the start stops here.
+ * Returns { path } or { problem: [detail, fix] }; reads metadata only.
+ */
+export function certificateFile({ platform, home, fingerprint, uid }) {
+  const path = platform === "darwin" ? join(home, ".aspnet/dev-certs/https", `aspnetcore-localhost-${fingerprint}.pfx`)
+    : join(home, ".dotnet/corefx/cryptography/x509stores/my", `${fingerprint}.pfx`);
+  const info = lookAt(path), directory = lookAt(dirname(path)), shown = dirname(path).replace(home, "~");
+  if (!info || !directory) return { problem: ["the certificate is trusted, but its file was not found where .NET keeps it", TRUST] };
+  if (!info.isFile() || !directory.isDirectory()) return { problem: [`the certificate's file or ${shown} is a link or not regular`, "Find out what changed it. Nothing was read."] };
+  if (uid !== undefined && (info.uid !== uid || directory.uid !== uid)) return { problem: [`the certificate's file or ${shown} belongs to another user`, "Find out what changed it. Nothing was read."] };
+  if ((directory.mode & 0o077) !== 0) return { problem: [`other users can open ${shown}, where the certificate's key is kept`, `Run: chmod 700 ${shown}`] };
+  return { path };
 }

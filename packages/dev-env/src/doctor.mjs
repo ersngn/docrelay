@@ -1,8 +1,11 @@
 import { checkCertificate } from "./certificate.mjs";
 import { inspectDocker } from "./docker.mjs";
+import { processTable } from "./identity.mjs";
 import { checkPorts } from "./ports.mjs";
 import { render } from "./report.mjs";
 import { readRequirements, RequirementError } from "./requirements.mjs";
+import { latestRun, ownProcessIds } from "./runs.mjs";
+import { DEFAULT, locations } from "./settings.mjs";
 import { checkState } from "./state.mjs";
 import { checkDotnet, checkNode, checkPnpm } from "./toolchain.mjs";
 import { checkConfiguration, checkDependencies } from "./workspace.mjs";
@@ -15,20 +18,25 @@ creates, changes or deletes anything.
 Exit codes: 0 ready (warnings allowed), 1 at least one blocking issue, 2 usage error or the Doctor itself failed.
 `;
 
-async function diagnose(ctx) {
+/** All checks; `pnpm dev` uses the same ones. Starts nothing and changes nothing. */
+export async function diagnose(ctx) {
+  const instance = ctx.instance ?? DEFAULT, stateHome = ctx.stateHome ?? ctx.home, places = locations(stateHome, instance);
   const requirements = readRequirements(ctx.root);
-  const [pnpm, dotnet, docker] = await Promise.all([
+  const [pnpm, dotnet, docker, table] = await Promise.all([
     checkPnpm(requirements, ctx.env, ctx.run, ctx.root),
     checkDotnet(requirements, ctx.run),
-    inspectDocker({ env: ctx.env, run: ctx.run, root: ctx.root }),
+    inspectDocker({ env: ctx.env, run: ctx.run, instance }),
+    processTable(ctx),
   ]);
+  const run = latestRun(places, table);
+  const own = table && run.state !== "none" ? ownProcessIds(run, table) : new Set();
   const [ports, certificate] = await Promise.all([
-    checkPorts({ probe: ctx.probe, publishers: docker.publishers, run: ctx.run }),
+    checkPorts({ probe: ctx.probe, publishers: docker.publishers, run: ctx.run, platform: ctx.platform, own, instance }),
     checkCertificate({ platform: ctx.platform, run: ctx.run, now: ctx.now, sdks: dotnet.sdks }),
   ]);
-  const state = checkState({ home: ctx.home, volume: docker.volume, uid: ctx.uid });
+  const state = checkState({ home: stateHome, volume: docker.volume, uid: ctx.uid, instance });
   return {
-    environment: state.environment,
+    environment: state.environment, docker, certificate, state, run,
     results: [checkNode(requirements, ctx.nodeVersion), pnpm, dotnet.result, checkDependencies(ctx.root), ...checkConfiguration(ctx.root, ctx.env),
       ...docker.results, ...ports, certificate, state.result],
   };

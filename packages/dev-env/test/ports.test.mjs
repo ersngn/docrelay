@@ -2,14 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import net from "node:net";
 import { checkPorts, probePort } from "../src/ports.mjs";
-import { PORTS } from "../src/settings.mjs";
+import { DEFAULT, reservedPorts } from "../src/settings.mjs";
 import { fakeRun, reply } from "./helpers.mjs";
 
 const none = new Map();
 const busy = (...ports) => async (port) => (ports.includes(port) ? "busy" : "free");
 
 test("the reserved ports are the owner-approved ones", () => {
-  assert.deepEqual(PORTS.map((p) => p.port), [3443, 3401, 5480, 55470, 11470, 18470]);
+  assert.deepEqual(reservedPorts(DEFAULT).map((p) => p.port), [3443, 3444, 3401, 5480, 55470, 11470, 18470]);
 });
 
 test("all free", async () => {
