@@ -1,6 +1,7 @@
 # DEVX-01-T02 — One-command local development environment
 
-**Status: HIGH-risk design, revision 3, awaiting owner approval. Nothing in this note is implemented.**
+**Status: HIGH-risk design, revision 4, awaiting owner approval. Revision 3 was approved with conditions (section 12); revision 4
+changes only the internal Portal port's trust boundary (§3.11 and the places it names). Nothing in this note is implemented.**
 - **Authorization:** owner instruction of 2026-12-22: post-merge verification and design only.
 - **Order:** the selector reports `NEXT N01`. The owner scheduled DEVX-01-T02 before N01; this overrides plan order only.
   No backlog or plan record changes.
@@ -40,7 +41,7 @@ pnpm dev ── supervisor (foreground: checks, order, readiness, output)
               │ IPC channel
               └─ process host (starts and stops the application processes; owns the log files)
                    ├─ edge       https://localhost:3443 ─► Portal; reads the TLS key
-                   ├─ Portal     next dev, 127.0.0.1:3444 (internal, decision O1) ─► API
+                   ├─ Portal     next dev, 127.0.0.1:3444 (internal; answers only the edge, §3.11) ─► API
                    ├─ Marketing  next dev, 127.0.0.1:3401
                    ├─ API        dotnet DocRelay.Api.dll, 127.0.0.1:5480 ─► PostgreSQL
                    └─ Worker     dotnet DocRelay.Worker.dll ─► PostgreSQL, Mailpit
@@ -64,7 +65,7 @@ for every child.
 | `default/manifest.json` | schema version 2, instance id (random UUID), phase, volume name, bootstrap-script hash, key-file inventory. No secret | precious |
 | `default/secrets.json` | database administrator password, five role passwords, verification-token key | precious, secret |
 | `default/api-keys/`, `default/outbound-keys/` | the two ASP.NET Core Data Protection rings, written by the API | precious, secret |
-| `default.run/` | lock files; one folder per run number with the process record, logs and derived configuration files | disposable; configuration files are secret |
+| `default.run/` | lock files; one folder per run number with the process record, logs, derived configuration files and the edge key (§3.11) | disposable; configuration files and edge key are secret |
 | `default.build/<checkout>/` | .NET build output and build stamp | disposable |
 
 - **One source for secrets:** `secrets.json`. The files a process needs are derived from it at every start (§5.4) and
@@ -134,7 +135,7 @@ One heavy step at a time (16 GB Mac). Each step has a time limit and prints one 
 | 8 | Migrations | 5 min | Stop if any application role still has a database session (an unknown process uses this database; after a recovery, old sessions get 10 seconds to disappear). Refuse a database newer than this checkout. Then run the Migrator once |
 | 9 | API | 60 s | Live; then the CSRF and database checks of §3.8 directly against the API; record the key file |
 | 10 | Worker | 60 s | §3.8; then the phase becomes `ready` |
-| 11 | Portal, then edge | 180 s for the first compile | Start `next dev`, then the edge; render `/tr/login` and `/en/login` through the edge; repeat the CSRF check through edge and Portal |
+| 11 | Portal, then edge | 180 s for the first compile | Create the edge key; start `next dev` with the guard; check that the port refuses requests without the key (§3.11); start the edge; render `/tr/login` and `/en/login` through the edge; repeat the CSRF check through edge and Portal |
 | 12 | Marketing | 180 s | Start `next dev`; render `/tr` and `/en` |
 | 13 | Summary | – | Services, addresses, durations |
 
@@ -183,6 +184,8 @@ Packages are not installed: missing or stale dependencies stop with the `pnpm in
 | Portal | `DOCRELAY_TERMS_VERSION`, `DOCRELAY_MARKETING_CONSENT_VERSION` | equal to the API's | no | environment |
 | Portal | `DOCRELAY_TERMS_URL`, `DOCRELAY_PRIVACY_NOTICE_URL`, `DOCRELAY_PORTAL_E2E_FIXTURES` | the repository's synthetic document pages, `1` | no | environment |
 | Portal | every other `DOCRELAY_*` variable the Portal reads | empty | no | environment |
+| Portal | `NODE_OPTIONS` | `--import=<file URL of the guard>`; an inherited value is never passed on | no | environment |
+| Portal | `DOCRELAY_DEV_EDGE_KEY_FILE` | path of the edge key file | path only | environment |
 | Portal, Marketing | `NEXT_TELEMETRY_DISABLED` | `1` | no | environment |
 | .NET build | `DOTNET_CLI_TELEMETRY_OPTOUT`, `DOTNET_GENERATE_ASPNET_CERTIFICATE` | `1`, `false` | no | environment |
 
@@ -223,10 +226,8 @@ fingerprint must be in the system's list of valid identities for `localhost`. On
 - Never sends HSTS: it would force HTTPS on every other `localhost` port. An upstream HSTS header is removed.
 - Logs no URL, header or cookie.
 
-The API still decides everything: HTTPS, exact origin, CSRF token, `__Host-` cookies. Only `127.0.0.1` is a known proxy. The
-Portal's internal port can be reached on this computer without the edge: `http://localhost:3444` serves Portal **pages over plain
-HTTP**, and a request there can claim any forwarded header, as with today's manual setup. Changes still need the exact origin and a
-CSRF token (decision O1).
+The API still decides everything: HTTPS, exact origin, CSRF token, `__Host-` cookies. Only `127.0.0.1` is a known proxy. The Portal's internal
+port answers only the edge (§3.11).
 
 Browser and proxy both use `127.0.0.1`, so the API counts all local requests in one shared rate-limit group and may log event 42102
 once a minute (ADR-015 A6.5). This is expected and must not be "fixed" in the proxy setting.
@@ -309,6 +310,7 @@ port is reported as a conflict.
 | API database path | one `POST /api/v1/auth/email/verify` with a malformed token answers 400 **and** the database shows a `docrelay_control` session with this run's id. The status alone proves nothing: a body that does not bind also answers 400, without touching the database (measured) |
 | Worker | process alive and a `docrelay_scheduler` session with this run's id. Email relay: with an empty `outbound-keys`, the log of this run must contain event 43002 `key_ring_unavailable`; that is the relay's last check, so it proves the other settings. With a key, a `docrelay_mailer` session with this run's id is required. Event 43001, any other reason, 43012 or silence is not ready |
 | Portal | `/tr/login` and `/en/login` through the edge: 200, matching `lang`, certificate verified with that certificate as the only authority |
+| Internal port closed | directly on 3444, without the key: a page, a CSRF request with forged HTTPS headers, and a WebSocket upgrade are all refused. Repeated by the monitor |
 | Marketing | `/tr` and `/en`: 200, matching `lang` |
 
 - **Direct API checks (step 9)** go from the supervisor over loopback HTTP and act as the known proxy: with `X-Forwarded-Proto: https`, and for the
@@ -347,6 +349,57 @@ application processes; the database still stops normally. `dev:stop` is safe to 
 identity, both containers are healthy, and the last monitor result is younger than 45 seconds. It is read-only: per service the state, address, uptime and log file; the checkout that runs it; phase and volume match.
 No command takes options in T02. In particular, no option deletes data, resets credentials or skips a check.
 
+### 3.11 Internal Portal port: edge only (new in revision 4)
+**Problem.** The Portal's gateway passes `X-Forwarded-Proto` and `Origin` on, as ADR-014 intends behind an edge. A browser on
+`http://localhost:3444` is refused, but a local program that sends both headers itself could sign in over plain HTTP. The owner's condition on O1
+excludes that.
+
+**Mechanism.** One random key per run, known to the edge and the Portal's server process.
+
+| Part | Behaviour |
+|---|---|
+| Key | 32 bytes from the system's secure random source, new for every run, written once by the supervisor to the run's folder (`0600`). Not part of the saved state. Removed at stop; after a crash by the next command, like the other derived files |
+| Edge | reads the file at start; removes every client header named `X-DocRelay-Dev-Edge`, in any spelling and number; then adds its own to every forwarded request and upgrade. Removes a response header of that name |
+| Guard | `packages/dev-env/src/portal-guard.mjs`, loaded into the Portal's Node.js processes with `NODE_OPTIONS=--import`. It wraps the event dispatch of `http.Server` and checks `request`, `checkContinue`, `checkExpectation`, `upgrade` and `connect` before Next.js sees them |
+
+**Guard rules:**
+- Exactly one key header with the right value passes. The comparison uses SHA-256 digests and `timingSafeEqual`.
+- Anything else: 403 with a constant text and `Connection: close`; upgrades and `CONNECT` are closed without an answer. Pages and assets are refused
+  as well, so nothing is served over plain HTTP any more.
+- The key header is removed from `rawHeaders`, `headers` and `headersDistinct` in every case. Next.js, its error overlay, the gateway and the API
+  never see it.
+- The file is read on the first request, so helper processes that serve nothing never hold the key. If it cannot be read, everything is refused.
+- The guard logs nothing and has no other function: no users, sessions, roles or options.
+
+**The guard does not replace a check.** HTTPS, origin, CSRF and cookie rules of Portal and API stay unchanged and still apply to requests with the key.
+
+**Verified, not assumed.** The guard depends on Node.js internals (event dispatch) and on Next.js passing `NODE_OPTIONS` to its server process. The start
+therefore proves the refusal (§3.8) before the edge opens. The monitor repeats it every 15 seconds, because Next.js can restart its server process. If a request without
+the key is ever answered with anything but the refusal, the environment stops and reports it. A closed port during a restart counts only as "degraded".
+
+**Development only:**
+- The guard is never imported by an application or package. Only `pnpm dev` sets `NODE_OPTIONS`, and only for its own `next dev` process.
+- It throws at load when `NODE_ENV` is `production`, so such a process does not start.
+- `next build`, `next start`, the CI jobs and deployments do not know it. No product file changes.
+
+**Exposure of the key:**
+
+| Place | Exposed? |
+|---|---|
+| Process arguments and environments | no: only the file's path |
+| Browser: pages, headers, scripts, error pages | no: removed before Next.js runs; not a `NEXT_PUBLIC_` variable and not in `process.env` |
+| Logs, CLI output, build files | no: covered by the leak scans |
+| Memory of the edge and the Portal's server process; key file | yes, by design |
+
+**Residual risk:**
+- **A malicious program running as the same operating-system user is not stopped.** It can read the key file, the saved secrets and the memory of these
+  processes, or change the files that are executed. No local mechanism in this scope changes that.
+- **Other users of this computer** cannot read the key and are refused on 3444.
+- **The API port has the same property and is not covered:** `127.0.0.1:5480` accepts forged forwarded headers from any program on this computer, because
+  the API's known proxy is `127.0.0.1`. This is the approved port and the existing trusted-proxy policy, and the same holds for every manual setup. Such a program still
+  needs valid account credentials. Closing it would need a product change (decision O6).
+- Synthetic data only, so the value at risk is low.
+
 ## 4. Invariants and what enforces them
 
 | # | Invariant | Enforced by | Tests with control |
@@ -361,6 +414,7 @@ No command takes options in T02. In particular, no option deletes data, resets c
 | I8 | The TLS key is never written by T02 | edge and its imports have no writing function | G2, A12 |
 | I9 | Every listener is on loopback | constants; listener check | G3, A1 |
 | I10 | Secrets are not in arguments, output, logs or environments (exception §5.4) | configuration files | X1, CF1, A12 |
+| I12 | The internal Portal port answers only requests with this run's edge key, and the key reaches neither Next.js, the API, a browser, a log nor an environment | guard, edge, start check, monitor | GU1–GU10, A5, A12 |
 | I11 | Resources outside the project `docrelay-dev` are never changed | exact command allowlist with the project name | G1, A11 |
 
 **Convention, not enforced:** the developer does not edit `~/.docrelay/dev` or change the containers by hand while the environment runs, and
@@ -406,6 +460,7 @@ health, process identities). Commands that change something are in a second list
 | Database newer than the checkout | Stop before the Migrator | switch back to the newer branch |
 | Build fails | Stop | log file, compiler error lines |
 | Portal or Marketing does not compile | The rendering check fails; stop | log file |
+| Internal port answers without the key (guard not loaded, changed Node.js or Next.js) | The edge does not open; while running: everything stops | the internal port is open |
 | `next dev` already runs for this app in this checkout | Next.js itself refuses; stop | which app |
 | API answers live, database path broken | Not ready; stop | failed check |
 | Worker alive but idle, or email delivery off | Positive evidence missing; not ready; stop | failed check |
@@ -426,8 +481,9 @@ data is lost, and is carried out by the developer. No command performs a recover
 | Migrator | `docrelay_migrator` password | `PGPASSFILE` with one entry |
 | API | control and runtime passwords, verification key | `PGPASSFILE` with two entries; key in an isolated user-secrets file |
 | Worker | runtime, scheduler and mailer passwords | `PGPASSFILE` with three entries |
-| Edge | TLS key | reads .NET's file |
-| Portal, Marketing | none | – |
+| Edge | TLS key; edge key | reads .NET's file; reads the run's key file |
+| Portal | edge key | the guard reads the run's key file; the application code never receives it |
+| Marketing | none | – |
 
 - **Isolated user secrets:** ASP.NET Core in `Development` reads user secrets that every checkout shares. T02 points `APPDATA` to its own
   directory, where .NET looks first. A manual environment's secrets are then neither read nor changed (measured).
@@ -443,6 +499,8 @@ same user.
 - **ADR amendments: none.** ADR-015 A7.5 accepts an HTTPS portal origin; ADR-015 A6.5 and the deferred edge row of ADR-014 ask for an edge that
   overwrites both headers; ADR-015 A8.5 allows one designated generating instance. The production edge stays open; this development edge is
   no evidence for it.
+- **Revision 4** needs no ADR amendment either: it adds a development-only check in front of the Portal's dev server and leaves the forwarding contract of
+  ADR-014 and ADR-015 as it is.
 - **CI classifier: one change, decision O2.** Two rows in `scripts/ci_scope.py`, the assertion in `test_repository_infrastructure_inputs` and the rule
   table in `CI_EXECUTION_POLICY.md`. The workflow file does not change.
 - **Limit:** T02 also relies on backend facts: setting names, event ids, migration folders and `UserSecretsId`. Its tests do not read those files, so
@@ -460,7 +518,7 @@ same user.
 | `packages/dev-env/src/run.mjs` | second allowlist for changing commands |
 | `packages/dev-env/src/state.mjs` | manifest version 2, label instead of `CreatedAt`, inventory, directory safety |
 | `packages/dev-env/src/docker.mjs`, `ports.mjs`, `certificate.mjs`, `workspace.mjs`, `doctor.mjs`, `cli.mjs` | label query, own ports, fingerprint and result codes, prerequisite files, new commands |
-| `packages/dev-env/src/{lock,processes,process-host,edge,secrets,database,build,services,readiness,start,stop,status}.mjs` | new |
+| `packages/dev-env/src/{lock,processes,process-host,edge,portal-guard,secrets,database,build,services,readiness,start,stop,status}.mjs` | new |
 | `packages/dev-env/test/*.test.mjs` | new and extended tests |
 | `packages/dev-env/acceptance/*.mjs` | new: real-service suite, started only by its own command |
 | `scripts/ci_scope.py`, `scripts/tests/test_ci_scope.py` | decision O2 |
@@ -538,6 +596,20 @@ fail. Concurrency tests use barriers, not waiting times.
 | E6 | `/` and a guarded page without a session | redirect stays on `https://localhost:3443` | rewrite `Location` to 3444 |
 | E7 | `Connection: x-forwarded-proto`; repeated `Host` | edge values reach the Portal; refused | forward `Connection` unchanged |
 
+### Internal Portal port (revision 4)
+| Id | Scenario | Expected | Control |
+|---|---|---|---|
+| GU1 | no key, wrong key, key twice, empty key, key of an earlier run | 403, constant text, handler never called | accept any non-empty value |
+| GU2 | no key, with forged `X-Forwarded-Proto: https`, exact `Origin`, valid-looking cookie and CSRF token; GET, POST, `HEAD`, asset, `Expect: 100-continue` | 403; stub API receives nothing | check only `request` |
+| GU3 | upgrade and `CONNECT` without, with wrong and with right key | closed; closed; upgrade forwarded | leave `upgrade` unchecked |
+| GU4 | right key: handler inspects `headers`, `headersDistinct`, `rawHeaders` | key absent in all three, every other header unchanged | delete it from `headers` only |
+| GU5 | client sends the key header to the edge: any spelling, repeated, named in `Connection`, on requests and upgrades | upstream sees exactly one, the edge's | append instead of replace |
+| GU6 | key file missing, empty, unreadable, removed before the first request | everything refused | pass when the file is missing |
+| GU7 | guard not loaded; guard lost after a server restart | edge never opens; environment stops | skip the start check; skip the monitor check |
+| GU8 | `NODE_ENV=production`; search of `apps/`, other packages, workflow and build scripts for the guard, its variable and its header | process does not start; no reference | import the guard in an app |
+| GU9 | two runs; arguments and environments of all children; output and logs | different keys of 32 bytes; only the path visible | put the key in an environment |
+| GU10 | upstream response, 403, 421, 502 and error texts | never contain the key or its header | echo the header in the 403 |
+
 ### Readiness, database, configuration and guards
 | Id | Scenario | Expected | Control |
 |---|---|---|---|
@@ -564,14 +636,14 @@ fail. Concurrency tests use barriers, not waiting times.
 | A2 | Portal and Marketing pages in TR and EN render without certificate override | expect the other `lang` |
 | A3 | registration, email in Mailpit, link opens the Portal address, verification, sign-in, sign-out, old cookie refused; TR and EN | reuse the cookie before sign-out: accepted |
 | A4 | workspace creation, then its audit entry visible: the Worker processed it; one signed-in Templates request is not answered 503 | Worker stopped: entry missing; API started from `/`: 503 |
-| A5 | cookies are `__Host-`, `Secure`, `HttpOnly`, invisible to scripts; missing token, foreign origin and direct HTTP refused | same request with a valid token: accepted |
+| A5 | cookies are `__Host-`, `Secure`, `HttpOnly`, invisible to scripts; missing token and foreign origin refused. Directly on 3444: Chromium gets no page; a program with forged headers and a real account's credentials cannot sign in, verify, create a workspace or open an upgrade | same requests through the edge: accepted |
 | A6 | hot reload of a Portal page through the edge (temporary edit in a scratch copy) | edge refuses upgrades: no reload |
 | A7 | stop and start: same user signs in, session valid, workspace present, secrets and keys unchanged, build skipped; `docrelay_mailer` session with the new run id | change one key byte: comparison fails |
 | A8 | second `pnpm dev`; `dev:status` in each state; `dev:stop` twice | – (exit codes are controlled by L4, L5, ST1) |
 | A9 | kill supervisor; kill host; kill both; stop the database container; then recover with data intact | delete one row: data check fails |
 | A10 | each broken state of S1–S11 on real volumes; volume and state identical before and after | touch the state: comparison fails |
 | A11 | all other containers, volumes, networks, listeners, user secrets and `~/.docrelay` content identical; a dummy manual environment keeps answering | touch one dummy volume: comparison fails |
-| A12 | output, logs, arguments, environments and `$TMPDIR` contain no secret, emailed token, cookie or new keychain file | plant a known secret in a log: found |
+| A12 | output, logs, arguments, environments and `$TMPDIR` contain no secret, edge key, emailed token, cookie or new keychain file; pages, response headers, all loaded scripts and the Portal's `.next` folder contain no edge key | plant a known secret in a log: found |
 | A13 | Safari on the owner's Mac: sign in once (manual, owner) | – |
 
 **Isolation of the acceptance suite:** a random instance with its own project name, free ports and a state root in a temporary directory. It
@@ -601,17 +673,22 @@ Throwaway containers, synthetic certificates and SDK 10.0.404 in a scratch copy;
 | R4: stopping the `next dev` group with telemetry disabled | no process left and no detached process seen (sampled every 0.1 s) |
 | R5: run id as `Application Name` | visible for the control and scheduler sessions |
 | R6: verify request with an unknown member | 400 `VALIDATION_FAILED`, no database session, no counter |
+| Revision 4: guard in the real Portal dev server | page with key 200. Without key: page, asset, forged CSRF request, forged sign-in, wrong key, key twice and `Expect: 100-continue` all 403, stub API reached 0 times. Upgrade without key closed, with key 101 |
+| Revision 4: key exposure | not in the page, response headers, 27 scripts, 404 page, log, `.next` folder, nor in arguments or environments of the 3 processes; the stub API did not see the header |
+| Revision 4: implementation trap | Node.js builds `headers` and `headersDistinct` lazily from `rawHeaders`. Changing `rawHeaders` first crashed the server; both must be read before |
 | Worker without an SMTP host | event 43001, with a scheduler session: the first design would have called it ready |
 
 ## 9. Owner decisions
+O1–O5 were approved on 2026-12-22 for revision 3 (conditions in section 12).
 
-| # | Decision | Recommendation |
+| # | Decision | State |
 |---|---|---|
-| O1 | An internal port for the Portal's `next dev` behind the edge. It was not in the approved list, and `next dev` cannot listen on a socket file. **Consequence:** on this computer, `http://localhost:3444` shows Portal pages over plain HTTP. T02 never prints or uses it as an address, and changes are refused there | `127.0.0.1:3444`, with this consequence |
-| O2 | `infra/docker/compose.yaml` and `infra/db/bootstrap-roles.sql` additionally select the frontend CI jobs (two paths in `scripts/ci_scope.py`, with their test). This is stricter, not looser; changes to these two files then run more jobs | Approve |
-| O3 | Partial certificate trust, which is common on Linux when one browser store is missing, blocks `pnpm dev` | Block |
-| O4 | Prerequisites for final acceptance, done by the owner: install SDK 10.0.405 and run `dotnet dev-certs https --trust` once | Before the acceptance runs |
-| O5 | One final run of the real default instance on the owner's Mac. It creates `~/.docrelay/dev/default` and the volume `docrelay-dev_postgres-data`, which then stay. Later checkouts reuse them | Approve |
+| O1 | Internal Portal port `127.0.0.1:3444` | Approved with conditions. Revision 3 did not fully meet them; revision 4 does (§3.11) |
+| O2 | Compose file and role script also select the frontend CI jobs | Approved |
+| O3 | Partial or undetermined certificate trust blocks the start | Approved |
+| O4 | Owner installs the SDK and establishes trust before final acceptance | Approved |
+| O5 | One final run of the real default instance; its state and volume stay | Approved |
+| **O6** | **New:** the API port `127.0.0.1:5480` keeps accepting forwarded headers from local programs (§3.11, residual risk) | **Open.** Recommendation: accept as a documented limit; closing it needs a product change |
 
 ## 10. Risks and estimate
 - **Limits:** Linux gets the U tests in CI, not the real-service suite. Memory with both `next dev` servers is not measured yet (A1 does).
@@ -659,5 +736,20 @@ The reviewer saw no need for a third round if only these corrections change. Rev
 **Still unproven until the acceptance runs:** a really trusted certificate, memory use with both `next dev` servers, the mailer session with a run id, and
 everything on SDK 10.0.405. Decision O5 is carried out only after W1 has passed.
 
+**Round 3, revision 4, focused on §3.11:** pending.
+
 ## 12. Owner approval
-Pending. To be recorded with date, commit of this note and the main commit it was reviewed against.
+**Revision 3 approved with conditions**, 2026-12-22: note commit `8415ac2179df6823b6819495be12baffcbbceedf`, baseline main
+`e21f6f95797a6f9168257e33ddecc95d5b2d758f`. Conditions to carry into the implementation:
+- **O1:** loopback only; the port is never shown as an address; direct HTTP access must not be able to authenticate or change protected state; existing
+  CSRF, origin, cookie and forwarding rules stay; automated regression tests.
+- **O2:** only stricter coverage; no exceptions.
+- **Persistence:** document how the volume survives Compose operations; distinguish volume **identity** from **content**; prove content with a synthetic
+  marker record across stop, restart and recovery (extends A7 and A9); destructive checks only on a separate throwaway instance.
+- **Measurements:** cold start, warm start and memory on the 16 GB Mac (A1, A7).
+- **Repository checks:** new files are staged first.
+
+**Implementation paused on the same day.** Checking the O1 condition before any code showed the gap described in §3.11. The owner chose a new design round: the
+edge-only guard is approved as the direction, limited to this trust boundary, with an architect review and a renewed approval before implementation.
+
+**Revision 4:** pending.
