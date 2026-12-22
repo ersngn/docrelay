@@ -1,0 +1,39 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
+import { checkConfiguration, checkDependencies } from "../src/workspace.mjs";
+import { checkout, write, SECRET } from "./helpers.mjs";
+
+test("dependencies: installed, stale, missing", (t) => {
+  const root = checkout(t);
+  assert.equal(checkDependencies(root).status, "PASS");
+  write(root, "pnpm-lock.yaml", "lock-b\n");
+  assert.equal(checkDependencies(root).status, "WARN");
+  rmSync(join(root, "apps/portal/node_modules"), { recursive: true });
+  const r = checkDependencies(root);
+  assert.equal(r.status, "FAIL");
+  assert.match(r.detail, /portal/);
+  assert.match(r.fix, /pnpm install --frozen-lockfile/);
+});
+
+test("configuration: required files", (t) => {
+  const root = checkout(t);
+  assert.deepEqual(checkConfiguration(root, {}).map((r) => r.status), ["PASS"]);
+  rmSync(join(root, "infra/docker/compose.yaml"));
+  const r = checkConfiguration(root, {}).find((x) => x.status === "FAIL");
+  assert.match(r.detail, /compose\.yaml/);
+});
+
+test("overriding variables and env files are reported by name only", (t) => {
+  const root = checkout(t);
+  write(root, "apps/portal/.env.local", `X=${SECRET}`);
+  write(root, "apps/portal/.env.example", "X=");
+  const results = checkConfiguration(root, { ConnectionStrings__DocRelayRuntime: `Password=${SECRET}`, NODE_TLS_REJECT_UNAUTHORIZED: "0", PATH: "/bin" });
+  const text = JSON.stringify(results);
+  assert.deepEqual(results.map((r) => r.status), ["PASS", "WARN", "WARN"]);
+  assert.match(text, /ConnectionStrings__DocRelayRuntime/);
+  assert.match(text, /NODE_TLS_REJECT_UNAUTHORIZED/);
+  assert.match(text, /apps\/portal\/\.env\.local/);
+  assert.ok(!text.includes(SECRET) && !text.includes(".env.example"));
+});

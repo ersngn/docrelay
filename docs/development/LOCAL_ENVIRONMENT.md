@@ -31,6 +31,51 @@ dotnet --version && dotnet --list-runtimes
 ./tests/DocRelay.UnitTests/bin/Release/net10.0/DocRelay.UnitTests --help | head -1   # expect "64-bit .NET 10.0.16"
 ```
 
+## Doctor: check this computer (read-only)
+```sh
+pnpm dev:doctor
+```
+It checks whether this computer can run the planned one-command environment (`docrelay-dev`, DEVX-01): toolchain,
+dependencies, configuration, Docker, reserved ports, HTTPS certificate and saved local state. The one-command start
+itself (DEVX-01-T02) does not exist yet; until then use the manual steps below. A blocking result here does not mean
+that a manual environment is broken.
+
+If pnpm refuses to run anything because the Node.js or pnpm version is wrong, start it directly:
+`node packages/dev-env/src/cli.mjs`.
+
+| Result | Meaning |
+|---|---|
+| `PASS` | fine |
+| `WARN` | works, or could not be checked; does not block |
+| `FAIL` | blocks; the `Fix:` line says what to do |
+
+Exit codes: 0 ready (warnings allowed), 1 at least one blocking issue (pnpm then also prints `ELIFECYCLE`), 2 usage error
+or the Doctor itself failed.
+
+**It never changes anything.** It starts, stops, installs, creates and deletes nothing, reads no secret and prints no
+value of a variable or file. It contacts a Docker engine only through a local socket; any other endpoint is reported and
+not contacted. To test a port it opens a loopback connection and briefly binds the port, then releases it.
+
+**HTTPS certificate.** The future portal address is `https://localhost:3443`, without an HTTP fallback. If the certificate
+is missing, expired or untrusted, run `dotnet dev-certs https --trust` once yourself. The Doctor never does it.
+- On macOS, `dotnet dev-certs https --check` can leave a temporary keychain file with a copy of the certificate's key in
+  `$TMPDIR`. The Doctor uses macOS's own `security` queries instead, which read only public data.
+- On Linux, trust depends on OpenSSL and each browser's store. "Only some programs trust it" is therefore a warning.
+
+**Environment** (saved state in `~/.docrelay/dev/default`, compared with the volume `docrelay-dev_postgres-data`):
+
+| Shown | Meaning |
+|---|---|
+| `first-time setup` | neither exists: a clean start |
+| `existing` | both exist and belong together |
+| `interrupted setup` | a first setup stopped half-way and can resume |
+| `damaged` | only one exists, something is missing or readable by other users, or they do not belong together |
+| `unknown` | Docker could not be asked |
+
+For `damaged`, **delete nothing**: the volume may hold the only copy of your data, and the state the only copy of its
+passwords and keys. If only permissions are wrong, restore them (`0700` for directories, `0600` for files). Otherwise
+restore the state directory from a backup. DEVX-01-T02 will document the remaining recovery steps.
+
 ## PostgreSQL
 ```sh
 cp infra/docker/local.env.example infra/docker/local.env   # git-ignored; set a local-only password
@@ -470,3 +515,6 @@ dotnet test --solution DocRelay.slnx -c Release --no-build
 | Marketing (`pnpm --filter @docrelay/marketing dev`) | 3001 |
 | PostgreSQL | 5432 (loopback) |
 | Mailpit SMTP / inbox (compose, development and tests only) | 1025 / 8025 (loopback; `DOCRELAY_SMTP_PORT`, `DOCRELAY_MAILPIT_PORT`) |
+
+Reserved for the one-command environment (DEVX-01, loopback only), beside any manual environment above: Portal 3443
+(HTTPS), Marketing 3401, API 5480, PostgreSQL 55470, Mailpit SMTP / inbox 11470 / 18470.
