@@ -46,6 +46,16 @@ test("L1: five commands started together: one starts, the others refuse", async 
   assert.equal(w.events().filter((e) => e === "checks").length, 1);
 });
 
+test("L1: a starter that was overtaken between looking and creating gives up its number", async (t) => {
+  const w = createWorld(t), now = await table();
+  prepare(w);
+  let reads = 0;
+  // The third use of the folder is the creation; at that moment others have already come and gone, and one of them runs.
+  const overtaken = { ...w.places, get run() { reads += 1; if (reads === 3) writeNew(join(w.places.run, "lock.7"), JSON.stringify({ run: 7, supervisor: now.get(process.pid), checkout: "winner", released: false })); return w.places.run; } };
+  assert.equal((await acquireLock({ places: overtaken, table, checkout: "late", uid })).busy.lock.checkout, "winner");
+  assert.deepEqual(lockNumbers(w.places), [7]);
+});
+
 test("L1: a slow starter cannot win with an old number", async (t) => {
   const w = createWorld(t), now = await table();
   prepare(w);
@@ -118,9 +128,9 @@ test("P2: a killed process host: the supervisor stops all applications", async (
 
 test("P3: both killed: the next command recovers, also a member that started after the last refresh", async (t) => {
   for (const next of ["stop", "start"]) {
-    const w = createWorld(t, { apps: { portal: { ignoreTerm: true, lateGrandchild: 1500 } } }), it = await w.ready();
-    const portal = w.record().portal.leader.pid;
-    await until(async () => groupMembers(portal, await table()).length === 2, "late member");
+    const w = createWorld(t, { apps: { portal: { ignoreTerm: true, lateGrandchild: 1500 }, worker: { lateGrandchild: 1500 } } }), it = await w.ready();
+    const portal = w.record().portal.leader.pid, worker = w.record().worker.leader.pid;
+    await until(async () => { const now = await table(); return groupMembers(portal, now).length === 2 && groupMembers(worker, now).length === 2; }, "late members");
     assert.equal(w.record().portal.members.length, 1); // not recorded yet
     process.kill(w.host().pid, "SIGSTOP"); // both end without a chance to react
     it.child.kill("SIGKILL");
@@ -130,7 +140,8 @@ test("P3: both killed: the next command recovers, also a member that started aft
     if (next === "stop") {
       const stop = w.command("stop");
       assert.equal(await stop.exit, 1, stop.output); // the Portal had to be killed
-      assert.match(stop.output, /crashed run left behind[\s\S]*killed after the time limit: portal/);
+      assert.match(stop.output, /crashed run left behind[\s\S]*killed after the time limit: portal\n/); // the late member of the Worker was asked like its leader
+      assert.doesNotMatch(stop.output, /killed[^\n]*worker/);
       assert.deepEqual(await w.alive(), []);
     } else {
       const again = await w.ready();
@@ -167,7 +178,8 @@ test("P5: a foreign process on a reserved port is reported and stays alive", asy
   assert.deepEqual(holders.map((h) => h.pid), [child.pid]);
   const results = await checkPorts({ probe: async (p) => (p === 3444 ? "busy" : "free"), publishers: new Map(), platform: "darwin", run: async () => ({ ok: true, stdout: `p${child.pid}\ncnode\n` }) });
   assert.match(results.find((r) => r.status === "FAIL").detail, new RegExp(`3444.*node.*${child.pid}`));
-  assert.equal(child.exitCode, null);
+  await sleep(100);
+  assert.ok((await table()).has(child.pid));
 });
 
 test("P6: ports of the running environment are ours, a foreign listener beside it is not", async () => {

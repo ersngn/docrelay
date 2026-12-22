@@ -41,6 +41,7 @@ const count = (raw, name) => raw.filter((_, i) => i % 2 === 0).filter((n) => n.t
 test("T3, T4: TLS only, on both loopback addresses; plain HTTP gets no page and no redirect", async (t) => {
   const e = await setup(t);
   assert.equal((await e.get("/tr")).status, 200);
+  assert.deepEqual(e.servers.map((s) => s.host), ["127.0.0.1", "::1"]);
   for (const { host, server } of e.servers) {
     if (!server.listening) continue; // no IPv6 on this computer
     assert.equal(server.address().address, host);

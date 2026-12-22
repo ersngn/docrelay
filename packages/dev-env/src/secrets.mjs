@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { makeDirectory, writeNew } from "./write.mjs";
 
 export const ROLES = ["migrator", "app", "scheduler", "control", "mailer"];
-const PASSWORD = /^[0-9a-f]{48}$/;
+const HEX_48 = /^[0-9a-f]{48}$/;
 
 export const generateSecrets = () => ({
   postgresAdmin: randomBytes(24).toString("hex"),
@@ -17,7 +17,7 @@ export const generateSecrets = () => ({
 export function readSecrets(state) {
   try {
     const s = JSON.parse(readFileSync(join(state, "secrets.json"), "utf8"));
-    const ok = PASSWORD.test(s.postgresAdmin) && ROLES.every((role) => PASSWORD.test(s.roles[role])) && Buffer.from(s.verificationKey, "base64").length === 32;
+    const ok = HEX_48.test(s.postgresAdmin) && ROLES.every((role) => HEX_48.test(s.roles[role])) && Buffer.from(s.verificationKey, "base64").length === 32;
     return ok ? s : null;
   } catch { return null; }
 }
