@@ -1,6 +1,6 @@
 # DEVX-01-T02 — One-command local development environment
 
-**Status: HIGH-risk design, revision 2, awaiting owner approval. Nothing in this note is implemented.**
+**Status: HIGH-risk design, revision 3, awaiting owner approval. Nothing in this note is implemented.**
 - **Authorization:** owner instruction of 2026-12-22: post-merge verification and design only.
 - **Order:** the selector reports `NEXT N01`. The owner scheduled DEVX-01-T02 before N01; this overrides plan order only.
   No backlog or plan record changes.
@@ -92,7 +92,7 @@ both open T01 findings.
 | any | present, label missing or different | **stop**: not our volume |
 | `ready` | none | **stop**: database missing |
 | manifest, secret or recorded key file missing, empty, unreadable or unsafe | any | **stop**: incomplete |
-| no email key recorded, but the database holds outbound messages | label matches | **stop**: email key missing (checked before the API starts) |
+| `outbound-keys` holds no usable key file, but the database holds outbound messages | label matches | **stop**: email key missing |
 | any | Docker cannot answer | **stop**: unknown |
 
 **First-time setup** is ordered so that every interruption is recognisable:
@@ -111,9 +111,11 @@ name matches the pattern and it is ours.
 files are normal (the API rotates keys) and are added. It is updated when the environment becomes ready, every 30 seconds
 while it runs, and at stop.
 - `api-keys` holds at least one file before the phase becomes `ready`.
-- `outbound-keys` stays empty until the first registration, because the API creates that key on first use. An empty inventory
-  is valid only while `identity.outbound_messages` is empty too. This closes the gap of a key that is created and lost before
-  it was recorded.
+- `outbound-keys` stays empty until the first registration, because the API creates that key on first use. That is valid only while
+  `identity.outbound_messages` is empty too (a table that does not exist yet counts as empty).
+- **Order at a start:** every recorded file must exist; then usable files found on disk are added to the inventory; then, with the
+  containers up and before the API starts, the message table is compared. A crash between creating and recording a key therefore never
+  blocks a healthy environment, and a key lost before it was recorded is still noticed.
 - `GenerateKeys` is `true`, because this API is the one designated generating instance (ADR-015 A8.5). The inventory check
   runs before the API starts, so a lost ring stops the start instead of being replaced silently.
 
@@ -129,7 +131,7 @@ One heavy step at a time (16 GB Mac). Each step has a time limit and prints one 
 | 5 | Infrastructure | 10 min with image download, otherwise 2 min | `docker compose -p docrelay-dev -f infra/docker/compose.yaml -f packages/dev-env/compose.dev.yaml --env-file <derived> up -d --wait postgres mailpit`; then check that the database `docrelay` exists |
 | 6 | Roles | 30 s | §3.7 |
 | 7 | Build | 10 min | Skipped when the stamp matches; otherwise the three hosts one after another |
-| 8 | Migrations | 5 min | Stop if any application role still has a database session (an unknown process uses this database). Refuse a database newer than this checkout. Then run the Migrator once |
+| 8 | Migrations | 5 min | Stop if any application role still has a database session (an unknown process uses this database; after a recovery, old sessions get 10 seconds to disappear). Refuse a database newer than this checkout. Then run the Migrator once |
 | 9 | API | 60 s | Live; then the CSRF and database checks of §3.8 directly against the API; record the key file |
 | 10 | Worker | 60 s | §3.8; then the phase becomes `ready` |
 | 11 | Portal, then edge | 180 s for the first compile | Start `next dev`, then the edge; render `/tr/login` and `/en/login` through the edge; repeat the CSRF check through edge and Portal |
@@ -160,6 +162,8 @@ Packages are not installed: missing or stale dependencies stop with the `pnpm in
 
 | Process | Setting | Value | Secret | Channel |
 |---|---|---|---|---|
+| API, Worker, Migrator | working directory | the host's own build output folder, because .NET reads `appsettings*.json` from there. From another folder the API would silently lose its development settings | no | process start |
+| API, Worker | `APPDATA` | the run's own configuration folder (isolates user secrets, §5.4) | path only | environment |
 | Migrator | `ConnectionStrings:DocRelayMigrator` | host, port, database, role; no password | no | environment |
 | API | `ASPNETCORE_ENVIRONMENT`, `ASPNETCORE_URLS` | `Development`, `http://127.0.0.1:5480` | no | environment |
 | API | `ConnectionStrings:DocRelayControl`, `…:DocRelayRuntime` | as above, with `Application Name=<run id>` | no | isolated user secrets |
@@ -249,18 +253,20 @@ are removed only by the current holder.
 
 `dev:stop` never changes anything without either signalling the lock holder or holding the lock itself.
 
-**Start gate:** the host starts every child as `sh -c 'read go && exec "$@"'` with a pipe. It writes the process record to disk first
+**Start gate:** the host starts every child as `sh -c 'read go && exec "$@"' gate <program> …` with a pipe. It writes the process record to disk first
 and only then opens the gate. If the host dies before that, the pipe closes and the child exits without ever running the program.
 `exec` keeps the process id, so no extra process stays.
 
 **Process identity:** process id, process group and start time (macOS: `ps` with fixed `LC_ALL=C` and `TZ=UTC`; Linux:
-`/proc` start ticks plus the boot id). The record also lists the members of each group, refreshed every 15 seconds.
+`/proc` start ticks plus the boot id). The record also lists the members of each group, refreshed every 15 seconds and when a
+service becomes ready.
 
 **Signal rule (AC7):**
 - **While the host lives:** its direct children are its own; it signals their groups. When a child exits, the host at once signals the rest
   of that group: the measured `next dev` leaves two processes behind when only its parent is killed.
-- **Recovery without a host:** only recorded processes, leader or member, whose id **and** start time still match are signalled, one by
-  one. Everything else is reported with its id and left alone.
+- **Recovery without a host:** if a recorded leader still matches id **and** start time and leads its group, the whole group is proven ours
+  and is signalled, including members started after the last refresh. If the leader is gone, only recorded members that still match are signalled,
+  one by one. Everything else is reported with its id and left alone.
 - There is no search by name or port.
 
 **Terminal signals:** one Ctrl+C reaches the script twice when started through pnpm (measured, 6 ms apart). Signals are therefore merged
@@ -305,6 +311,9 @@ port is reported as a conflict.
 | Portal | `/tr/login` and `/en/login` through the edge: 200, matching `lang`, certificate verified with that certificate as the only authority |
 | Marketing | `/tr` and `/en`: 200, matching `lang` |
 
+- **Direct API checks (step 9)** go from the supervisor over loopback HTTP and act as the known proxy: with `X-Forwarded-Proto: https`, and for the
+  verify request also `Origin: https://localhost:3443`, the cookie and the CSRF token. They prove the key ring and the database only. The real HTTPS
+  chain is proven in step 11, through edge and Portal.
 - **Run id:** a random value in `Application Name` of every connection string. A session of an older, unknown process can therefore never count as
   evidence.
 - **Not covered:** the `docrelay_app` connection of API and Worker. Its password and attributes are verified (§3.7), but no session is
@@ -330,7 +339,7 @@ application processes; the database still stops normally. `dev:stop` is safe to 
 | Command | Exit codes |
 |---|---|
 | `pnpm dev` | 0 after a clean stop, or when it is already **ready** from this checkout; 1 failure, or another start in progress; 2 usage or internal error |
-| `pnpm dev:stop` | 0 stopped or nothing to stop; 1 something could not be stopped; 2 as above |
+| `pnpm dev:stop` | 0 stopped cleanly or nothing to stop; 1 something had to be killed or could not be stopped; 2 as above |
 | `pnpm dev:status` | 0 ready; 1 starting or degraded; 2 as above; 3 stopped |
 | `pnpm dev:doctor` | unchanged |
 
@@ -378,7 +387,7 @@ health, process identities). Commands that change something are in a second list
 |---|---|---|
 | Readable empty state directory | §3.3 | S10 |
 | Owner of parent directories not checked | §3.3 | S11 |
-| Expected key files per directory | Inventory in the manifest, plus the database check for the email key | S6, S7, K1 |
+| Expected key files per directory | Inventory in the manifest, plus the database check for the email key | S6, S7, K1, K2 |
 | pnpm guards tested with one version only | `pnpm dev` never runs pnpm; the running version comes from the user agent. Stays an accepted limit of the directly started Doctor | – |
 | Portal accessibility failure (transient) | Out of scope; recorded in T01 | – |
 
@@ -446,7 +455,7 @@ same user.
 |---|---|
 | `package.json` | scripts `dev`, `dev:stop`, `dev:status` |
 | `packages/dev-env/package.json` | script `acceptance` |
-| `packages/dev-env/compose.dev.yaml` | new: external volume, `restart: "no"` |
+| `packages/dev-env/compose.dev.yaml` | new: external volume, `restart: "no"`, instance label for the containers |
 | `packages/dev-env/src/settings.mjs` | instance description (project, ports, directories), internal Portal port |
 | `packages/dev-env/src/run.mjs` | second allowlist for changing commands |
 | `packages/dev-env/src/state.mjs` | manifest version 2, label instead of `CreatedAt`, inventory, directory safety |
@@ -455,7 +464,7 @@ same user.
 | `packages/dev-env/test/*.test.mjs` | new and extended tests |
 | `packages/dev-env/acceptance/*.mjs` | new: real-service suite, started only by its own command |
 | `scripts/ci_scope.py`, `scripts/tests/test_ci_scope.py` | decision O2 |
-| `docs/development/LOCAL_ENVIRONMENT.md`, `docs/development/CI_EXECUTION_POLICY.md`, `README.md` | documentation; includes that cookies ignore ports, so a manual environment should stay on `127.0.0.1` |
+| `docs/development/LOCAL_ENVIRONMENT.md`, `docs/development/CI_EXECUTION_POLICY.md`, `README.md` | documentation; includes that cookies ignore ports, so a manual environment should stay on `127.0.0.1`, and that the synthetic pages include one that fails on purpose (`/{locale}/e2e-fixtures/error`) |
 | `docs/evidence/DEVX-01-T02.md` | implementation evidence |
 
 The acceptance suite drives a browser with the Playwright version already pinned for the Portal; it is resolved from `apps/portal`, so no dependency
@@ -481,6 +490,7 @@ fail. Concurrency tests use barriers, not waiting times.
 | S10 | empty state directory readable by others | stop, nothing written | check only when not empty |
 | S11 | parent, run or build directory owned by another user or writable by others | stop, nothing written | mode check only |
 | K1 | no email key recorded but rows in `outbound_messages`; API key lost after its check but before Marketing | stop, no new key file | remove the row check; record the inventory only at the end |
+| K2 | email key file present but not recorded, message rows present | start succeeds, key recorded | decide from the manifest alone |
 | B1 | unchanged, changed, added, deleted input; other SDK | skip; build in every other case | stamp by commit id |
 | B2 | input edited while the build runs; build fails | next start builds | hash after the build |
 
@@ -495,7 +505,7 @@ fail. Concurrency tests use barriers, not waiting times.
 | ST1 | after ready: kill each process in turn, stop a container, freeze the monitor | `dev:status` never 0 | status from the saved phase |
 | P1 | supervisor `SIGKILL` | no process of any group remains, nor any new process outside the groups | host ignores the closed channel |
 | P2 | host `SIGKILL` | supervisor stops all children | supervisor only exits |
-| P3 | both killed, then `dev:stop` | recorded children stopped | skip recovery |
+| P3 | both killed, then `dev:stop`; one member forked after the last refresh, leader ignores `SIGTERM` | all stopped, including the new member | signal recorded ids only |
 | P4 | recorded id now belongs to a foreign process | not signalled, reported | drop the start-time check |
 | P5 | foreign process on a reserved port | start refused, process alive | signal the port's owner |
 | P6 | Doctor while the environment runs | own ports `PASS`, foreign listener `FAIL` | treat every busy port as ours |
@@ -553,10 +563,10 @@ fail. Concurrency tests use barriers, not waiting times.
 | A1 | first start on a clean instance; every listener on loopback; duration and peak memory recorded | bind a dummy service to all interfaces |
 | A2 | Portal and Marketing pages in TR and EN render without certificate override | expect the other `lang` |
 | A3 | registration, email in Mailpit, link opens the Portal address, verification, sign-in, sign-out, old cookie refused; TR and EN | reuse the cookie before sign-out: accepted |
-| A4 | workspace creation, then its audit entry visible: the Worker processed it | Worker stopped: entry missing |
+| A4 | workspace creation, then its audit entry visible: the Worker processed it; one signed-in Templates request is not answered 503 | Worker stopped: entry missing; API started from `/`: 503 |
 | A5 | cookies are `__Host-`, `Secure`, `HttpOnly`, invisible to scripts; missing token, foreign origin and direct HTTP refused | same request with a valid token: accepted |
 | A6 | hot reload of a Portal page through the edge (temporary edit in a scratch copy) | edge refuses upgrades: no reload |
-| A7 | stop and start: same user signs in, session valid, workspace present, secrets and keys unchanged, build skipped | change one key byte: comparison fails |
+| A7 | stop and start: same user signs in, session valid, workspace present, secrets and keys unchanged, build skipped; `docrelay_mailer` session with the new run id | change one key byte: comparison fails |
 | A8 | second `pnpm dev`; `dev:status` in each state; `dev:stop` twice | – (exit codes are controlled by L4, L5, ST1) |
 | A9 | kill supervisor; kill host; kill both; stop the database container; then recover with data intact | delete one row: data check fails |
 | A10 | each broken state of S1–S11 on real volumes; volume and state identical before and after | touch the state: comparison fails |
@@ -634,6 +644,20 @@ The requested reproductions R1–R6 were run (section 8); R1, R2, R3, R5 and R6 
 | m5 Derived secrets after a crash; checks for all directories | Minor, invariant | §3.2, §3.3 |
 | m6–m11 Rate-limit group, build stamp, time limits, interrupted `initdb`, CI statement, allowlist wording | Minor | §3.4, §3.5, §4, §5.2, §5.5 |
 | Cookies ignore ports; exact `chmod` | Nit | Documentation; §3.5 |
+
+**Round 2, revision 2 at `201a9a1`: ready for owner approval once N1–N4 are written into the note.** No open Blocker or Major; all round 1 findings closed.
+The reviewer saw no need for a third round if only these corrections change. Revision 3 contains exactly them and has not been reviewed again.
+
+| Finding (all Minor) | Resolution in revision 3 |
+|---|---|
+| N1 The email-key rule could block a healthy environment after a crash | §3.3 order at a start; K2 |
+| N2 Working directory of the .NET hosts not specified | Table in §3.4; A4 |
+| N3 Direct checks need forwarded HTTPS headers | §3.8 |
+| N4 Recovery could miss processes started since the last refresh | §3.6 signal rule; P3 |
+| Implementation notes: gate argument, old sessions after recovery, container label, exit code after a kill, failing synthetic page | §3.4, §3.6, §3.10, section 6 |
+
+**Still unproven until the acceptance runs:** a really trusted certificate, memory use with both `next dev` servers, the mailer session with a run id, and
+everything on SDK 10.0.405. Decision O5 is carried out only after W1 has passed.
 
 ## 12. Owner approval
 Pending. To be recorded with date, commit of this note and the main commit it was reviewed against.
