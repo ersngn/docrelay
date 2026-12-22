@@ -82,8 +82,8 @@ test("disk space: exact limits, the smallest file system decides, and the text n
   const many = checkDisk(places, { free: (p) => places.find((x) => x.path === p).free, device: (p) => places.find((x) => x.path === p).device });
   assert.deepEqual([many.status, /2\.0 GB free \(temporary files\)/.test(many.detail)], ["FAIL", true]);
   assert.equal(checkDisk([{ name: "x", path: "/nonexistent" }]).status, "WARN");
-  const real = diskPlaces({ stateHome: "/", home: "/", root: "/", platform: process.platform });
-  assert.equal(real.length, 4);
+  const real = diskPlaces({ stateHome: "/", root: "/", platform: process.platform });
+  assert.deepEqual([diskPlaces({ platform: "darwin" }).length, diskPlaces({ platform: "linux" }).length], [3, 4]);
   assert.ok(freeBytes("/") > 0 && ["PASS", "WARN", "FAIL"].includes(checkDisk(real).status));
 });
 

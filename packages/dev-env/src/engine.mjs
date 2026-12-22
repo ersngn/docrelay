@@ -10,6 +10,7 @@ import { processTable } from "./identity.mjs";
 import { createInfrastructure } from "./infrastructure.mjs";
 import * as readiness from "./readiness.mjs";
 import { buildEnvironment, describeServices, hostSettings } from "./services.mjs";
+import { LEASE } from "./settings.mjs";
 import { edgeAuthority, edgeRequest } from "./web.mjs";
 
 export const LIMITS = {
@@ -17,7 +18,8 @@ export const LIMITS = {
   monitor: 15_000,
   // The guard of the internal port: checked every 5 s (every second while unproven); the edge forwards only for `lease` after a proof; after
   // `guardWindow` without a proof the environment stops (owner decision of 2026-12-22, design section 3.11).
-  guard: 5_000, guardRetry: 1_000, lease: 12_000, guardWindow: 60_000,
+  hostAnswer: 15_000, // how much longer than its own limits the process host may take to answer
+  guard: 5_000, guardRetry: 1_000, lease: LEASE, guardWindow: 60_000,
   stop: { edge: 5_000, web: 10_000, hosts: 40_000, orphans: 3_000 }, recovery: 40_000, signals: 1_000,
 };
 

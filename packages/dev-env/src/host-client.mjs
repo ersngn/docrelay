@@ -4,6 +4,7 @@ import { openSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { childEnvironment } from "./execute.mjs";
+import { signalOwnChild } from "./signal.mjs";
 import { makeDirectory } from "./write.mjs";
 
 export async function startHost({ directory, limits, env = {} }) {
@@ -25,7 +26,7 @@ export async function startHost({ directory, limits, env = {} }) {
       if (event === "exited") { exits.get(rest.name)?.(rest); for (const listener of listeners) listener(rest); return undefined; }
       const { resolve: done, reject: refuse } = waiting.get(id) ?? {};
       waiting.delete(id);
-      return error ? refuse?.(new Error(error)) : done?.(value);
+      return error ? refuse?.(Object.assign(new Error(error), { code: rest.code })) : done?.(value);
     });
     over.then(() => reject(new Error("The process host did not start.")));
   });
@@ -49,6 +50,8 @@ export async function startHost({ directory, limits, env = {} }) {
     refresh: () => ask({ type: "refresh" }),
     /** Ends every current and later wait for a graceful end. */
     hurry: () => ask({ type: "hurry" }).catch(() => {}),
+    /** For a host that does not answer any more. The recovery then ends its applications from their record. */
+    kill: () => signalOwnChild(host, "SIGKILL"),
     onExit: (listener) => { listeners.add(listener); return () => listeners.delete(listener); },
     /** Everything was stopped before: ends the host itself. */
     async close() { if (!ended && host.connected) host.disconnect(); await over; },

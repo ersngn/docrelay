@@ -3,16 +3,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { processTable } from "../src/identity.mjs";
-import { conclude, observe } from "../src/outcome.mjs";
+import { groupMembers, processTable } from "../src/identity.mjs";
+import { conclude, describeEnd, observe } from "../src/outcome.mjs";
 import { run } from "../src/run.mjs";
 import { INSTANCE } from "./fake-engine.mjs";
-import { createWorld, sleep, until } from "./world.mjs";
+import { createWorld, sleep, table, until } from "./world.mjs";
 
 const [POSTGRES, MAILPIT] = INSTANCE.containers, SAYS_STOPPED = /(^|\n)Stopped\./;
 const secrets = (w) => readFileSync(join(w.places.state, "secrets.json"), "utf8");
 const stopped = async (w, it) => { assert.equal(await w.command("stop").exit, 0); return it.exit; };
-const idle = { processes: { active: [], unproven: [] }, containers: { own: [], other: [] } };
+const idle = { processes: { active: [], unproven: [] }, containers: { own: [], other: [] }, unknown: [] };
 
 test("the conclusion: every combination of observation and result", () => {
   const app = { name: "api", pid: 7 }, rows = [
@@ -21,28 +21,17 @@ test("the conclusion: every combination of observation and result", () => {
     [{ ...idle, processes: { active: [], unproven: [app] } }, {}, "incomplete", 1, /may belong to api \(PID 7\)[\s\S]*left alone/],
     [{ ...idle, containers: { own: [POSTGRES], other: [] } }, {}, "incomplete", 1, /still running: docrelay-test-postgres-1\. Run pnpm dev:stop/],
     [{ ...idle, containers: { own: [], other: [MAILPIT] } }, {}, "incomplete", 1, /do not belong to the saved state were left alone: docrelay-test-mailpit-1/],
-    [{ ...idle, processes: null }, {}, "unknown", 1, /could not be listed/], [{ ...idle, containers: null }, {}, "unknown", 1, /Docker does not answer/],
-    [{ ...idle, containers: null }, { existed: false }, "stopped", 0], // without saved state there are no containers of ours
-    [{ processes: null, containers: { own: [POSTGRES], other: [] } }, { failed: true }, "incomplete", 1, /could not be listed/],
+    [{ ...idle, unknown: ["Docker does not answer"] }, {}, "unknown", 1, /not known whether everything is stopped[\s\S]*Docker does not answer/],
+    [{ ...idle, unknown: ["x"] }, { failed: true }, "unknown", 1, /x/],
+    [{ ...idle, unknown: ["could not be listed"], containers: { own: [POSTGRES], other: [] } }, { failed: true }, "incomplete", 1, /still running[\s\S]*could not be listed/], // what is left and what is unknown are both said
   ];
   for (const [observation, options, state, code, text] of rows) {
-    const end = conclude(observation, options), said = end.lines.join("\n");
+    const end = conclude(observation, options), said = describeEnd(end).join("\n");
     assert.deepEqual([end.state, end.code], [state, code], said);
     assert.equal(SAYS_STOPPED.test(said), state === "stopped", said);
     if (text) assert.match(said, text);
   }
-  assert.match(conclude(idle, { killed: ["api", "api"] }).lines[0], /killed after the time limit: api$/);
-});
-
-test("the observation: a silent or throwing system is unknown, never empty", async (t) => {
-  const w = createWorld(t), docker = { volume: { state: "absent" }, services: new Map() }, table = async () => processTable({ platform: process.platform, run });
-  const look = (engine) => observe({ engine: { table, inspectDocker: async () => docker, ...engine }, places: w.places, instance: INSTANCE });
-  assert.deepEqual(await look({}), idle);
-  for (const inspectDocker of [async () => { throw new Error("x"); }, () => { throw new Error("x"); }, async () => ({ ...docker, volume: { state: "unknown" } })]) assert.equal((await look({ inspectDocker })).containers, null);
-  for (const broken of [async () => null, () => { throw new Error("x"); }]) assert.equal((await look({ table: broken })).processes, null);
-  // Without a saved state no container is ours.
-  const services = new Map([[POSTGRES, { running: true, instanceId: "x" }], [MAILPIT, { running: false, instanceId: "x" }]]);
-  assert.deepEqual((await look({ inspectDocker: async () => ({ ...docker, services }) })).containers, { own: [], other: [POSTGRES] });
+  assert.match(describeEnd(conclude(idle, { killed: ["api", "api"] }))[0], /killed after the time limit: api$/);
 });
 
 test("C1: a stop request at any moment after the command was started", async (t) => {
@@ -58,6 +47,17 @@ test("C1: a stop request at any moment after the command was started", async (t)
     assert.deepEqual([await w.alive(), w.read().up ?? false], [[], false]);
     assert.equal(await w.command("status").exit, 3);
   }));
+});
+
+test("C1: a request between the start of the program and its lock is acted on as soon as the lock is taken", async (t) => {
+  const w = createWorld(t, { hold: ["table"] }), it = w.command("start");
+  await until(() => w.events().includes("held table"), "before the lock");
+  it.child.kill("SIGINT");
+  await sleep(100);
+  w.set({ hold: [] });
+  assert.equal(await it.exit, 0, it.output);
+  assert.match(it.output, SAYS_STOPPED);
+  assert.ok(!w.events().includes("checks"));
 });
 
 const PHASES = ["checks", "up", "exists", "roles compare", "roles verify", "stamp", "check api", "check worker", "check portal", "check marketing"];
@@ -83,6 +83,19 @@ for (const [name, again] of [["with containers of an earlier run", true], ["on a
     }));
   });
 }
+
+test("the end waits for an interrupted Docker command, so nothing starts after it was reported", async (t) => {
+  const w = createWorld(t, { hold: ["up"] }), it = w.command("start");
+  await until(() => w.events().includes("held up"), "container step");
+  it.child.kill("SIGINT");
+  await until(() => /Stopping/.test(it.output), "stopping");
+  await sleep(700);
+  assert.deepEqual([it.child.exitCode, SAYS_STOPPED.test(it.output)], [null, false]);
+  w.set({ hold: [] });
+  assert.equal(await it.exit, 0);
+  await sleep(200);
+  assert.equal(w.read().up, false);
+});
 
 test("a failure before or after the containers were examined names those that still run", async (t) => {
   for (const [change, pattern] of [[{ faults: { checks: true } }, /fault in checks/], [{ certificate: { label: "HTTPS certificate", status: "FAIL", detail: "not trusted", fix: "x" } }, /not trusted/], [{ faults: { "check api": true }, limits: { api: 200 } }, /fault|API/]]) {
@@ -214,5 +227,53 @@ test("dev:stop and dev:status work without free disk space for a new start", asy
   const refused = w.command("start");
   assert.equal(await refused.exit, 1);
   assert.match(refused.output, /Disk space: only 1\.0 GB free/);
+  assert.equal(await w.command("status").exit, 3);
+});
+
+test("B3: another Docker context while the environment runs changes nothing: its own engine is stopped and observed", async (t) => {
+  for (const ending of ["Ctrl+C", "stop", "crash"]) {
+    const w = createWorld(t), it = await w.ready();
+    w.set({ context: "unix:///other.sock", others: [POSTGRES] });
+    w.clear();
+    let last = it, code = 0;
+    if (ending === "Ctrl+C") it.child.kill("SIGINT");
+    else {
+      if (ending === "crash") { it.child.kill("SIGKILL"); await it.exit; }
+      last = w.command("stop");
+    }
+    code = await last.exit;
+    assert.equal(w.read().up, false, `${ending}: the database still runs\n${last.output}`);
+    assert.equal(code, 0, last.output);
+    assert.match(last.output, SAYS_STOPPED);
+    assert.ok(!w.events().some((e) => e.includes("other.sock")), "the other engine is left alone");
+    assert.equal(await w.command("status").exit, 3);
+  }
+});
+
+/** The host and one application's leader end at the same moment; a child that is not recorded yet lives on. */
+async function loseTrack(t, change = {}) {
+  const w = createWorld(t, { apps: { api: { lateGrandchild: 1500 } }, ...change }), it = await w.ready(), leader = w.record().api.leader.pid;
+  await until(async () => groupMembers(leader, await table()).length === 2, "late child");
+  assert.equal(w.record().api.members.length, 1); // not recorded yet
+  const child = groupMembers(leader, await table()).map((p) => p.pid).find((pid) => pid !== leader), host = w.host().pid;
+  process.kill(host, "SIGSTOP"); process.kill(leader, "SIGKILL"); process.kill(host, "SIGKILL");
+  return { w, it, child };
+}
+
+test("M3: what a run could not end stays known to every later command until it is really gone", async (t) => {
+  const { w, it, child } = await loseTrack(t);
+  assert.equal(await it.exit, 1);
+  assert.match(it.output, new RegExp(`may belong to api \\(PID ${child}\\)`));
+  for (let i = 0; i < 2; i++) {
+    const stop = w.command("stop"), code = await stop.exit, status = w.command("status");
+    assert.equal(code, 1, stop.output);
+    assert.match(stop.output, new RegExp(`Not everything is stopped\\.[\\s\\S]*PID ${child}\\)`));
+    assert.doesNotMatch(stop.output, /Nothing runs|(^|\n)Stopped\./);
+    assert.equal(await status.exit, 1);
+  }
+  assert.ok((await table()).has(child)); // reported, never signalled
+  process.kill(child, "SIGKILL"); // the developer looks at it and ends it
+  await until(async () => !(await table()).has(child), "gone");
+  assert.equal(await w.command("stop").exit, 0);
   assert.equal(await w.command("status").exit, 3);
 });

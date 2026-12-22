@@ -3,7 +3,7 @@
 import { openSync } from "node:fs";
 import { join } from "node:path";
 import { spawnGated } from "./gate.mjs";
-import { groupMembers, processTable } from "./identity.mjs";
+import { groupMembers, isAlive, processTable } from "./identity.mjs";
 import { run } from "./run.mjs";
 import { signalOrphans, signalOwnChild } from "./signal.mjs";
 import { replaceFile } from "./write.mjs";
@@ -19,57 +19,66 @@ let closing = false, hurried = false;
 process.umask(0o077);
 
 const saveRecord = () => replaceFile(join(directory, "processes.json"), JSON.stringify({
-  children: Object.fromEntries([...children].filter(([, c]) => c.record).map(([name, c]) => [name, c.record])) }));
+  children: Object.fromEntries([...children].map(([name, c]) => [name, c.record ?? { intended: true }])) }));
+/** After an end: a record that names too much is safe, one that cannot be written is no reason to stop working. */
+const trySave = () => { try { saveRecord(); } catch { /* for example a full disk */ } };
 
 async function refreshMembers() {
   const now = await table();
   if (!now) return;
-  for (const { record } of children.values()) if (record) record.members = groupMembers(record.leader.pid, now);
+  // Members that were proven once stay recorded while they live, also after their leader ended.
+  for (const { record } of children.values()) if (record) { const group = groupMembers(record.leader.pid, now), known = record.members.filter((m) => isAlive(m, now) && !group.some((p) => p.pid === m.pid)); record.members = [...group, ...known]; }
   saveRecord();
 }
 
-/** The child waits at a gate until its record is on disk; if this process ends before that, the child never runs the program. */
+/**
+ * The intention is recorded before the start and the identity right after it. The child waits at a gate until its identity is on disk; if
+ * this process ends before that or the record cannot be written, the child never runs the program.
+ */
 async function start({ name, file, args, cwd, env }) {
   if (closing) throw new Error("closing");
   const log = openSync(join(directory, "logs", `${name}.log`), "a", 0o600);
+  const entry = { child: null, record: null };
+  children.set(name, entry);
+  try { saveRecord(); } catch (error) { children.delete(name); throw error; }
   const { child, open, abandon } = spawnGated(file, args, { cwd, env, log });
-  const entry = { child, record: null };
+  entry.child = child;
   entry.done = new Promise((resolve) => {
     child.once("error", () => resolve({ code: null, signal: null }));
     child.once("exit", (code, signal) => resolve({ code, signal }));
   });
-  children.set(name, entry);
   entry.ended = entry.done.then(async (result) => {
     // Next.js leaves its server behind when only its parent ends.
-    if (child.pid && await stopGroup(entry, limits.orphans)) entry.killed = true;
-    children.delete(name);
-    if (!closing) saveRecord();
+    const { killed, gone } = child.pid ? await stopGroup(entry, limits.orphans) : { killed: false, gone: true };
+    if (killed) entry.killed = true;
+    if (gone) children.delete(name); // otherwise it stays recorded, and the supervisor reports it
+    if (!closing) trySave();
     say({ event: "exited", name, killed: entry.killed === true, ...result });
   });
   const leader = child.pid && (await table())?.get(child.pid);
   if (!leader || leader.pgid !== child.pid) { abandon(); throw new Error("not identified"); }
   entry.record = { leader, members: [leader] };
-  saveRecord();
+  try { saveRecord(); } catch (error) { abandon(); throw error; }
   open();
   return leader;
 }
 
-/** Ends a group: SIGTERM, then SIGKILL after the limit. Returns whether it had to be killed. */
+/** Ends a group: SIGTERM, then SIGKILL after the limit. Returns whether it had to be killed and whether it is really gone. */
 async function stopGroup({ child }, limit) {
   const signal = async (name) => { signalOwnChild(child, name); const now = await table(); if (now) signalOrphans(child.pid, now, uid, name); };
   const gone = async () => { const now = await table(); return now !== null && groupMembers(child.pid, now).length === 0; };
   await signal("SIGTERM");
-  for (const end = Date.now() + limit; Date.now() < end && !hurried; await sleep(100)) if (await gone()) return false;
-  if (await gone()) return false;
+  for (const end = Date.now() + limit; Date.now() < end && !hurried; await sleep(100)) if (await gone()) return { killed: false, gone: true };
+  if (await gone()) return { killed: false, gone: true };
   await signal("SIGKILL");
-  for (let i = 0; i < 50 && !(await gone()); i++) await sleep(100);
-  return true;
+  for (let i = 0; i < 50; i++) { if (await gone()) return { killed: true, gone: true }; await sleep(100); }
+  return { killed: true, gone: false };
 }
 
 async function stop(names, limit) {
-  const running = names.filter((name) => children.has(name)).map(async (name) => {
+  const running = names.filter((name) => children.get(name)?.child).map(async (name) => {
     const entry = children.get(name);
-    if (await stopGroup(entry, limit)) entry.killed = true;
+    if ((await stopGroup(entry, limit)).killed) entry.killed = true;
     await entry.ended;
     return entry.killed ? name : null;
   });
@@ -94,7 +103,7 @@ process.on("message", async ({ id, type, ...message }) => {
     const value = type === "start" ? await start(message) : type === "stop" ? await stop(message.names, message.limit)
       : type === "hurry" ? (hurried = true) : await refreshMembers();
     say({ id, value: value ?? null });
-  } catch (error) { say({ id, error: error.message }); }
+  } catch (error) { say({ id, error: error.message, code: error.code }); }
 });
 
 const self = (await table())?.get(process.pid);

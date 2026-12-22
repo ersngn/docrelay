@@ -43,11 +43,11 @@ export function createInfrastructure({ instance, root, run, change, endpoint }) 
       if (!reply.ok) throw new Stop("PostgreSQL and Mailpit did not become healthy.", `Look at: docker compose -p ${instance.project} logs. The database volume was not changed.`);
     },
     /**
-     * Stops our containers, each only if it carries the instance id of the saved state. True only when Docker confirms afterwards that
-     * none of them runs; "no answer" is never taken for "stopped".
+     * Stops our containers, each only if it carries the instance id and the engine is the recorded one. True only when Docker confirms
+     * afterwards that none of them runs; "no answer" or another engine is never taken for "stopped".
      */
-    async stop(instanceId) {
-      const running = async () => { const { volume, services } = await inspect(); return volume.state === "unknown" ? null : [...services].filter(([, c]) => c.running); };
+    async stop(instanceId, expectedEngine) {
+      const running = async () => { const docker = await inspect(); return docker.volume.state === "unknown" || (expectedEngine && docker.engineId !== expectedEngine) ? null : [...docker.services].filter(([, c]) => c.running); };
       for (const [name, container] of await running() ?? []) if (instanceId && container.instanceId === instanceId) await change("docker", ["stop", "-t", "30", name], { env, timeout: 60_000 });
       return (await running())?.length === 0;
     },

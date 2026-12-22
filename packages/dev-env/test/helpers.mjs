@@ -63,6 +63,7 @@ export function fakeRun(overrides = {}) {
     "dotnet --list-sdks": ok("8.0.419 [/opt/dotnet/sdk]\n10.0.405 [/opt/dotnet/sdk]\n"),
     "docker context inspect": ok('"unix:///var/run/docker.sock"\n'),
     "docker version": ok("29.3.1\n"),
+    "docker info": ok('"ENGINE-1"\n'),
     "docker compose version": ok("5.1.1\n"),
     "docker ps": ok(""),
     "docker volume ls": ok(""),

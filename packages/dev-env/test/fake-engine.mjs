@@ -1,7 +1,8 @@
 // A world for the lifecycle tests: the real supervisor, lock, state, process host and recovery with a stand-in Docker, database and
 // applications. The world is a file, so several processes share it like they share a real Docker.
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { failWritesWhile } from "./full-disk.mjs";
+import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,37 +16,41 @@ import { checkState, findKeyFiles } from "../src/state.mjs";
 
 export const ROOT = fileURLToPath(new URL("../../../", import.meta.url)).replace(/\/$/, "");
 export const INSTANCE = describeInstance({ name: "test", project: "docrelay-test", ports: { portal: 1, portalInternal: 2, marketing: 3, api: 4, postgres: 5, smtp: 6, mailpit: 7 } });
+const HERE = "unix:///fake.sock";
 const APP = fileURLToPath(new URL("./fake-app.mjs", import.meta.url));
-export const LIMITS = { otherRun: 15_000, firstUp: 5, build: 10_000, sessions: 300, migrate: 5_000, api: 3_000, worker: 3_000, web: 3_000, edge: 3_000, monitor: 150, guard: 60, guardRetry: 40, lease: 1_000, guardWindow: 10_000,
+export const LIMITS = { otherRun: 15_000, firstUp: 5, build: 10_000, sessions: 300, migrate: 5_000, api: 3_000, worker: 3_000, web: 3_000, edge: 3_000, monitor: 150, hostAnswer: 3_000, guard: 60, guardRetry: 40, lease: 1_000, guardWindow: 10_000,
   stop: { edge: 2_000, web: 2_000, hosts: 2_000, orphans: 600 }, recovery: 1_500, signals: 300 };
 
 export function fakeContext(dir, { root = ROOT } = {}) {
   const world = () => JSON.parse(readFileSync(join(dir, "world.json"), "utf8"));
-  const change = (edit) => { const w = world(); edit(w); writeFileSync(join(dir, "world.json"), JSON.stringify(w)); };
+  const change = (edit) => { const w = world(); edit(w); const next = join(dir, `world.${process.pid}`); writeFileSync(next, JSON.stringify(w)); renameSync(next, join(dir, "world.json")); };
   const event = (text) => appendFileSync(join(dir, "events.log"), `${text}\n`);
   const barrier = async (name) => { if (!world().hold?.includes(name)) return; event(`held ${name}`); while (world().hold?.includes(name)) await new Promise((r) => setTimeout(r, 20)); };
   const fault = (name) => { const f = world().faults?.[name]; if (f) throw new Stop(typeof f === "string" ? f : `fault in ${name}`, "fix it"); };
   const uid = process.getuid(), places = locations(dir, INSTANCE), table = () => (world().noTable ? null : processTable({ platform: process.platform, run }));
   const volume = () => { const v = world().volume; return v === "unknown" ? { state: "unknown" } : v ? { state: "present", instanceId: v } : { state: "absent" }; };
-  const docker = async () => {
+  // Two engines: HERE holds everything of this world; any other address is another local Docker that knows nothing of it.
+  const docker = async (asked) => {
     await barrier("docker");
     if (world().dockerThrows) throw new Error("no answer");
     if (world().noDocker) return { endpoint: null, volume: { state: "unknown" }, publishers: new Map(), results: [], services: new Map() };
-    const { up = false, unhealthy = [] } = world();
-    return { endpoint: "unix:///fake.sock", volume: volume(), publishers: new Map(), results: [],
+    const { up = false, unhealthy = [], gone = [] } = world(), endpoint = asked ?? world().context ?? HERE;
+    if (gone.includes(endpoint)) return { endpoint, engineId: null, volume: { state: "unknown" }, publishers: new Map(), results: [], services: new Map() };
+    if (endpoint !== HERE) return { endpoint, engineId: "ENGINE-B", volume: { state: "absent" }, publishers: new Map(), results: [], services: new Map((world().others ?? []).map((name) => [name, { instanceId: "99999999-2222-3333-4444-555555555555", running: true, healthy: true }])) };
+    return { endpoint, engineId: world().engineId ?? "ENGINE-A", volume: volume(), publishers: new Map(), results: [],
       services: new Map(world().containers ? INSTANCE.containers.map((name) => [name, { instanceId: world().strange?.[name] ?? world().containers, running: up || Boolean(world().stuck?.includes(name)), healthy: up && !unhealthy.includes(name) }]) : []) };
   };
   const step = async (name) => { event(name); await barrier(name); fault(name); };
   const engine = {
-    limits: { ...LIMITS, ...world().limits }, table, inspectDocker: docker,
+    limits: { ...LIMITS, ...world().limits }, table: async () => { await barrier("table"); return table(); }, inspectDocker: docker,
     diagnose: async () => {
       await step("checks");
       const state = checkState({ home: dir, volume: volume(), uid, instance: INSTANCE }), certificate = world().certificate ?? { label: "HTTPS certificate", status: "PASS", detail: "trusted", fingerprint: "F".repeat(40) };
       return { docker: await docker(), certificate, state, results: [...(world().results ?? []), certificate, state.result] };
     },
     certificateFile: () => ({ path: "/fake.pfx" }),
-    infrastructure: () => trackOperations({
-      inspect: docker,
+    infrastructure: (endpoint) => trackOperations({
+      inspect: () => docker(endpoint),
       createVolume: async (id) => { await step("volume create"); change((w) => { w.volume ??= w.stolen ?? id; }); if (volume().instanceId !== id) throw new Stop("not ours", "look"); },
       up: async (_, __, { record } = {}) => {
         await step("up");
@@ -59,7 +64,7 @@ export function fakeContext(dir, { root = ROOT } = {}) {
         } else change((w) => { w.up = true; w.containers = w.volume; });
       },
       databaseExists: async () => { await step("exists"); const { exists = true, existsAfter } = world(); if (existsAfter) change((w) => { w.existsAfter -= 1; }); return existsAfter ? false : exists; },
-      stop: async (id) => { event("containers stop"); if (world().faults?.containersStop || world().noDocker) return false; if (!world().containers) return true; if (world().containers !== id) return false; await barrier("containers stop"); change((w) => { w.up = false; }); return !world().stuck?.length; },
+      stop: async (id) => { if (endpoint !== HERE) { event(`containers stop at ${endpoint}`); return true; } event("containers stop"); if (world().faults?.containersStop || world().noDocker) return false; if (!world().containers) return true; if (world().containers !== id) return false; await barrier("containers stop"); change((w) => { w.up = false; }); return !world().stuck?.length; },
       sql: async () => [],
     }),
     database: {
@@ -97,5 +102,6 @@ export function fakeContext(dir, { root = ROOT } = {}) {
 
 if (process.argv[1] === import.meta.filename) {
   const [command, dir, root] = process.argv.slice(2);
+  failWritesWhile(join(dir, "disk-full"));
   process.exit(await (await import(`../src/${command}.mjs`))[command](fakeContext(dir, { root })));
 }

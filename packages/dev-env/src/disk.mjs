@@ -2,16 +2,18 @@
 // every container in it. Reads figures only; nothing is ever deleted to make room.
 import { statSync, statfsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { fail, pass, warn } from "./report.mjs";
 
 const GB = 1e9;
 export const BLOCK_BELOW = 3 * GB, WARN_BELOW = 10 * GB;
 
-/** Where the environment, its build, temporary files and Docker write. Docker Desktop's virtual disk has its own limit, which is not visible here. */
-export const diskPlaces = ({ stateHome, home, root, platform }) => [
+/**
+ * Where the environment, its build, temporary files and Docker write. On macOS, Docker Desktop keeps its virtual disk in the home directory by
+ * default; its folder belongs to another app and is not opened. How full that virtual disk is inside is not visible here.
+ */
+export const diskPlaces = ({ stateHome, root, platform }) => [
   { name: "home directory", path: stateHome }, { name: "checkout", path: root }, { name: "temporary files", path: tmpdir() },
-  { name: "Docker", path: platform === "darwin" ? join(home, "Library/Containers/com.docker.docker/Data") : "/var/lib/docker" },
+  ...(platform === "linux" ? [{ name: "Docker", path: "/var/lib/docker" }] : []),
 ];
 
 export function freeBytes(path) { try { const s = statfsSync(path); return s.bavail * s.bsize; } catch { return null; } }

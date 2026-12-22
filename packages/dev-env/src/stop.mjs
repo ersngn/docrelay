@@ -1,30 +1,35 @@
-// `pnpm dev:stop`. Asks the running supervisor to stop, or cleans up after a crash. Changes something only while it holds the lock.
-// What is said at the end comes from outcome.mjs, which looks again.
+// `pnpm dev:stop`. Asks the running supervisor to stop, or ends what earlier runs left. Changes something only while it holds the lock,
+// with one exception: when no lock file can be written, for example on a full disk. What is said at the end comes from outcome.mjs.
 import { join } from "node:path";
-import { acquireLock, releaseLock, settleRun } from "./lock.mjs";
-import { conclude, observe, somethingLeft } from "./outcome.mjs";
-import { recoverAll } from "./recovery.mjs";
+import { endOpenRuns, NOT_CLOSED } from "./ending.mjs";
+import { acquireLock, releaseLock } from "./lock.mjs";
+import { conclude, describeEnd, observe } from "./outcome.mjs";
 import { sanitize } from "./report.mjs";
-import { crashedRuns, latestRun, readJson } from "./runs.mjs";
-import { directoryProblem, lookAt } from "./safety.mjs";
-import { locations } from "./settings.mjs";
+import { describeRun, latestRun } from "./runs.mjs";
+import { directoryProblem } from "./safety.mjs";
+import { GUIDE, locations } from "./settings.mjs";
 import { signalRecorded } from "./signal.mjs";
-import { readManifest } from "./state.mjs";
-import { makeDirectory, replaceFile } from "./write.mjs";
+import { isWriteProblem, makeDirectory, replaceFile } from "./write.mjs";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export async function stop(ctx) {
+/** @param earlier names of applications that were killed before another command got ahead of this one */
+export async function stop(ctx, earlier = []) {
   const { instance, engine } = ctx, home = ctx.stateHome ?? ctx.home, places = locations(home, instance);
   const show = (text) => ctx.write(`${sanitize(text, home)}\n`);
-  const finish = (observation, options) => { const end = conclude(observation, { existed: lookAt(places.state) !== null, ...options }); for (const line of end.lines) ctx.write(`${line.startsWith("  ") ? "  " : ""}${sanitize(line.trim(), home)}\n`); return end; };
+  const finish = (end, closed = true) => {
+    for (const line of describeEnd(end)) ctx.write(`${line.startsWith("  ") ? "  " : ""}${sanitize(line.trim(), home)}\n`);
+    if (end.state === "stopped" && !closed) { show(NOT_CLOSED); return 1; }
+    return end.code;
+  };
   const unsafe = directoryProblem(places, { home, uid: ctx.uid });
   if (unsafe) { show(`Nothing was stopped: ${unsafe[0]}`); show(`Fix: ${unsafe[1]}`); return 1; }
 
   let asked = 0, waited = false;
   for (const end = Date.now() + engine.limits.otherRun + engine.limits.stop.hosts; ; await sleep(300)) {
     const table = await engine.table(), run = latestRun(places, table);
-    if (run.state === "unknown" || !table) { show("The running environment cannot be identified. Nothing was stopped."); return 1; }
+    if (!table) { show("The processes of this computer could not be listed, so a running environment cannot be identified. Nothing was stopped."); return 1; }
+    if (run.state === "unknown") { show(`The record of the latest run is damaged, so a running environment cannot be identified. Nothing was stopped. See "Recovery" in ${GUIDE}.`); return 1; }
     if (run.state !== "running" && run.state !== "host") break;
     if (Date.now() >= end) { show("The environment is still stopping. Try again in a moment."); return 1; }
     if (run.state === "running" && run.lock.kind === "stop") { if (!waited) show("Another pnpm dev:stop is already at work; waiting for it ..."); waited = true; }
@@ -32,29 +37,32 @@ export async function stop(ctx) {
     else if (run.state === "host") waited = true;
   }
   // Applications that the supervisor had to kill are part of this stop's result.
-  const killed = asked ? readJson(join(places.run, String(asked), "run.json"))?.killed ?? [] : [];
+  const killed = [...earlier, ...(asked ? describeRun(places, asked, null).lock?.killed ?? [] : [])];
 
   const first = await observe({ engine, places, instance });
-  const crashed = crashedRuns(places, await engine.table());
-  if (!somethingLeft(first) && crashed.length === 0) {
-    if (!asked && !waited && first.processes && (first.containers || !lookAt(places.state))) { show("Nothing runs."); return 0; }
-    return finish(first, { killed }).code;
+  if (first.runs.length === 0 && first.containers.own.length === 0) {
+    const end = conclude(first, { killed });
+    if (end.state === "stopped" && !asked && !waited && end.code === 0) { show("Nothing runs."); return 0; }
+    return finish(end);
   }
-  for (const path of [places.root, places.dev, places.run]) makeDirectory(path);
-  const lock = await acquireLock({ places, table: engine.table, checkout: ctx.root, kind: "stop" });
-  if (lock.busy) return stop(ctx); // another start or stop was faster: follow it
+  let lock = null;
+  try {
+    for (const path of [places.root, places.dev, places.run]) makeDirectory(path);
+    lock = await acquireLock({ places, table: engine.table, checkout: ctx.root, kind: "stop" });
+  } catch (error) {
+    if (!isWriteProblem(error)) throw error;
+    // No start can take the lock either, and everything done here may safely be done twice.
+    show(`No file can be written (${error.code}). Stopping what can be stopped without it ...`);
+  }
+  if (lock?.busy) return stop(ctx, killed); // another start or stop was faster: follow it
   // From here on an interruption would leave the clean-up half done. It is bounded, so it is finished first.
   const notNow = () => show("Finishing the clean-up first ...");
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, notNow);
-  replaceFile(join(lock.directory, "run.json"), JSON.stringify({ phase: "stopping" }));
   try {
-    const result = await recoverAll(lock.previous, { table: engine.table, uid: ctx.uid, limit: engine.limits.recovery }, (run) => settleRun(places, run));
-    if (result.stopped.length > 0) show(`Stopped what a crashed run left behind: ${result.stopped.join(", ")}`);
-    for (const { pid } of result.foreign) show(`PID ${pid} now belongs to another program and was left alone.`);
-    const { endpoint } = await engine.inspectDocker(); // the crashed run may have started containers meanwhile
-    if (endpoint) await engine.infrastructure(endpoint).stop(readManifest(places.state, instance)?.instanceId);
-    const end = finish(await observe({ engine, places, instance }), { killed: [...killed, ...result.killed] });
-    replaceFile(join(lock.directory, "run.json"), JSON.stringify({ phase: end.state, killed: result.killed }));
-    return end.code;
-  } finally { releaseLock(places, lock.number); }
+    if (lock) try { replaceFile(join(lock.directory, "run.json"), JSON.stringify({ phase: "stopping" })); } catch { /* for display only */ }
+    const end = await endOpenRuns({ engine, places, instance, uid: ctx.uid, killed, close: lock !== null });
+    if (end.stopped.length > 0) show(`Stopped what a crashed run left behind: ${end.stopped.join(", ")}`);
+    for (const { pid } of end.foreign) show(`PID ${pid} now belongs to another program and was left alone.`);
+    return finish(end, end.closed);
+  } finally { if (lock) try { releaseLock(places, lock.number); } catch { /* it owns nothing: a later command removes it */ } }
 }

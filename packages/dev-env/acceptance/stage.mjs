@@ -68,6 +68,8 @@ export async function createStage() {
     secrets: () => JSON.parse(readFileSync(join(places.state, "secrets.json"), "utf8")),
     number: () => Math.max(0, ...(existsSync(places.run) ? readdirSync(places.run) : []).map((n) => Number(/^lock\.(\d+)$/.exec(n)?.[1] ?? 0))),
     file: (name, n = stage.number()) => { try { return JSON.parse(readFileSync(join(places.run, String(n), name), "utf8")); } catch { return {}; } },
+    /** Recorded applications; an intended start has no identity yet. */
+    children: (n) => Object.fromEntries(Object.entries(stage.file("processes.json", n).children ?? {}).filter(([, app]) => app.leader)),
     command(name, env = {}) {
       // The suite's own package code runs against the copied checkout.
       const child = spawn(process.execPath, [fileURLToPath(new URL("./command.mjs", import.meta.url)), name, file], { stdio: ["ignore", "pipe", "pipe"], detached: true, env: { ...process.env, ...env } });
@@ -90,7 +92,7 @@ export async function createStage() {
       // By identity: a reused id must never be measured, or killed by the clean-up.
       const now = await table(), ids = new Set();
       for (let n = 1; n <= stage.number(); n++) {
-        for (const pid of ownProcessIds({ children: stage.file("processes.json", n).children ?? {} }, now)) ids.add(pid);
+        for (const pid of ownProcessIds({ children: stage.children(n) }, now)) ids.add(pid);
         const host = stage.file("host.json", n);
         if (isAlive(host, now)) ids.add(host.pid);
       }
@@ -99,7 +101,7 @@ export async function createStage() {
     /** For assertions only: also members of a recorded group whose leader is gone. They may be ours, so they are never signalled here. */
     async remaining() {
       const now = await table(), ids = new Set(await stage.processes());
-      for (let n = 1; n <= stage.number(); n++) for (const { leader } of Object.values(stage.file("processes.json", n).children ?? {})) if (!now.has(leader.pid)) for (const p of groupMembers(leader.pid, now)) ids.add(p.pid);
+      for (let n = 1; n <= stage.number(); n++) for (const { leader } of Object.values(stage.children(n))) if (!now.has(leader.pid)) for (const p of groupMembers(leader.pid, now)) ids.add(p.pid);
       return [...ids];
     },
     async teardown() {

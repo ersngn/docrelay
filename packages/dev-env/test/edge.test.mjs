@@ -136,15 +136,18 @@ test("E3, GU5: only Next.js's channel is upgraded, only for the Portal's own ori
 
 test("GU13: while forwarding is suspended nothing reaches the Portal, open channels end, and it resumes by itself", async (t) => {
   let open = true;
-  const e = await setup(t, { allowed: () => open }), channel = () => upgrade({ port: e.port, authority: e.certificate.cert, host: e.host, origin: e.origin, path: "/_next/hmr" });
+  const e = await setup(t, { allowed: () => open, respond: (request, response) => { if (request.url === "/slow") response.write("a"); else response.end("page"); } }), channel = () => upgrade({ port: e.port, authority: e.certificate.cert, host: e.host, origin: e.origin, path: "/_next/hmr" });
   const long = tls.connect({ port: e.port, host: "127.0.0.1", servername: "localhost", ca: e.certificate.cert }, () => long.write(`GET /_next/hmr HTTP/1.1\r\nHost: ${e.host}\r\nOrigin: ${e.origin}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`));
   await new Promise((r) => long.once("data", r));
-  const ended = new Promise((r) => long.on("error", () => {}).on("close", r)), before = e.seen.length;
+  const ended = new Promise((r) => long.on("error", () => {}).on("close", r)), slow = assert.rejects(e.get("/slow", { timeout: 4_000 }), (error) => error.code !== "TIMEOUT"); // a request under way
+  await new Promise((r) => { const wait = setInterval(() => { if (e.seen.some((s) => s.url === "/slow")) { clearInterval(wait); r(); } }, 10); });
+  const before = e.seen.length;
   open = false;
   const page = await e.get("/tr"), post = await e.get("/api/v1/x", { method: "POST", body: "{}" });
   assert.deepEqual([page.status, post.status, page.headers["retry-after"], page.headers["cache-control"], await channel()], [503, 503, "1", "no-store", "503"]);
   assert.ok(!JSON.stringify(page).includes(KEY));
   await ended;
+  await slow;
   assert.equal(e.seen.length, before);
   open = true;
   assert.deepEqual([(await e.get("/tr")).status, await channel()], [200, "101"]);
@@ -161,7 +164,7 @@ test("GU13: the edge program forwards only with a current lease", async (t) => {
   let first;
   for (let i = 0; i < 100 && !first; i++) { first = await get().catch(() => undefined); if (!first) await new Promise((r) => setTimeout(r, 50)); }
   assert.equal(first, 503); // no lease yet
-  for (const [text, status] of [[String(Date.now() + 60_000), 200], ["0", 503], ["", 503], ["x", 503], [String(Date.now() - 1), 503], [String(Date.now() + 60_000), 200]]) { writeFileSync(leaseFile, text); assert.equal(await get(), status, text); }
+  for (const [text, status] of [[String(Date.now() + 10_000), 200], ["0", 503], ["", 503], ["x", 503], [String(Date.now() - 1), 503], [String(Date.now() + 60_000), 503], [String(Date.now() + 10_000), 200]]) { writeFileSync(leaseFile, text); assert.equal(await get(), status, text); }
 });
 
 test("E4, GU10: a missing, slow or breaking Portal; a leaving client; no text contains the key", async (t) => {

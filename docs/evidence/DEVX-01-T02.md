@@ -814,14 +814,16 @@ Decided by the owner on 2026-12-22, during the reviews of the implementation. Th
 ### 13.1 Suspension and recovery window (replaces the monitor rules of §3.11 and row GU13)
 | Situation | Behaviour |
 |---|---|
-| Both proofs hold: the internal port refuses requests without the key, and with the key the Portal answers | the edge forwards; the permission ("lease") lasts 12 s and is renewed every 5 s |
-| No answer, or only one proof | "degraded" at once, forwarding suspended: 503 for requests, open WebSockets are closed |
+| Both proofs hold: the internal port refuses requests without the key, and with the key the Portal answers | the edge forwards; the permission ("lease") ends 15 s after the start of the proof and is renewed every 5 s |
+| No answer, or only one proof | "degraded" at once, forwarding suspended: 503 for new requests; requests under way and open WebSockets are ended |
 | Both proofs hold again within 60 s | forwarding resumes |
 | No proof for 60 s | orderly stop, exit code 1 |
 | The port answers without the key | immediate stop, exit code 1 |
 
-The lease is a time in a file of the run's folder. The edge treats a missing, unreadable or old value as "no", so forwarding also ends when the supervisor hangs
-or is gone. The positive check sends the key to the internal port itself, like the edge does. Database, volume and saved state are not touched in any of these cases.
+The lease is a time in a file of the run's folder. The edge treats a missing, unreadable, old or impossible (more than 15 s ahead) value as "no", so forwarding also ends when the
+supervisor hangs or is gone, or the file cannot be written. `dev:status` reads the same file. The positive check sends the key to the internal port itself, like the edge does.
+**Residual risk, wider than in revision 4:** a program that took over the port during a Next.js restart (§3.11) therefore receives the key within seconds, without any browser activity, and the key stays
+valid for the whole run. It gives no more than the edge gives every local user, apart from plain HTTP; cookies and passwords still need real traffic. Database, volume and saved state are not touched in any of these cases.
 
 ### 13.2 One conclusion for start and stop (refines §3.9 and §3.10)
 Review rounds 1 to 3 each found a way to report "Stopped" wrongly. Root cause: the final message was pieced together from what the command believed to have done. The owner approved
@@ -829,10 +831,27 @@ a rework within revision 4: `src/outcome.mjs` looks at Docker and the process li
 message and exit code only from that: "Stopped.", "Not everything is stopped." with names, or "It is not known whether everything is stopped.". The original
 failure or cancellation still decides the exit code; an incomplete or unknown end is never 0. The end also waits for a Docker command that was interrupted.
 
+**Completed after review round 4 (owner decision): the run record owns the resources.** Root cause of the round 4 findings: the last look was fresh, but where to look was not recorded reliably.
+| Rule | How |
+|---|---|
+| The record says **where** to look | `lock.<n>` holds the Docker engine (local address and the engine's own id), the instance id and the state of the volume, written before anything is created. `processes.json` and `commands.json` name each process: the intention before the start, the identity right after it. A child waits at a gate until its identity is on disk |
+| Fresh answers say **what** runs | `outcome.mjs` asks exactly the recorded engine and the process list; the context of Docker does not matter |
+| Engine identity | another id at the same address, a remote address, no answer, or a missing or foreign volume: "unknown", exit code 1, and nothing on that engine is stopped (with a missing volume on the right engine, our labelled containers are) |
+| Processes | a signal needs id, start time and user, or a group whose leader is proven; everything else is only reported |
+| Closing | a record is closed only after a "stopped" conclusion. Otherwise it stays, and every later command continues with it |
+| Damaged or missing records | nothing is guessed: stop and status say "unknown", a start refuses a damaged record. When all records are gone, a start is possible, because it checks its ports and foreign database sessions first |
+| Updates | temporary file, `fsync`, rename, `fsync` of the folder. No secret is in a record |
+| One implementation | `outcome.mjs` for start, stop and status; `ending.mjs` for start and stop |
+
+**Full disk (owner decision):** writes for display never stop anything. The lock record, the process record and the key inventory must be written before something new starts, so a start ends in order. While
+running, the lease cannot be renewed, which suspends forwarding and ends the environment after 60 s. The shutdown needs no successful write. `dev:stop` works without its lock when the lock file cannot be
+created: no start can take the lock either, and all its actions may be repeated. Then the record stays open and the exit code is 1.
+**Limitation:** closing the record, and any start, need some free space.
+
 ### 13.3 Disk space (new check)
 10 GB or more: PASS; 3 GB up to 10 GB: WARN; less than 3 GB: FAIL, which blocks `pnpm dev` only. The Doctor always finishes its other checks. The file systems of the
-home directory, checkout, temporary files and Docker's data are compared, and the smallest decides. Nothing is deleted or pruned. **Limitation:** the fill level of Docker Desktop's
-internal virtual disk is not visible from outside. Reason: during an acceptance run the nearly full disk of the owner's Mac filled up and Docker Desktop crashed (section 14).
+home directory, checkout, temporary files and, on Linux, Docker's data are compared, and the smallest decides. Nothing is deleted or pruned. **Limitation:** the fill level of Docker Desktop's
+internal virtual disk is not visible from outside, and its folder on macOS is not opened because it belongs to another app. Reason: during an acceptance run the nearly full disk of the owner's Mac filled up and Docker Desktop crashed (section 14).
 
 ### 13.4 Row E6: not met, known Portal defect
 `/de/login` must show the 404 page, but answers 500 behind HTTPS. The owner accepts this as a known limitation of the Portal for this work package.

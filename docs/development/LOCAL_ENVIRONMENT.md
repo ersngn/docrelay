@@ -60,12 +60,14 @@ run and the Worker's own evidence.
 - **A manual environment** (below) keeps running beside it: other project, ports, volume, keys and user secrets. Open manual portals on `127.0.0.1`, not on
   `localhost`: browsers share cookies between ports of the same host name.
 - **Logs** are in `~/.docrelay/dev/default.run/<n>/logs`, readable only by you. Port 3444 is internal; do not use it.
+- **Which Docker engine:** each run records the local engine it started on (address and the engine's own id) before it creates anything. Stop and status use that engine, also when
+  you have switched the Docker context since. Another engine is never searched or changed.
 - **What a stop says** comes from looking at the processes and containers again at the very end: "Stopped." (nothing of this environment runs), "Not everything is stopped."
-  (with the names of what runs) or "It is not known whether everything is stopped." (Docker or the process list did not answer). Only the first can end with exit code 0, and
-  a start that failed keeps exit code 1 even when it cleaned up completely.
-- **Disk space:** 10 GB or more free is fine, 3 GB up to 10 GB is a warning, less than 3 GB stops the start. `dev:stop` and `dev:status` are never blocked. A full disk can crash
-  Docker with all its containers. The check looks at the file systems of your home directory, the checkout, the temporary files and Docker's data, as far as they can be read,
-  and deletes nothing. It cannot see how full Docker Desktop's own virtual disk is: that disk has a separate limit (Docker Desktop, Settings, Resources), and
+  (with the names of what runs) or "It is not known whether everything is stopped." (for example the recorded engine does not answer). Only the first can end with exit code 0, and
+  a start that failed keeps exit code 1 even when it cleaned up completely. Unless everything was seen to be stopped, the run's record stays open and the next `pnpm dev:stop` continues.
+- **Disk space:** 10 GB or more free is fine, 3 GB up to 10 GB is a warning, less than 3 GB stops the start. `dev:stop` and `dev:status` are never blocked by this check. A full disk can crash
+  Docker with all its containers. The check looks at the file systems of your home directory, the checkout, the temporary files and, on Linux, Docker's data, as far as they can be read,
+  and deletes nothing. On macOS Docker Desktop normally keeps its data in the home directory; if you moved it to another disk, watch that one yourself. It cannot see how full Docker Desktop's own virtual disk is: that disk has a separate limit (Docker Desktop, Settings, Resources), and
   `docker system df` shows its use.
 - **Known limit:** an unsupported language such as `https://localhost:3443/de/login` answers 500 instead of the 404 page. That is a defect of the Portal behind HTTPS, proposed as
   PORTAL-FIX-01.
@@ -75,7 +77,8 @@ run and the Worker's own evidence.
 |---|---|---|
 | Docker volume `docrelay-dev_postgres-data` | the database | all data |
 | `~/.docrelay/dev/default` | generated passwords and keys that belong to exactly this volume | access to the data, sessions, two-step verification |
-| `~/.docrelay/dev/default.run`, `default.build` | logs, build output | nothing |
+| `~/.docrelay/dev/default.run` | logs, and the record of what each run owns | nothing, but only while everything is stopped: without the record `dev:stop` cannot find processes |
+| `~/.docrelay/dev/default.build` | build output | nothing |
 
 **Identity and content are two things.** The label `com.docrelay.dev.instance` proves only that a volume belongs to the saved state. The data survives because
 of how the volume is used:
@@ -116,21 +119,32 @@ it is changed. Nothing is reset or deleted automatically.
   mv ~/.docrelay/dev/default ~/.docrelay/dev/default.old
   ```
   `default.old` still holds the old passwords and keys. Delete it when you are sure that you do not need it.
-- **"could not be proven to be ours":** processes of a crashed run whose identity is uncertain are never stopped for you. Look at them by their id.
+- **"could not be proven to be ours":** processes of a crashed run whose identity is uncertain are never stopped for you. Look at them by their id
+  (`ps -o pid,lstart,command -p <PID>`) and stop them yourself if they belong to this environment. Then run `pnpm dev:stop` again.
+- **"still open on another Docker engine":** run `pnpm dev:stop`. It uses the earlier engine by itself; that engine must be running.
+- **"Another Docker engine answers at the address this environment used":** nothing on it was touched. Start the earlier engine again, then run `pnpm dev:stop`. If the earlier engine is
+  gone for good, for example after a reset of Docker Desktop, its containers and the database are gone too: close the record as in the next entry, then start over.
+- **"record … is damaged", "records of earlier runs are missing":** nobody can tell any more which processes belong to this environment. Nothing is guessed or stopped.
+  1. Look for leftovers: `ps -axo pid,lstart,command | grep -E "docrelay-dev|dev-env|\.docrelay"` and `docker ps --filter label=com.docker.compose.project=docrelay-dev`. Stop what belongs to this environment.
+  2. Move the damaged records away: `mv ~/.docrelay/dev/default.run ~/.docrelay/dev/default.run.old`. This does not touch your data.
+  3. Run `pnpm dev`. It checks its ports and the database's sessions first, so an overlooked leftover stops the start.
+- **"No file can be written", "could not be closed", ENOSPC:** the disk is full. `pnpm dev:stop` still ends everything that is provably part of this environment, but it cannot close its record and
+  therefore ends with exit code 1. Free some space, then run `pnpm dev:stop` again. A start needs space from its first step.
 
 ### Security limits of the local environment
 Local development with synthetic data only. None of this is acceptable for a shared or production environment.
 - **Port 3444 (Portal, internal)** refuses requests without a key that the HTTPS edge and the Portal's server process share. The key is new for each run and stands in a
   file that only you can read. `pnpm dev` proves at the start and then every 5 seconds that the port refuses requests without the key and that the Portal answers with it. The
-  HTTPS edge forwards only for a few seconds after such a proof:
+  HTTPS edge forwards only for at most 15 seconds after such a proof:
   - An answer without the key ends the environment at once. Until the check notices, up to about 10 seconds, the port could answer.
-  - Without a proof, for example while Next.js restarts or hangs, the environment is "degraded" and the edge answers 503. It resumes after both proofs, and
+  - Without a proof, for example while Next.js restarts or hangs, the environment is "degraded", the edge answers 503 and ends requests and WebSockets that are under way. It resumes after both proofs, and
     after 60 seconds without them everything stops. Your data stays.
 - **Port 5480 (API) accepts forwarded headers from any program on this computer** (`X-Forwarded-Proto`, `X-Forwarded-For`), because `127.0.0.1` is its known proxy. Such a program can use
   the anonymous operations; signed-in operations still need valid credentials, CSRF token and origin. Accepted by the owner for local development only (DEVX-01-T02, O6).
 - **Programs that run as you** can read the key file, the saved secrets and the memory of these processes. Nothing here isolates against them.
 - **On a computer with several users,** another user could listen on port 3444 during the short moment in which Next.js restarts its server, and would then
   receive what the edge forwards: the edge key, session cookies and submitted passwords. The checks above do not prevent this: such a program can imitate the expected answers.
+  It would also receive the edge key without any browser activity, because the regular check sends the key to the port. The key stays valid until the environment stops.
 - **The database administrator's password** is visible to you through `docker inspect`, because the PostgreSQL image takes it as a variable.
 
 ## Doctor: check this computer (read-only)

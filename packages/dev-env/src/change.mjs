@@ -48,7 +48,8 @@ async function executeInGroup(file, args, { env = {}, timeout = 15_000, input = 
   try {
     if (record) {
       const identity = (await table())?.get(child.pid);
-      if (identity) record(identity); else { abandon(); why ??= "failed"; }
+      if (identity) try { record(identity); } catch (error) { abandon(); throw error; } // without a record it must not run
+      else { abandon(); why ??= "failed"; }
     }
     if (!why) open(input);
     const code = await exit;
@@ -63,6 +64,6 @@ async function executeInGroup(file, args, { env = {}, timeout = 15_000, input = 
     clearTimeout(timer);
     clearTimeout(killer);
     signal?.removeEventListener("abort", abort);
-    record?.(null);
+    try { record?.(null); } catch { /* the old entry names a process that is gone */ }
   }
 }

@@ -39,6 +39,8 @@ export const reservedPorts = ({ ports }) => [
 
 /** The label that ties the volume and the containers to the saved state. */
 export const INSTANCE_LABEL = "com.docrelay.dev.instance";
+/** The edge forwards at most this long after the start of a successful proof (milliseconds). */
+export const LEASE = 15_000;
 export const GUARD_HEADER = "x-docrelay-dev-edge";
 export const GUARD_TEXT = "This port is internal to the DocRelay development environment.\n";
 export const GUIDE = "LOCAL_ENVIRONMENT.md";

@@ -5,18 +5,19 @@ import { join } from "node:path";
 import { Interrupted, Stop } from "./failure.mjs";
 import { startHost } from "./host-client.mjs";
 import { newInstanceId } from "./infrastructure.mjs";
-import { acquireLock, releaseLock, settleRun } from "./lock.mjs";
-import { conclude, observe } from "./outcome.mjs";
+import { endOpenRuns, NOT_CLOSED } from "./ending.mjs";
+import { acquireLock, settleRun, updateRecord } from "./lock.mjs";
+import { describeEnd, findProcesses } from "./outcome.mjs";
 import { prove, waitFor } from "./readiness.mjs";
-import { recoverAll, recoverRun } from "./recovery.mjs";
+import { recoverAll } from "./recovery.mjs";
 import { sanitize } from "./report.mjs";
 import { readJson } from "./runs.mjs";
-import { directoryProblem, lookAt } from "./safety.mjs";
+import { directoryProblem } from "./safety.mjs";
 import { generateSecrets, readSecrets, secretValues, writeConfiguration } from "./secrets.mjs";
 import { belongs, GUIDE, locations } from "./settings.mjs";
-import { findKeyFiles, KEY_DIRECTORIES, readManifest } from "./state.mjs";
+import { findKeyFiles, KEY_DIRECTORIES } from "./state.mjs";
 import { status } from "./status.mjs";
-import { createDirectoryAtomically, makeDirectory, removeAbandoned, removeDisposable, removeFinderFile, replaceFile, writeNew } from "./write.mjs";
+import { createDirectoryAtomically, isWriteProblem, makeDirectory, removeAbandoned, removeDisposable, removeFinderFile, replaceFile, writeNew } from "./write.mjs";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const seconds = (ms) => `${(ms / 1000).toFixed(1)} s`;
@@ -43,7 +44,7 @@ async function takeLock({ ctx, places, engine, output, cancelled }) {
       output.line("The environment already runs.\n");
       return { code: await status(ctx) };
     }
-    if (state === "unknown") { output.line("Another run cannot be identified. Nothing was started or stopped. Try again, or restart this computer."); return { code: 1 }; }
+    if (state === "unknown") { output.line(`Another run cannot be identified. Nothing was started or stopped. Try again; if it continues, see "Recovery" in ${GUIDE}.`); return { code: 1 }; }
     if (cancelled()) { output.line("Cancelled. Nothing was started, and the previous run is still stopping: pnpm dev:status"); return { code: 1 }; }
     if (!waited) output.line("Waiting for the previous run to finish stopping ...");
     waited = true;
@@ -56,6 +57,7 @@ class Session {
   constructor({ ctx, engine, places, lock, output }) {
     Object.assign(this, { ctx, engine, places, lock, output, instance: ctx.instance });
     this.info = { phase: "starting", step: "", checkout: ctx.root, startedAt: Date.now(), monitorAt: 0, issues: [], killed: [] };
+    this.record = lock.record;
     this.expected = new Set();
     this.orphans = new Set(); // applications of which a remaining process had to be killed
     this.abort = new AbortController();
@@ -65,7 +67,18 @@ class Session {
     this.times = [];
   }
 
-  save(change = {}) { if (this.closed) return; Object.assign(this.info, change); replaceFile(join(this.lock.directory, "run.json"), JSON.stringify(this.info)); }
+  /** For display only (`dev:status`): a failed write never stops anything. */
+  save(change = {}) {
+    if (this.closed) return;
+    Object.assign(this.info, change);
+    try { replaceFile(join(this.lock.directory, "run.json"), JSON.stringify(this.info)); this.unsaved = false; } catch (error) {
+      if (!this.unsaved) this.output.line(`The status cannot be saved (${error.code ?? error.name}). Is the disk full?`);
+      this.unsaved = true;
+    }
+  }
+
+  /** Changes this run's own record. What is about to be created must be in it first, so a failed write stops the start. */
+  own(change) { if (this.closed) throw this.reason; this.record = updateRecord(this.places, this.record, change); }
 
   /** One step of the start. A stop request or a failed process ends it at once. */
   async step(name, action) {
@@ -114,42 +127,43 @@ class Session {
     return found;
   }
 
-  // ---- the stop: always the same order, also after a failure
+  // ---- the stop: always the same order, also after a failure and when no file can be written
 
-  /** Stops what belongs to this run, then looks at what is really left. Returns the conclusion of outcome.mjs. */
+  /** Ends what this run and earlier open runs own. Returns the conclusion of outcome.mjs. */
   async shutdown() {
-    const { engine, engine: { limits }, output, places, instance } = this, failed = this.reason instanceof Stop, killed = [];
+    const { engine, engine: { limits }, output, places, instance, host } = this, failed = this.reason instanceof Stop, killed = [...this.killedBefore ?? []];
     clearTimeout(this.guardTimer);
     this.save({ phase: "stopping" });
-    if (this.host) {
+    if (this.leaseFile) setLease(this, 0);
+    if (host) {
+      // A host that does not answer within its limits is ended; the recovery below then works from the record.
+      const within = async (work, limit) => { const late = Symbol("late"), result = await Promise.race([work.catch(() => []), sleep(limit).then(() => late)]); if (result === late) host.kill(); return result === late ? [] : result; };
       const stop = async (names, limit) => {
         for (const name of names) this.expected.add(name);
-        if (!this.host.ended) killed.push(...await this.host.stop(names, limit).catch(() => []));
+        if (!host.ended) killed.push(...await within(host.stop(names, limit), limit + limits.hostAnswer));
       };
       await stop(["edge"], limits.stop.edge);
       await stop(["marketing", "portal"], limits.stop.web);
       await stop(["api", "worker", "migrator", "build-api", "build-worker", "build-migrator"], limits.stop.hosts);
-      if (this.host.ended) {
-        const { children = {} } = readJson(join(this.lock.directory, "processes.json")) ?? {};
-        killed.push(...(await recoverRun({ children }, { table: engine.table, uid: this.ctx.uid, limit: limits.recovery })).killed);
-      }
-      await this.host.close();
+      await within(host.close(), limits.hostAnswer);
     }
     killed.push(...this.orphans);
     await this.infrastructure?.idle(); // an interrupted Docker command ends within its own limit
     if (this.manifest) try { this.updateInventory(); } catch { output.line("The key files could not be checked while stopping."); }
+    try { removeDisposable(this.configuration, places.run); } catch { output.line("This run's configuration files could not be removed; the next command tries again."); }
     // A request to stop ends the containers, too. After a failure, containers that ran before this start stay as they were.
-    if (!failed || this.startedContainers) {
-      const { endpoint } = await engine.inspectDocker().catch(() => ({}));
-      if (endpoint) await engine.infrastructure(endpoint).stop(readManifest(places.state, instance)?.instanceId).catch(() => false);
-    }
-    removeDisposable(this.configuration, places.run);
-    const end = conclude(await observe({ engine, places, instance, run: this.lock.number }), { failed, killed, existed: lookAt(places.state) !== null });
-    this.save({ phase: failed ? "failed" : end.state, killed: [...new Set(killed)] });
+    const end = await endOpenRuns({ engine, places, instance, uid: this.ctx.uid, run: this.lock.number, keepContainers: failed && !this.startedContainers, failed, killed });
+    this.save({ phase: failed ? "failed" : end.state });
     this.closed = true;
-    releaseLock(places, this.lock.number);
     return end;
   }
+}
+
+/** Every reason to end that is not a plain Stop or a request. */
+function asStop(error) {
+  if (error instanceof Stop || error instanceof Interrupted) return error;
+  if (isWriteProblem(error)) return new Stop(`A file could not be written (${error.code}).`, "Free some disk space, then run pnpm dev again. Your data stays.");
+  return new Stop(`Unexpected ${error?.name ?? "error"}.`, "Run pnpm dev:doctor.");
 }
 
 async function bringUp(session) {
@@ -157,6 +171,10 @@ async function bringUp(session) {
 
   const report = await session.step("Checks", async () => {
     const found = await engine.diagnose();
+    // Containers of an open run belong to its own Docker engine; a second environment beside it on another engine would share its ports and keys.
+    if (found.docker.engineId && session.lock.previous.some(({ lock }) => lock?.docker && lock.docker.engineId !== found.docker.engineId)) {
+      throw new Stop("An earlier run is still open on another Docker engine than the one Docker selects now.", "Run pnpm dev:stop: it uses the earlier engine by itself. Then check \"docker context ls\".");
+    }
     const blocking = found.results.filter((r) => r.status === "FAIL" || r.blocksStart);
     if (blocking.length > 0) throw new Stop(blocking.map((r) => `${r.label}: ${r.detail}\n      Fix: ${r.fix}`).join("\n"), "Then run pnpm dev again. All checks: pnpm dev:doctor");
     return found;
@@ -178,10 +196,19 @@ async function bringUp(session) {
   await session.step("Saved state", async () => {
     const { kind, manifest } = report.state;
     if (kind === "stop") throw new Stop(report.state.result.detail, report.state.result.fix);
+    const { endpoint, engineId, volume } = report.docker, { reference } = session.record;
+    if (kind === "resume" && volume.state === "absent" && reference?.instanceId === manifest.instanceId && reference.volume === "present" && reference.engineId !== engineId) {
+      throw new Stop("The interrupted setup belongs to another Docker engine than the one Docker selects now.", "Switch back (\"docker context ls\", \"docker context use\"), then run pnpm dev again.");
+    }
+    const instanceId = kind === "first" ? newInstanceId() : manifest.instanceId, docker = { endpoint, engineId, instanceId, volume: volume.state === "present" ? "present" : "intended" };
+    // From here on this run owns something: first the record, then the resources.
+    for (const name of ["processes.json", "commands.json"]) replaceFile(join(session.lock.directory, name), JSON.stringify({ children: {} }));
+    session.own({ docker, processes: true });
+    // Earlier runs: their processes are gone, and their containers, on the same engine, are this run's from now on.
+    for (const run of session.lock.previous) settleRun(places, run);
     removeAbandoned(places.state, ctx.uid);
-    if (kind === "first") removeFinderFile(places.state);
     if (kind === "first") {
-      const instanceId = newInstanceId();
+      removeFinderFile(places.state);
       createDirectoryAtomically(places.state, {
         "secrets.json": JSON.stringify(generateSecrets(), null, 2),
         "manifest.json": JSON.stringify({ schemaVersion: 2, instance: instance.name, instanceId, phase: "initializing", volume: instance.volume, bootstrapSha256: null, keyFiles: Object.fromEntries(KEY_DIRECTORIES.map((d) => [d, []])) }, null, 2),
@@ -191,7 +218,10 @@ async function bringUp(session) {
     session.secrets = readSecrets(places.state);
     if (!session.secrets) throw new Stop("The saved secrets cannot be read.", `Do not delete anything. See "Recovery" in ${GUIDE}.`);
     output.protect(secretValues(session.secrets));
-    if (kind !== "existing" && report.docker.volume.state === "absent") await infrastructure.createVolume(session.manifest.instanceId);
+    if (kind !== "existing" && volume.state === "absent") {
+      await infrastructure.createVolume(instanceId);
+      session.own({ docker: { ...docker, volume: "present" } });
+    }
     session.updateInventory();
     return { first: "first-time setup", resume: "resuming an interrupted setup", existing: "existing" }[kind];
   });
@@ -239,7 +269,7 @@ async function bringUp(session) {
     if (session.manifest.bootstrapSha256 !== hash) session.saveManifest({ bootstrapSha256: hash });
   });
 
-  session.host = await startHost({ directory: session.lock.directory, limits: limits.stop });
+  try { session.host = await startHost({ directory: session.lock.directory, limits: limits.stop }); } catch (error) { throw isWriteProblem(error) ? error : new Stop("The process host did not start.", "Is the disk full? See the log file.", session.log("process-host")); }
   session.host.over.then(() => { if (session.info.phase !== "stopping") session.end(new Stop("The process host ended unexpectedly.", "Run pnpm dev again.", session.log("process-host"))); });
 
   const directory = engine.build.directory(places);
@@ -289,7 +319,7 @@ async function bringUp(session) {
     if (state === "open") throw new Stop("The Portal's internal port answers without the edge key, so HTTPS was not opened.", "The guard does not work with this Node.js or Next.js version. Report it.", session.log("portal"));
     if (state !== "closed" || !await waitFor(async () => await checks.portalAnswers(edgeKey) || undefined, { limit: limits.web, ended: session.ended })) throw new Stop("The Portal did not start.", "See the log file.", session.log("portal"));
     await verifyGuard(session);
-    session.guarding = keepVerifying(session); // from here on, also during the rest of the start
+    keepVerifying(session).catch((error) => session.end(asStop(error))); // from here on, also during the rest of the start
     await session.launch("edge", services.edge);
     const found = await waitFor(() => checks.authority(certificate.fingerprint), { limit: limits.edge, ended: session.ended });
     if (!found) throw new Stop("The HTTPS edge did not start with the trusted certificate.", "See the log file.", session.log("edge"));
@@ -310,8 +340,10 @@ async function bringUp(session) {
   });
 }
 
-/** Lets the edge forward for a while, or not at all (0). */
-const setLease = (session, until) => { try { replaceFile(session.leaseFile, String(until)); } catch { /* the folder is gone: the edge reads that as "no" */ } };
+/** Lets the edge forward for a while, or not at all (0). Returns false when a permission could not be saved; without a file the edge does not forward. */
+function setLease(session, until) {
+  try { replaceFile(session.leaseFile, String(until)); return true; } catch { try { removeDisposable(session.leaseFile, session.places.run); } catch { /* the last one ends by itself within seconds */ } return until === 0; }
+}
 
 /**
  * Proves both sides of the internal port's guard: without the key it refuses, with the key the Portal answers. Only then the edge may
@@ -324,28 +356,28 @@ function verifyGuard(session) {
 }
 
 async function proveGuard(session) {
-  const { engine, engine: { limits }, output } = session, found = await engine.checks.internalPort().catch(() => "silent");
+  const { engine, engine: { limits }, output } = session, began = Date.now(), found = await engine.checks.internalPort().catch(() => "silent");
   if (session.reason) return;
   if (found === "open") {
     setLease(session, 0);
     session.end(new Stop("The Portal's internal port answers without the edge key.", "The environment was stopped. Report this.", session.log("portal")));
     return;
   }
-  const proven = found === "closed" && await engine.checks.portalAnswers(session.edgeKey).catch(() => false), now = Date.now();
+  const proven = found === "closed" && await engine.checks.portalAnswers(session.edgeKey).catch(() => false);
   if (session.reason) return;
-  if (proven) {
-    setLease(session, now + limits.lease);
+  // The permission counts from the start of the proof. When it cannot be saved, the edge does not forward, and that is the same as no proof.
+  if (proven && setLease(session, began + limits.lease)) {
     if (session.unprovenSince) output.line("The Portal's protection is verified again. HTTPS forwarding resumed.");
     session.unprovenSince = 0;
     clearTimeout(session.guardTimer);
-    session.save({ guard: "verified", guardAt: now });
+    session.save({ guard: "verified" });
     return;
   }
   if (!session.unprovenSince) {
-    session.unprovenSince = now;
+    session.unprovenSince = Date.now();
     setLease(session, 0);
-    session.save({ guard: "unverified", guardAt: now });
-    output.line(`Degraded: the Portal's internal port does not answer as it should, so its protection cannot be verified. HTTPS forwarding is suspended (at most ${Math.round(limits.guardWindow / 1000)} s, then everything stops).`);
+    session.save({ guard: "unverified" });
+    output.line(`Degraded: the Portal's internal port does not answer as it should or the result cannot be saved, so its protection is not verified. HTTPS forwarding is suspended (at most ${Math.round(limits.guardWindow / 1000)} s, then everything stops).`);
     session.guardTimer = setTimeout(() => session.end(new Stop(`The protection of the Portal's internal port could not be verified for ${Math.round(limits.guardWindow / 1000)} seconds.`, "Start again: pnpm dev", session.log("portal"))), limits.guardWindow);
   }
 }
@@ -386,7 +418,6 @@ export async function start(ctx) {
   const { instance, engine } = ctx, places = locations(ctx.stateHome ?? ctx.home, instance), output = createOutput(ctx);
   const unsafe = directoryProblem(places, { home: ctx.stateHome ?? ctx.home, uid: ctx.uid });
   if (unsafe) { output.line(`pnpm dev did not start: ${unsafe[0]}\n  Fix: ${unsafe[1]}`); return 1; }
-  for (const path of [places.root, places.dev, places.run, places.build]) makeDirectory(path);
 
   let session, asked = 0, announced = 0;
   const onSignal = (signal) => {
@@ -398,7 +429,16 @@ export async function start(ctx) {
   };
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => onSignal(signal));
 
-  const { lock, code } = await takeLock({ ctx, places, engine, output, cancelled: () => asked > 0 });
+  let taken;
+  try {
+    for (const path of [places.root, places.dev, places.run, places.build]) makeDirectory(path);
+    taken = await takeLock({ ctx, places, engine, output, cancelled: () => asked > 0 });
+  } catch (error) {
+    if (!isWriteProblem(error)) throw error;
+    output.line(`pnpm dev did not start: its folder cannot be written (${error.code}). Free some disk space. Nothing was changed.`);
+    return 1;
+  }
+  const { lock, code } = taken;
   if (!lock) return code;
   session = new Session({ ctx, engine, places, lock, output });
   session.save();
@@ -406,18 +446,23 @@ export async function start(ctx) {
 
   try {
     if (lock.previous.length > 0) {
-      const { stopped, killed, left } = await recoverAll(lock.previous, { table: engine.table, uid: ctx.uid, limit: engine.limits.recovery }, (run) => settleRun(places, run));
+      if (lock.previous.some((run) => run.damaged)) throw new Stop("The record of an earlier run is damaged, so it is not known what of it still runs.", `See "Recovery" in ${GUIDE}.`);
+      const { stopped, killed } = await recoverAll(lock.previous, { table: engine.table, uid: ctx.uid, limit: engine.limits.recovery });
+      session.killedBefore = killed;
       if (stopped.length > 0) output.line(`Stopped what a crashed run left behind: ${stopped.join(", ")}${killed.length > 0 ? ` (killed: ${killed.join(", ")})` : ""}`);
-      if (left.length > 0) throw new Stop(`Processes of a crashed run could not be proven to be ours: ${left.map((p) => `${p.name} (PID ${p.pid})`).join(", ")}.`, "Look at them and stop them yourself.");
+      const now = await engine.table(), left = now ? findProcesses(lock.previous, now) : null;
+      if (!left) throw new Stop("The processes of this computer could not be listed.", "Try again.");
+      if (left.active.length + left.unproven.length > 0) throw new Stop(`Processes of an earlier run are still there: ${[...left.active, ...left.unproven].map((p) => `${p.name} (PID ${p.pid})`).join(", ")}.`, "Look at them; run pnpm dev:stop, or stop them yourself if they could not be proven to be ours.");
     }
     output.line("Starting the DocRelay development environment\n");
     await bringUp(session);
+    session.killedBefore = []; // part of the result of a start that fails or is cancelled, not of a later stop
     session.save({ phase: "ready", step: "", readyAt: Date.now(), times: session.times });
     output.line(`\nReady after ${seconds(Date.now() - session.info.startedAt)}.\n\n  Portal      ${instance.portal}\n  Marketing   ${instance.marketing}\n  Emails      ${instance.mailpit}\n  API         ${instance.api}`);
     output.line(`  Logs        ${join(lock.directory, "logs")}\n\nStop with Ctrl+C or pnpm dev:stop. Your data stays.`);
     await keepWatch(session);
   } catch (error) {
-    session.end(error instanceof Stop || error instanceof Interrupted ? error : new Stop(`Unexpected ${error?.name ?? "error"}.`, "Run pnpm dev:doctor."));
+    session.end(asStop(error));
   }
   const failure = session.reason instanceof Stop ? session.reason : null;
   if (failure) output.line(`\nThe environment stops: ${failure.message}\n  Fix: ${failure.fix}${failure.log ? `\n  Log: ${failure.log}` : ""}`);
@@ -425,7 +470,9 @@ export async function start(ctx) {
   announced = Date.now();
   try {
     const end = await session.shutdown();
-    for (const line of end.lines) output.line(line);
-    return end.code;
+    for (const line of describeEnd(end)) output.line(line);
+    if (end.state !== "stopped" || end.closed) return end.code;
+    output.line(NOT_CLOSED);
+    return 1;
   } catch (error) { output.line(`The stop did not finish (${error?.name ?? "error"}), so it is not known what still runs. Run pnpm dev:stop.`); return 1; }
 }

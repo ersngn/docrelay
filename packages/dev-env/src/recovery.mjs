@@ -31,13 +31,9 @@ export async function recoverRun({ children }, { table, uid, limit }) {
   return { stopped, killed, left, foreign };
 }
 
-/** Recovers every crashed run. A run is settled only when nothing of it is left; otherwise the next command looks at it again. */
-export async function recoverAll(runs, options, settle) {
+/** Recovers several runs. Their records stay: the caller closes them after it looked again. */
+export async function recoverAll(runs, options) {
   const all = { stopped: [], killed: [], left: [], foreign: [] };
-  for (const run of runs) {
-    const result = await recoverRun(run, options);
-    for (const key of Object.keys(all)) all[key].push(...result[key]);
-    if (result.left.length === 0) settle(run);
-  }
+  for (const run of runs) { const result = await recoverRun(run, options); for (const key of Object.keys(all)) all[key].push(...result[key]); }
   return all;
 }

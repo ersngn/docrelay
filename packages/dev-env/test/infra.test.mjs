@@ -81,6 +81,10 @@ test("a command that must be recorded runs only after its record exists", async 
   rmSync(join(dir, "ran"));
   const unknown = await createChange(DEFAULT)("docker", create, { record: () => {} }); // no process table
   assert.deepEqual([unknown.ok, existsSync(join(dir, "ran"))], [false, false]);
+  // A record that cannot be written, for example on a full disk.
+  await assert.rejects(recorded("docker", create, { record: () => { throw Object.assign(new Error("x"), { code: "ENOSPC" }); } }), (error) => error.code === "ENOSPC");
+  await pause(200);
+  assert.equal(existsSync(join(dir, "ran")), false);
 });
 
 test("whether the database exists: only the server's answer counts", async () => {

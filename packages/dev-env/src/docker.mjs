@@ -23,8 +23,8 @@ export async function inspectDocker({ env, run, instance = DEFAULT }) {
   const results = [];
   const publishers = new Map();
   const services = new Map(); // our containers by name: { running, healthy, instanceId }
-  let endpoint = null;
-  const done = (volume = { state: "unknown" }) => ({ results, volume, publishers, services, endpoint });
+  let endpoint = null, engineId = null; // the engine's own id: an address can be reused by another engine
+  const done = (volume = { state: "unknown" }) => ({ results, volume, publishers, services, endpoint, engineId });
 
   const selection = Object.fromEntries(["DOCKER_HOST", "DOCKER_CONTEXT"].filter((n) => env[n]).map((n) => [n, env[n]]));
   const context = await run("docker", ["context", "inspect", "--format", FORMATS.endpoint], { env: selection });
@@ -45,7 +45,7 @@ export async function inspectDocker({ env, run, instance = DEFAULT }) {
   results.push(pass("Docker context", "local socket"));
 
   const docker = (...args) => run("docker", args, { env: { DOCKER_HOST: endpoint } });
-  const [engine, compose] = await Promise.all([docker("version", "--format", FORMATS.server), docker("compose", "version", "--short")]);
+  const [engine, info, compose] = await Promise.all([docker("version", "--format", FORMATS.server), docker("info", "--format", FORMATS.engine), docker("compose", "version", "--short")]);
   if (engine.ok) results.push(pass("Docker Engine", engine.stdout.trim()));
   else if (engine.reason === "denied") {
     results.push(fail("Docker Engine", "access to the Docker socket is denied", "Give your user access to Docker (on Linux, usually the docker group)."));
@@ -57,6 +57,8 @@ export async function inspectDocker({ env, run, instance = DEFAULT }) {
   results.push(major >= 2 ? pass("Docker Compose", composeVersion)
     : fail("Docker Compose", major ? `${composeVersion} is too old` : "not available", "Install the Docker Compose v2 plugin (or later)."));
   if (!engine.ok) return done();
+  try { engineId = JSON.parse(info.stdout) || null; } catch { /* handled below */ }
+  if (typeof engineId !== "string") { engineId = null; results.push(fail("Docker Engine", "it does not say which engine it is", "Run the Doctor again; restart Docker if this continues.")); return done(); }
 
   const [containers, volumes, networks] = await Promise.all([
     docker("ps", "--all", "--no-trunc", "--format", FORMATS.containers),

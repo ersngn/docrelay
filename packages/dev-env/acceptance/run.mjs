@@ -324,6 +324,20 @@ try {
     return `warm start ${measured.warm} s`;
   });
 
+  await check("B3", "another Docker selection in the terminal: status and stop still use the recorded engine", async () => {
+    const elsewhere = { DOCKER_HOST: `unix://${stage.folder}/another-engine.sock` }, status = stage.command("status", elsewhere);
+    assert.equal(await status.exit, 0, status.output);
+    const n = stage.number(), lock = JSON.parse(readFileSync(join(stage.places.run, `lock.${n}`), "utf8"));
+    assert.equal(lock.docker.engineId, docker("info", "--format", "{{.ID}}"));
+    running.child.kill("SIGKILL");
+    await until(async () => (await stage.remaining()).length === 0, "all processes gone", 60_000);
+    const stop = stage.command("stop", elsewhere);
+    assert.equal(await stop.exit, 0, stop.output);
+    assert.equal(docker("ps", "-q", "--filter", `label=com.docker.compose.project=${instance.project}`), "", "no container runs");
+    running = await stage.start();
+    assert.ok(markerThere());
+  });
+
   const crash = async (title, action) => check("A9", title, async () => {
     const volume = docker("volume", "inspect", "-f", "{{.CreatedAt}} {{json .Labels}}", instance.volume), saved = kept();
     await action();
