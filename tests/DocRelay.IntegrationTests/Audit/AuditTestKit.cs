@@ -46,8 +46,9 @@ internal sealed class AuditTestKit : IAsyncDisposable
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    public static async Task<AuditTestKit> CreateAsync(PostgresFixture fixture, string owner, Action<IServiceCollection>? afterComposition = null) =>
-        new(await WorkspaceSettingsKit.CreateAsync(fixture, owner, afterComposition: afterComposition));
+    public static async Task<AuditTestKit> CreateAsync(PostgresFixture fixture, string owner, Action<IServiceCollection>? afterComposition = null,
+        IDictionary<string, string?>? overrides = null) =>
+        new(await WorkspaceSettingsKit.CreateAsync(fixture, owner, overrides, afterComposition));
 
     private readonly List<IHost> _custom = [];
 
@@ -63,17 +64,20 @@ internal sealed class AuditTestKit : IAsyncDisposable
         return worker;
     }
 
-    /// <summary>A separate real Worker with a test change to its composition (a fault interceptor), disposed with the kit.</summary>
-    public IHost CustomWorker(Action<IServiceCollection> configure)
+    /// <summary>
+    /// A separate real Worker with a test change to its composition (a fault interceptor, a log capture), disposed with the kit;
+    /// <paramref name="args"/> adds configuration (for example log levels).
+    /// </summary>
+    public IHost CustomWorker(Action<IServiceCollection> configure, int maxAttempts = 8, params string[] args)
     {
-        var worker = Build(8, configure);
+        var worker = Build(maxAttempts, configure, args);
         _custom.Add(worker);
         return worker;
     }
 
-    private IHost Build(int maxAttempts, Action<IServiceCollection>? configure)
+    private IHost Build(int maxAttempts, Action<IServiceCollection>? configure, string[]? args = null)
     {
-        var builder = WorkerHost.CreateBuilder([.. DevelopmentArgs,
+        var builder = WorkerHost.CreateBuilder([.. DevelopmentArgs, .. args ?? [],
             $"--ConnectionStrings:{PersistenceServiceCollectionExtensions.RuntimeConnectionStringName}", Db.RuntimeConnectionString,
             $"--ConnectionStrings:{ControlPlaneServiceCollectionExtensions.ControlConnectionStringName}", Db.ControlConnectionString,
             $"--ConnectionStrings:{JobRuntimeServiceCollectionExtensions.SchedulerConnectionStringName}", Db.SchedulerConnectionString]);
