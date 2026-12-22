@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { startHost } from "../src/host-client.mjs";
@@ -408,7 +408,7 @@ test("a run folder that cannot be written, for the process host as well, never p
 
 test("the process host: no program runs without a saved identity, and a failed write after an end is no obstacle", async (t) => {
   const w = createWorld(t), directory = join(w.dir, "host"), marker = join(w.dir, "disk-full"), mark = join(w.dir, "ran");
-  await import("node:fs").then((fs) => fs.mkdirSync(directory));
+  mkdirSync(directory);
   const host = await startHost({ directory, limits: { edge: 500, web: 500, hosts: 500, orphans: 300 }, env: { NODE_OPTIONS: `--import=${pathToFileURL(fileURLToPath(new URL("./full-disk.mjs", import.meta.url)))}`, DOCRELAY_TEST_DISK_FULL: marker } });
   t.after(() => host.kill());
   const service = { file: process.execPath, args: ["-e", "setInterval(()=>{},1e3)"], cwd: "/", env: {} };
@@ -441,6 +441,27 @@ test("the process host: no program runs without a saved identity, and a failed w
   assert.notEqual((await table()).get(pid).pgid, wanderer.leader.pid);
   assert.deepEqual(await host.stop(["five"], 600), ["five"]); // it ignores the request, so it is waited for and killed
   assert.ok(!(await table()).has(pid));
+  await host.close();
+});
+
+test("the process host: a group number is no proof any more once the clean-up after the end is over", { skip: process.platform === "linux" }, async (t) => {
+  // The process list fails (a stand-in `ps`) while an application ends, so its entry stays. What then runs under its number is not signalled.
+  const w = createWorld(t), directory = join(w.dir, "host"), bin = join(w.dir, "bin"), broken = join(w.dir, "ps-fails"), mark = join(w.dir, "pid");
+  for (const dir of [directory, bin]) mkdirSync(dir);
+  writeFileSync(join(bin, "ps"), `#!/bin/sh\n[ -e "${broken}" ] && exit 1\nexec /bin/ps "$@"\n`, { mode: 0o700 });
+  const host = await startHost({ directory, limits: { edge: 300, web: 300, hosts: 300, orphans: 300 }, env: { PATH: `${bin}:${process.env.PATH}` } });
+  t.after(() => host.kill());
+  const child = `const c=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1e3)'],{stdio:'ignore'});require('fs').writeFileSync(${JSON.stringify(mark)},String(c.pid));process.on('SIGUSR2',()=>process.exit(0));setInterval(()=>{},1e3)`;
+  const { leader, exited } = await host.start({ name: "job", file: process.execPath, args: ["-e", child], cwd: "/", env: {} });
+  const pid = Number(await until(() => existsSync(mark) && readFileSync(mark, "utf8"), "member"));
+  t.after(() => { try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } });
+  writeFileSync(broken, "");
+  process.kill(leader.pid, "SIGUSR2");
+  await exited;
+  rmSync(broken);
+  assert.ok(w.json(join(directory, "processes.json")).children.job, "the entry stays");
+  await host.stop(["job"], 300);
+  assert.equal((await table()).get(pid)?.pgid, leader.pid, "left alone; the supervisor reports it");
   await host.close();
 });
 

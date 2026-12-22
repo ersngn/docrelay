@@ -25,12 +25,13 @@ export async function stop(ctx, earlier = null) {
   const unsafe = directoryProblem(places, { home, uid: ctx.uid });
   if (unsafe) { show(`Nothing was stopped: ${unsafe[0]}`); show(`Fix: ${unsafe[1]}`); return 1; }
 
-  const nothing = earlier === null ? "Nothing was stopped." : "Nothing more was stopped.", patience = engine.limits.otherRun + engine.limits.stop.hosts;
+  const patience = engine.limits.otherRun + engine.limits.stop.hosts;
   let asked = 0, waited = false, hostAlone = false, hung = false;
+  const nothing = () => (asked ? "The request to stop was sent; look with pnpm dev:status." : earlier ? "Nothing more was stopped." : "Nothing was stopped.");
   for (let end = Date.now() + patience; ; await sleep(300)) {
     const table = await engine.table(), run = latestRun(places, table);
-    if (!table) { show(`The processes of this computer could not be listed, so a running environment cannot be identified. ${nothing}`); return 1; }
-    if (run.state === "unknown") { show(`The record of the latest run is damaged, so a running environment cannot be identified. ${nothing} See "Recovery" in ${GUIDE}.`); return 1; }
+    if (!table) { show(`The processes of this computer could not be listed, so a running environment cannot be identified. ${nothing()}`); return 1; }
+    if (run.state === "unknown") { show(`The record of the latest run is damaged, so a running environment cannot be identified. ${nothing()} See "Recovery" in ${GUIDE}.`); return 1; }
     if (run.state !== "running" && run.state !== "host") break;
     if (run.state === "host" && !hostAlone) { hostAlone = true; end = Date.now() + patience; } // it begins to stop its applications only now
     if (Date.now() >= end) {
@@ -50,7 +51,7 @@ export async function stop(ctx, earlier = null) {
   const first = await observe({ engine, places, instance });
   if (first.runs.length === 0 && first.containers.own.length === 0) {
     const end = conclude(first, { killed });
-    if (end.state === "stopped" && !asked && !waited && end.code === 0) { show(`Nothing runs.${first.looks.some((look) => !look.docker) ? " (Docker does not answer; no saved state and no record of this environment exist.)" : ""}`); return 0; }
+    if (end.state === "stopped" && !asked && !waited && end.code === 0) { show(`Nothing runs.${first.looks.some((look) => !look.docker) ? " (Docker does not answer; there is no saved state and no open record of this environment.)" : ""}`); return 0; }
     return finish(end);
   }
   let lock = null;
@@ -59,7 +60,7 @@ export async function stop(ctx, earlier = null) {
     lock = await acquireLock({ places, table: engine.table, checkout: ctx.root, kind: "stop" });
   } catch (error) {
     if (!isWriteProblem(error)) throw error;
-    if (!isLastingWriteProblem(error)) { show(`No file can be written (${error.code}). Nothing was stopped. Try again.`); return 1; }
+    if (!isLastingWriteProblem(error)) { show(`No file can be written (${error.code}). ${asked || earlier ? "The clean-up is not complete." : "Nothing was stopped."} Try again.`); return 1; }
     // As long as this lasts, no start can take the lock either; whether one did meanwhile is checked again below.
     show(`No file can be written (${error.code}). Stopping what can be stopped without it ...`);
   }

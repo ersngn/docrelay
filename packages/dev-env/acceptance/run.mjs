@@ -160,7 +160,8 @@ try {
     return `cold start ${measured.cold} s`;
   });
 
-  browser = await chromium.launch(); // no certificate override anywhere
+  // No certificate override anywhere. An interruption is this suite's business: Playwright would end the process before the clean-up.
+  browser = await chromium.launch({ handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
   await check("A2", "Portal and Marketing render in Turkish and English with the trusted certificate", async () => {
     const page = await browser.newPage();
     for (const url of [`${PORTAL}/tr/login`, `${PORTAL}/en/login`, `${instance.marketing}/tr`, `${instance.marketing}/en`]) {

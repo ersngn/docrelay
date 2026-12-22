@@ -50,6 +50,7 @@ async function start({ name, file, args, cwd, env }) {
     // Next.js leaves its server behind when only its parent ends.
     const { killed, gone } = child.pid ? await stopGroup(entry, limits.orphans) : { killed: false, gone: true };
     if (killed) entry.killed = true;
+    entry.cleaned = true;
     if (gone) children.delete(name); // otherwise it stays recorded, and the supervisor reports it
     if (!closing) trySave();
     say({ event: "exited", name, killed: entry.killed === true, ...result });
@@ -62,12 +63,17 @@ async function start({ name, file, args, cwd, env }) {
   return leader;
 }
 
-/** Ends a group: SIGTERM, then SIGKILL after the limit. Returns whether it had to be killed and whether it is really gone. */
-async function stopGroup({ child, record }, limit) {
+/**
+ * Ends an application: SIGTERM, then SIGKILL after the limit. Returns whether it had to be killed and whether it is really gone.
+ * Its group without the leader counts as ours only until the first clean-up after the child's end is over: until then the group was never
+ * seen empty, so its number cannot have been reused. Later only members that match their record are signalled, one by one.
+ */
+async function stopGroup(entry, limit) {
+  const { child, record } = entry;
   // Recorded members that moved to another group are still ours; they are proven one by one.
   const elsewhere = (now) => (record?.members ?? []).filter((m) => isAlive(m, now) && now.get(m.pid).pgid !== child.pid);
-  const signal = async (name) => { signalOwnChild(child, name); const now = await table(); if (now) { signalOrphans(child.pid, now, uid, name); for (const m of elsewhere(now)) signalRecorded(m, now, name); } };
-  const gone = async () => { const now = await table(); return now !== null && groupMembers(child.pid, now).length === 0 && elsewhere(now).length === 0; };
+  const signal = async (name) => { signalOwnChild(child, name); const now = await table(); if (now) { if (!entry.cleaned) signalOrphans(child.pid, now, uid, name); for (const m of elsewhere(now)) signalRecorded(m, now, name); } };
+  const gone = async () => { const now = await table(); return now !== null && (entry.cleaned || groupMembers(child.pid, now).length === 0) && elsewhere(now).length === 0; };
   await signal("SIGTERM");
   for (const end = Date.now() + limit; Date.now() < end && !hurried; await sleep(100)) if (await gone()) return { killed: false, gone: true };
   if (await gone()) return { killed: false, gone: true };
