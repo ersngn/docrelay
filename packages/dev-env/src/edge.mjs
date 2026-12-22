@@ -1,5 +1,6 @@
 // The HTTPS edge of the development Portal: terminates TLS with .NET's development certificate and forwards to the internal port.
-// Overwrites every forwarding header (ADR-014) and adds the run's edge key. Writes no file and logs no request.
+// Overwrites every forwarding header (ADR-014) and adds the run's edge key. Forwards only while the supervisor has recently proven that
+// the internal port refuses everybody else. Writes no file and logs no request.
 import http from "node:http";
 import https from "node:https";
 import { readFileSync } from "node:fs";
@@ -40,13 +41,15 @@ const refusal = (request, authority) => {
 };
 const plain = (response, status, text) => { response.writeHead(status, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", connection: "close" }); response.end(`${text}\n`); };
 
-export function createEdge({ identity, key, port, upstreamPort, idle = 300_000 }) {
+/** @param allowed whether forwarding is allowed right now; asked for every request and, for open channels, twice a second */
+export function createEdge({ identity, key, port, upstreamPort, allowed = () => true, idle = 300_000 }) {
   const authority = `localhost:${port}`, origin = `https://${authority}`;
   const upstream = (request) => ({ host: "127.0.0.1", port: upstreamPort, method: request.method, path: request.url, headers: forwardedHeaders(request, { authority, key }), agent: false });
 
   const onRequest = (request, response) => {
     const status = refusal(request, authority);
     if (status) return plain(response, status, `Open ${origin}`);
+    if (!allowed()) { response.setHeader("retry-after", "1"); return plain(response, 503, "The Portal is being checked. Try again in a moment."); }
     let outgoing;
     try { outgoing = http.request(upstream(request)); } catch { return plain(response, 400, "Bad request"); } // for example a target Node.js refuses to send
     outgoing.setTimeout(idle, () => outgoing.destroy(new Error("idle")));
@@ -64,6 +67,8 @@ export function createEdge({ identity, key, port, upstreamPort, idle = 300_000 }
     return undefined;
   };
 
+  const channels = new Set(); // open WebSockets; closed when forwarding is suspended
+  setInterval(() => { if (channels.size > 0 && !allowed()) for (const socket of channels) socket.destroy(); }, 500).unref();
   const onUpgrade = (request, socket, head) => {
     const refuse = (status, text) => socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
     socket.on("error", () => socket.destroy());
@@ -71,6 +76,7 @@ export function createEdge({ identity, key, port, upstreamPort, idle = 300_000 }
     if (status) return refuse(status, status === 421 ? "Misdirected Request" : "Bad Request");
     // Only Next.js's own development channel uses WebSockets.
     if (!request.url.startsWith("/_next/") || request.headers.origin !== origin || request.headers.upgrade?.toLowerCase() !== "websocket") return refuse(403, "Forbidden");
+    if (!allowed()) return refuse(503, "Service Unavailable");
     let outgoing;
     try { const options = upstream(request); outgoing = http.request({ ...options, headers: { ...options.headers, connection: "Upgrade", upgrade: "websocket" } }); } catch { return refuse(400, "Bad Request"); }
     outgoing.setTimeout(30_000, () => outgoing.destroy(new Error("idle")));
@@ -80,6 +86,8 @@ export function createEdge({ identity, key, port, upstreamPort, idle = 300_000 }
       socket.write(`HTTP/1.1 101 Switching Protocols\r\n${lines}\r\n`);
       if (first.length > 0) socket.write(first);
       if (head.length > 0) tunnel.write(head);
+      channels.add(socket);
+      socket.on("close", () => channels.delete(socket));
       for (const [a, b] of [[socket, tunnel], [tunnel, socket]]) { a.on("error", () => b.destroy()); a.on("close", () => b.destroy()); a.pipe(b); }
     });
     outgoing.on("response", (incoming) => { incoming.resume(); refuse(502, "Bad Gateway"); });
@@ -112,8 +120,10 @@ export function loadCertificate(path, fingerprint) {
 }
 
 if (process.argv[1] === import.meta.filename) {
-  const { port, upstreamPort, certificate, fingerprint, keyFile } = JSON.parse(process.argv[2]);
-  const servers = createEdge({ identity: { pfx: loadCertificate(certificate, fingerprint) }, key: readFileSync(keyFile, "utf8"), port, upstreamPort });
+  const { port, upstreamPort, certificate, fingerprint, keyFile, leaseFile } = JSON.parse(process.argv[2]);
+  const servers = createEdge({ identity: { pfx: loadCertificate(certificate, fingerprint) }, key: readFileSync(keyFile, "utf8"), port, upstreamPort,
+    // The time until which forwarding is allowed. A missing, unreadable or old value means no: also when the supervisor hangs or is gone.
+    allowed: () => { try { return Number(readFileSync(leaseFile, "utf8")) > Date.now(); } catch { return false; } } });
   for (const { host, server } of servers) {
     server.on("error", (error) => {
       if (host === "::1" && ["EADDRNOTAVAIL", "EAFNOSUPPORT"].includes(error.code)) return; // no IPv6 on this computer

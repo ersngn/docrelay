@@ -39,9 +39,10 @@ async function executeInGroup(file, args, { env = {}, timeout = 15_000, input = 
   const { child, open, abandon } = spawnGatedCommand(file, args, { cwd: "/", env: { ...childEnvironment(process.env), ...env } });
   const exit = new Promise((resolve) => { child.once("exit", (code) => resolve(code)); child.once("error", () => resolve(null)); });
   const closed = new Promise((resolve) => { child.once("close", resolve); child.once("error", resolve); });
-  let stdout = "", why = null, killer;
+  let stdout = "", why = null, killer, gaveUp;
+  const stopped = new Promise((resolve) => { gaveUp = resolve; });
   child.stdout.setEncoding("utf8").on("data", (chunk) => { if (stdout.length < 8 << 20) stdout += chunk; });
-  const end = (reason) => { if (why) return; why = reason; signalOwnChild(child, "SIGTERM"); killer = setTimeout(() => signalOwnChild(child, "SIGKILL"), 5_000); };
+  const end = (reason) => { if (why) return; why = reason; gaveUp(); signalOwnChild(child, "SIGTERM"); killer = setTimeout(() => signalOwnChild(child, "SIGKILL"), 5_000); };
   const timer = setTimeout(() => end("timeout"), timeout), abort = () => end("aborted");
   if (signal?.aborted) abort(); else signal?.addEventListener("abort", abort, { once: true });
   try {
@@ -51,10 +52,11 @@ async function executeInGroup(file, args, { env = {}, timeout = 15_000, input = 
     }
     if (!why) open(input);
     const code = await exit;
+    if (!why) await Promise.race([closed, stopped]); // a helper may keep the output open; the limits still count
     if (why) { // the command was stopped: end helpers that outlived it, too
       for (let i = 0; i < 80; i++) { const now = await table(); if (!now || !signalOrphans(child.pid, now, process.getuid(), i < 50 ? "SIGTERM" : "SIGKILL")) break; await sleep(100); }
       await Promise.race([closed, sleep(500)]);
-    } else await closed;
+    }
     const reason = why ?? (code === 0 ? "ok" : code === 127 ? "missing" : "failed");
     return { ok: reason === "ok", code, reason, stdout: reason === "ok" ? stdout : "" };
   } finally {

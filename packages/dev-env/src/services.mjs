@@ -45,7 +45,7 @@ export function hostSettings({ instance, runId, state, secrets }) {
 }
 
 /** Program, arguments, folder and environment of every process the host starts. No secret is among them. */
-export function describeServices({ instance, root, build, configuration, keyFile, runId, certificate, env }) {
+export function describeServices({ instance, root, build, configuration, keyFile, leaseFile, runId, certificate, env }) {
   const base = childEnvironment(env), { ports } = instance;
   const host = (name, passwords, extra) => ({ file: "dotnet", args: [hostProgram(build, name)], cwd: hostFolder(build, name),
     env: { ...base, ...QUIET, PGPASSFILE: join(configuration, passwords), ...extra } });
@@ -67,7 +67,7 @@ export function describeServices({ instance, root, build, configuration, keyFile
       NODE_OPTIONS: `--import=${pathToFileURL(join(import.meta.dirname, "portal-guard.mjs"))}`,
     }),
     marketing: next("apps/marketing", ports.marketing, {}),
-    edge: { file: process.execPath, args: [join(import.meta.dirname, "edge.mjs"), JSON.stringify({ port: ports.portal, upstreamPort: ports.portalInternal, ...certificate, keyFile })],
+    edge: { file: process.execPath, args: [join(import.meta.dirname, "edge.mjs"), JSON.stringify({ port: ports.portal, upstreamPort: ports.portalInternal, ...certificate, keyFile, leaseFile })],
       cwd: "/", env: base },
   };
 }

@@ -212,9 +212,9 @@ test("only the server's own answer means a missing database, and an existing one
   }
   const fresh = createWorld(t, { exists: false });
   assert.match((await failed(fresh, /first setup of the database was interrupted/)).output, /Recovery/);
-  const guide = readFileSync(join(ROOT, "docs/development/LOCAL_ENVIRONMENT.md"), "utf8"), entry = (text) => guide.split("\n- **").find((e) => e.includes(text));
-  assert.match(entry("PostgreSQL did not answer"), /says nothing about your data\. Delete nothing/);
-  assert.doesNotMatch(entry("PostgreSQL did not answer") + entry("no longer contains"), /start over/i);
+  // The image's first start runs a temporary server without the database for a moment.
+  const late = createWorld(t, { existsAfter: 1 });
+  await stopped(late, await late.ready());
 });
 
 test("R5: a process that connects during the build is noticed before the migrations", async (t) => {
@@ -234,7 +234,7 @@ test("B2: when Docker does not answer or refuses, nobody says stopped", async (t
   assert.equal(await first.exit, 1);
   assert.doesNotMatch(first.output, /Stopped\. Your data/);
   assert.equal(await it.exit, 1);
-  assert.match(it.output, /still run, or Docker does not answer/);
+  assert.match(it.output, /Containers still running: docrelay-test-postgres-1, docrelay-test-mailpit-1/);
   assert.match(it.output, /Not everything is stopped/);
   assert.doesNotMatch(it.output, /\nStopped\./);
   // Then Docker does not answer at all: neither dev:stop nor dev:status may claim anything.
@@ -338,11 +338,52 @@ test("GU7: an open internal port ends the environment at once, even while Docker
   assert.equal(await it.exit, 1);
 });
 
-test("GU13: a port whose protection cannot be verified for long ends the environment", async (t) => {
-  const w = createWorld(t, { limits: { silentRounds: 3 } }), it = await w.ready();
+const lease = (w) => { try { return Number(readFileSync(join(w.places.run, String(w.current()), "config", "edge-lease"), "utf8")); } catch { return 0; } };
+
+test("GU13: without a proof the edge is suspended at once; both proofs are needed to resume, and data stays", async (t) => {
+  const w = createWorld(t), it = await w.ready();
+  assert.ok(lease(w) > Date.now());
+  for (const [lost, half, back] of [[{ internalPort: "silent" }, null, { internalPort: "closed" }], [{ keyAnswers: false }, null, { keyAnswers: true }], [{ internalPort: "silent", keyAnswers: false }, { internalPort: "closed" }, { keyAnswers: true }]]) {
+    const from = it.output.length;
+    w.set(lost);
+    await until(() => /Degraded: the Portal's internal port[\s\S]*suspended/.test(it.output.slice(from)), "suspended");
+    assert.equal(lease(w), 0);
+    if (half) { w.set(half); await new Promise((r) => setTimeout(r, 300)); assert.equal(lease(w), 0); } // the refusal alone is not enough
+    const status = w.command("status");
+    assert.equal(await status.exit, 1);
+    assert.match(status.output, /degraded[\s\S]*forwarding is suspended/);
+    w.set(back);
+    await until(() => /forwarding resumed/.test(it.output.slice(from)), "resumed");
+    assert.ok(lease(w) > Date.now());
+  }
+  await until(async () => await w.command("status").exit === 0, "ready again");
+  const volume = w.read().volume;
+  await stopped(w, it);
+  assert.equal(w.read().volume, volume);
+});
+
+test("GU13: after the recovery window everything stops with an error; an earlier recovery starts a new window", async (t) => {
+  const w = createWorld(t, { limits: { guardWindow: 900 } }), it = await w.ready();
+  for (const _ of [1, 2]) { w.set({ internalPort: "silent" }); await until(() => lease(w) === 0, "suspended"); await new Promise((r) => setTimeout(r, 500)); w.set({ internalPort: "closed" }); await until(() => lease(w) > 0, "resumed"); }
+  assert.equal(it.child.exitCode, null);
+  const volume = w.read().volume, saved = secrets(w);
   w.set({ internalPort: "silent" });
   assert.equal(await it.exit, 1);
-  assert.match(it.output, /Degraded: portal[\s\S]*protection cannot be verified/);
+  assert.match(it.output, /could not be verified for 1 seconds[\s\S]*Stopped\. Your data stays\./);
+  assert.deepEqual([w.read().up, w.read().volume, secrets(w) === saved, await w.alive()], [false, volume, true, []]);
+});
+
+test("GU13: a hanging check cannot delay the end of the recovery window, and an old proof expires by itself", async (t) => {
+  const w = createWorld(t, { limits: { guardWindow: 700, lease: 400 } }), it = await w.ready();
+  w.set({ hold: ["guard"] });
+  await until(() => w.events().includes("held guard"), "hanging check");
+  await until(() => lease(w) < Date.now(), "expired");
+  w.set({ internalPort: "silent", hold: [] });
+  await until(() => lease(w) === 0, "suspended");
+  w.set({ hold: ["guard"] });
+  await until(() => /could not be verified/.test(it.output), "stop", 5_000);
+  w.set({ hold: [] });
+  assert.equal(await it.exit, 1);
 });
 
 test("GU9: every run has its own edge key", async (t) => {
@@ -354,6 +395,9 @@ test("GU9: every run has its own edge key", async (t) => {
 test("GU12: a Portal that refuses everybody is degraded, never ready", async (t) => {
   const never = createWorld(t, { edgeAnswers: false, limits: { edge: 400 } });
   await failed(never, /Not everything is healthy: portal/);
+  const keyless = createWorld(t, { keyAnswers: false, limits: { web: 400 } });
+  await failed(keyless, /Portal did not start/);
+  assert.ok(!keyless.events().some((e) => /^edge ran/.test(e)));
   const w = createWorld(t), it = await w.ready();
   w.set({ edgeAnswers: false });
   await until(() => /Degraded: portal/.test(it.output), "degraded");
@@ -429,7 +473,7 @@ test("L4: dev:stop in every step, twice at once, and when nothing runs", async (
     assert.deepEqual(await Promise.all(both.map((b) => b.exit)), [0, 0], both.map((b) => b.output).join("\n"));
     await it.exit;
     assert.deepEqual(await w.alive(), []);
-    assert.equal(w.events().filter((e) => e === "containers stop").length, step === "checks" ? 0 : 1, step); // nothing was started before
+    assert.equal(w.events().filter((e) => e === "containers stop").length, 1, step);
     const idle = w.command("stop");
     assert.equal(await idle.exit, 0);
     assert.match(idle.output, /Nothing runs/);

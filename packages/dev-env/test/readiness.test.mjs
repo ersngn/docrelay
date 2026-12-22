@@ -147,7 +147,7 @@ test("CF1: exactly the designed configuration reaches each process, and no secre
   const secrets = generateSecrets(), directory = join(tempDir(t), "config"), state = "/state", root = backend(t);
   const settings = hostSettings({ instance: DEFAULT, runId: RUN, state, secrets });
   writeConfiguration({ directory, root, secrets, instance: DEFAULT, instanceId: "11111111-2222-3333-4444-555555555555", settings });
-  const services = describeServices({ instance: DEFAULT, root: ROOT, build: "/build", configuration: directory, keyFile: join(directory, "edge-key"), runId: RUN,
+  const services = describeServices({ instance: DEFAULT, root: ROOT, build: "/build", configuration: directory, keyFile: join(directory, "edge-key"), leaseFile: join(directory, "edge-lease"), runId: RUN,
     certificate: { certificate: "/c.pfx", fingerprint: "F" }, env: { PATH: "/bin", HOME: "/h", NODE_OPTIONS: "--inherited", ConnectionStrings__DocRelayRuntime: "x", DOCRELAY_TERMS_URL: "x" } });
   assert.deepEqual(Object.keys(settings.Api).sort(), ["Api:Csrf:AllowedOrigins:0", "Api:DataProtection:GenerateKeys", "Api:DataProtection:KeyDirectory", "Api:ForwardedHeaders:KnownProxies:0", "ConnectionStrings:DocRelayControl", "ConnectionStrings:DocRelayRuntime",
     "Identity:Consent:MarketingVersion", "Identity:Consent:TermsVersion", "Identity:OutboundProtection:KeyDirectory", "Identity:VerificationTokens:ActiveKeyVersion", "Identity:VerificationTokens:Keys:1"]);

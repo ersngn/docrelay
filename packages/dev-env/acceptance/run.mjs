@@ -12,6 +12,7 @@ import { groupMembers } from "../src/identity.mjs";
 import { plainRequest, upgrade } from "../src/web.mjs";
 import { GUARD_HEADER, GUARD_TEXT } from "../src/settings.mjs";
 import { secretValues } from "../src/secrets.mjs";
+import { judgeUnsupportedLocale } from "./known.mjs";
 import { exposedListeners } from "./listeners.mjs";
 import { assertRoom, CHECKOUT, createStage, docker, fingerprintTree, sleep, surroundings, table, until } from "./stage.mjs";
 
@@ -23,11 +24,14 @@ let interrupted = false;
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => { if (!interrupted) console.log("Interrupted: cleaning up ..."); interrupted = true; });
 const results = [], measured = {}, observed = new Set([PASSPHRASE]); // values that must never appear in a log
 
+class KnownDefect extends Error {}
 async function check(id, title, action) {
   const began = Date.now();
   if (interrupted) return;
   try { assertRoom(1.5e9); const note = await action(); results.push([id, true]); console.log(`PASS  ${id.padEnd(5)}${title}${note ? `: ${note}` : ""}  (${((Date.now() - began) / 1000).toFixed(0)} s)`); }
-  catch (error) { results.push([id, false]); console.log(`FAIL  ${id.padEnd(5)}${title}\n      ${String(error.message).split("\n").slice(0, 12).join("\n      ")}`); }
+  catch (error) {
+    if (error instanceof KnownDefect) { results.push([id, "not met"]); console.log(`NOT MET  ${id}  ${title}: ${error.message}`); return; }
+    results.push([id, false]); console.log(`FAIL  ${id.padEnd(5)}${title}\n      ${String(error.message).split("\n").slice(0, 12).join("\n      ")}`); }
 }
 
 const stage = await createStage(), { instance, ports } = stage, PORTAL = instance.portal, MAIL = instance.mailpit;
@@ -166,13 +170,17 @@ try {
       await visible(page.getByRole("heading", { level: 1 }));
     }
     assert.equal(new URL((await page.goto(`${PORTAL}/`)).url()).origin, PORTAL); // the redirect stays on the edge
-    // An unsupported language is rewritten by the Portal itself. Its rewrite fails behind any HTTPS edge (X-Forwarded-Proto: https): a
-    // known defect of the Portal, not of the edge or the guard, which would answer 502 or 403. 404 once the Portal is fixed.
-    const unsupported = (await page.goto(`${PORTAL}/de/login`)).status();
-    const known = unsupported === 500 && /Failed to proxy \S+\/unsupported-locale/.test(readFileSync(join(stage.places.run, String(stage.number()), "logs", "portal.log"), "utf8"));
-    assert.ok(unsupported === 404 || known, `answered ${unsupported}`); // no other 500 is accepted
+    assert.equal((await page.goto(`${PORTAL}/en/no-such-page`)).status(), 404);
     await page.close();
-    return unsupported === 404 ? "" : "known Portal defect: /de/login answers 500 instead of the 404 page behind HTTPS";
+  });
+  await check("E6", "an unsupported language shows the 404 page", async () => {
+    const page = await browser.newPage(), log = join(stage.places.run, String(stage.number()), "logs", "portal.log"), before = readFileSync(log, "utf8").length;
+    const status = (await page.goto(`${PORTAL}/de/login`)).status(), lang = await page.locator("html").getAttribute("lang");
+    await sleep(500);
+    const verdict = judgeUnsupportedLocale({ path: "/de/login", status, lang, added: readFileSync(log, "utf8").slice(before) });
+    await page.close();
+    assert.notEqual(verdict, "failed", `answered ${status}`);
+    if (verdict === "known defect") throw new KnownDefect("answers 500, an existing defect of the Portal (PORTAL-FIX-01)");
   });
 
   for (const locale of ["tr", "en"]) {
@@ -273,6 +281,23 @@ try {
     return `${answers.length} direct requests during the restart, none answered`;
   });
 
+  const suspended = () => running.output.split("HTTPS forwarding is suspended").length - 1, portalGroup = () => -stage.file("processes.json").children.portal.leader.pid;
+  await check("GU13", "a hanging Portal suspends forwarding at once and resumes after both proofs", async () => {
+    const times = suspended(), from = running.output.length, viaEdge = async () => (await session.page.request.get(`${PORTAL}/en/login`, { timeout: 20_000 })).status();
+    process.kill(portalGroup(), "SIGSTOP");
+    try {
+      await until(() => suspended() === times + 1, "suspended", 30_000);
+      assert.equal(await viaEdge(), 503);
+      const status = stage.command("status");
+      assert.equal(await status.exit, 1);
+      assert.match(status.output, /degraded/);
+    } finally { process.kill(portalGroup(), "SIGCONT"); }
+    await until(() => /forwarding resumed/.test(running.output.slice(from)), "resumed", 30_000);
+    assert.equal(await viaEdge(), 200);
+    await until(async () => await stage.command("status").exit === 0, "ready again", 60_000, 2_000);
+    return `${times} suspension(s) before this check, during normal use and the restart`;
+  });
+
   const kept = () => [fingerprintTree(join(stage.places.state, "api-keys")), fingerprintTree(join(stage.places.state, "outbound-keys")), JSON.stringify(stage.secrets())].join();
   const signedIn = async () => (await session.page.request.get(`${PORTAL}/api/v1/auth/session`)).status();
   await check("A7", "stop and start: data, session, secrets and keys stay; the build is reused", async () => {
@@ -317,6 +342,15 @@ try {
     process.kill(host, "SIGSTOP"); running.child.kill("SIGKILL"); process.kill(host, "SIGKILL"); await running.exit;
     assert.ok((await stage.processes()).length >= 5);
     await stage.command("stop").exit;
+  });
+  await crash("the Portal stays silent: everything stops after a minute with an error", async () => {
+    const began = Date.now();
+    process.kill(portalGroup(), "SIGSTOP");
+    assert.equal(await running.exit, 1);
+    const seconds = Math.round((Date.now() - began) / 1000);
+    assert.ok(seconds >= 60 && seconds < 110, `${seconds} s`);
+    assert.match(running.output, /could not be verified for 60 seconds/);
+    assert.equal(docker("ps", "-q", "--filter", `label=com.docker.compose.project=${instance.project}`), "");
   });
   await crash("the database container stops while everything runs", async () => {
     docker("stop", instance.containers[0]);
@@ -399,7 +433,7 @@ try {
     return `${harvested.size} logs, ${seen.length} responses, ${built} build files`;
   });
 
-  await check("A8", "stop twice", async () => { assert.equal(await stage.stop(running), 0); const again = stage.command("stop"); assert.equal(await again.exit, 0); assert.match(again.output, /Nothing runs/); assert.equal(await stage.command("status").exit, 3); });
+  await check("A8", "stop twice", async () => { assert.equal(await stage.stop(running), 0); assert.match(running.output, /\nStopped\. Your data stays\./); const again = stage.command("stop"); assert.equal(await again.exit, 0); assert.match(again.output, /Nothing runs/); assert.equal(await stage.command("status").exit, 3); });
 
   await check("A10", "a lost volume is reported, not replaced (disposable instance only)", async () => {
     for (const name of instance.containers) docker("rm", name);
@@ -430,6 +464,6 @@ try {
 }
 console.log(`\nMeasured: cold start ${measured.cold} s (${measured.steps}); warm start ${measured.warm} s; application memory (sum of resident sizes) peak ${Math.round(memory.peak)} MB, steady ${measured.steady} MB; containers ${measured.steadyContainers}`);
 if (interrupted) results.push(["interrupted", false]);
-const failed = results.filter(([, ok]) => !ok);
-console.log(failed.length === 0 ? `All ${results.length} checks passed.` : `${failed.length} of ${results.length} checks failed.`);
+const failed = results.filter(([, ok]) => !ok), unmet = results.filter(([, ok]) => ok === "not met").map(([id]) => id);
+console.log(`${results.filter(([, ok]) => ok === true).length} of ${results.length} checks passed, ${failed.length} failed${unmet.length > 0 ? `, not met because of a known Portal defect: ${unmet.join(", ")}` : ""}.`);
 process.exit(failed.length === 0 ? 0 : 1);

@@ -38,7 +38,7 @@ export function latestRun(places, table) {
 /** Runs that ended without releasing their lock, newest first: their processes and secret files may still be there. */
 export const crashedRuns = (places, table) => (table ? lockNumbers(places).map((n) => describeRun(places, n, table)).filter((run) => run.state === "dead") : []);
 
-function describeRun(places, number, table) {
+export function describeRun(places, number, table) {
   const directory = runDirectory(places, number), lock = readJson(join(places.run, `lock.${number}`));
   const view = { number, directory, lock, host: readJson(join(directory, "host.json")), info: readJson(join(directory, "run.json")), children: { ...readJson(join(directory, "processes.json"))?.children, ...readJson(join(directory, "commands.json"))?.children } };
   if (lock?.released === true) return { ...view, state: "released" };

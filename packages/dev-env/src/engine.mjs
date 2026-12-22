@@ -14,7 +14,11 @@ import { edgeAuthority, edgeRequest } from "./web.mjs";
 
 export const LIMITS = {
   otherRun: 90_000, firstUp: 600, build: 600_000, sessions: 10_000, migrate: 300_000, api: 60_000, worker: 60_000, web: 180_000, edge: 30_000,
-  monitor: 15_000, silentRounds: 4, stop: { edge: 5_000, web: 10_000, hosts: 40_000, orphans: 3_000 }, recovery: 40_000, signals: 1_000,
+  monitor: 15_000,
+  // The guard of the internal port: checked every 5 s (every second while unproven); the edge forwards only for `lease` after a proof; after
+  // `guardWindow` without a proof the environment stops (owner decision of 2026-12-22, design section 3.11).
+  guard: 5_000, guardRetry: 1_000, lease: 12_000, guardWindow: 60_000,
+  stop: { edge: 5_000, web: 10_000, hosts: 40_000, orphans: 3_000 }, recovery: 40_000, signals: 1_000,
 };
 
 export function createEngine(ctx) {
@@ -39,6 +43,7 @@ export function createEngine(ctx) {
       api: (options) => readiness.checkApi({ instance, ...options }),
       worker: readiness.checkWorker,
       internalPort: (options) => readiness.probeInternalPort(instance, options),
+      portalAnswers: (key) => readiness.portalAnswers(instance, key),
       authority: (fingerprintOfTrusted) => edgeAuthority(instance.ports.portal, fingerprintOfTrusted),
       portal: (options) => readiness.checkPortal({ instance, ...options }),
       marketing: () => readiness.checkMarketing({ instance }),

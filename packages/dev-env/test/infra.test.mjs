@@ -55,6 +55,13 @@ test("a stopped command ends together with its helpers, also with one that ignor
   assert.equal(existsSync(join(dir, "late")), false);
 });
 
+test("a helper that keeps the output open cannot outlast the time limit, also after its command ended", async (t) => {
+  fakeDocker(t, () => "sleep 20 &\nexit 0\n");
+  const began = Date.now(), result = await createChange(DEFAULT, { table })("docker", STOP, { timeout: 500 });
+  assert.deepEqual([result.ok, result.reason], [false, "timeout"]);
+  assert.ok(Date.now() - began < 6_000);
+});
+
 test("results of changing commands: output, input, failure, missing program, time limit", async (t) => {
   fakeDocker(t, () => 'case "$1" in exec) cat; exit 0;; stop) exit 7;; *) sleep 30;; esac\n');
   const change = createChange(DEFAULT, { table }), sql = ["exec", "-i", DEFAULT.containers[0], ...PSQL];

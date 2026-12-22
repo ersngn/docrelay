@@ -1,5 +1,5 @@
 import { checkCertificate } from "./certificate.mjs";
-import { checkDisk } from "./disk.mjs";
+import { checkDisk, diskPlaces } from "./disk.mjs";
 import { inspectDocker } from "./docker.mjs";
 import { processTable } from "./identity.mjs";
 import { checkPorts } from "./ports.mjs";
@@ -37,11 +37,11 @@ export async function diagnose(ctx) {
   ]);
   const state = checkState({ home: stateHome, volume: docker.volume, uid: ctx.uid, instance });
   const strangers = [...docker.services].filter(([, c]) => c.instanceId !== state.manifest?.instanceId).map(([name]) => name);
-  const containers = strangers.length > 0 && state.kind !== "stop" ? [fail("Docker resources", `containers of another saved state: ${strangers.join(", ")}`, `Look at them, then remove them yourself (the volume is not affected): docker rm -f ${strangers.join(" ")}`)] : [];
+  const containers = strangers.length > 0 && state.kind !== "stop" ? [fail("Docker resources", `containers of another saved state: ${strangers.join(", ")}`, `Look at them, then remove them yourself (the volume is not affected): docker stop ${strangers.join(" ")}, then docker rm ${strangers.join(" ")}`)] : [];
   return {
     environment: state.environment, docker, certificate, state, run,
     results: [checkNode(requirements, ctx.nodeVersion), pnpm, dotnet.result, checkDependencies(ctx.root), ...checkConfiguration(ctx.root, ctx.env),
-      (ctx.checkDisk ?? checkDisk)(stateHome), ...docker.results, ...containers, ...ports, certificate, state.result],
+      (ctx.checkDisk ?? checkDisk)(diskPlaces({ ...ctx, stateHome })), ...docker.results, ...containers, ...ports, certificate, state.result],
   };
 }
 

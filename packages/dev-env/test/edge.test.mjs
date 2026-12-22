@@ -1,10 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import http from "node:http";
 import net from "node:net";
 import tls from "node:tls";
 import { mkdirSync, chmodSync, readFileSync, symlinkSync, writeFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { certificateFile } from "../src/certificate.mjs";
 import { createEdge, loadCertificate } from "../src/edge.mjs";
 import { GUARD_HEADER } from "../src/settings.mjs";
@@ -16,7 +18,7 @@ const KEY = "e".repeat(64);
 const freePort = () => new Promise((resolve) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
 
 /** A real edge in front of a stub Portal that records what it receives. */
-async function setup(t, { respond, idle, upstream = true } = {}) {
+async function setup(t, { respond, idle, allowed, upstream = true } = {}) {
   const certificate = makeCertificate(t), seen = [], sockets = new Set();
   const portal = http.createServer((request, response) => {
     let body = "";
@@ -29,7 +31,7 @@ async function setup(t, { respond, idle, upstream = true } = {}) {
     socket.on("data", (d) => socket.write(`echo ${d}`));
   });
   const upstreamPort = upstream ? await new Promise((r) => portal.listen(0, "127.0.0.1", () => r(portal.address().port))) : await freePort();
-  const port = await freePort(), servers = createEdge({ identity: { pfx: certificate.pfx }, key: KEY, port, upstreamPort, ...(idle ? { idle } : {}) });
+  const port = await freePort(), servers = createEdge({ identity: { pfx: certificate.pfx }, key: KEY, port, upstreamPort, ...(idle ? { idle } : {}), ...(allowed ? { allowed } : {}) });
   for (const { host, server } of servers) { server.on("error", () => {}); await new Promise((r) => { server.once("listening", r).once("error", r); server.listen({ port, host, ipv6Only: host === "::1" }); }); }
   t.after(() => { portal.close(); portal.closeAllConnections(); for (const { server } of servers) { server.close(); server.closeAllConnections(); } for (const s of sockets) s.destroy(); });
   const get = (path, options) => edgeRequest(port, certificate.cert, path, options);
@@ -130,6 +132,36 @@ test("E3, GU5: only Next.js's channel is upgraded, only for the Portal's own ori
   assert.ok(!output.includes(KEY) && !output.toLowerCase().includes(GUARD_HEADER));
   for (let i = 0; i < 50 && e.sockets.size > 0; i++) await new Promise((r) => setTimeout(r, 20));
   assert.equal(e.sockets.size, 0);
+});
+
+test("GU13: while forwarding is suspended nothing reaches the Portal, open channels end, and it resumes by itself", async (t) => {
+  let open = true;
+  const e = await setup(t, { allowed: () => open }), channel = () => upgrade({ port: e.port, authority: e.certificate.cert, host: e.host, origin: e.origin, path: "/_next/hmr" });
+  const long = tls.connect({ port: e.port, host: "127.0.0.1", servername: "localhost", ca: e.certificate.cert }, () => long.write(`GET /_next/hmr HTTP/1.1\r\nHost: ${e.host}\r\nOrigin: ${e.origin}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`));
+  await new Promise((r) => long.once("data", r));
+  const ended = new Promise((r) => long.on("error", () => {}).on("close", r)), before = e.seen.length;
+  open = false;
+  const page = await e.get("/tr"), post = await e.get("/api/v1/x", { method: "POST", body: "{}" });
+  assert.deepEqual([page.status, post.status, page.headers["retry-after"], page.headers["cache-control"], await channel()], [503, 503, "1", "no-store", "503"]);
+  assert.ok(!JSON.stringify(page).includes(KEY));
+  await ended;
+  assert.equal(e.seen.length, before);
+  open = true;
+  assert.deepEqual([(await e.get("/tr")).status, await channel()], [200, "101"]);
+});
+
+test("GU13: the edge program forwards only with a current lease", async (t) => {
+  const certificate = makeCertificate(t), dir = tempDir(t), keyFile = join(dir, "key"), leaseFile = join(dir, "lease"), port = await freePort();
+  const portal = http.createServer((_, response) => response.end("page"));
+  const upstreamPort = await new Promise((r) => portal.listen(0, "127.0.0.1", () => r(portal.address().port)));
+  writeFileSync(keyFile, KEY);
+  const child = spawn(process.execPath, [fileURLToPath(new URL("../src/edge.mjs", import.meta.url)), JSON.stringify({ port, upstreamPort, certificate: certificate.pfxPath, fingerprint: certificate.fingerprint, keyFile, leaseFile })], { stdio: "ignore" });
+  t.after(() => { child.kill("SIGKILL"); portal.close(); portal.closeAllConnections(); });
+  const get = async () => (await edgeRequest(port, certificate.cert, "/tr")).status;
+  let first;
+  for (let i = 0; i < 100 && !first; i++) { first = await get().catch(() => undefined); if (!first) await new Promise((r) => setTimeout(r, 50)); }
+  assert.equal(first, 503); // no lease yet
+  for (const [text, status] of [[String(Date.now() + 60_000), 200], ["0", 503], ["", 503], ["x", 503], [String(Date.now() - 1), 503], [String(Date.now() + 60_000), 200]]) { writeFileSync(leaseFile, text); assert.equal(await get(), status, text); }
 });
 
 test("E4, GU10: a missing, slow or breaking Portal; a leaving client; no text contains the key", async (t) => {

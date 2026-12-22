@@ -9,11 +9,26 @@ import { INSTANCE_LABEL } from "./settings.mjs";
 
 export const newInstanceId = () => randomUUID();
 
+/**
+ * Adds idle(): resolves when none of the object's operations is running any more. The shutdown waits for it, so that an interrupted
+ * operation cannot still change something after the end was reported.
+ */
+export function trackOperations(operations) {
+  const running = new Set();
+  const tracked = Object.fromEntries(Object.entries(operations).map(([name, operation]) => [name, (...args) => {
+    const work = operation(...args);
+    running.add(work);
+    work.catch(() => {}).then(() => running.delete(work));
+    return work;
+  }]));
+  return { ...tracked, async idle() { while (running.size > 0) await Promise.allSettled([...running]); } };
+}
+
 /** @param endpoint the local Docker socket that was checked; every command is pinned to it */
 export function createInfrastructure({ instance, root, run, change, endpoint }) {
   const env = { DOCKER_HOST: endpoint };
   const inspect = () => inspectDocker({ env, run, instance });
-  return {
+  return trackOperations({
     inspect,
     /** Creates the volume and proves it is ours: Docker reports success for an existing volume without changing its label. */
     async createVolume(instanceId) {
@@ -48,5 +63,5 @@ export function createInfrastructure({ instance, root, run, change, endpoint }) 
       if (!reply.ok) throw new Stop("A database query failed.", "Run pnpm dev:status; if PostgreSQL is not healthy, run pnpm dev:stop and pnpm dev again.");
       return reply.stdout.trim().split("\n").filter(Boolean).map((line) => line.split("|"));
     },
-  };
+  });
 }

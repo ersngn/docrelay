@@ -60,7 +60,15 @@ run and the Worker's own evidence.
 - **A manual environment** (below) keeps running beside it: other project, ports, volume, keys and user secrets. Open manual portals on `127.0.0.1`, not on
   `localhost`: browsers share cookies between ports of the same host name.
 - **Logs** are in `~/.docrelay/dev/default.run/<n>/logs`, readable only by you. Port 3444 is internal; do not use it.
-- **Disk space:** less than 3 GB free stops the start, less than 10 GB is a warning. A full disk can crash Docker with all its containers.
+- **What a stop says** comes from looking at the processes and containers again at the very end: "Stopped." (nothing of this environment runs), "Not everything is stopped."
+  (with the names of what runs) or "It is not known whether everything is stopped." (Docker or the process list did not answer). Only the first can end with exit code 0, and
+  a start that failed keeps exit code 1 even when it cleaned up completely.
+- **Disk space:** 10 GB or more free is fine, 3 GB up to 10 GB is a warning, less than 3 GB stops the start. `dev:stop` and `dev:status` are never blocked. A full disk can crash
+  Docker with all its containers. The check looks at the file systems of your home directory, the checkout, the temporary files and Docker's data, as far as they can be read,
+  and deletes nothing. It cannot see how full Docker Desktop's own virtual disk is: that disk has a separate limit (Docker Desktop, Settings, Resources), and
+  `docker system df` shows its use.
+- **Known limit:** an unsupported language such as `https://localhost:3443/de/login` answers 500 instead of the 404 page. That is a defect of the Portal behind HTTPS, proposed as
+  PORTAL-FIX-01.
 
 ### Where your data is
 | Place | Content | Lost if removed |
@@ -97,7 +105,7 @@ it is changed. Nothing is reset or deleted automatically.
   ```sh
   docker exec -i docrelay-dev-postgres-1 psql -U docrelay_admin -d docrelay -v ON_ERROR_STOP=1 -f - < infra/db/bootstrap-roles.sql
   ```
-- **"containers of another saved state":** remove the containers with the command that is shown; the volume is not affected.
+- **"containers of another saved state":** stop and remove the containers with the commands that are shown; the volume is not affected.
 - **"queued emails, but the key that protects them is missing":** without a backup of `outbound-keys` those emails cannot be sent any more. Start over, or ask in the
   team before you change the table.
 - **Start over (this deletes the development database for good):** only when you no longer need its data.
@@ -113,13 +121,16 @@ it is changed. Nothing is reset or deleted automatically.
 ### Security limits of the local environment
 Local development with synthetic data only. None of this is acceptable for a shared or production environment.
 - **Port 3444 (Portal, internal)** refuses requests without a key that the HTTPS edge and the Portal's server process share. The key is new for each run and stands in a
-  file that only you can read. `pnpm dev` proves the refusal at the start and then every 15 seconds: if the protection were ever lost, the port could answer until the next check,
-  which then stops the environment. It also stops when the check gets no answer for about a minute.
+  file that only you can read. `pnpm dev` proves at the start and then every 5 seconds that the port refuses requests without the key and that the Portal answers with it. The
+  HTTPS edge forwards only for a few seconds after such a proof:
+  - An answer without the key ends the environment at once. Until the check notices, up to about 10 seconds, the port could answer.
+  - Without a proof, for example while Next.js restarts or hangs, the environment is "degraded" and the edge answers 503. It resumes after both proofs, and
+    after 60 seconds without them everything stops. Your data stays.
 - **Port 5480 (API) accepts forwarded headers from any program on this computer** (`X-Forwarded-Proto`, `X-Forwarded-For`), because `127.0.0.1` is its known proxy. Such a program can use
   the anonymous operations; signed-in operations still need valid credentials, CSRF token and origin. Accepted by the owner for local development only (DEVX-01-T02, O6).
 - **Programs that run as you** can read the key file, the saved secrets and the memory of these processes. Nothing here isolates against them.
 - **On a computer with several users,** another user could listen on port 3444 during the short moment in which Next.js restarts its server, and would then
-  receive what the edge forwards: the edge key, session cookies and submitted passwords.
+  receive what the edge forwards: the edge key, session cookies and submitted passwords. The checks above do not prevent this: such a program can imitate the expected answers.
 - **The database administrator's password** is visible to you through `docker inspect`, because the PostgreSQL image takes it as a variable.
 
 ## Doctor: check this computer (read-only)

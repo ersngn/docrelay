@@ -7,7 +7,7 @@ import { APPLICATIONS, belongs, locations } from "./settings.mjs";
 import { join } from "node:path";
 import { readManifest } from "./state.mjs";
 
-export const FRESH = 45_000;
+export const FRESH = 45_000, GUARD_FRESH = 20_000;
 const ago = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return s < 90 ? `${s} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`; };
 
 /** @returns { code, state, services: [{ name, up, detail }], notes } */
@@ -34,13 +34,14 @@ export async function readStatus({ instance, engine, places, uid }) {
     return { code: crashed.length > 0 || containers ? 1 : 3, state: crashed.length > 0 || containers ? "stopped, with leftovers" : "stopped", run, manifest, services, notes, uid };
   }
   if (run.state !== "running") return { code: 1, state: run.state === "host" ? "stopping" : "unknown", run, manifest, services, notes, uid };
-  const { phase = "starting", issues = [], monitorAt = 0, step } = run.info ?? {};
+  const { phase = "starting", issues = [], monitorAt = 0, guard, guardAt = 0, step } = run.info ?? {};
   if (phase !== "ready") return { code: 1, state: phase === "starting" && step ? `starting (${step})` : phase, run, manifest, services, notes, uid };
   const missing = [...APPLICATIONS.filter((name) => !alive(name)), ...(isAlive(run.host, table) ? [] : ["process host"]), ...services.filter((s) => !s.up).map((s) => s.name)];
-  const stale = Date.now() - monitorAt > FRESH;
+  const proven = guard === "verified" && Date.now() - guardAt <= GUARD_FRESH, stale = Date.now() - monitorAt > FRESH;
+  if (!proven) notes.push("The protection of the Portal's internal port is not verified right now, so HTTPS forwarding is suspended.");
   if (stale) notes.push("The last health check is too old.");
   if (issues.length > 0) notes.push(`Degraded: ${issues.join(", ")}`);
-  const ready = missing.length === 0 && !stale && issues.length === 0;
+  const ready = missing.length === 0 && proven && !stale && issues.length === 0;
   return { code: ready ? 0 : 1, state: ready ? "ready" : "degraded", run, manifest, services, notes, uid };
 }
 

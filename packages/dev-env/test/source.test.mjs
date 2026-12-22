@@ -10,6 +10,7 @@ import { isAllowed } from "../src/run.mjs";
 import { DEFAULT, INSTANCE_LABEL } from "../src/settings.mjs";
 import { parseProcNet } from "../src/ports.mjs";
 import { ROLES } from "../src/secrets.mjs";
+import { judgeUnsupportedLocale } from "../acceptance/known.mjs";
 import { exposedListeners } from "../acceptance/listeners.mjs";
 import { ROOT } from "./fake-engine.mjs";
 
@@ -101,4 +102,13 @@ test("D2: the real Compose files and the role script still offer what pnpm dev u
   assert.equal(dev.match(/com\.docrelay\.dev\.instance: \$\{DOCRELAY_DEV_INSTANCE:\?\}/g).length, 2);
   for (const role of ROLES) { assert.ok(roles.includes(`current_setting('docrelay.${role}_password', true)`), role); assert.ok(roles.includes(`CREATE ROLE docrelay_${role} LOGIN`), role); }
   assert.deepEqual([...roles.matchAll(/CREATE ROLE (docrelay_\w+) LOGIN/g)].map((m) => m[1]).sort(), ROLES.map((r) => `docrelay_${r}`).sort());
+});
+
+test("PORTAL-FIX-01: the suite accepts exactly one known failure and never calls it passed", () => {
+  const line = "Failed to proxy https://localhost:3443/unsupported-locale Error: write EPROTO 80B0:error:0A00010B:SSL routines:x:wrong version number:../x.c:78:\n";
+  const known = { path: "/de/login", status: 500, lang: null, added: `GET\n${line}` };
+  assert.equal(judgeUnsupportedLocale(known), "known defect");
+  assert.equal(judgeUnsupportedLocale({ ...known, status: 404, lang: "en", added: "" }), "met");
+  for (const other of [{ path: "/en/login" }, { path: "/de/w/x" }, { status: 502 }, { status: 403 }, { status: 503 }, { status: 200 }, { status: 404 }, { added: "" }, { added: "Error: something else\n" },
+    { added: line + line }, { added: line.replace("unsupported-locale", "en/login") }, { added: line.replace("wrong version number", "x") }]) assert.equal(judgeUnsupportedLocale({ ...known, ...other }), "failed", JSON.stringify(other));
 });

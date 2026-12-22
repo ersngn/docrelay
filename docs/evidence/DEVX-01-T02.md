@@ -373,6 +373,8 @@ excludes that.
 
 **The guard does not replace a check.** HTTPS, origin, CSRF and cookie rules of Portal and API stay unchanged and still apply to requests with the key.
 
+> The intervals, the "degraded" behaviour and the end after silence were changed by the owner after approval: see section 13.1.
+
 **Verified, not assumed.** The guard depends on Node.js internals (event dispatch) and on Next.js passing `NODE_OPTIONS` to its server process, also
 when it restarts that process (measured: the first request after a restart was refused). The start proves the refusal (§3.8) before the edge opens. The
 monitor then does two things every 15 seconds:
@@ -805,3 +807,49 @@ edge-only guard is approved as the direction, limited to this trust boundary, wi
 - **Fail closed:** losing the guard's verification stops the environment; "ready" needs both the refusal check and the positive check.
 - **Measurements:** cold and warm start, peak and steady memory.
 - **Prerequisites:** the owner reports SDK 10.0.405 and certificate trust as done; recheck in the implementation worktree.
+
+## 13. Amendments after approval
+Decided by the owner on 2026-12-22, during the reviews of the implementation. They replace the sections named here.
+
+### 13.1 Suspension and recovery window (replaces the monitor rules of §3.11 and row GU13)
+| Situation | Behaviour |
+|---|---|
+| Both proofs hold: the internal port refuses requests without the key, and with the key the Portal answers | the edge forwards; the permission ("lease") lasts 12 s and is renewed every 5 s |
+| No answer, or only one proof | "degraded" at once, forwarding suspended: 503 for requests, open WebSockets are closed |
+| Both proofs hold again within 60 s | forwarding resumes |
+| No proof for 60 s | orderly stop, exit code 1 |
+| The port answers without the key | immediate stop, exit code 1 |
+
+The lease is a time in a file of the run's folder. The edge treats a missing, unreadable or old value as "no", so forwarding also ends when the supervisor hangs
+or is gone. The positive check sends the key to the internal port itself, like the edge does. Database, volume and saved state are not touched in any of these cases.
+
+### 13.2 One conclusion for start and stop (refines §3.9 and §3.10)
+Review rounds 1 to 3 each found a way to report "Stopped" wrongly. Root cause: the final message was pieced together from what the command believed to have done. The owner approved
+a rework within revision 4: `src/outcome.mjs` looks at Docker and the process list again at the very end, for `pnpm dev` and `pnpm dev:stop` alike, and derives
+message and exit code only from that: "Stopped.", "Not everything is stopped." with names, or "It is not known whether everything is stopped.". The original
+failure or cancellation still decides the exit code; an incomplete or unknown end is never 0. The end also waits for a Docker command that was interrupted.
+
+### 13.3 Disk space (new check)
+10 GB or more: PASS; 3 GB up to 10 GB: WARN; less than 3 GB: FAIL, which blocks `pnpm dev` only. The Doctor always finishes its other checks. The file systems of the
+home directory, checkout, temporary files and Docker's data are compared, and the smallest decides. Nothing is deleted or pruned. **Limitation:** the fill level of Docker Desktop's
+internal virtual disk is not visible from outside. Reason: during an acceptance run the nearly full disk of the owner's Mac filled up and Docker Desktop crashed (section 14).
+
+### 13.4 Row E6: not met, known Portal defect
+`/de/login` must show the 404 page, but answers 500 behind HTTPS. The owner accepts this as a known limitation of the Portal for this work package.
+- **Independent of this work:** reproduced on an export of the unchanged main `e21f6f9`, without the edge, the guard or anything else of `packages/dev-env`:
+
+  | Request to `next dev` and to `next build` + `next start` (16.4.6) | Expected | Actual |
+  |---|---|---|
+  | `/de/login`, `/de/w/x` | 404 | 404 |
+  | the same with `X-Forwarded-Proto: http` | 404 | 404 |
+  | the same with `X-Forwarded-Proto: https` | 404 | **500** |
+  | `/en/login`, `/en/unknown-page` with `X-Forwarded-Proto: https` | 200, 404 | 200, 404 |
+
+  Steps: `pnpm install --frozen-lockfile`, start the Portal, `curl -i -H "X-Forwarded-Proto: https" http://127.0.0.1:<port>/de/login`.
+- **Cause as far as shown:** `apps/portal/proxy.ts` rewrites to an absolute address on `request.nextUrl.origin`, which is then `https://localhost:<port>`. Next.js treats it as another
+  server and connects to its own plain-HTTP port with TLS: "Failed to proxy https://localhost:<port>/unsupported-locale … wrong version number". The production build
+  shows the same, so a deployment behind an HTTPS proxy is probably affected; no deployment was tested.
+- **Exception in the suite:** only `/de/login`, only status 500, only together with exactly one new log line of that text (`acceptance/known.mjs`, with its own tests). It is
+  reported as "NOT MET", never as passed. Every other 500 fails the suite.
+- **Proposed work package PORTAL-FIX-01** (needs its own authorization; order: DEVX-01-T02, PORTAL-FIX-01, N01): "Unsupported locale returns HTTP 500 behind HTTPS edge". Done when these
+  addresses answer 404 with the approved not-found page behind HTTPS, the exception above is removed, and E6 passes.

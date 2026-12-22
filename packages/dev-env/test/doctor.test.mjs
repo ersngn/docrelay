@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { readdirSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
-import { checkDisk, freeBytes } from "../src/disk.mjs";
+import { checkDisk, diskPlaces, freeBytes } from "../src/disk.mjs";
 import { main } from "../src/doctor.mjs";
 import { isAllowed, childEnvironment, run } from "../src/run.mjs";
 import { render, sanitize } from "../src/report.mjs";
@@ -73,10 +73,25 @@ test("containers of another saved state are reported", async (t) => {
   assert.match(output, /containers of another saved state: docrelay-dev-postgres-1/);
 });
 
-test("disk space: too little blocks, little warns, unknown is said", () => {
-  assert.deepEqual([1e9, 5e9, 50e9, null].map((free) => checkDisk("/", free).status), ["FAIL", "WARN", "PASS", "WARN"]);
-  assert.ok(freeBytes("/") > 0);
-  assert.equal(freeBytes("/nonexistent"), null);
+test("disk space: exact limits, the smallest file system decides, and the text names both limits", () => {
+  const one = (bytes) => checkDisk([{ name: "home directory", path: "/a" }], { free: () => bytes, device: () => 1 });
+  for (const [bytes, status] of [[0, "FAIL"], [3e9 - 1, "FAIL"], [3e9, "WARN"], [10e9 - 1, "WARN"], [10e9, "PASS"], [500e9, "PASS"]]) assert.equal(one(bytes).status, status, String(bytes));
+  assert.match(one(3e9 - 1).detail, /^only 2\.9 GB free; needs 3 GB, better 10 GB$/); // never rounded up to the limit
+  assert.match(one(3e9 - 1).fix, /Nothing is deleted for you/);
+  const places = [["home directory", 1, 50e9], ["checkout", 1, 50e9], ["temporary files", 2, 2e9], ["Docker", null, null]].map(([name, device, free]) => ({ name, path: name, device, free }));
+  const many = checkDisk(places, { free: (p) => places.find((x) => x.path === p).free, device: (p) => places.find((x) => x.path === p).device });
+  assert.deepEqual([many.status, /2\.0 GB free \(temporary files\)/.test(many.detail)], ["FAIL", true]);
+  assert.equal(checkDisk([{ name: "x", path: "/nonexistent" }]).status, "WARN");
+  const real = diskPlaces({ stateHome: "/", home: "/", root: "/", platform: process.platform });
+  assert.equal(real.length, 4);
+  assert.ok(freeBytes("/") > 0 && ["PASS", "WARN", "FAIL"].includes(checkDisk(real).status));
+});
+
+test("too little disk space does not cut the Doctor short", async (t) => {
+  const s = setup(t, {}, { checkDisk: (places) => checkDisk(places, { free: () => 1e9, device: () => 1 }) });
+  const { code, output } = await s.start();
+  assert.equal(code, 1);
+  assert.match(output, /FAIL {2}Disk space[\s\S]*Docker Engine[\s\S]*Ports[\s\S]*HTTPS certificate[\s\S]*Saved local state[\s\S]*Blocking: Disk space/);
 });
 
 test("warnings alone do not block", async (t) => {

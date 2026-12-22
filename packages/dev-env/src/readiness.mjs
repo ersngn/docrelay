@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { sessions } from "./database.mjs";
 import { Stop } from "./failure.mjs";
-import { GUARD_TEXT } from "./settings.mjs";
+import { GUARD_HEADER, GUARD_TEXT } from "./settings.mjs";
 import { edgeRequest, plainRequest, upgrade } from "./web.mjs";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -74,6 +74,12 @@ export async function probeInternalPort(instance, { upgrades = true } = {}) {
   const channel = upgrades ? await upgrade({ port, host: headers.host, origin: instance.portal, path: "/_next/hmr" }) : "closed";
   if (replies.some((r) => !r.failure && !(r.status === 403 && r.text === GUARD_TEXT)) || /^\d|invalid/.test(channel)) return "open";
   return replies.some((r) => r.failure) || channel !== "closed" ? "silent" : "closed";
+}
+
+/** The positive counterpart: with the key, the Portal itself answers (the language redirect of "/", which compiles no page). */
+export async function portalAnswers(instance, key) {
+  const reply = await plainRequest(instance.ports.portalInternal, "/", { headers: { ...FORGED(instance), [GUARD_HEADER]: key } });
+  return reply.status === 307 && /^\/(tr|en)$/.test(reply.headers.location ?? "");
 }
 
 /** The Portal through the edge: both languages, the CSRF chain and the development channel. */
