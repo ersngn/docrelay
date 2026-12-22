@@ -62,6 +62,8 @@ RULES: list[tuple[tuple[str, ...], frozenset[str], str]] = [
     (("DocRelay.slnx", "global.json", "Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props",
       "NuGet.config", "nuget.config", ".config/dotnet-tools.json", ".editorconfig"), frozenset({BACKEND}),
      ".NET solution, SDK, build, package or analyzer configuration"),
+    (("infra/docker/compose.yaml", "infra/db/bootstrap-roles.sql"), frozenset({BACKEND, FRONTEND}),
+     "database configuration and role bootstrap; also used and tested by packages/dev-env (DEVX-01-T02)"),
     (("infra/db/*", "infra/docker/*"), frozenset({BACKEND}), "database bootstrap or local database configuration"),
     (("src/*.md",), NONE, "documentation inside a source directory"),
     (("src/*",), frozenset({BACKEND}), "backend source"),

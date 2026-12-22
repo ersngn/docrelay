@@ -1,0 +1,16 @@
+# Used only by `pnpm dev`, on top of infra/docker/compose.yaml. The volume is external: Compose neither creates nor removes it,
+# not even with `down -v`. `pnpm dev` creates it once and ties it to the saved state with the instance label.
+services:
+  postgres:
+    restart: "no"
+    labels:
+      com.docrelay.dev.instance: ${DOCRELAY_DEV_INSTANCE:?}
+  mailpit:
+    restart: "no"
+    labels:
+      com.docrelay.dev.instance: ${DOCRELAY_DEV_INSTANCE:?}
+
+volumes:
+  postgres-data:
+    external: true
+    name: ${DOCRELAY_DEV_VOLUME:?}

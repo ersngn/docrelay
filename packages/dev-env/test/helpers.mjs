@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 
 export const VOLUME = "docrelay-dev_postgres-data";
-export const CREATED = "2026-12-20T10:00:00Z";
+export const ID = "11111111-2222-3333-4444-555555555555";
 export const SECRET = "synthetic-Secret-value-93";
 export const NOW = Date.parse("2026-12-22T12:00:00Z");
 
@@ -29,7 +29,7 @@ export function checkout(t) {
   write(root, ".nvmrc", "26.13.1\n");
   write(root, "pnpm-lock.yaml", "lock-a\n");
   write(root, "node_modules/.pnpm/lock.yaml", "lock-a\n");
-  for (const file of ["src/Hosts/DocRelay.Api/DocRelay.Api.csproj", "src/Hosts/DocRelay.Worker/DocRelay.Worker.csproj",
+  for (const file of ["infra/docker/compose.yaml", "infra/db/bootstrap-roles.sql", "src/Hosts/DocRelay.Api/DocRelay.Api.csproj", "src/Hosts/DocRelay.Worker/DocRelay.Worker.csproj",
     "src/Hosts/DocRelay.Migrator/DocRelay.Migrator.csproj"]) write(root, file);
   for (const app of ["portal", "marketing"]) {
     write(root, `apps/${app}/package.json`, "{}");
@@ -39,15 +39,16 @@ export function checkout(t) {
 }
 
 export function stateManifest(overrides = {}) {
-  return { schemaVersion: 1, instance: "default", phase: "ready", volume: { name: VOLUME, createdAt: CREATED },
-    entries: ["secrets.env", "api-keys"], ...overrides };
+  return { schemaVersion: 2, instance: "default", instanceId: ID, phase: "ready", volume: VOLUME, bootstrapSha256: "a".repeat(64),
+    keyFiles: { "api-keys": ["key-1.xml"], "outbound-keys": [] }, ...overrides };
 }
 
-/** Saved state as the Doctor expects it, with a secret value that must never reach the output. */
+/** Saved state as T02 writes it, with a secret value that must never reach the output. */
 export function saveState(home, manifest = stateManifest()) {
   const base = ".docrelay/dev/default";
+  mkdirSync(join(home, base, "outbound-keys"), { recursive: true, mode: 0o700 });
   write(home, `${base}/manifest.json`, typeof manifest === "string" ? manifest : JSON.stringify(manifest));
-  write(home, `${base}/secrets.env`, `PASSWORD=${SECRET}\n`);
+  write(home, `${base}/secrets.json`, `{"password":"${SECRET}"}`);
   write(home, `${base}/api-keys/key-1.xml`, `<key>${SECRET}</key>`);
   return join(home, base);
 }
@@ -62,12 +63,13 @@ export function fakeRun(overrides = {}) {
     "dotnet --list-sdks": ok("8.0.419 [/opt/dotnet/sdk]\n10.0.405 [/opt/dotnet/sdk]\n"),
     "docker context inspect": ok('"unix:///var/run/docker.sock"\n'),
     "docker version": ok("29.3.1\n"),
+    "docker info": ok('"ENGINE-1"\n'),
     "docker compose version": ok("5.1.1\n"),
     "docker ps": ok(""),
     "docker volume ls": ok(""),
-    "docker volume inspect": ok(`${CREATED}\n`),
     "docker network ls": ok(""),
     "pnpm --version": ok("9.15.9\n"),
+    "ps": ok("  1  1  0 Ss  Mon Dec 21 10:00:00 2026\n"),
     ...overrides,
   };
   const run = async (file, args, options = {}) => {
@@ -80,7 +82,7 @@ export function fakeRun(overrides = {}) {
 }
 
 export const reply = ok;
-export const volumeListed = { "docker volume ls": ok(`${VOLUME}\tdocrelay-dev\n`) };
+export const volumeListed = { "docker volume ls": ok(`${VOLUME}\t${ID}\n`) };
 
 /** Every path with its type, mode, size, mtime and content: proves that a run changed nothing. */
 export function snapshot(root) {

@@ -1,83 +1,82 @@
-// Saved local state against the database volume (owner decision: fail safely, never regenerate or reset anything).
+// Saved state against the database volume (owner decision: fail safely, never regenerate or reset anything). Reads only.
 //
-// DEVX-01-T02 creates the state and may refine this layout in its approved design:
-//   ~/.docrelay/dev/default/            0700
-//     manifest.json                     { schemaVersion: 1, instance, phase: "initializing" | "ready",
-//                                         volume: null | { name, createdAt }, entries: [file or directory names] }
-//     <entries>                         0600 files or 0700 directories
-// The manifest holds no secret. The Doctor reads only the manifest; of every entry it looks at metadata alone.
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+//   ~/.docrelay/dev/default/      0700
+//     manifest.json               { schemaVersion: 2, instance, instanceId, phase: "initializing" | "ready", volume, bootstrapSha256,
+//                                   keyFiles: { "api-keys": [names], "outbound-keys": [names] } }; holds no secret
+//     secrets.json                0600, one source of all generated secrets
+//     api-keys/, outbound-keys/   0700, ASP.NET Core Data Protection rings
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { DOCS, STATE_DIRECTORY, VOLUME } from "./settings.mjs";
+import { DEFAULT, GUIDE, locations } from "./settings.mjs";
 import { pass, warn, fail } from "./report.mjs";
+import { directoryProblem, lookAt } from "./safety.mjs";
 
 const LABEL = "Saved local state";
-const RECOVER = `Do not delete anything. First check that Docker uses the same context as before ("docker context ls"). Then restore ~/${STATE_DIRECTORY} from your backup, or see "Doctor" in ${DOCS}.`;
+export const KEY_DIRECTORIES = ["api-keys", "outbound-keys"];
+const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
-const RESTRICT = 'Do not delete anything. Take access away from other users with "chmod go-rwx" on the path named above.';
-
-const stat = (path) => { try { return lstatSync(path); } catch (error) { if (error.code === "ENOENT") return null; throw error; } };
-
-function readManifest(dir) {
-  const path = join(dir, "manifest.json");
-  const info = stat(path);
-  if (!info?.isFile() || info.size > 65_536) return null;
+export function readManifest(state, instance) {
+  const path = join(state, "manifest.json"), info = lookAt(path);
+  if (!info?.isFile() || info.size > 1 << 20) return null;
   let m;
   try { m = JSON.parse(readFileSync(path, "utf8")); } catch { return null; }
-  const volumeOk = m?.volume === null ? m.phase === "initializing"
-    : m?.volume?.name === VOLUME && !Number.isNaN(Date.parse(m.volume.createdAt));
-  const entriesOk = Array.isArray(m?.entries) && m.entries.length > 0
-    && m.entries.every((name) => typeof name === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name));
-  return m?.schemaVersion === 1 && ["initializing", "ready"].includes(m.phase) && volumeOk && entriesOk ? m : null;
+  const keysOk = KEY_DIRECTORIES.every((dir) => Array.isArray(m?.keyFiles?.[dir]) && m.keyFiles[dir].every((n) => typeof n === "string" && NAME.test(n)));
+  const ok = m?.schemaVersion === 2 && m.instance === instance.name && UUID.test(m.instanceId) && ["initializing", "ready"].includes(m.phase)
+    && m.volume === instance.volume && keysOk && (m.bootstrapSha256 === null || /^[0-9a-f]{64}$/.test(m.bootstrapSha256))
+    && (m.phase === "initializing" || m.keyFiles["api-keys"].length > 0);
+  return ok ? m : null;
 }
 
-/** The first problem as [detail, fix], or null. Names come from the validated manifest only. */
-function findProblem(dir, manifest, uid) {
+const usable = (path) => { const info = lookAt(path); return Boolean(info?.isFile() && info.size > 0); };
+
+/** Usable key files on disk, by directory. Hidden files (editors, Finder) do not count. */
+export const findKeyFiles = (state) => Object.fromEntries(KEY_DIRECTORIES.map((dir) => [dir,
+  readdirSync(join(state, dir)).filter((name) => NAME.test(name) && usable(join(state, dir, name))).sort()]));
+
+function contentProblem(state, manifest, uid) {
+  if (!manifest) return "its manifest is missing or invalid";
   const isPrivate = (info) => (info.mode & 0o077) === 0 && (uid === undefined || info.uid === uid);
-  for (const [parent, name] of [[join(dir, "../.."), "~/.docrelay"], [join(dir, ".."), "~/.docrelay/dev"]]) {
-    const info = lstatSync(parent);
-    if (info.isSymbolicLink()) return [`${name} is a link`, "Do not delete anything. Use a real directory in its place, with the same content."];
-    if (info.mode & 0o022) return [`${name} can be changed by other users`, RESTRICT];
-  }
-  if (!isPrivate(lstatSync(dir))) return [`~/${STATE_DIRECTORY} is accessible to other users`, RESTRICT];
-  if (!manifest) return ["its manifest is missing or invalid", RECOVER];
-  for (const name of manifest.entries) {
-    const path = join(dir, name);
-    const info = stat(path);
-    const usable = info?.isFile() ? info.size > 0 : info?.isDirectory() && isPrivate(info)
-      && readdirSync(path).some((child) => { if (child.startsWith(".")) return false; const c = stat(join(path, child)); return c?.isFile() && c.size > 0; });
-    if (info && !info.isSymbolicLink() && !isPrivate(info)) return [`~/${STATE_DIRECTORY}/${name} is accessible to other users`, RESTRICT];
-    if (!usable) return [`"${name}" is missing, empty or not a regular file or directory`, RECOVER];
+  const secrets = lookAt(join(state, "secrets.json"));
+  if (!secrets?.isFile() || secrets.size === 0) return '"secrets.json" is missing, empty or not a regular file';
+  if (!isPrivate(secrets)) return '"secrets.json" is accessible to other users';
+  for (const dir of KEY_DIRECTORIES) {
+    const info = lookAt(join(state, dir));
+    if (!info?.isDirectory()) return `"${dir}" is missing or not a directory`;
+    if (!isPrivate(info)) return `"${dir}" is accessible to other users`;
+    if (manifest.keyFiles[dir].some((name) => !usable(join(state, dir, name)))) return `a recorded key file in "${dir}" is missing or empty`;
   }
   return null;
 }
 
-export function checkState({ home, volume, uid }) {
-  const damaged = (detail, fix = RECOVER) => ({ environment: "damaged", result: fail(LABEL, detail, fix) });
-  const undecided = (detail) => ({ environment: "unknown", result: warn(LABEL, detail, "Resolve the Docker findings, then run the Doctor again.") });
-  const dir = join(home, STATE_DIRECTORY);
+/**
+ * @param volume { state: "absent" } | { state: "present", instanceId } | { state: "unknown" }
+ * @returns { kind: "first"|"resume"|"existing"|"stop", environment, result, manifest }
+ */
+export function checkState({ home, volume, uid, instance = DEFAULT }) {
+  const places = locations(home, instance);
+  const recover = `Do not delete anything. First check that Docker uses the same context as before ("docker context ls"). Then see "Recovery" in ${GUIDE}.`;
+  const answer = (kind, environment, result, manifest = null) => ({ kind, environment, result, manifest });
+  const damaged = (detail, fix = recover) => answer("stop", "damaged", fail(LABEL, detail, fix));
+  const undecided = (detail) => answer("stop", "unknown", { ...warn(LABEL, detail, "Resolve the Docker findings, then try again."), blocksStart: true });
   try {
-    const info = stat(dir);
-    if (info && !info.isDirectory()) return damaged("the state path is not a directory");
-    if (!info || readdirSync(dir).every((name) => name === ".DS_Store")) {
-      if (volume.state === "absent") return { environment: "first-time setup", result: pass(LABEL, "none, and no database volume: ready for a first-time setup") };
+    const unsafe = directoryProblem(places, { home, uid });
+    if (unsafe) return damaged(`unsafe: ${unsafe[0]}`, unsafe[1]);
+    if (!lookAt(places.state) || readdirSync(places.state).every((name) => name === ".DS_Store")) {
+      if (volume.state === "absent") return answer("first", "first-time setup", pass(LABEL, "none, and no database volume: ready for a first-time setup"));
       if (volume.state === "present") return damaged("a database volume exists, but its saved secrets are missing");
       return undecided("none; whether a database volume exists is unknown");
     }
-    const manifest = readManifest(dir);
-    const problem = findProblem(dir, manifest, uid);
-    if (problem) return damaged(`incomplete or unsafe: ${problem[0]}`, problem[1]);
-
-    const recorded = manifest.volume;
-    if (volume.state === "unknown" || (volume.state === "present" && !volume.createdAt)) return undecided("complete, but the database volume could not be compared");
-    if (volume.state === "absent" && recorded) return damaged("saved secrets exist, but their database volume is missing");
-    if (volume.state === "present" && (!recorded || Date.parse(volume.createdAt) !== Date.parse(recorded.createdAt))) {
-      return damaged("the database volume is not the one these secrets were saved for");
-    }
+    const manifest = readManifest(places.state, instance);
+    const problem = contentProblem(places.state, manifest, uid);
+    if (problem) return damaged(`incomplete or unsafe: ${problem}`);
+    if (volume.state === "unknown") return undecided("complete, but the database volume could not be compared");
+    if (volume.state === "present" && volume.instanceId !== manifest.instanceId) return damaged("the database volume is not the one these secrets were saved for");
     if (manifest.phase === "initializing") {
-      return { environment: "interrupted setup", result: warn(LABEL, "a first-time setup was interrupted and can resume with its saved secrets", "Keep the state directory as it is; the next start resumes the setup.") };
+      return answer("resume", "interrupted setup", warn(LABEL, "a first-time setup was interrupted and can resume with its saved secrets", "Keep the state directory as it is; the next pnpm dev resumes the setup."), manifest);
     }
-    return { environment: "existing", result: pass(LABEL, "complete and matching the database volume") };
+    if (volume.state === "absent") return damaged("saved secrets exist, but their database volume is missing");
+    return answer("existing", "existing", pass(LABEL, "complete and matching the database volume"), manifest);
   } catch {
     return damaged("the state directory cannot be read");
   }

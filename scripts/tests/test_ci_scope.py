@@ -129,7 +129,10 @@ class PathClassificationTests(unittest.TestCase):
         self.assertEqual(result.status, "fallback")
 
     def test_repository_infrastructure_inputs(self):
-        self.assertEqual(scopes_of("infra/db/bootstrap-roles.sql"), {B})
+        # DEVX-01-T02: the development environment (packages/dev-env) starts from these two files.
+        self.assertEqual(scopes_of("infra/db/bootstrap-roles.sql"), {B, F})
+        self.assertEqual(scopes_of("infra/docker/compose.yaml"), {B, F})
+        self.assertEqual(scopes_of("infra/db/other.sql", "infra/docker/other.yaml"), {B})
         self.assertEqual(scopes_of(".editorconfig"), {B})
         self.assertEqual(scopes_of(".gitattributes"), {B})  # it only normalizes the hash-pinned migration SQL
         self.assertEqual(scopes_of("scripts/backlog.py", "docs/backlog/progress.json", "CLAUDE.md", ".claude/rules/backend.md"), set())

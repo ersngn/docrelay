@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { pass, warn, fail } from "./report.mjs";
 
 const APPS = ["apps/portal", "apps/marketing"];
-const REQUIRED = [...APPS.map((app) => `${app}/package.json`),
+const REQUIRED = ["infra/docker/compose.yaml", "infra/db/bootstrap-roles.sql", ...APPS.map((app) => `${app}/package.json`),
   ...["Api", "Worker", "Migrator"].map((host) => `src/Hosts/DocRelay.${host}/DocRelay.${host}.csproj`)];
 
 // Settings that would silently override what the development environment sets for its own processes.
@@ -16,7 +16,7 @@ export function checkDependencies(root) {
   const read = (path) => { try { return readFileSync(join(root, path), "utf8"); } catch { return null; } };
   const wanted = read("pnpm-lock.yaml");
   if (wanted === null || wanted !== read("node_modules/.pnpm/lock.yaml")) {
-    return warn("Dependencies", "installed packages may not match pnpm-lock.yaml", install);
+    return { ...warn("Dependencies", "installed packages may not match pnpm-lock.yaml", install), blocksStart: true };
   }
   return pass("Dependencies", "installed and matching pnpm-lock.yaml");
 }

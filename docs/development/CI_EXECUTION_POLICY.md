@@ -51,7 +51,8 @@ saves runner time by **not running irrelevant scopes**. It never reduces the tes
 | `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.npmrc`, `.nvmrc`, `packages/{ui,api-types,design-tokens}/package.json`, `apps/portal/package.json` | backend + frontend | the backend job installs these dependency trees for its browser tests (pinned Playwright) |
 | `.gitattributes` | backend | checkout normalization of the hash-pinned migration SQL |
 | `DocRelay.slnx`, `global.json`, `Directory.*.props/targets`, `NuGet.config`, `.config/dotnet-tools.json`, `.editorconfig` | backend | .NET build, SDK, packages, analyzers |
-| `infra/db/*`, `infra/docker/*` | backend | database bootstrap |
+| `infra/docker/compose.yaml`, `infra/db/bootstrap-roles.sql` | backend + frontend | database configuration; `pnpm dev` (`packages/dev-env`) starts from them and its tests read them (DEVX-01-T02) |
+| other `infra/db/*`, `infra/docker/*` | backend | database bootstrap |
 | `src/*` (except `*.md`) | backend | backend source |
 | `tests/fixtures/synthetic/ui-visual/*` | frontend | visual baselines |
 | `tests/*` (except `*.md`) | backend | backend tests, harnesses, fixtures |

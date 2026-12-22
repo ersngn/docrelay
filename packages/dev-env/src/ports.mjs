@@ -1,5 +1,6 @@
 import net from "node:net";
-import { PORTS } from "./settings.mjs";
+import { readdirSync, readFileSync, readlinkSync } from "node:fs";
+import { DEFAULT, reservedPorts } from "./settings.mjs";
 import { pass, fail } from "./report.mjs";
 
 const answers = (port, host) => new Promise((resolve) => {
@@ -25,26 +26,40 @@ export async function probePort(port, hosts) {
   return "free";
 }
 
-async function owner(port, run) {
-  const reply = await run("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fpc"]);
-  const pid = /^p(\d+)$/m.exec(reply.stdout)?.[1];
-  const name = /^c(.+)$/m.exec(reply.stdout)?.[1];
-  return pid && name ? `process "${name}" (PID ${pid})` : "an unidentified process";
+/** Listening sockets as { inode, loopback } from Linux's /proc/net/tcp or tcp6 text. */
+export function parseProcNet(text, port) {
+  return text.split("\n").slice(1).map((line) => line.trim().split(/\s+/)).flatMap((f) => {
+    const [address, hex] = (f[1] ?? "").split(":");
+    return f[3] === "0A" && parseInt(hex, 16) === port ? [{ inode: f[9], loopback: address === "0100007F" || address === "00000000000000000000000001000000" }] : [];
+  });
 }
 
-export async function checkPorts({ probe, publishers, run }) {
-  const free = [], own = [], results = [];
-  for (const { port, service, hosts } of PORTS) {
-    const container = publishers.get(port);
-    if (await probe(port, hosts) === "free") free.push(port);
-    else if (container?.own) own.push(port);
-    else {
-      const holder = container ? `container ${container.name}` : await owner(port, run);
-      results.push(fail(`Port ${port}`, `${port} (${service}) is in use by ${holder}`,
-        "Decide whether it is still needed and stop it yourself. The Doctor never stops anything."));
-    }
+/** Ids of the processes that listen on a port. On Linux only `candidates` are examined; without an answer the list is empty. */
+export async function listeners(port, { run, platform, candidates = [] }) {
+  if (platform === "linux") {
+    const inodes = new Set(["tcp", "tcp6"].flatMap((name) => { try { return parseProcNet(readFileSync(`/proc/net/${name}`, "utf8"), port); } catch { return []; } }).map((s) => `socket:[${s.inode}]`));
+    const own = [...candidates].filter((pid) => { try { return readdirSync(`/proc/${pid}/fd`).some((fd) => { try { return inodes.has(readlinkSync(`/proc/${pid}/fd/${fd}`)); } catch { return false; } }); } catch { return false; } });
+    if (own.length > 0) return own.map((pid) => ({ pid, name: null }));
   }
-  if (own.length > 0) results.unshift(pass("Ports", `in use by our own containers: ${own.join(", ")}`));
+  const reply = await run("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fpc"]);
+  return [...reply.stdout.matchAll(/^p(\d+)\nc(.+)$/gm)].map(([, pid, name]) => ({ pid: Number(pid), name }));
+}
+
+/** @param own ids of the processes that provably belong to the running environment */
+export async function checkPorts({ probe, publishers, run, platform, own = new Set(), instance = DEFAULT }) {
+  const free = [], ours = [], results = [];
+  for (const { port, service, hosts } of reservedPorts(instance)) {
+    const container = publishers.get(port);
+    if (await probe(port, hosts) === "free") { free.push(port); continue; }
+    if (container?.own) { ours.push(port); continue; }
+    const holders = container ? [] : await listeners(port, { run, platform, candidates: own });
+    if (holders.length > 0 && holders.every(({ pid }) => own.has(pid))) { ours.push(port); continue; }
+    const foreign = holders.find(({ pid }) => !own.has(pid));
+    const holder = container ? `container ${container.name}` : foreign?.name ? `process "${foreign.name}" (PID ${foreign.pid})` : "an unidentified process";
+    results.push(fail(`Port ${port}`, `${port} (${service}) is in use by ${holder}`,
+      "Decide whether it is still needed and stop it yourself. Nothing here ever stops a process of yours."));
+  }
+  if (ours.length > 0) results.unshift(pass("Ports", `in use by this environment: ${ours.join(", ")}`));
   if (free.length > 0) results.unshift(pass("Ports", `free: ${free.join(", ")}`));
   return results;
 }

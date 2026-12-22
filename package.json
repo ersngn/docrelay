@@ -7,6 +7,9 @@
     "pnpm": "9.15.9"
   },
   "scripts": {
+    "dev": "node packages/dev-env/src/cli.mjs start",
+    "dev:stop": "node packages/dev-env/src/cli.mjs stop",
+    "dev:status": "node packages/dev-env/src/cli.mjs status",
     "dev:doctor": "node packages/dev-env/src/cli.mjs",
     "lint": "pnpm -r --if-present run lint",
     "typecheck": "pnpm -r --if-present run typecheck",
