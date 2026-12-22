@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { processTable } from "../src/identity.mjs";
+import { groupMembers, processTable } from "../src/identity.mjs";
 import { run } from "../src/run.mjs";
 import { ownProcessIds } from "../src/runs.mjs";
 import { locations } from "../src/settings.mjs";
@@ -49,12 +49,14 @@ export function createWorld(t, initial = {}) {
     },
     async ready(options) { const it = world.command("start", options); await until(() => /Ready after/.test(it.output) || it.child.exitCode !== null, "ready"); assert.match(it.output, /Ready after/); return it; },
     /** Every process of the recorded groups, plus stand-in applications of this world anywhere. */
-    async alive() {
+    async alive({ assertOnly = true } = {}) {
+      // `assertOnly` also counts members of a recorded group whose leader is gone: they may be ours, so they are never signalled here.
       // By identity, or by a command line that names this temporary world: a reused id must never be killed by the clean-up.
       const now = await table(), ids = new Set();
       for (let n = 1; n < 10; n++) for (const pid of ownProcessIds({ children: world.record(n) }, now)) ids.add(pid);
       const named = (pid) => { try { return execFileSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" }).includes(dir); } catch { return false; } };
       for (const e of world.events()) { const pid = Number(/ ran (\d+)$/.exec(e)?.[1]); if (pid && now.has(pid) && !ids.has(pid) && named(pid)) ids.add(pid); }
+      if (assertOnly) for (let n = 1; n < 10; n++) for (const { leader } of Object.values(world.record(n))) if (!now.has(leader.pid)) for (const p of groupMembers(leader.pid, now)) ids.add(p.pid);
       return [...ids];
     },
   };
@@ -62,7 +64,7 @@ export function createWorld(t, initial = {}) {
     for (const it of started) if (it.child.exitCode === null && it.child.signalCode === null) it.child.kill("SIGKILL");
     await sleep(50);
     for (let i = 0; i < 100 && world.host() && (await table())?.get(world.host().pid)?.start === world.host().start; i++) await sleep(50);
-    for (const pid of await world.alive()) try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
+    for (const pid of await world.alive({ assertOnly: false })) try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
     rmSync(dir, { recursive: true, force: true });
   });
   return world;

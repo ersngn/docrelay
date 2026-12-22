@@ -41,7 +41,7 @@ test("each dangerous ability lives in one place", () => {
   assert.deepEqual(importers(({ module }) => module === "./execute.mjs"), ["change.mjs", "host-client.mjs", "run.mjs", "services.mjs"]);
   assert.deepEqual(files.filter((f) => imports(f).some(({ module, names }) => module === "./execute.mjs" && names.includes("execute"))), ["run.mjs"]); // the others use its pure parts
   assert.deepEqual(importers(({ module }) => module === "./change.mjs"), ["engine.mjs", "infrastructure.mjs"]);
-  assert.deepEqual(importers(({ module }) => module === "node:child_process"), ["change.mjs", "execute.mjs", "gate.mjs", "host-client.mjs"]);
+  assert.deepEqual(importers(({ module }) => module === "node:child_process"), ["execute.mjs", "gate.mjs", "host-client.mjs"]);
   assert.deepEqual(importers(({ module, names }) => module === "node:fs" && names.some((n) => WRITING.test(n))), ["host-client.mjs", "process-host.mjs", "write.mjs"]);
   for (const f of ["host-client.mjs", "process-host.mjs"]) assert.deepEqual(imports(f).find((i) => i.module === "node:fs").names, ["openSync"]); // log files
 });

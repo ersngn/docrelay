@@ -26,11 +26,12 @@ export async function readStatus({ instance, engine, places, uid }) {
   if (report.volume.state === "present" && manifest && report.volume.instanceId !== manifest.instanceId) notes.push("The database volume does not belong to the saved state. Run pnpm dev:doctor.");
   if (!answered) notes.push("Docker does not answer, so the state of PostgreSQL and Mailpit is unknown.");
   if (["none", "released", "dead"].includes(run.state)) {
-    const left = crashedRuns(places, table).reduce((sum, crashed) => sum + ownProcessIds(crashed, table).size, 0), containers = services.some((s) => s.running);
+    const crashed = crashedRuns(places, table), left = crashed.reduce((sum, one) => sum + ownProcessIds(one, table).size, 0), containers = services.some((s) => s.running);
     if (left > 0) notes.push(`${left} process(es) of a crashed run are still there. Run pnpm dev:stop.`);
+    else if (crashed.length > 0) notes.push("A crashed run was not cleaned up yet. Run pnpm dev:stop.");
     else if (containers) notes.push("The containers still run. Run pnpm dev:stop to stop them.");
-    if (left === 0 && !containers && !answered && manifest) return { code: 1, state: "unknown", run, manifest, services, notes, uid };
-    return { code: left > 0 || containers ? 1 : 3, state: left > 0 || containers ? "stopped, with leftovers" : "stopped", run, manifest, services, notes, uid };
+    if (crashed.length === 0 && !containers && !answered && manifest) return { code: 1, state: "unknown", run, manifest, services, notes, uid };
+    return { code: crashed.length > 0 || containers ? 1 : 3, state: crashed.length > 0 || containers ? "stopped, with leftovers" : "stopped", run, manifest, services, notes, uid };
   }
   if (run.state !== "running") return { code: 1, state: run.state === "host" ? "stopping" : "unknown", run, manifest, services, notes, uid };
   const { phase = "starting", issues = [], monitorAt = 0, step } = run.info ?? {};

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { groupMembers, isAlive, processTable } from "../src/identity.mjs";
@@ -10,7 +10,7 @@ import { checkPorts, listeners, parseProcNet } from "../src/ports.mjs";
 import { recoverRun } from "../src/recovery.mjs";
 import { latestRun, lockNumbers, ownProcessIds } from "../src/runs.mjs";
 import { signalApplication, signalRecorded } from "../src/signal.mjs";
-import { makeDirectory, writeNew } from "../src/write.mjs";
+import { createExclusively, makeDirectory, writeNew } from "../src/write.mjs";
 import { run } from "../src/run.mjs";
 import { createWorld, sleep, table, until } from "./world.mjs";
 
@@ -54,6 +54,23 @@ test("L1: a starter that was overtaken between looking and creating gives up its
   const overtaken = { ...w.places, get run() { reads += 1; if (reads === 3) writeNew(join(w.places.run, "lock.7"), JSON.stringify({ run: 7, supervisor: now.get(process.pid), checkout: "winner", released: false })); return w.places.run; } };
   assert.equal((await acquireLock({ places: overtaken, table, checkout: "late", uid })).busy.lock.checkout, "winner");
   assert.deepEqual(lockNumbers(w.places), [7]);
+});
+
+test("L1: a lock file is created exactly once, with its full content", (t) => {
+  const w = createWorld(t), path = join(w.dir, "lock.1");
+  assert.deepEqual([createExclusively(path, "first"), createExclusively(path, "second")], [true, false]);
+  assert.equal(readFileSync(path, "utf8"), "first");
+  assert.deepEqual(readdirSync(w.dir).filter((n) => n.startsWith(".lock")), []);
+});
+
+test("old run folders are removed, except those of crashed runs", async (t) => {
+  const w = createWorld(t), now = await table();
+  prepare(w);
+  const gone = { ...now.get(process.pid), start: "another start" };
+  for (let n = 1; n <= 9; n++) { makeDirectory(join(w.places.run, String(n))); if (n === 2 || n === 9) writeNew(join(w.places.run, `lock.${n}`), JSON.stringify({ run: n, supervisor: gone, checkout: "x", released: n === 9 })); }
+  const lock = await acquireLock({ places: w.places, table, checkout: "x" });
+  assert.deepEqual([lock.number, lock.previous.map((run) => run.number)], [10, [2]]);
+  assert.deepEqual(readdirSync(w.places.run).filter((n) => /^\d+$/.test(n)).map(Number).sort((a, b) => a - b), [2, 6, 7, 8, 9, 10]);
 });
 
 test("L1: a slow starter cannot win with an old number", async (t) => {

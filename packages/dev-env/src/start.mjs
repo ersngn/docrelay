@@ -192,16 +192,29 @@ async function bringUp(session) {
 
   await session.step("PostgreSQL and Mailpit", async () => {
     writeConfiguration({ directory: session.configuration, root: ctx.root, secrets, instance, instanceId, settings: engine.hostSettings({ runId: session.runId, state: places.state, secrets }) });
-    await infrastructure.up(session.configuration, limits.firstUp, session.abort.signal);
-    await infrastructure.sql("SELECT 1;").catch(() => { throw new Stop("PostgreSQL is healthy, but its database is missing: its first setup was interrupted.", `See "Recovery" in ${GUIDE}.`); });
+    const commands = join(session.lock.directory, "commands.json");
+    const record = (leader) => replaceFile(commands, JSON.stringify({ children: leader ? { "docker compose": { leader, members: [leader] } } : {} }));
+    await infrastructure.up(session.configuration, limits.firstUp, { signal: session.abort.signal, record });
+    // Only the server's own answer proves that the database is missing; a failed query never does.
+    const exists = await waitFor(async () => await infrastructure.databaseExists() ?? undefined, { limit: limits.sessions, ended: session.ended });
+    if (exists === undefined) throw new Stop("PostgreSQL did not answer.", "Do not delete anything: this says nothing about your data. Run pnpm dev again; if it continues, restart Docker.");
+    if (!exists && initializing) throw new Stop("The first setup of the database was interrupted before it was created.", `See "Recovery" in ${GUIDE}.`);
+    if (!exists) throw new Stop("PostgreSQL runs, but the volume no longer contains the database docrelay.", `Do not delete anything. See "Recovery" in ${GUIDE}.`);
   });
 
-  await session.step("Database checks", async () => {
-    // Everything that can refuse this database comes before anything that changes it.
+  const refuseForeignUse = async () => {
     const quiet = await waitFor(async () => ((await db.sessions(infrastructure)).length === 0 ? true : undefined), { limit: limits.sessions, ended: session.ended });
     if (!quiet) throw new Stop(`Another process uses this database (${(await db.sessions(infrastructure)).map((s) => s.role).join(", ")}).`, "Find and stop it yourself; nothing was stopped or changed.");
     const unknown = await db.unknownMigrations(infrastructure, ctx.root);
     if (unknown.length > 0) throw new Stop(`The database is newer than this checkout (${unknown.length} unknown migration(s), for example ${unknown[0]}).`, "Switch to the branch that created them, or update this one. Nothing was changed.");
+  };
+
+  await session.step("Database checks", async () => {
+    // Everything that can refuse this database comes before anything that changes it.
+    await refuseForeignUse();
+    if (findKeyFiles(places.state)["outbound-keys"].length === 0 && await db.outboundMessages(infrastructure) > 0) {
+      throw new Stop("The database holds queued emails, but the key that protects them is missing.", `Do not delete anything. See "Recovery" in ${GUIDE}.`);
+    }
     if (!initializing) await db.verifyRoles(infrastructure, secrets, { onlyExisting: true });
   });
 
@@ -211,9 +224,6 @@ async function bringUp(session) {
     else if (session.manifest.bootstrapSha256 !== hash) await db.repeatBootstrap(infrastructure, ctx.root);
     await db.verifyRoles(infrastructure, secrets);
     if (session.manifest.bootstrapSha256 !== hash) session.saveManifest({ bootstrapSha256: hash });
-    if (findKeyFiles(places.state)["outbound-keys"].length === 0 && await db.outboundMessages(infrastructure) > 0) {
-      throw new Stop("The database holds queued emails, but the key that protects them is missing.", `Do not delete anything. See "Recovery" in ${GUIDE}.`);
-    }
   });
 
   session.host = await startHost({ directory: session.lock.directory, limits: limits.stop });
@@ -240,6 +250,7 @@ async function bringUp(session) {
   const services = engine.services({ build: directory, configuration: session.configuration, keyFile, runId: session.runId, certificate });
 
   await session.step("Migrations", async () => {
+    await refuseForeignUse(); // again: the build in between can take minutes
     const code = await session.job("migrator", services.migrator, limits.migrate);
     if (code !== 0) throw new Stop(`The Migrator failed (exit code ${code ?? "none"}).`, "The applications were not started.", session.log("migrator"));
   });
@@ -359,6 +370,8 @@ export async function start(ctx) {
   output.line("\nStopping ...");
   announced = Date.now();
   try { await session.shutdown(); } catch (error) { output.line(`The stop did not finish (${error?.name ?? "error"}). Run pnpm dev:stop.`); return 1; }
-  output.line("Stopped. Your data stays.");
+  const kept = session.info.infrastructureStopped === null && session.wereRunning;
+  if (session.info.infrastructureStopped === false || session.left?.length > 0) output.line("Not everything is stopped. Your data stays.");
+  else output.line(kept ? "The applications are stopped; PostgreSQL and Mailpit ran before and still run. Your data stays." : "Stopped. Your data stays.");
   return failure || session.info.killed.length > 0 || session.info.infrastructureStopped === false || session.left?.length > 0 ? 1 : 0;
 }

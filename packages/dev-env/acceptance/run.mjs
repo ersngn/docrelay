@@ -20,7 +20,7 @@ const messages = async (name) => (await import(join(CHECKOUT, "apps/portal/lib/i
 const [auth, workspaces, access, activity] = await Promise.all(["auth", "workspaces", "access", "activity"].map(messages));
 const PASSPHRASE = `synthetic ${randomUUID()}`, UUID = "[0-9a-f-]{36}";
 let interrupted = false;
-for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => { if (!interrupted) console.log("Interrupted: cleaning up ..."); interrupted = true; });
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => { if (!interrupted) console.log("Interrupted: cleaning up ..."); interrupted = true; });
 const results = [], measured = {}, observed = new Set([PASSPHRASE]); // values that must never appear in a log
 
 async function check(id, title, action) {
@@ -111,11 +111,11 @@ const direct = (method, path, headers = {}, body) => plainRequest(ports.portalIn
 const refused = (r) => { assert.equal(r.status, 403); assert.equal(r.text, GUARD_TEXT); };
 
 try {
-  const began = Date.now();
   stage.prepare();
   docker("volume", "create", manual);
   docker("run", "-d", "--name", manual, "-v", `${manual}:/data`, "axllent/mailpit@sha256:1c0beb8db617aa61841cfcbb166529a6c246f606059038e3b0bf08d609fbfb3d");
   before = await surroundings(stage);
+  const temporary = new Set(readdirSync(tmpdir()));
   watchMemory();
   await check("C1", "Ctrl+C while the containers start: nothing starts afterwards", async () => {
     const it = stage.command("start");
@@ -169,7 +169,8 @@ try {
     // An unsupported language is rewritten by the Portal itself. Its rewrite fails behind any HTTPS edge (X-Forwarded-Proto: https): a
     // known defect of the Portal, not of the edge or the guard, which would answer 502 or 403. 404 once the Portal is fixed.
     const unsupported = (await page.goto(`${PORTAL}/de/login`)).status();
-    assert.ok([404, 500].includes(unsupported), `answered ${unsupported}`);
+    const known = unsupported === 500 && /Failed to proxy \S+\/unsupported-locale/.test(readFileSync(join(stage.places.run, String(stage.number()), "logs", "portal.log"), "utf8"));
+    assert.ok(unsupported === 404 || known, `answered ${unsupported}`); // no other 500 is accepted
     await page.close();
     return unsupported === 404 ? "" : "known Portal defect: /de/login answers 500 instead of the 404 page behind HTTPS";
   });
@@ -280,7 +281,7 @@ try {
     assert.equal(await signedIn(), 200);
     const saved = kept(), old = stage.file("run.json");
     assert.equal(await stage.stop(running), 0);
-    assert.deepEqual(await stage.processes(), []);
+    assert.deepEqual(await stage.remaining(), []);
     running = await stage.start();
     measured.warm = running.readyIn;
     assert.match(running.output, /unchanged, reused/);
@@ -302,14 +303,14 @@ try {
     const volume = docker("volume", "inspect", "-f", "{{.CreatedAt}} {{json .Labels}}", instance.volume), saved = kept();
     await action();
     harvest();
-    assert.deepEqual(await stage.processes(), []);
+    assert.deepEqual(await stage.remaining(), []);
     running = await stage.start();
     assert.ok(markerThere());
     assert.equal(await signedIn(), 200);
     assert.equal(kept(), saved);
     assert.equal(docker("volume", "inspect", "-f", "{{.CreatedAt}} {{json .Labels}}", instance.volume), volume);
   });
-  await crash("the supervisor is killed; data survives the recovery", async () => { running.child.kill("SIGKILL"); await until(async () => (await stage.processes()).length === 0, "all processes gone", 60_000); });
+  await crash("the supervisor is killed; data survives the recovery", async () => { running.child.kill("SIGKILL"); await until(async () => (await stage.remaining()).length === 0, "all processes gone", 60_000); });
   await crash("the process host is killed", async () => { process.kill(stage.file("host.json").pid, "SIGKILL"); assert.equal(await running.exit, 1); });
   await crash("both are killed at once", async () => {
     const host = stage.file("host.json").pid;
@@ -332,7 +333,7 @@ try {
       assert.match(it.output, pattern);
       assert.equal(fingerprintTree(state), tree);
       assert.equal(volume(), saved);
-      assert.deepEqual(await stage.processes(), []);
+      assert.deepEqual(await stage.remaining(), []);
     };
     renameSync(state, away);
     await refuse(/its saved secrets are missing/);
@@ -383,7 +384,7 @@ try {
     let environments = 0;
     for (const pid of await stage.processes()) { const text = execFileSync("ps", ["eww", "-o", "command=", "-p", String(pid)], { encoding: "utf8" }); if (/ PATH=/.test(text)) environments += 1; scan(`process ${pid}`, text); }
     assert.ok(environments >= 5, "ps shows the environments, so the scan means something");
-    for (const name of readdirSync(tmpdir())) { const path = join(tmpdir(), name), info = statSync(path, { throwIfNoEntry: false }); if (info?.isFile() && info.mtimeMs >= began && info.size < 5e6) try { scan(`temporary file ${name}`, readFileSync(path, "latin1")); } catch { /* not readable */ } }
+    for (const name of readdirSync(tmpdir()).filter((n) => !temporary.has(n))) { const path = join(tmpdir(), name), info = statSync(path, { throwIfNoEntry: false }); if (info?.isFile() && info.size < 5e6) try { scan(`temporary file ${name}`, readFileSync(path, "latin1")); } catch { /* not readable */ } }
     const page = await browser.newPage(), seen = [];
     page.on("response", async (r) => seen.push([r.url(), JSON.stringify(await r.allHeaders().catch(() => ({}))), await r.text().catch(() => "")]));
     await page.goto(`${PORTAL}/en/login`); await page.goto(`${PORTAL}/en/e2e-fixtures/error`).catch(() => {}); await page.waitForLoadState("networkidle");

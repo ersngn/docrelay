@@ -8,7 +8,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { freeBytes } from "../src/disk.mjs";
-import { isAlive, processTable } from "../src/identity.mjs";
+import { groupMembers, isAlive, processTable } from "../src/identity.mjs";
 import { run } from "../src/run.mjs";
 import { ownProcessIds } from "../src/runs.mjs";
 import { describeInstance, INSTANCE_LABEL, locations } from "../src/settings.mjs";
@@ -94,6 +94,12 @@ export async function createStage() {
         const host = stage.file("host.json", n);
         if (isAlive(host, now)) ids.add(host.pid);
       }
+      return [...ids];
+    },
+    /** For assertions only: also members of a recorded group whose leader is gone. They may be ours, so they are never signalled here. */
+    async remaining() {
+      const now = await table(), ids = new Set(await stage.processes());
+      for (let n = 1; n <= stage.number(); n++) for (const { leader } of Object.values(stage.file("processes.json", n).children ?? {})) if (!now.has(leader.pid)) for (const p of groupMembers(leader.pid, now)) ids.add(p.pid);
       return [...ids];
     },
     async teardown() {

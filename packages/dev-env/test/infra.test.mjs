@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createInfrastructure, newInstanceId } from "../src/infrastructure.mjs";
-import { createChange } from "../src/change.mjs";
-import { chmodSync, existsSync, writeFileSync } from "node:fs";
+import { createChange, PSQL } from "../src/change.mjs";
+import { chmodSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT } from "../src/settings.mjs";
+import { table } from "./world.mjs";
 import { fail, fakeRun, reply, tempDir, VOLUME } from "./helpers.mjs";
 
 const setup = (label, change = async () => reply("")) => createInfrastructure({ instance: DEFAULT, root: "/r", endpoint: "unix:///s", change, run: fakeRun({ "docker volume ls": reply(label === null ? "" : `${VOLUME}\t${label}\n`) }).run });
@@ -31,20 +32,53 @@ test("Q1: only containers with the saved id are stopped, by name and without a f
   assert.deepEqual(await attempt({ [postgres]: id }, { answers: false }), [false, []]);
 });
 
-test("a stopped command ends together with its helpers", async (t) => {
-  const dir = tempDir(t), mark = join(dir, "late"), before = process.env.PATH;
-  // Like Docker, which runs Compose as a separate process.
-  writeFileSync(join(dir, "docker"), `#!/bin/sh\n(sleep 1; touch "${mark}") &\nwait\n`);
+/** A stand-in `docker` on PATH. */
+function fakeDocker(t, script) {
+  const dir = tempDir(t), before = process.env.PATH;
+  writeFileSync(join(dir, "docker"), `#!/bin/sh\n${script(dir)}`);
   chmodSync(join(dir, "docker"), 0o700);
   process.env.PATH = `${dir}:${before}`;
   t.after(() => { process.env.PATH = before; });
-  const abort = new AbortController(), change = createChange(DEFAULT), began = Date.now();
-  setTimeout(() => abort.abort(), 200);
-  const result = await change("docker", ["stop", "-t", "30", DEFAULT.containers[0]], { signal: abort.signal });
+  return dir;
+}
+const pause = (ms) => new Promise((r) => setTimeout(r, ms)), STOP = ["stop", "-t", "30", DEFAULT.containers[0]];
+
+test("a stopped command ends together with its helpers, also with one that ignores the request", async (t) => {
+  // Like Docker, which runs Compose as a separate process. The helper keeps the output open and outlives its parent.
+  const dir = fakeDocker(t, (d) => `(trap '' TERM; i=0; while [ $i -lt 90 ]; do sleep 0.1; i=$((i+1)); done; touch "${d}/late") &\nexec sleep 60\n`);
+  const abort = new AbortController(), change = createChange(DEFAULT, { table }), began = Date.now();
+  setTimeout(() => abort.abort(), 300);
+  const result = await change("docker", STOP, { signal: abort.signal });
   assert.deepEqual([result.ok, result.reason], [false, "aborted"]);
-  assert.ok(Date.now() - began < 900);
-  await new Promise((r) => setTimeout(r, 1200));
-  assert.equal(existsSync(mark), false);
+  assert.ok(Date.now() - began < 8_500, "does not wait for the helper's own end");
+  await pause(10_000 - (Date.now() - began));
+  assert.equal(existsSync(join(dir, "late")), false);
+});
+
+test("results of changing commands: output, input, failure, missing program, time limit", async (t) => {
+  fakeDocker(t, () => 'case "$1" in exec) cat; exit 0;; stop) exit 7;; *) sleep 30;; esac\n');
+  const change = createChange(DEFAULT, { table }), sql = ["exec", "-i", DEFAULT.containers[0], ...PSQL];
+  assert.deepEqual(await change("docker", sql, { input: "SELECT 1;\nSELECT 2;" }), { ok: true, code: 0, reason: "ok", stdout: "SELECT 1;\nSELECT 2;" });
+  assert.deepEqual(await change("docker", STOP), { ok: false, code: 7, reason: "failed", stdout: "" });
+  const create = ["volume", "create", "--label", `com.docrelay.dev.instance=${newInstanceId()}`, VOLUME];
+  assert.equal((await change("docker", create, { timeout: 200 })).reason, "timeout");
+  process.env.PATH = tempDir(t);
+  assert.equal((await change("docker", STOP)).reason, "missing");
+});
+
+test("a command that must be recorded runs only after its record exists", async (t) => {
+  const dir = fakeDocker(t, (d) => `touch "${d}/ran"\n`), records = [], create = ["volume", "create", "--label", `com.docrelay.dev.instance=${newInstanceId()}`, VOLUME];
+  const recorded = createChange(DEFAULT, { table });
+  await recorded("docker", create, { record: (identity) => records.push([identity?.pid > 0, existsSync(join(dir, "ran"))]) });
+  assert.deepEqual(records, [[true, false], [false, true]]);
+  rmSync(join(dir, "ran"));
+  const unknown = await createChange(DEFAULT)("docker", create, { record: () => {} }); // no process table
+  assert.deepEqual([unknown.ok, existsSync(join(dir, "ran"))], [false, false]);
+});
+
+test("whether the database exists: only the server's answer counts", async () => {
+  const ask = (answer) => setup("x", async (file, args) => { assert.ok(args.includes("postgres")); return answer; }).databaseExists();
+  assert.deepEqual([await ask(reply("1\n")), await ask(reply("0\n")), await ask(fail()), await ask(fail("timeout", null)), await ask(reply(""))], [true, false, null, null, null]);
 });
 
 test("a failing query never repeats its text", async () => {

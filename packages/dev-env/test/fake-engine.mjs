@@ -1,5 +1,6 @@
 // A world for the lifecycle tests: the real supervisor, lock, state, process host and recovery with a stand-in Docker, database and
 // applications. The world is a file, so several processes share it like they share a real Docker.
+import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -44,9 +45,20 @@ export function fakeContext(dir, { root = ROOT } = {}) {
     infrastructure: () => ({
       inspect: docker,
       createVolume: async (id) => { await step("volume create"); change((w) => { w.volume ??= w.stolen ?? id; }); if (volume().instanceId !== id) throw new Stop("not ours", "look"); },
-      up: async () => { await step("up"); change((w) => { w.up = true; w.containers = w.volume; }); },
-      stop: async (id) => { event("containers stop"); if (world().faults?.containersStop || world().noDocker || world().containers !== id) return false; change((w) => { w.up = false; }); return true; },
-      sql: async () => { await step("sql"); return []; },
+      up: async (_, __, { record } = {}) => {
+        await step("up");
+        if (world().slowUp) { // a Docker command that works on by itself and starts the containers late
+          const code = `setTimeout(()=>{const f=require('fs'),p=${JSON.stringify(join(dir, "world.json"))},w=JSON.parse(f.readFileSync(p));w.up=true;w.containers=w.volume;f.writeFileSync(p,JSON.stringify(w))},${world().slowUp})`;
+          const child = spawn(process.execPath, ["-e", code], { detached: true, stdio: "ignore" });
+          record((await table()).get(child.pid));
+          event("compose works");
+          await new Promise((r) => child.once("exit", r));
+          record(null);
+        } else change((w) => { w.up = true; w.containers = w.volume; });
+      },
+      databaseExists: async () => { await step("exists"); return "exists" in world() ? world().exists : true; },
+      stop: async (id) => { event("containers stop"); if (world().faults?.containersStop || world().noDocker) return false; if (!world().containers) return true; if (world().containers !== id) return false; change((w) => { w.up = false; }); return true; },
+      sql: async () => [],
     }),
     database: {
       bootstrapScript: () => world().script ?? "script", sha256,

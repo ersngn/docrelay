@@ -24,7 +24,7 @@ export function createEngine(ctx) {
     table: () => processTable(ctx),
     diagnose: () => diagnose(ctx),
     certificateFile: (fingerprintOfTrusted) => certificateFile({ platform: ctx.platform, home: ctx.home, fingerprint: fingerprintOfTrusted, uid: ctx.uid }),
-    infrastructure: (endpoint) => createInfrastructure({ instance, root, run, change: createChange(instance), endpoint }),
+    infrastructure: (endpoint) => createInfrastructure({ instance, root, run, change: createChange(instance, { table: () => processTable(ctx) }), endpoint }),
     database,
     build: {
       directory: (places) => buildDirectory(places, root),

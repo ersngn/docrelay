@@ -4,6 +4,7 @@
 //                                 The file of a crashed run stays until everything it left behind is dealt with.
 //   default.run/<n>/host.json     identity of the process host
 //   default.run/<n>/processes.json  { children: { name: { leader, members } } }, written by the host
+//   default.run/<n>/commands.json   the same for a Docker command that is running, written by the supervisor
 //   default.run/<n>/run.json      { phase, step, monitor, ... }, written by the supervisor
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -12,11 +13,14 @@ import { groupMembers, isAlive } from "./identity.mjs";
 export const readJson = (path) => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; } };
 export const runDirectory = (places, number) => join(places.run, String(number));
 
-export function lockNumbers(places) {
+const numbers = (places, pattern) => {
   let names;
   try { names = readdirSync(places.run); } catch (error) { if (error.code === "ENOENT") return []; throw error; }
-  return names.map((name) => Number(/^lock\.(\d{1,9})$/.exec(name)?.[1] ?? 0)).filter(Boolean).sort((a, b) => b - a);
-}
+  return names.map((name) => Number(pattern.exec(name)?.[1] ?? 0)).filter(Boolean).sort((a, b) => b - a);
+};
+export const lockNumbers = (places) => numbers(places, /^lock\.(\d{1,9})$/);
+/** Runs that still have a folder. */
+export const runNumbers = (places) => numbers(places, /^(\d{1,9})$/);
 
 /**
  * The latest run. `state`: "none"; "released" after a clean end; "running" while its supervisor lives; "host" while only the process
@@ -36,7 +40,7 @@ export const crashedRuns = (places, table) => (table ? lockNumbers(places).map((
 
 function describeRun(places, number, table) {
   const directory = runDirectory(places, number), lock = readJson(join(places.run, `lock.${number}`));
-  const view = { number, directory, lock, host: readJson(join(directory, "host.json")), info: readJson(join(directory, "run.json")), children: readJson(join(directory, "processes.json"))?.children ?? {} };
+  const view = { number, directory, lock, host: readJson(join(directory, "host.json")), info: readJson(join(directory, "run.json")), children: { ...readJson(join(directory, "processes.json"))?.children, ...readJson(join(directory, "commands.json"))?.children } };
   if (lock?.released === true) return { ...view, state: "released" };
   if (!lock?.supervisor || !table) return { ...view, state: "unknown" };
   if (isAlive(lock.supervisor, table)) return { ...view, state: "running" };

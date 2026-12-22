@@ -1,6 +1,6 @@
 // At most one start or stop acts at a time. A run holds the lock while its supervisor or its process host lives.
 import { join } from "node:path";
-import { crashedRuns, latestRun, lockNumbers, readJson, runDirectory } from "./runs.mjs";
+import { crashedRuns, latestRun, lockNumbers, readJson, runDirectory, runNumbers } from "./runs.mjs";
 import { createExclusively, makeDirectory, removeDisposable, replaceFile } from "./write.mjs";
 
 const HISTORY = 5; // folders of ended runs that keep their logs
@@ -23,7 +23,7 @@ export async function acquireLock({ places, table, checkout, kind = "start" }) {
     const directory = runDirectory(places, number), previous = crashedRuns(places, current).filter((run) => run.number < number), kept = new Set(previous.map((run) => run.number));
     makeDirectory(directory);
     for (const old of lockNumbers(places)) if (old < number && !kept.has(old)) removeDisposable(join(places.run, `lock.${old}`), places.run);
-    if (!kept.has(number - HISTORY)) removeDisposable(runDirectory(places, number - HISTORY), places.run);
+    for (const old of runNumbers(places)) if (old <= number - HISTORY && !kept.has(old)) removeDisposable(runDirectory(places, old), places.run);
     return { number, directory, previous };
   }
 }

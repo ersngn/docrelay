@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PSQL } from "./change.mjs";
+import { PSQL, PSQL_SERVER } from "./change.mjs";
 import { inspectDocker } from "./docker.mjs";
 import { Stop } from "./failure.mjs";
 import { INSTANCE_LABEL } from "./settings.mjs";
@@ -21,10 +21,10 @@ export function createInfrastructure({ instance, root, run, change, endpoint }) 
       const { volume } = await inspect();
       if (!created.ok || volume.state !== "present" || volume.instanceId !== instanceId) throw new Stop("The database volume could not be created as ours.", "Nothing was changed in an existing volume. Run pnpm dev:doctor.");
     },
-    async up(configuration, seconds, signal) {
+    async up(configuration, seconds, { signal, record } = {}) {
       const reply = await change("docker", ["compose", "-p", instance.project, "-f", join(root, "infra/docker/compose.yaml"),
         "-f", fileURLToPath(new URL("../compose.dev.yaml", import.meta.url)), "--env-file", join(configuration, "compose.env"),
-        "up", "-d", "--wait", "--wait-timeout", String(seconds), "postgres", "mailpit"], { env, timeout: (seconds + 20) * 1000, signal });
+        "up", "-d", "--wait", "--wait-timeout", String(seconds), "postgres", "mailpit"], { env, timeout: (seconds + 20) * 1000, signal, record });
       if (!reply.ok) throw new Stop("PostgreSQL and Mailpit did not become healthy.", `Look at: docker compose -p ${instance.project} logs. The database volume was not changed.`);
     },
     /**
@@ -35,6 +35,12 @@ export function createInfrastructure({ instance, root, run, change, endpoint }) 
       const running = async () => { const { volume, services } = await inspect(); return volume.state === "unknown" ? null : [...services].filter(([, c]) => c.running); };
       for (const [name, container] of await running() ?? []) if (instanceId && container.instanceId === instanceId) await change("docker", ["stop", "-t", "30", name], { env, timeout: 60_000 });
       return (await running())?.length === 0;
+    },
+    /** Whether the server has our database: true, false, or null when it did not answer. Only "false" is evidence. */
+    async databaseExists() {
+      const reply = await change("docker", ["exec", "-i", instance.containers[0], ...PSQL_SERVER], { env, input: "SELECT count(*) FROM pg_catalog.pg_database WHERE datname = 'docrelay';", timeout: 30_000 });
+      const answer = reply.ok ? reply.stdout.trim() : "";
+      return answer === "1" ? true : answer === "0" ? false : null;
     },
     /** Runs SQL as the container's administrator over standard input; the text is never part of an error. */
     async sql(text) {

@@ -157,9 +157,9 @@ test("database roles: later starts only read; a changed script runs without pass
 });
 
 test("R1: every check must succeed; each failure ends without ready and leaves nothing running", async (t) => {
-  for (const step of ["checks", "up", "sql", "roles verify", "check api", "check worker", "check portal", "check marketing"]) {
+  for (const step of ["checks", "up", "exists", "roles verify", "check api", "check worker", "check portal", "check marketing"]) {
     const w = createWorld(t, { faults: { [step]: true }, limits: { api: 200, worker: 200, web: 200 } });
-    await failed(w, step === "sql" ? /database is missing/ : /The environment stops/);
+    await failed(w, step === "exists" ? /did not answer/ : /The environment stops/);
     assert.deepEqual(await w.alive(), [], step);
     assert.notEqual(w.info().phase, "ready");
     assert.equal(w.json(join(w.places.run, "lock.1")).released, true);
@@ -187,18 +187,43 @@ test("R5, M1, M2: foreign sessions, a newer database and a failing Migrator stop
 test("an existing database is changed only after every check that can refuse it", async (t) => {
   const w = createWorld(t);
   await stopped(w, await w.ready());
-  for (const refusal of [{ sessions: [{ role: "docrelay_app", application: "old" }] }, { unknown: ["20990101000000_Newer"] }, { passwords: "other" }]) {
+  for (const refusal of [{ messages: 1 }, { sessions: [{ role: "docrelay_app", application: "old" }] }, { unknown: ["20990101000000_Newer"] }, { passwords: "other" }]) {
     const saved = w.read();
     w.set({ script: "changed", ...refusal });
     w.clear();
     await failed(w, /The environment stops/);
     assert.ok(!w.events().some((e) => /roles (repeat|create)|migrator/.test(e)), JSON.stringify(refusal));
-    w.set({ sessions: [], unknown: [], passwords: saved.passwords });
+    w.set({ messages: 0, sessions: [], unknown: [], passwords: saved.passwords });
   }
   w.clear();
   await stopped(w, await w.ready());
   const order = ["roles compare", "roles repeat", "roles verify"].map((e) => w.events().indexOf(e));
   assert.ok(order[0] >= 0 && order[0] < order[1] && order[1] < order[2]);
+});
+
+test("only the server's own answer means a missing database, and an existing one is never called unfinished", async (t) => {
+  const w = createWorld(t);
+  await stopped(w, await w.ready());
+  for (const [exists, pattern] of [[null, /PostgreSQL did not answer/], [false, /no longer contains the database/]]) {
+    w.set({ exists });
+    const it = await failed(w, pattern);
+    assert.match(it.output, /Do not delete anything/);
+    assert.doesNotMatch(it.output, /interrupted/);
+  }
+  const fresh = createWorld(t, { exists: false });
+  assert.match((await failed(fresh, /first setup of the database was interrupted/)).output, /Recovery/);
+  const guide = readFileSync(join(ROOT, "docs/development/LOCAL_ENVIRONMENT.md"), "utf8"), entry = (text) => guide.split("\n- **").find((e) => e.includes(text));
+  assert.match(entry("PostgreSQL did not answer"), /says nothing about your data\. Delete nothing/);
+  assert.doesNotMatch(entry("PostgreSQL did not answer") + entry("no longer contains"), /start over/i);
+});
+
+test("R5: a process that connects during the build is noticed before the migrations", async (t) => {
+  const w = createWorld(t, { hold: ["stamp"] }), it = w.command("start");
+  await until(() => w.events().includes("held stamp"), "build");
+  w.set({ sessions: [{ role: "docrelay_app", application: "old" }], hold: [] });
+  assert.equal(await it.exit, 1);
+  assert.match(it.output, /Another process uses this database/);
+  assert.ok(!w.events().includes("migrator ran"));
 });
 
 test("B2: when Docker does not answer or refuses, nobody says stopped", async (t) => {
@@ -210,6 +235,8 @@ test("B2: when Docker does not answer or refuses, nobody says stopped", async (t
   assert.doesNotMatch(first.output, /Stopped\. Your data/);
   assert.equal(await it.exit, 1);
   assert.match(it.output, /still run, or Docker does not answer/);
+  assert.match(it.output, /Not everything is stopped/);
+  assert.doesNotMatch(it.output, /\nStopped\./);
   // Then Docker does not answer at all: neither dev:stop nor dev:status may claim anything.
   w.set({ noDocker: true });
   const second = w.command("stop"), status = w.command("status");
@@ -225,6 +252,31 @@ test("B2: when Docker does not answer or refuses, nobody says stopped", async (t
   // Without any saved state there is nothing to claim about.
   const fresh = createWorld(t, { noDocker: true });
   assert.equal(await fresh.command("stop").exit, 0);
+});
+
+test("B2: after a crash, a silent Docker is no success either", async (t) => {
+  const w = createWorld(t), it = await w.ready();
+  it.child.kill("SIGKILL");
+  await until(async () => (await w.alive()).length === 0, "applications gone");
+  w.set({ noDocker: true });
+  const stop = w.command("stop");
+  assert.equal(await stop.exit, 1);
+  assert.doesNotMatch(stop.output, /Stopped\. Your data/);
+});
+
+test("a Docker command of a killed start is ended too, so nothing appears after Stopped", async (t) => {
+  const w = createWorld(t, { slowUp: 2_500 }), it = w.command("start");
+  await until(() => w.events().includes("compose works"), "Docker command");
+  it.child.kill("SIGKILL");
+  await it.exit;
+  const status = w.command("status");
+  assert.equal(await status.exit, 1);
+  const stop = w.command("stop");
+  assert.equal(await stop.exit, 0, stop.output);
+  assert.match(stop.output, /left behind: docker compose/);
+  await new Promise((r) => setTimeout(r, 2_800));
+  assert.notEqual(w.read().up, true);
+  assert.equal(await w.command("status").exit, 3);
 });
 
 test("containers of another saved state are neither stopped nor counted as ours", async (t) => {

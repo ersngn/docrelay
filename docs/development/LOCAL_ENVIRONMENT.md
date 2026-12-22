@@ -90,7 +90,9 @@ it is changed. Nothing is reset or deleted automatically.
   ```sh
   docker exec -it docrelay-dev-postgres-1 psql -U docrelay_admin -d docrelay -c '\password docrelay_app'
   ```
-- **"its database is missing: its first setup was interrupted":** the volume was never finished and holds no data. Start over (below).
+- **"PostgreSQL did not answer":** this says nothing about your data. Delete nothing; try again, then restart Docker.
+- **"The first setup of the database was interrupted before it was created":** only a first `pnpm dev` that never became ready shows this. The volume holds no data yet; start over (below).
+- **"the volume no longer contains the database docrelay":** delete nothing. Something removed the database inside an existing volume; restore your backup or ask in the team.
 - **"has no role docrelay_x" or "has more rights than it should":** run the role script again; it repairs roles and leaves passwords as they are:
   ```sh
   docker exec -i docrelay-dev-postgres-1 psql -U docrelay_admin -d docrelay -v ON_ERROR_STOP=1 -f - < infra/db/bootstrap-roles.sql

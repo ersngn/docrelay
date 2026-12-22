@@ -46,7 +46,9 @@ export async function stop(ctx) {
 
   // Nobody runs: look for leftovers of a crash and for containers that still run.
   const docker = await engine.inspectDocker(), answered = docker.volume.state !== "unknown";
-  const crashed = crashedRuns(places, await engine.table()), running = [...docker.services.values()].some((c) => c.running);
+  const table = await engine.table();
+  if (!table) { show("The processes of this computer could not be listed. Nothing was stopped."); return 1; }
+  const crashed = crashedRuns(places, table), running = [...docker.services.values()].some((c) => c.running);
   if (crashed.length === 0 && !running) {
     if (answered) { show(asked || waited ? "Stopped. Your data stays." : "Nothing runs."); return code; }
     if (!asked && !waited && !lookAt(places.state)) { show("Nothing runs. Docker does not answer."); return 0; }
@@ -64,7 +66,7 @@ export async function stop(ctx) {
     const result = await recoverAll(lock.previous, { table: engine.table, uid: ctx.uid, limit: engine.limits.recovery }, (run) => settleRun(places, run));
     if (result.stopped.length > 0) show(`Stopped what a crashed run left behind: ${result.stopped.join(", ")}`);
     code = report(result) || code;
-    const infrastructureStopped = answered && (!running || await engine.infrastructure(docker.endpoint).stop(readManifest(places.state, instance)?.instanceId));
+    const infrastructureStopped = answered && await engine.infrastructure(docker.endpoint).stop(readManifest(places.state, instance)?.instanceId); // looks again: the crashed run may have started some
     replaceFile(join(lock.directory, "run.json"), JSON.stringify({ phase: "stopped", ...result, infrastructureStopped }));
     if (!infrastructureStopped) { show(CONTAINERS); return 1; }
     show(result.left.length > 0 ? "Everything else is stopped. Your data stays." : "Stopped. Your data stays.");
