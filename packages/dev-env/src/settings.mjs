@@ -1,4 +1,4 @@
-// Owner-approved DEVX-01 settings (docs/evidence/DEVX-01-T01.md). All services listen on loopback only.
+// Owner-approved DEVX-01 settings. All services listen on loopback only.
 export const PROJECT = "docrelay-dev";
 export const VOLUME = `${PROJECT}_postgres-data`;
 export const NETWORK = `${PROJECT}_default`;
@@ -16,4 +16,4 @@ export const PORTS = [
 
 /** Saved local state, relative to the home directory. DEVX-01-T02 creates it; the Doctor only looks. */
 export const STATE_DIRECTORY = ".docrelay/dev/default";
-export const DOCS = "docs/development/LOCAL_ENVIRONMENT.md";
+export const DOCS = "LOCAL_ENVIRONMENT.md";

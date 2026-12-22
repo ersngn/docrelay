@@ -5,7 +5,7 @@ import { fakeRun, fail, reply, volumeListed, VOLUME, CREATED } from "./helpers.m
 
 const statuses = (d) => Object.fromEntries(d.results.map((r) => [r.label, r.status]));
 const CONFIG = "/work/a/infra/docker/compose.yaml";
-const inspect = (overrides, env = {}) => { const f = fakeRun(overrides); return inspectDocker({ env, run: f.run, composeFile: CONFIG }).then((d) => ({ ...d, calls: f.calls })); };
+const inspect = (overrides, env = {}) => { const f = fakeRun(overrides); return inspectDocker({ env, run: f.run, root: "/work/a" }).then((d) => ({ ...d, calls: f.calls })); };
 
 test("healthy local engine without DocRelay resources", async () => {
   const d = await inspect();
@@ -59,6 +59,11 @@ test("own resources are recognised; foreign resources with our names conflict", 
   const other = await inspect({ "docker ps": reply("docrelay-dev-postgres-1\tdocrelay-dev\t/work/b/infra/docker/compose.yaml\t\n") });
   assert.equal(statuses(other)["Docker resources"], "WARN");
   assert.ok(!JSON.stringify(other.results).includes("/work/b"));
+
+  const files = async (value) => statuses(await inspect({ "docker ps": reply(`docrelay-dev-postgres-1\tdocrelay-dev\t${value}\t\n`) }))["Docker resources"];
+  assert.equal(await files(`${CONFIG},/work/a/override.yaml`), "PASS");
+  assert.equal(await files(`${CONFIG},/work/b/override.yaml`), "WARN");
+  assert.equal(await files("/work/a-second/compose.yaml"), "WARN");
 });
 
 test("an own container reachable from the network fails; loopback is fine", async () => {

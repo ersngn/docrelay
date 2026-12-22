@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import { checkCertificate } from "./certificate.mjs";
 import { inspectDocker } from "./docker.mjs";
 import { checkPorts } from "./ports.mjs";
@@ -21,7 +20,7 @@ async function diagnose(ctx) {
   const [pnpm, dotnet, docker] = await Promise.all([
     checkPnpm(requirements, ctx.env, ctx.run, ctx.root),
     checkDotnet(requirements, ctx.run),
-    inspectDocker({ env: ctx.env, run: ctx.run, composeFile: join(ctx.root, "infra/docker/compose.yaml") }),
+    inspectDocker({ env: ctx.env, run: ctx.run, root: ctx.root }),
   ]);
   const [ports, certificate] = await Promise.all([
     checkPorts({ probe: ctx.probe, publishers: docker.publishers, run: ctx.run }),

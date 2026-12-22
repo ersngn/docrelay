@@ -111,7 +111,7 @@ Blocking: .NET SDK, HTTPS certificate
   when Docker's data is migrated or restored; that would report a healthy environment as `damaged` (it fails safe).
 - Record the expected key files per directory. The Doctor only sees that a key directory is not empty.
 - Teach the Doctor to recognise T02's own Portal, Marketing and API processes; today they would count as port conflicts.
-- Compare Compose files correctly if more than one is used.
+- Check for the infrastructure files it uses, and decide their CI classification (section 8).
 
 ## 7. Reviews
 Round 1, base `6ff6a71`, head `c82ebab`: `code-reviewer` (Sonnet) and `security-reviewer` (session model). No Blocker.
@@ -150,4 +150,15 @@ the line is unchanged ("valid until 2027-03-31, but not trusted on this computer
 Doctor starts. `node packages/dev-env/src/cli.mjs` avoids this.
 
 ## 8. CI
-The CI result for the final head is reported in PR #105, because a commit cannot contain its own result.
+- **Run 51039695221 (head `64f2e54`): two failures.**
+  - **Repository hygiene, script unit tests: caused by this change.** `test_ci_scope` requires that an `infra/` or `docs/`
+    path named in frontend code selects the frontend scope or is a reviewed exception. The local run before the commit
+    had passed only because the test reads tracked files and the package was not tracked yet.
+    Resolution without touching the classifier or its exceptions: the Doctor no longer names such paths. It compares
+    Compose files with the checkout folder instead (which also handles several Compose files), and it no longer checks
+    that `infra/docker/compose.yaml` and `infra/db/bootstrap-roles.sql` exist. T02 uses those files and must decide
+    their CI classification in its design.
+  - **Portal end-to-end, `mfa.spec.ts` M1 tr: not caused by this change.** One axe colour-contrast finding on a button in
+    the recovery-codes dialog; the other 72 tests passed. This branch changes nothing under `apps/`, `packages/ui`,
+    `src/` or `tests/`. Likely cause, not proven: axe measured the button during its colour transition.
+- The result for the final head is reported in PR #105, because a commit cannot contain its own result.

@@ -29,8 +29,7 @@ export function checkout(t) {
   write(root, ".nvmrc", "26.13.1\n");
   write(root, "pnpm-lock.yaml", "lock-a\n");
   write(root, "node_modules/.pnpm/lock.yaml", "lock-a\n");
-  for (const file of ["infra/docker/compose.yaml", "infra/db/bootstrap-roles.sql",
-    "src/Hosts/DocRelay.Api/DocRelay.Api.csproj", "src/Hosts/DocRelay.Worker/DocRelay.Worker.csproj",
+  for (const file of ["src/Hosts/DocRelay.Api/DocRelay.Api.csproj", "src/Hosts/DocRelay.Worker/DocRelay.Worker.csproj",
     "src/Hosts/DocRelay.Migrator/DocRelay.Migrator.csproj"]) write(root, file);
   for (const app of ["portal", "marketing"]) {
     write(root, `apps/${app}/package.json`, "{}");

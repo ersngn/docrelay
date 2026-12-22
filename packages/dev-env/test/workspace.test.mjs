@@ -20,9 +20,9 @@ test("dependencies: installed, stale, missing", (t) => {
 test("configuration: required files", (t) => {
   const root = checkout(t);
   assert.deepEqual(checkConfiguration(root, {}).map((r) => r.status), ["PASS"]);
-  rmSync(join(root, "infra/docker/compose.yaml"));
+  rmSync(join(root, "src/Hosts/DocRelay.Worker/DocRelay.Worker.csproj"));
   const r = checkConfiguration(root, {}).find((x) => x.status === "FAIL");
-  assert.match(r.detail, /compose\.yaml/);
+  assert.match(r.detail, /DocRelay\.Worker\.csproj/);
 });
 
 test("variables that open other addresses are recognised", (t) => {

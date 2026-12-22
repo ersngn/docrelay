@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { NETWORK, PROJECT, VOLUME } from "./settings.mjs";
 import { FORMATS } from "./run.mjs";
 import { pass, warn, fail } from "./report.mjs";
@@ -18,7 +19,7 @@ function published(ports) {
  * `volume.state` is "unknown" whenever Docker could not answer; it is never guessed to be absent.
  * A volume that is listed but cannot be described is "present" without `createdAt`.
  */
-export async function inspectDocker({ env, run, composeFile }) {
+export async function inspectDocker({ env, run, root }) {
   const results = [];
   const publishers = new Map();
   const done = (volume = { state: "unknown" }) => ({ results, volume, publishers });
@@ -70,7 +71,7 @@ export async function inspectDocker({ env, run, composeFile }) {
     const ours = project === PROJECT;
     if (ours) {
       own += 1;
-      otherCheckout ||= configFiles !== composeFile;
+      otherCheckout ||= !configFiles.split(",").every((file) => file.startsWith(join(root, "/")));
     } else if (name.startsWith(`${PROJECT}-`)) conflicts.push(`container ${name}`);
     for (const [address, port] of published(ports)) {
       publishers.set(port, { name, own: ours });
