@@ -59,6 +59,7 @@ run and the Worker's own evidence.
 - **Several checkouts** share this one environment; only one can run it at a time. A database that a newer branch migrated is refused by an older one.
 - **A manual environment** (below) keeps running beside it: other project, ports, volume, keys and user secrets. Open manual portals on `127.0.0.1`, not on
   `localhost`: browsers share cookies between ports of the same host name.
+- **Whatever an application starts belongs to the environment** and ends with it: for example an editor that you open from Next.js's error page, unless that editor was already running.
 - **Logs** are in `~/.docrelay/dev/default.run/<n>/logs`, readable only by you. Port 3444 is internal; do not use it.
 - **Which Docker engine:** each run records the local engine it started on (address and the engine's own id) before it creates anything. Stop and status use that engine, also when
   you have switched the Docker context since. Another engine is never searched or changed.

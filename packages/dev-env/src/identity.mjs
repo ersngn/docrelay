@@ -39,3 +39,12 @@ export const isAlive = (recorded, table) => {
 };
 
 export const groupMembers = (pgid, table) => [...table.values()].filter((p) => p.pgid === pgid);
+
+/**
+ * The living processes of a recorded application that are provably ours: its whole group, but only while the leader is still that process,
+ * because later the number can belong to a foreign group; and every recorded member that still matches, wherever it moved.
+ */
+export function provenMembers({ leader, members }, table) {
+  const group = isAlive(leader, table) && table.get(leader.pid).pgid === leader.pid ? groupMembers(leader.pid, table) : [];
+  return [...group, ...members.filter((m) => isAlive(m, table) && !group.some((p) => p.pid === m.pid))];
+}

@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { groupMembers, isAlive, processTable } from "../src/identity.mjs";
+import { groupMembers, isAlive, processTable, provenMembers } from "../src/identity.mjs";
 import { acquireLock, releaseLock } from "../src/lock.mjs";
 import { checkPorts, listeners, parseProcNet } from "../src/ports.mjs";
 import { recoverRun } from "../src/recovery.mjs";
@@ -329,6 +329,33 @@ test("P9: only the parent of an application is killed: its group ends too and th
   assert.equal(await it.exit, 1);
   assert.match(it.output, /portal ended unexpectedly/);
   assert.deepEqual(groupMembers(pid, await table()), []);
+});
+
+test("recovery: a recorded member that moved to another group is ended with its application, a foreign one is not", async (t) => {
+  const leader = await foreign(t), moved = await foreign(t), other = await foreign(t);
+  const children = { portal: { leader, members: [leader, moved, { ...other, start: "Mon Jan 1 00:00:00 2001" }] } };
+  const { stopped, killed, left } = await recoverRun({ children }, { table, uid, limit: 3_000 });
+  assert.deepEqual([stopped, killed, left], [["portal"], [], []]);
+  const now = await table();
+  assert.deepEqual([now.has(leader.pid), now.has(moved.pid), isAlive(other, now)], [false, false, true]);
+});
+
+test("recovery: when the process list fails meanwhile, nothing is killed and nothing is taken for ended", async (t) => {
+  const stubborn = await foreign(t, "process.on('SIGTERM',()=>{});setInterval(()=>{},1e3)");
+  await sleep(200);
+  let asked = 0;
+  const result = await recoverRun({ children: { api: { leader: stubborn, members: [stubborn] } } }, { table: async () => (asked++ === 0 ? table() : null), uid, limit: 300 });
+  assert.deepEqual([result.killed, result.left], [[], [{ name: "api", pid: stubborn.pid }]]);
+  assert.ok(isAlive(stubborn, await table()));
+});
+
+test("a group is ours only while its recorded leader lives: a reused number brings no new members", () => {
+  const p = (pid, pgid, start = "s") => ({ pid, pgid, uid: 501, start }), app = { leader: p(10, 10), members: [p(10, 10), p(11, 10), p(12, 10)] }, pids = (...list) => provenMembers(app, new Map(list.map((x) => [x.pid, x]))).map((x) => x.pid);
+  assert.deepEqual(pids(p(10, 10), p(11, 10), p(13, 10)), [10, 11, 13]); // a new member of a proven group
+  assert.deepEqual(pids(p(10, 10), p(12, 77)), [10, 12]); // one that moved
+  assert.deepEqual(pids(p(10, 10, "later"), p(13, 10)), []); // the number belongs to a foreign group now
+  assert.deepEqual(pids(p(11, 10), p(13, 10)), [11]); // without the leader only what is recorded
+  assert.deepEqual(pids(p(11, 10, "later")), []);
 });
 
 test("own process ids: proven groups and matching members only", async (t) => {

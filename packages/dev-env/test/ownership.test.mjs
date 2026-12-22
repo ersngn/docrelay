@@ -251,12 +251,29 @@ test("a stop without its lock gives way to a start that began meanwhile, and the
   w.set({ apps: {} });
   w.fullDisk(false);
   const start = w.command("start");
-  const code = await stop.exit;
+  assert.equal(await stop.exit, 1, stop.output); // the Worker of the crashed run had to be killed, by one of the two
   await start.exit;
   assert.match(stop.output, /Stopping the DocRelay development environment/, stop.output); // it followed the new run
-  assert.ok([0, 1].includes(code));
   assert.match(stop.output, SAYS_STOPPED);
   assert.deepEqual([await w.alive(), w.read().up], [[], false]); // true when it was said
+  await cleanEnd(w);
+});
+
+test("a stop without its lock changes no container when it cannot see whether another run began", async (t) => {
+  const w = createWorld(t, { apps: { worker: { ignoreTerm: true } }, limits: { recovery: 1_500 } }), it = await w.ready();
+  await crashBoth(w, it);
+  w.clear();
+  w.fullDisk(true);
+  const stop = w.command("stop");
+  await until(() => w.events().includes("api stopped"), "stop at work without the lock");
+  w.set({ noTable: true });
+  assert.equal(await stop.exit, 1);
+  assert.match(stop.output, /could not be listed[^\n]*Nothing more was stopped/);
+  assert.deepEqual([w.events().includes("containers stop"), w.read().up], [false, true]);
+  w.set({ noTable: false });
+  w.fullDisk(false);
+  const next = w.command("stop");
+  await next.exit;
   await cleanEnd(w);
 });
 
@@ -415,14 +432,14 @@ test("the process host: no program runs without a saved identity, and a failed w
   assert.ok(!(await processTable({ platform: process.platform, run })).has(stubborn.leader.pid));
   assert.deepEqual(w.json(join(directory, "processes.json")).children, {});
   // A helper that was recorded and then moved to its own session is still ours.
-  const helper = join(w.dir, "helper"), script = `import os,time;open(${JSON.stringify(helper)},"w").write(str(os.getpid()));time.sleep(1.2);os.setsid();open(${JSON.stringify(helper)}+"-moved","w");time.sleep(60)`;
+  const helper = join(w.dir, "helper"), script = `import os,time,signal;signal.signal(signal.SIGTERM,signal.SIG_IGN);open(${JSON.stringify(helper)},"w").write(str(os.getpid()));time.sleep(1.2);os.setsid();open(${JSON.stringify(helper)}+"-moved","w");time.sleep(60)`;
   const wanderer = await host.start({ name: "five", ...service, env: { PATH: process.env.PATH }, args: ["-e", `require('child_process').spawn("python3",["-c",${JSON.stringify(script)}],{stdio:"ignore"});setInterval(()=>{},1e3)`] });
   const pid = Number(await until(() => existsSync(helper) && readFileSync(helper, "utf8"), "helper"));
   await host.refresh();
   assert.ok(w.json(join(directory, "processes.json")).children.five.members.some((m) => m.pid === pid));
   await until(() => existsSync(`${helper}-moved`), "moved");
   assert.notEqual((await table()).get(pid).pgid, wanderer.leader.pid);
-  await host.stop(["five"], 2_000);
+  assert.deepEqual(await host.stop(["five"], 600), ["five"]); // it ignores the request, so it is waited for and killed
   assert.ok(!(await table()).has(pid));
   await host.close();
 });

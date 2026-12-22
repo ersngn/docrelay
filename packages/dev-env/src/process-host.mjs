@@ -3,7 +3,7 @@
 import { openSync } from "node:fs";
 import { join } from "node:path";
 import { spawnGated } from "./gate.mjs";
-import { groupMembers, isAlive, processTable } from "./identity.mjs";
+import { groupMembers, isAlive, processTable, provenMembers } from "./identity.mjs";
 import { run } from "./run.mjs";
 import { signalOrphans, signalOwnChild, signalRecorded } from "./signal.mjs";
 import { replaceFile } from "./write.mjs";
@@ -26,8 +26,7 @@ const trySave = () => { try { saveRecord(); } catch { /* for example a full disk
 async function refreshMembers() {
   const now = await table();
   if (!now) return;
-  // Members that were proven once stay recorded while they live, also after their leader ended.
-  for (const { record } of children.values()) if (record) { const group = groupMembers(record.leader.pid, now), known = record.members.filter((m) => isAlive(m, now) && !group.some((p) => p.pid === m.pid)); record.members = [...group, ...known]; }
+  for (const { record } of children.values()) if (record) record.members = provenMembers(record, now);
   saveRecord();
 }
 

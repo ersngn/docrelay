@@ -17,7 +17,7 @@
 // A record that is not released stays until everything it names is dealt with. It holds no secret.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { groupMembers, isAlive } from "./identity.mjs";
+import { isAlive, provenMembers } from "./identity.mjs";
 
 export const readJson = (path) => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; } };
 export const runDirectory = (places, number) => join(places.run, String(number));
@@ -58,7 +58,12 @@ export function latestRun(places, table) {
 }
 
 /** Every run with a record, newest first. A record that another command closed and removed in this moment is none, not a damaged one. */
-export const allRuns = (places, table) => lockNumbers(places).map((n) => describeRun(places, n, table)).filter((run) => run.lock || existsSync(join(places.run, `lock.${run.number}`)));
+export function allRuns(places, table) {
+  for (let round = 1; ; round++) {
+    const runs = lockNumbers(places).map((n) => describeRun(places, n, table)), there = runs.filter((run) => run.lock || existsSync(join(places.run, `lock.${run.number}`)));
+    if (there.length === runs.length || round === 5) return there; // otherwise look again: its successor may be new as well
+  }
+}
 
 /** Runs that ended without releasing their record, newest first: something of them may still be there. */
 export const crashedRuns = (places, table) => (table ? allRuns(places, table).filter((run) => run.state === "dead") : []);
@@ -79,10 +84,5 @@ export function describeRun(places, number, table) {
 
 /** Ids of all processes that provably belong to a run's applications: proven groups, and recorded members that still match. */
 export function ownProcessIds({ children }, table) {
-  const ids = new Set();
-  for (const { leader, members } of Object.values(children)) {
-    if (isAlive(leader, table) && table.get(leader.pid).pgid === leader.pid) for (const p of groupMembers(leader.pid, table)) ids.add(p.pid);
-    for (const m of members) if (isAlive(m, table)) ids.add(m.pid);
-  }
-  return ids;
+  return new Set(Object.values(children).flatMap((app) => provenMembers(app, table).map((p) => p.pid)));
 }

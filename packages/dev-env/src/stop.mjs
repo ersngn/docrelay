@@ -13,8 +13,8 @@ import { isLastingWriteProblem, isWriteProblem, makeDirectory, replaceFile } fro
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** @param earlier names of applications that were killed before another command got ahead of this one */
-export async function stop(ctx, earlier = []) {
+/** @param earlier names of applications that this command killed before another one got ahead of it; null at the first look */
+export async function stop(ctx, earlier = null) {
   const { instance, engine } = ctx, home = ctx.stateHome ?? ctx.home, places = locations(home, instance);
   const show = (text) => ctx.write(`${sanitize(text, home)}\n`);
   const finish = (end, closed = true) => {
@@ -25,12 +25,14 @@ export async function stop(ctx, earlier = []) {
   const unsafe = directoryProblem(places, { home, uid: ctx.uid });
   if (unsafe) { show(`Nothing was stopped: ${unsafe[0]}`); show(`Fix: ${unsafe[1]}`); return 1; }
 
-  let asked = 0, waited = false, hung = false;
-  for (let end = Date.now() + engine.limits.otherRun + engine.limits.stop.hosts; ; await sleep(300)) {
+  const nothing = earlier === null ? "Nothing was stopped." : "Nothing more was stopped.", patience = engine.limits.otherRun + engine.limits.stop.hosts;
+  let asked = 0, waited = false, hostAlone = false, hung = false;
+  for (let end = Date.now() + patience; ; await sleep(300)) {
     const table = await engine.table(), run = latestRun(places, table);
-    if (!table) { show("The processes of this computer could not be listed, so a running environment cannot be identified. Nothing was stopped."); return 1; }
-    if (run.state === "unknown") { show(`The record of the latest run is damaged, so a running environment cannot be identified. Nothing was stopped. See "Recovery" in ${GUIDE}.`); return 1; }
+    if (!table) { show(`The processes of this computer could not be listed, so a running environment cannot be identified. ${nothing}`); return 1; }
+    if (run.state === "unknown") { show(`The record of the latest run is damaged, so a running environment cannot be identified. ${nothing} See "Recovery" in ${GUIDE}.`); return 1; }
     if (run.state !== "running" && run.state !== "host") break;
+    if (run.state === "host" && !hostAlone) { hostAlone = true; end = Date.now() + patience; } // it begins to stop its applications only now
     if (Date.now() >= end) {
       const pid = (run.state === "host" ? run.host : run.lock.supervisor).pid;
       // A host stops everything within its own limits, which are shorter. One that still lives hangs; the record knows its applications.
@@ -43,12 +45,12 @@ export async function stop(ctx, earlier = []) {
     else if (run.state === "host") waited = true;
   }
   // Applications that the supervisor had to kill are part of this stop's result.
-  const killed = [...earlier, ...(asked ? describeRun(places, asked, null).lock?.killed ?? [] : [])];
+  const killed = [...earlier ?? [], ...(asked ? describeRun(places, asked, null).lock?.killed ?? [] : [])];
 
   const first = await observe({ engine, places, instance });
   if (first.runs.length === 0 && first.containers.own.length === 0) {
     const end = conclude(first, { killed });
-    if (end.state === "stopped" && !asked && !waited && end.code === 0) { show(`Nothing runs.${first.looks.some((look) => !look.docker) ? " (Docker does not answer, but there is no saved state, so it holds nothing of this environment.)" : ""}`); return 0; }
+    if (end.state === "stopped" && !asked && !waited && end.code === 0) { show(`Nothing runs.${first.looks.some((look) => !look.docker) ? " (Docker does not answer; no saved state and no record of this environment exist.)" : ""}`); return 0; }
     return finish(end);
   }
   let lock = null;
@@ -67,9 +69,9 @@ export async function stop(ctx, earlier = []) {
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, notNow);
   try {
     if (lock) try { replaceFile(join(lock.directory, "run.json"), JSON.stringify({ phase: "stopping" })); } catch { /* for display only */ }
-    const isFree = async () => { if (lock) return true; const run = latestRun(places, await engine.table()); return !["running", "host"].includes(run.state) || run.lock.supervisor.pid === process.pid; };
+    const isFree = async () => { if (lock) return true; const run = latestRun(places, await engine.table()); return ["none", "released", "dead"].includes(run.state) || run.lock?.supervisor.pid === process.pid; }; // "unknown" is not free
     const end = await endOpenRuns({ engine, places, instance, uid: ctx.uid, killed, close: lock !== null, isFree });
-    if (!end) { for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.off(signal, notNow); return stop(ctx, killed); }
+    if (end.gaveWay) { for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.off(signal, notNow); return stop(ctx, end.killed); }
     if (end.stopped.length > 0) show(`Stopped what a crashed run left behind: ${end.stopped.join(", ")}`);
     for (const { pid } of end.foreign) show(`PID ${pid} now belongs to another program and was left alone.`);
     return finish(end, end.closed);

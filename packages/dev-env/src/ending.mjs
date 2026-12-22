@@ -9,8 +9,8 @@ import { recoverRun } from "./recovery.mjs";
  * @param run the number of the own open run, or 0
  * @param keepContainers after a failed start that did not start them
  * @param close false when the record must stay open: without the lock, or when secret files of the run could not be removed
- * @param isFree asked before containers are stopped and before the end is judged; false when another run began meanwhile (without the lock only)
- * @returns the conclusion, with `stopped` and `foreign` for the report; null when another run began
+ * @param isFree asked before containers are stopped and before the end is judged; false when another run may have begun meanwhile (without the lock only)
+ * @returns the conclusion, with `stopped` and `foreign` for the report; { gaveWay, killed } when another run began
  */
 export async function endOpenRuns({ engine, places, instance, uid, run = 0, keepContainers = false, failed = false, killed = [], close = true, isFree = async () => true }) {
   const { runs, targets } = resolveOwnership({ places, instance, table: await engine.table(), run }), all = [...killed], stopped = [], foreign = [];
@@ -18,13 +18,13 @@ export async function endOpenRuns({ engine, places, instance, uid, run = 0, keep
     const result = await recoverRun(view, { table: engine.table, uid, limit: engine.limits.recovery });
     all.push(...result.killed); stopped.push(...result.stopped); foreign.push(...result.foreign);
   }
-  if (!await isFree()) return null;
+  if (!await isFree()) return { gaveWay: true, killed: all };
   if (!keepContainers) for (const target of targets) {
     const look = await lookAtTarget(engine, target);
     if (look.own.length > 0) await engine.infrastructure(look.docker.endpoint, target.engineId).stop(target.instanceId).catch(() => false);
   }
   const end = conclude(await observe({ engine, places, instance, run }), { failed, killed: all });
-  if (!await isFree()) return null;
+  if (!await isFree()) return { gaveWay: true, killed: all };
   return { ...end, stopped, foreign, closed: end.state === "stopped" && (runs.length === 0 || (close && closeRuns(places, runs, run, end.killed))) };
 }
 
