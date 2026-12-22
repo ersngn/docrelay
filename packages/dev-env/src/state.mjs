@@ -12,7 +12,7 @@ import { DOCS, STATE_DIRECTORY, VOLUME } from "./settings.mjs";
 import { pass, warn, fail } from "./report.mjs";
 
 const LABEL = "Saved local state";
-const RECOVER = `Do not delete anything. Restore ~/${STATE_DIRECTORY} from your backup, or see "Doctor" in ${DOCS}.`;
+const RECOVER = `Do not delete anything. First check that Docker uses the same context as before ("docker context ls"). Then restore ~/${STATE_DIRECTORY} from your backup, or see "Doctor" in ${DOCS}.`;
 
 const stat = (path) => { try { return lstatSync(path); } catch (error) { if (error.code === "ENOENT") return null; throw error; } };
 
@@ -32,13 +32,16 @@ function readManifest(dir) {
 /** The first problem with the directory's content, or null. Names come from the validated manifest only. */
 function findProblem(dir, manifest, uid) {
   const isPrivate = (info) => (info.mode & 0o077) === 0 && (uid === undefined || info.uid === uid);
+  for (const parent of [join(dir, ".."), join(dir, "../..")]) {
+    if (lstatSync(parent).mode & 0o022) return "a directory above it can be changed by other users";
+  }
   if (!isPrivate(lstatSync(dir))) return "the state directory is accessible to other users";
   if (!manifest) return "its manifest is missing or invalid";
   for (const name of manifest.entries) {
     const path = join(dir, name);
     const info = stat(path);
     const usable = info?.isFile() ? info.size > 0 : info?.isDirectory() && isPrivate(info)
-      && readdirSync(path).some((child) => { const c = stat(join(path, child)); return c?.isFile() && c.size > 0; });
+      && readdirSync(path).some((child) => { if (child.startsWith(".")) return false; const c = stat(join(path, child)); return c?.isFile() && c.size > 0; });
     if (info && !info.isSymbolicLink() && !isPrivate(info)) return `"${name}" is accessible to other users`;
     if (!usable) return `"${name}" is missing, empty or not a regular file or directory`;
   }
@@ -52,7 +55,7 @@ export function checkState({ home, volume, uid }) {
   try {
     const info = stat(dir);
     if (info && !info.isDirectory()) return damaged("the state path is not a directory");
-    if (!info || readdirSync(dir).length === 0) {
+    if (!info || readdirSync(dir).every((name) => name === ".DS_Store")) {
       if (volume.state === "absent") return { environment: "first-time setup", result: pass(LABEL, "none, and no database volume: ready for a first-time setup") };
       if (volume.state === "present") return damaged("a database volume exists, but its saved secrets are missing");
       return undecided("none; whether a database volume exists is unknown");
@@ -62,7 +65,7 @@ export function checkState({ home, volume, uid }) {
     if (problem) return damaged(`incomplete or unsafe: ${problem}`);
 
     const recorded = manifest.volume;
-    if (volume.state === "unknown") return undecided("complete, but the database volume could not be compared");
+    if (volume.state === "unknown" || (volume.state === "present" && !volume.createdAt)) return undecided("complete, but the database volume could not be compared");
     if (volume.state === "absent" && recorded) return damaged("saved secrets exist, but their database volume is missing");
     if (volume.state === "present" && (!recorded || Date.parse(volume.createdAt) !== Date.parse(recorded.createdAt))) {
       return damaged("the database volume is not the one these secrets were saved for");

@@ -41,7 +41,8 @@ itself (DEVX-01-T02) does not exist yet; until then use the manual steps below. 
 that a manual environment is broken.
 
 If pnpm refuses to run anything because the Node.js or pnpm version is wrong, start it directly:
-`node packages/dev-env/src/cli.mjs`.
+`node packages/dev-env/src/cli.mjs`. This is also the strictly read-only start with another pnpm version: pnpm 10 and
+later can install the pinned pnpm by themselves before any script, including this one, begins.
 
 | Result | Meaning |
 |---|---|
@@ -52,14 +53,16 @@ If pnpm refuses to run anything because the Node.js or pnpm version is wrong, st
 Exit codes: 0 ready (warnings allowed), 1 at least one blocking issue (pnpm then also prints `ELIFECYCLE`), 2 usage error
 or the Doctor itself failed.
 
-**It never changes anything.** It starts, stops, installs, creates and deletes nothing, reads no secret and prints no
-value of a variable or file. It contacts a Docker engine only through a local socket; any other endpoint is reported and
+**It never changes anything.** It starts, stops, installs, creates and deletes nothing, opens no
+secret file of the environment and prints no value of a variable or file. It contacts a Docker engine only through a local socket; any other endpoint is reported and
 not contacted. To test a port it opens a loopback connection and briefly binds the port, then releases it.
 
 **HTTPS certificate.** The future portal address is `https://localhost:3443`, without an HTTP fallback. If the certificate
 is missing, expired or untrusted, run `dotnet dev-certs https --trust` once yourself. The Doctor never does it.
 - On macOS, `dotnet dev-certs https --check` can leave a temporary keychain file with a copy of the certificate's key in
   `$TMPDIR`. The Doctor uses macOS's own `security` queries instead, which read only public data.
+- On Linux, the Doctor starts the SDK's own certificate tool in report-only mode. That tool opens the certificate store,
+  including the key, in its own memory; the Doctor receives only the report.
 - On Linux, trust depends on OpenSSL and each browser's store. "Only some programs trust it" is therefore a warning.
 
 **Environment** (saved state in `~/.docrelay/dev/default`, compared with the volume `docrelay-dev_postgres-data`):
@@ -71,6 +74,8 @@ is missing, expired or untrusted, run `dotnet dev-certs https --trust` once your
 | `interrupted setup` | a first setup stopped half-way and can resume |
 | `damaged` | only one exists, something is missing or readable by other users, or they do not belong together |
 | `unknown` | Docker could not be asked |
+
+A different Docker context has different volumes: if you use several, check `docker context ls` first.
 
 For `damaged`, **delete nothing**: the volume may hold the only copy of your data, and the state the only copy of its
 passwords and keys. If only permissions are wrong, restore them (`0700` for directories, `0600` for files). Otherwise

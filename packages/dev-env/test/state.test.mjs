@@ -26,6 +26,23 @@ test("complete state", (t) => {
   assert.deepEqual(check(home, absent), ["FAIL", "damaged"]);
   assert.deepEqual(check(home, { state: "present", createdAt: "2026-12-21T10:00:00Z" }), ["FAIL", "damaged"]);
   assert.deepEqual(check(home, unknown), ["WARN", "unknown"]);
+  assert.deepEqual(check(home, { state: "present" }), ["WARN", "unknown"]); // exists, but could not be compared
+});
+
+test("a volume known to exist without saved state is damaged, even when it could not be described", (t) => {
+  assert.deepEqual(check(tempDir(t), { state: "present" }), ["FAIL", "damaged"]);
+});
+
+test("hidden files do not count as keys, and parents writable by others are refused", (t) => {
+  const home = tempDir(t);
+  const dir = saveState(home);
+  rmSync(join(dir, "api-keys/key-1.xml"));
+  write(dir, "api-keys/.DS_Store");
+  assert.deepEqual(check(home, present), ["FAIL", "damaged"]);
+  write(dir, "api-keys/key-2.xml");
+  assert.equal(check(home, present)[0], "PASS");
+  chmodSync(join(home, ".docrelay"), 0o777);
+  assert.equal(check(home, present)[0], "FAIL");
 });
 
 test("interrupted first setup", (t) => {

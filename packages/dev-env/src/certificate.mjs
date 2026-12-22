@@ -1,7 +1,8 @@
-// The .NET HTTPS development certificate: present, valid, and trusted where that can be detected. Never reads the key.
+// The .NET HTTPS development certificate: present, valid, and trusted where that can be detected.
 //
 // macOS deliberately uses /usr/bin/security instead of `dotnet dev-certs --check`: that tool loads the private key into
-// a temporary keychain file and can leave it behind. Elsewhere the tool is started directly from the SDK folder.
+// a temporary keychain file and can leave it behind; these queries read public data only. Elsewhere the tool is started
+// directly from the SDK folder: it opens the certificate store (key included) in memory and is asked for a report only.
 import { X509Certificate } from "node:crypto";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -12,6 +13,7 @@ const LABEL = "HTTPS certificate";
 const DAY = 86_400_000;
 // DER of OID 1.3.6.1.4.1.311.84.1.1, the extension that marks an ASP.NET Core development certificate.
 const MARKER = Buffer.from("060a2b060104018237540101", "hex");
+const MINIMUM_VERSION = 4; // CertificateManager.CurrentMinimumAspNetCoreCertificateVersion in .NET 10; .NET 8 writes 2
 const TRUST = "Run this once yourself: dotnet dev-certs https --trust (creates the certificate if there is none; the Doctor never changes certificates).";
 
 export function evaluateCertificates(certificates, now) {
@@ -27,11 +29,19 @@ function judge(c, now) {
   const until = new Date(c.notAfter).toISOString().slice(0, 10);
   if (!c.localhost) return fail(LABEL, "the .NET development certificate does not cover localhost", TRUST);
   if (!c.hasKey) return fail(LABEL, "the .NET development certificate has no usable private key", TRUST);
+  if (c.outdated) return fail(LABEL, "the development certificate was made by an older .NET version, which .NET 10 does not accept", TRUST);
   if (c.trust === "none") return fail(LABEL, `valid until ${until}, but not trusted on this computer`, TRUST);
   if (c.trust === "partial") return warn(LABEL, `valid until ${until}, but only some programs trust it`, `${TRUST} Then follow the hints it prints about OpenSSL and browser stores.`);
   if (c.trust !== "full") return warn(LABEL, `valid until ${until}; trust could not be determined`, "Check it yourself: dotnet dev-certs https --check --trust");
   if (c.notAfter - now < 30 * DAY) return warn(LABEL, `trusted, but expires on ${until}`, "Renew it before then with dotnet dev-certs (see the documentation).");
   return pass(LABEL, `valid until ${until} and trusted`);
+}
+
+/** The marker extension's version: the first byte of its value, after an optional "critical" flag. */
+function markerVersion(der) {
+  let at = der.indexOf(MARKER) + MARKER.length;
+  if (der[at] === 0x01) at += 3;
+  return der[at] === 0x04 && der[at + 1] === 1 ? der[at + 2] : 0;
 }
 
 /** `security find-identity`: fingerprints with a private key, and those macOS accepts for https://localhost. */
@@ -50,6 +60,7 @@ function parsePem(text, identities) {
     if (!x509.raw.includes(MARKER)) continue;
     const id = x509.fingerprint.replaceAll(":", "");
     found.push({ id, notBefore: Date.parse(x509.validFrom), notAfter: Date.parse(x509.validTo),
+      outdated: markerVersion(x509.raw) < MINIMUM_VERSION,
       localhost: x509.checkHost("localhost") !== undefined, hasKey: identities.matching.has(id), trust: identities.valid.has(id) ? "full" : "none" });
   }
   return found;
@@ -79,7 +90,9 @@ function findTool(sdks) {
 }
 
 export async function checkCertificate({ platform, run, now, sdks }) {
-  const unknown = warn(LABEL, "the development certificate could not be checked", "Resolve a reported .NET SDK finding first, or check yourself: dotnet dev-certs https --check --trust");
+  const unknown = warn(LABEL, "the development certificate could not be checked", platform === "darwin"
+    ? "Run the Doctor again, or look for a trusted \"localhost\" certificate in Keychain Access."
+    : "Resolve a reported .NET SDK finding first, or check yourself: dotnet dev-certs https --check --trust");
   if (platform === "darwin") {
     const [certificates, list] = await Promise.all([
       run(SECURITY, ["find-certificate", "-a", "-c", "localhost", "-p"]),

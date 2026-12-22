@@ -34,7 +34,10 @@ test("pnpm: the running version comes from the user agent, otherwise from a netw
   // Corepack and pnpm must not download another version as a side effect.
   assert.equal(direct.calls[0].cwd, "/repo"); // a Corepack shim answers with another version elsewhere
   assert.equal(direct.calls[0].env.COREPACK_ENABLE_NETWORK, "0");
-  assert.equal(direct.calls[0].env.npm_config_manage_package_manager_versions, "false");
+  for (const prefix of ["npm_config_", "pnpm_config_"]) {
+    assert.equal(direct.calls[0].env[`${prefix}manage_package_manager_versions`], "false");
+    assert.equal(direct.calls[0].env[`${prefix}registry`], "http://127.0.0.1:9/");
+  }
   assert.equal((await checkPnpm(req, {}, fakeRun({ "pnpm --version": fail("missing", null) }).run)).status, "FAIL");
 });
 

@@ -19,7 +19,11 @@ export async function checkPnpm(req, env, run, root) {
   let version = /^pnpm\/(\S+)/.exec(env.npm_config_user_agent ?? "")?.[1];
   if (!version) {
     // In the repository, because a Corepack shim picks the version from packageManager; never allowed to download one.
-    const quiet = { COREPACK_ENABLE_NETWORK: "0", COREPACK_ENABLE_AUTO_PIN: "0", npm_config_manage_package_manager_versions: "false" };
+    // Newer pnpm versions read pnpm_config_* and renamed the setting; the closed registry stops any that ignore both.
+    const quiet = { COREPACK_ENABLE_NETWORK: "0", COREPACK_ENABLE_AUTO_PIN: "0" };
+    for (const prefix of ["npm_config_", "pnpm_config_"]) {
+      Object.assign(quiet, { [`${prefix}manage_package_manager_versions`]: "false", [`${prefix}pm_on_fail`]: "ignore", [`${prefix}registry`]: "http://127.0.0.1:9/" });
+    }
     const reply = await run("pnpm", ["--version"], { cwd: root, env: quiet });
     version = reply.stdout.trim();
   }

@@ -7,7 +7,7 @@ const REQUIRED = ["infra/docker/compose.yaml", "infra/db/bootstrap-roles.sql", .
   ...["Api", "Worker", "Migrator"].map((host) => `src/Hosts/DocRelay.${host}/DocRelay.${host}.csproj`)];
 
 // Settings that would silently override what the development environment sets for its own processes.
-const OVERRIDES = /^((ConnectionStrings|Identity|Api|Email|Workspaces|Templates)__\w+|(DOCRELAY|COMPOSE)_\w+|(ASPNETCORE|DOTNET)_(ENVIRONMENT|URLS)|NODE_TLS_REJECT_UNAUTHORIZED)$/i;
+const OVERRIDES = /^(((ASPNETCORE|DOTNET)_)?((ConnectionStrings|Identity|Api|Email|Workspaces|Templates|Admission|Kestrel)__\w+|(ENVIRONMENT|URLS|HTTPS?_PORTS))|(DOCRELAY|COMPOSE)_\w+|NODE_TLS_REJECT_UNAUTHORIZED)$/i;
 
 export function checkDependencies(root) {
   const install = "Run pnpm install --frozen-lockfile.";

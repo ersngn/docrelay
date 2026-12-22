@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { evaluateCertificates, parseIdentities, parseToolReport, checkCertificate } from "../src/certificate.mjs";
+import { X509Certificate } from "node:crypto";
+import { DEV, OLD, OTHER, PLAIN } from "./certificates.fixture.mjs";
 import { fakeRun, fail, reply, NOW, tempDir, write } from "./helpers.mjs";
 
 const DAY = 86_400_000;
@@ -54,11 +56,41 @@ test("Linux tool report", () => {
   assert.equal(parseToolReport("{}"), null);
 });
 
+test("macOS: from the keychain's answers to the decision", async () => {
+  const id = (pem) => new X509Certificate(pem).fingerprint.replaceAll(":", "");
+  const list = (matching, valid) => reply(`Policy: SSL (server)\n  Matching identities\n${matching.map((m, i) => `  ${i + 1}) ${m} "localhost"\n`).join("")}\n  Valid identities only\n${valid.map((m, i) => `  ${i + 1}) ${m} "localhost"\n`).join("")}`);
+  const now = Date.parse(new X509Certificate(DEV).validFrom) + DAY;
+  const decide = (pem, matching, valid, at = now) => checkCertificate({ platform: "darwin", now: at, sdks: [],
+    run: fakeRun({ "security find-certificate": reply(pem), "security find-identity": list(matching, valid) }).run });
+  const dev = id(DEV), other = id(OTHER), plain = id(PLAIN), old = id(OLD);
+
+  assert.equal((await decide(DEV, [dev], [dev])).status, "PASS");
+  for (const [detail, ...args] of [
+    [/not trusted/, DEV, [dev], []],
+    [/not trusted/, DEV, [dev, plain], [plain]], // another identity's trust does not count
+    [/older \.NET version/, OLD, [old], [old]],
+    [/no usable private key/, DEV, [], []],
+    [/does not cover localhost/, OTHER, [other], [other]],
+    [/no valid \.NET development certificate/, PLAIN, [plain], [plain]],
+    [/expired/, DEV, [dev], [dev], now + 400 * DAY],
+    [/not valid yet/, DEV, [dev], [dev], now - 10 * DAY],
+  ]) {
+    const result = await decide(...args);
+    assert.equal(result.status, "FAIL", String(detail));
+    assert.match(result.detail, detail);
+  }
+  assert.equal((await decide(PLAIN + DEV, [plain, dev], [dev])).status, "PASS");
+});
+
 test("macOS: only the two read-only keychain queries run; no certificate is a FAIL, a broken query is a WARN", async () => {
   const f = fakeRun({ "security find-certificate": fail("failed", 44) });
   assert.equal((await checkCertificate({ platform: "darwin", run: f.run, now: NOW, sdks: [] })).status, "FAIL");
   assert.deepEqual(f.calls.map((c) => c.args[0]).sort(), ["find-certificate", "find-identity"]);
   assert.equal((await checkCertificate({ platform: "darwin", run: fakeRun({ "security": fail("timeout", null) }).run, now: NOW, sdks: [] })).status, "WARN");
+  // `dotnet dev-certs https --check` leaves key material behind on macOS, so it is never recommended there.
+  for (const security of [fail("timeout", null), fail("failed", 44)]) {
+    assert.doesNotMatch((await checkCertificate({ platform: "darwin", run: fakeRun({ security }).run, now: NOW, sdks: [] })).fix, /dev-certs https --check/);
+  }
 });
 
 test("Linux: the certificate tool runs directly, not through the SDK command that may create a certificate", async (t) => {

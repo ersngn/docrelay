@@ -61,6 +61,19 @@ test("own resources are recognised; foreign resources with our names conflict", 
   assert.ok(!JSON.stringify(other.results).includes("/work/b"));
 });
 
+test("an own container reachable from the network fails; loopback is fine", async () => {
+  const ports = (p) => inspect({ "docker ps": reply(`docrelay-dev-postgres-1\tdocrelay-dev\t${CONFIG}\t${p}\n`) }).then((d) => statuses(d)["Docker resources"]);
+  for (const p of ["0.0.0.0:55470->5432/tcp", "127.0.0.1:55470->5432/tcp, [::]:55470->5432/tcp", ":::55470->5432/tcp", "192.0.2.4:1-3->1-3/tcp"]) assert.equal(await ports(p), "FAIL", p);
+  for (const p of ["127.0.0.1:55470->5432/tcp", "[::1]:55470->5432/tcp", "5432/tcp", ""]) assert.equal(await ports(p), "PASS", p);
+});
+
+test("a conflicting volume is never proposed for removal", async () => {
+  const d = await inspect({ "docker volume ls": reply(`${VOLUME}\t\n`) });
+  const { fix } = d.results.find((r) => r.status === "FAIL");
+  assert.match(fix, /Do not delete/);
+  assert.doesNotMatch(fix, /remov|rename/i);
+});
+
 test("other projects, including docrelay-local, are not conflicts", async () => {
   const d = await inspect({
     "docker ps": reply(`docrelay-local-postgres-1\tdocrelay-local\t${CONFIG}\t127.0.0.1:5432->5432/tcp\n`),
@@ -75,5 +88,6 @@ test("an unreadable resource list is never treated as absent", async () => {
   assert.equal(statuses(d)["Docker resources"], "FAIL");
   assert.equal(d.volume.state, "unknown");
   const e = await inspect({ ...volumeListed, "docker volume inspect": fail() });
-  assert.equal(e.volume.state, "unknown");
+  assert.deepEqual(e.volume, { state: "present" }); // known to exist, although it could not be described
+  assert.equal(statuses(e)["Docker resources"], "FAIL");
 });

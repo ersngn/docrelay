@@ -39,7 +39,10 @@ const INHERITED = ["PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL"
   "COREPACK_HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR"];
 
 export function childEnvironment(env) {
-  return Object.fromEntries(INHERITED.filter((name) => env[name] !== undefined).map((name) => [name, env[name]]));
+  const result = Object.fromEntries(INHERITED.filter((name) => env[name] !== undefined).map((name) => [name, env[name]]));
+  // pnpm puts node_modules/.bin first on PATH; a dependency must not be able to stand in for docker or dotnet.
+  if (result.PATH) result.PATH = result.PATH.split(":").filter((dir) => dir.startsWith("/") && !/\/node_modules\/\.bin\/?$/.test(dir)).join(":");
+  return result;
 }
 
 /**

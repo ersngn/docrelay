@@ -25,14 +25,22 @@ test("configuration: required files", (t) => {
   assert.match(r.detail, /compose\.yaml/);
 });
 
+test("variables that open other addresses are recognised", (t) => {
+  const root = checkout(t);
+  for (const name of ["Kestrel__Endpoints__x__Url", "ASPNETCORE_HTTP_PORTS", "ASPNETCORE_HTTPS_PORTS", "DOTNET_HTTP_PORTS", "DOTNET_URLS", "ASPNETCORE_Kestrel__Endpoints__x__Url", "URLS"]) {
+    assert.match(JSON.stringify(checkConfiguration(root, { [name]: "x" })), new RegExp(name), name);
+  }
+});
+
 test("overriding variables and env files are reported by name only", (t) => {
   const root = checkout(t);
   write(root, "apps/portal/.env.local", `X=${SECRET}`);
   write(root, "apps/portal/.env.example", "X=");
-  const results = checkConfiguration(root, { ConnectionStrings__DocRelayRuntime: `Password=${SECRET}`, NODE_TLS_REJECT_UNAUTHORIZED: "0", PATH: "/bin" });
+  const results = checkConfiguration(root, { ConnectionStrings__DocRelayRuntime: `Password=${SECRET}`, NODE_TLS_REJECT_UNAUTHORIZED: "0", Admission__Pools__x: "1", PATH: "/bin" });
   const text = JSON.stringify(results);
   assert.deepEqual(results.map((r) => r.status), ["PASS", "WARN", "WARN"]);
   assert.match(text, /ConnectionStrings__DocRelayRuntime/);
+  assert.match(text, /Admission__Pools__x/);
   assert.match(text, /NODE_TLS_REJECT_UNAUTHORIZED/);
   assert.match(text, /apps\/portal\/\.env\.local/);
   assert.ok(!text.includes(SECRET) && !text.includes(".env.example"));

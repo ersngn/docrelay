@@ -1,4 +1,4 @@
-// Shared test doubles. Everything is synthetic: temporary directories, invented versions, no real Docker or keychain.
+// Shared test doubles. Everything is synthetic: temporary directories, invented versions and answers.
 import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync, readdirSync, lstatSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";

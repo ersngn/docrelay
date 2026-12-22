@@ -58,6 +58,17 @@ test("blocking issues: exit 1, each listed with a fix", async (t) => {
   for (const line of output.split("\n").map((l, i, all) => [l, all[i + 1]]).filter(([l]) => l.startsWith("FAIL"))) assert.match(line[1], /^\s+Fix: /);
 });
 
+test("a database volume that Docker lists but cannot describe never ends as ready", async (t) => {
+  for (const saved of [false, true]) {
+    const s = setup(t, { ...volumeListed, "docker volume inspect": fail("timeout", null) });
+    if (saved) saveState(s.home);
+    const { code, output } = await s.start();
+    assert.equal(code, 1);
+    assert.doesNotMatch(output, /Result: READY/);
+    assert.match(output, saved ? /Environment: unknown/ : /Environment: damaged/);
+  }
+});
+
 test("every command the Doctor issues is on the read-only allowlist", async (t) => {
   for (const platform of ["linux", "darwin"]) {
     const s = setup(t, volumeListed, { platform, probe: async () => "busy", env: {} });
@@ -82,6 +93,8 @@ test("the runner refuses anything else", async () => {
 test("child processes do not inherit unrelated variables", () => {
   const env = childEnvironment({ PATH: "/bin", HOME: "/h", ConnectionStrings__DocRelayRuntime: SECRET, NODE_OPTIONS: "--x", DOCKER_HOST: "tcp://x" });
   assert.deepEqual(env, { PATH: "/bin", HOME: "/h" });
+  // A dependency's program must not stand in for docker or dotnet.
+  assert.equal(childEnvironment({ PATH: "/repo/node_modules/.bin:/usr/bin:.:relative::/bin" }).PATH, "/usr/bin:/bin");
 });
 
 test("a started program really sees only that environment, and its error output is dropped", async (t) => {
@@ -99,8 +112,10 @@ test("a started program really sees only that environment, and its error output 
 test("output is sanitized", () => {
   assert.equal(sanitize("/h/me/x", "/h/me"), "~/x");
   assert.equal(sanitize("a\u001b[31mb\u0007\nc", "/h"), "a[31mb c");
+  assert.equal(sanitize("a\u200e\u202eb\u2028c", "/h"), "abc");
   assert.equal(sanitize("https://user:pw@host/x", "/h"), "https://***@host/x");
-  assert.equal(sanitize(`Host=x;Password=${SECRET};a`, "/h"), "Host=x;Password=***;a");
+  const pair = (value) => ["Host=x;Password", value].join("=");
+  assert.equal(sanitize(`${pair(SECRET)};a`, "/h"), `${pair("***")};a`);
   assert.ok(!render({ results: [{ label: "X", status: "FAIL", detail: `token=${SECRET}`, fix: "y" }], environment: "unknown", home: "/h" }).includes(SECRET));
 });
 
@@ -112,6 +127,7 @@ test("the source can only read files, start allowlisted commands and probe loopb
   const src = fileURLToPath(new URL("../src/", import.meta.url));
   for (const name of readdirSync(src)) {
     const text = readFileSync(join(src, name), "utf8");
+    assert.equal(text.match(/^\s*import\b/gm)?.length ?? 0, text.match(/^import (.+) from "([^"]+)";$/gm)?.length ?? 0, `${name}: import form`);
     for (const [, names, module] of text.matchAll(/^import (.+) from "([^"]+)";$/gm)) {
       if (module.startsWith("./")) continue;
       for (const imported of names.replace(/[{}]/g, "").split(",").map((n) => n.trim())) {

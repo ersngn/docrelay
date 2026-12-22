@@ -4,10 +4,19 @@ import { pass, warn, fail } from "./report.mjs";
 
 const rows = (reply) => reply.stdout.split("\n").filter(Boolean).map((line) => line.split("\t"));
 
+/** Published ports as [address, port]; "0.0.0.0:80->80/tcp, 5432/tcp" gives [["0.0.0.0", 80]]. */
+function published(ports) {
+  return ports.split(", ").flatMap((entry) => {
+    const [, address, first, last = first] = /^(.*):(\d+)(?:-(\d+))?->/.exec(entry) ?? [];
+    return address === undefined ? [] : Array.from({ length: last - first + 1 }, (_, i) => [address, Number(first) + i]);
+  });
+}
+
 /**
  * Checks the endpoint first and contacts an engine only when it is a local socket. All later commands are pinned to
  * that endpoint, so a context switch during the run cannot redirect them.
  * `volume.state` is "unknown" whenever Docker could not answer; it is never guessed to be absent.
+ * A volume that is listed but cannot be described is "present" without `createdAt`.
  */
 export async function inspectDocker({ env, run, composeFile }) {
   const results = [];
@@ -55,7 +64,7 @@ export async function inspectDocker({ env, run, composeFile }) {
     return done();
   }
 
-  const conflicts = [];
+  const conflicts = [], exposed = [];
   let own = 0, otherCheckout = false;
   for (const [name, project, configFiles, ports = ""] of rows(containers)) {
     const ours = project === PROJECT;
@@ -63,22 +72,31 @@ export async function inspectDocker({ env, run, composeFile }) {
       own += 1;
       otherCheckout ||= configFiles !== composeFile;
     } else if (name.startsWith(`${PROJECT}-`)) conflicts.push(`container ${name}`);
-    for (const [, port] of ports.matchAll(/:(\d+)->/g)) publishers.set(Number(port), { name, own: ours });
+    for (const [address, port] of published(ports)) {
+      publishers.set(port, { name, own: ours });
+      if (ours && !["127.0.0.1", "[::1]", "::1"].includes(address)) exposed.push(name);
+    }
   }
   for (const [list, kind, wanted] of [[volumes, "volume", VOLUME], [networks, "network", NETWORK]]) {
     const found = rows(list).find(([name]) => name === wanted);
     if (found && found[1] !== PROJECT) conflicts.push(`${kind} ${wanted}`);
   }
+  const exists = rows(volumes).some(([name]) => name === VOLUME);
+  const created = exists ? await docker("volume", "inspect", "--format", FORMATS.created, VOLUME) : null;
   if (conflicts.length > 0) {
     results.push(fail("Docker resources", `not created by the ${PROJECT} project but using its names: ${conflicts.join(", ")}`,
-      "Find out what created them and rename or move them yourself. Check for data you need before removing anything."));
+      "Do not delete them: a volume may hold your only copy of its data. Find out what created them first."));
+  } else if (exposed.length > 0) {
+    results.push(fail("Docker resources", `reachable from other computers, not only from this one: ${[...new Set(exposed)].join(", ")}`,
+      "Publish these containers' ports on 127.0.0.1 only."));
+  } else if (created && !created.ok) {
+    results.push(fail("Docker resources", "the database volume exists, but Docker could not describe it", "Run the Doctor again; restart Docker if this continues."));
   } else if (otherCheckout) {
     results.push(warn("Docker resources", `the ${PROJECT} containers were created from another checkout`, "Use that checkout, or stop its environment there first."));
   } else {
     results.push(pass("Docker resources", own > 0 ? `${own} ${PROJECT} container(s), no conflicts` : "no conflicts"));
   }
 
-  if (!rows(volumes).some(([name]) => name === VOLUME)) return done({ state: "absent" });
-  const created = await docker("volume", "inspect", "--format", FORMATS.created, VOLUME);
-  return done(created.ok ? { state: "present", createdAt: created.stdout.trim() } : undefined);
+  if (!created) return done({ state: "absent" });
+  return done(created.ok ? { state: "present", createdAt: created.stdout.trim() } : { state: "present" });
 }

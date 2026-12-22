@@ -46,9 +46,11 @@ Local: macOS arm64, Node.js 26.13.1, pnpm 9.15.9, Docker 29.3.1.
 | Check | Result |
 |---|---|
 | Tests first | the test files were written before `src/`; all failed on the missing modules |
-| `node --test` in `packages/dev-env` | 47 passed, 0 failed, 0 skipped |
+| `node --test` in `packages/dev-env` | 54 passed, 0 failed, 0 skipped |
 | `pnpm verify` (lint, typecheck, build, tests; all packages) | exit 0 |
-| Negative controls: 15 single-line faults in the checks, guards and redaction | 13 caught at first; the other 2 led to stronger tests; all 15 now caught |
+| Negative controls: single-line faults in the checks, guards and redaction | first set of 15: 13 caught at once, the other 2 led to stronger tests; after the reviews 12 more. All 27 caught |
+| Linux certificate tool in a disposable offline container (`aspnet:10.0.16-noble`, the tool of SDK 10.0.404) | without a certificate it reports `[]` and creates none; with a synthetic one it reports the fields the Doctor reads. No file left behind; only the timestamp of `/tmp` changed |
+| pnpm 12.26.0 `--version` in a folder that pins 9.15.9 | without the guards it installs a pnpm into the home directory; with the Doctor's guards nothing is written |
 | Machine state before and after a real run (containers, volumes, networks, Docker context, keychain list and files, temporary keychains, `~/.docrelay`, `~/.dotnet`, `~/.aspnet`, Node/.NET/Docker processes, Git status) | identical |
 | `DOCKER_HOST` set to a remote address with credentials | FAIL, not contacted, address not printed |
 | Duration | about 0.2 s |
@@ -79,9 +81,9 @@ Blocking: .NET SDK, HTTPS certificate
 ```
 
 **Not verified:**
-- the trusted and the Linux certificate paths with a real certificate: they are proven with synthetic tool output only,
-  because certificate trust may not be changed and no .NET 10 SDK for Linux was at hand;
-- a complete Doctor run on Linux: the Linux CI job runs the package's tests;
+- a real **trusted** certificate, on macOS or Linux: certificate trust may not be changed here. The trusted result is
+  proven with synthetic certificates and tool answers only;
+- a complete Doctor run on Linux: the Linux CI job runs the package's tests, including one start of the real command;
 - backend tests locally: the pinned SDK 10.0.405 is not installed; CI runs them.
 
 ## 5. Acceptance criteria
@@ -102,9 +104,33 @@ Blocking: .NET SDK, HTTPS certificate
 - Port 55470 is inside the range that macOS and Linux use for outgoing connections, so another program can occasionally
   hold it. The Doctor then reports it; T02 should expect it.
 - The Doctor checks the `dotnet` on `PATH` only.
+- `pnpm dev:doctor` itself: pnpm 10 and later may install the pinned pnpm before the Doctor starts (documented).
+
+**For the T02 design:**
+- Identify the database volume by a random label that is also in the manifest. Docker's `CreatedAt`, used now, may change
+  when Docker's data is migrated or restored; that would report a healthy environment as `damaged` (it fails safe).
+- Record the expected key files per directory. The Doctor only sees that a key directory is not empty.
+- Teach the Doctor to recognise T02's own Portal, Marketing and API processes; today they would count as port conflicts.
+- Compare Compose files correctly if more than one is used.
 
 ## 7. Reviews
-Pending.
+Round 1, base `6ff6a71`, head `c82ebab`: `code-reviewer` (Sonnet) and `security-reviewer` (session model). No Blocker.
+
+| Finding | Severity | Resolution |
+|---|---|---|
+| The macOS path from keychain answers to the trust decision had no test | Major (code) | Confirmed by a fault that no test caught. Fixed: synthetic public certificates drive the whole path |
+| A volume that Docker lists but cannot describe, without saved secrets, ended as `READY` with a warning | Major (security) | Confirmed. Fixed: it stays "present", the failed query is a FAIL, and the state is `damaged` |
+| `pnpm --version` may install another version | Minor (both) | The guard already worked with pnpm 12.26.0; names for newer versions and a closed registry added |
+| Certificates from .NET 8 would pass although .NET 10 rejects them | Minor (security) | Confirmed in the ASP.NET Core sources (minimum 4, .NET 8 writes 2). Fixed |
+| Own containers published on all interfaces passed | Minor (security) | Fixed: FAIL |
+| Hidden files counted as keys | Minor (security) | Fixed; the exact file list is for T02 |
+| Advice for a foreign volume mentioned removing | Minor (security) | Fixed: "Do not delete them" |
+| On macOS the Doctor recommended the check command that leaves key material behind | Minor (security) | Fixed |
+| `Admission__*`, `Kestrel__*` and `*_PORTS` variables not reported | Minor (both) | Fixed |
+| A switched Docker context looks like a damaged environment | Minor (code) | Remediation and documentation name the context first |
+| "Never reads the key" was too broad for Linux | Minor (code) | Wording narrowed; behaviour verified in a container |
+| `CreatedAt` as volume identity | Minor (security) | Deferred to the T02 design (section 6) |
+| Nits: `PATH` with `node_modules/.bin`, writable parent directories, invisible characters, import guard, `.DS_Store` | Nit | Fixed. URL passwords containing `@` or `/` are only partly redacted; no check prints URLs |
 
 ## 8. CI
 Pending.
