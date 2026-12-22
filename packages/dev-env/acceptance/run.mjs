@@ -49,6 +49,14 @@ async function watchMemory() {
 }
 const marker = `Marker ${randomUUID().slice(0, 8)}`;
 const markerThere = () => stage.sql(`SELECT count(*) FROM workspace.workspaces WHERE name = '${marker}'`) === "1";
+const harvested = new Map(); // logs and edge keys of every run: old run folders are removed while the suite goes on
+function harvest() {
+  for (const run of readdirSync(stage.places.run)) {
+    const folder = join(stage.places.run, run, "logs"), key = join(stage.places.run, run, "config", "edge-key");
+    if (existsSync(key)) observed.add(readFileSync(key, "utf8"));
+    if (existsSync(folder)) for (const file of readdirSync(folder)) harvested.set(`${run}/${file}`, readFileSync(join(folder, file), "utf8"));
+  }
+}
 const inPage = (page, method, path, { body, csrf = true } = {}) => page.evaluate(async ({ method, path, body, csrf, key }) => {
   const token = csrf ? (await (await fetch("/api/v1/auth/csrf")).json()).token : null;
   const r = await fetch(path, { method, headers: { Accept: "application/json", ...(token ? { "X-CSRF-Token": token } : {}), ...(body ? { "Content-Type": "application/json", "Idempotency-Key": key } : {}) }, body: body ? JSON.stringify(body) : undefined });
@@ -136,6 +144,7 @@ try {
       await visible(page.getByRole("heading", { level: 1 }));
     }
     assert.equal(new URL((await page.goto(`${PORTAL}/`)).url()).origin, PORTAL); // the redirect stays on the edge
+    assert.equal((await page.goto(`${PORTAL}/de/login`)).status(), 404); // rewritten by the Portal: its own page, no 403 or 502
     await page.close();
   });
 
@@ -146,9 +155,9 @@ try {
     await check("A4", `workspace, Worker processing and Templates (${locale})`, async () => {
       const name = locale === "tr" ? marker : `Studio ${randomUUID().slice(0, 8)}`;
       workspaceId = await createWorkspace(page, locale, name);
-      const field = { fieldKey: "f_0123456789ab", position: 0, type: "short_text", label: "Tax number", isRequired: true, config: { schemaVersion: 1 } };
+      const field = { fieldKey: "f_0123456789ab", position: 0, type: "short_text", label: "Tax number", isRequired: true, config: { schemaVersion: 1, minLength: 1, maxLength: 120 } };
       const created = await inPage(page, "POST", `/api/v1/workspaces/${workspaceId}/templates`, { body: { name: "Synthetic template", fields: [field] } });
-      assert.ok(created.status !== 503 && created.status < 500, `Templates answered ${created.status}`);
+      assert.equal(created.status, 201, "Templates needs the development configuration of the API"); // 503 without it
       const began = Date.now();
       await until(async () => { await page.goto(`${PORTAL}/${locale}/w/${workspaceId}/activity`); return page.locator('[data-activity-row][data-action="workspace.created"]').first().isVisible({ timeout: 2_000 }).catch(() => false); }, "audit entry written by the Worker", 90_000, 1_000);
       return `audit entry visible after ${((Date.now() - began) / 1000).toFixed(0)} s, Templates ${created.status}`;
@@ -201,7 +210,8 @@ try {
         writeFileSync(source, original);
         await visible(tab.getByText(title, { exact: true }));
         const key = readFileSync(join(stage.places.run, String(stage.number()), "config", "edge-key"), "utf8");
-        assert.ok(frames.every((f) => f.includes("/_next/") || f.includes("101")) && !frames.join().includes(key) && !frames.join().toLowerCase().includes(GUARD_HEADER));
+        assert.match(frames.join(), /"status":101/);
+        assert.ok(!frames.join().includes(key) && !frames.join().toLowerCase().includes(GUARD_HEADER));
         await tab.close();
       });
       await check("A3", "sign-out ends the session; the old cookie is refused", async () => {
@@ -239,6 +249,7 @@ try {
   const kept = () => [fingerprintTree(join(stage.places.state, "api-keys")), fingerprintTree(join(stage.places.state, "outbound-keys")), JSON.stringify(stage.secrets())].join();
   const signedIn = async () => (await session.page.request.get(`${PORTAL}/api/v1/auth/session`)).status();
   await check("A7", "stop and start: data, session, secrets and keys stay; the build is reused", async () => {
+    harvest();
     assert.ok(markerThere());
     assert.equal(await signedIn(), 200);
     const saved = kept(), old = stage.file("run.json");
@@ -264,6 +275,7 @@ try {
   const crash = async (title, action) => check("A9", title, async () => {
     const volume = docker("volume", "inspect", "-f", "{{.CreatedAt}} {{json .Labels}}", instance.volume), saved = kept();
     await action();
+    harvest();
     assert.deepEqual(await stage.processes(), []);
     running = await stage.start();
     assert.ok(markerThere());
@@ -326,12 +338,13 @@ try {
   });
 
   await check("A12", "no secret in output, logs, arguments, environments, pages or build files; no keychain file", async () => {
+    harvest();
     const number = String(stage.number()), key = readFileSync(join(stage.places.run, number, "config", "edge-key"), "utf8"), values = [...secretValues(stage.secrets()), key, ...observed].filter((v) => v.length > 8);
     const forms = values.flatMap((v) => [v, encodeURIComponent(v), Buffer.from(v).toString("base64")]), leaks = [];
     const scan = (what, text) => { if (forms.some((f) => text.includes(f))) leaks.push(what); };
     for (const [i, it] of stage.outputs.entries()) scan(`output ${i}`, it.output);
-    let logs = 0;
-    for (const run of readdirSync(stage.places.run)) { const folder = join(stage.places.run, run, "logs"); if (existsSync(folder)) for (const file of readdirSync(folder)) { logs += 1; scan(`${run}/${file}`, readFileSync(join(folder, file), "utf8")); } }
+    for (const [name, text] of harvested) scan(name, text);
+    assert.ok([...harvested.keys()].some((name) => name.startsWith("1/")), "the logs of the registrations are included");
     for (const pid of await stage.processes()) scan(`process ${pid}`, execFileSync("ps", ["eww", "-o", "command=", "-p", String(pid)], { encoding: "utf8" }));
     const page = await browser.newPage(), seen = [];
     page.on("response", async (r) => seen.push([r.url(), JSON.stringify(await r.allHeaders().catch(() => ({}))), await r.text().catch(() => "")]));
@@ -344,7 +357,7 @@ try {
     scan("control", `x ${key} y`); assert.equal(leaks.length, 1); // control
     assert.deepEqual((await surroundings(stage, [manual])).keychains, before.keychains);
     await page.close();
-    return `${logs} logs, ${seen.length} responses, ${built} build files`;
+    return `${harvested.size} logs, ${seen.length} responses, ${built} build files`;
   });
 
   await check("A8", "stop twice", async () => { assert.equal(await stage.stop(running), 0); const again = stage.command("stop"); assert.equal(await again.exit, 0); assert.match(again.output, /Nothing runs/); assert.equal(await stage.command("status").exit, 3); });

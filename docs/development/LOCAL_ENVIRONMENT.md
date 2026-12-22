@@ -31,14 +31,89 @@ dotnet --version && dotnet --list-runtimes
 ./tests/DocRelay.UnitTests/bin/Release/net10.0/DocRelay.UnitTests --help | head -1   # expect "64-bit .NET 10.0.16"
 ```
 
+## One command: `pnpm dev`
+```sh
+pnpm dev          # start everything and keep it running; Ctrl+C stops it
+pnpm dev:status   # what runs (from another terminal)
+pnpm dev:stop     # stop it (from another terminal, or after a crash)
+pnpm dev:doctor   # check this computer, read-only
+```
+It starts PostgreSQL and Mailpit (Docker), builds and starts the API and the Worker, applies pending migrations, and starts the Portal, its
+HTTPS edge and Marketing. "Ready" is printed only after real checks: rendered pages, the CSRF chain through HTTPS, database sessions of this
+run and the Worker's own evidence.
+
+| Service | Address |
+|---|---|
+| Portal | `https://localhost:3443` (only this address; there is no HTTP version) |
+| Marketing | `http://localhost:3401` |
+| Emails (Mailpit) | `http://127.0.0.1:18470` |
+| API | `http://127.0.0.1:5480` |
+| PostgreSQL / SMTP | `127.0.0.1:55470` / `127.0.0.1:11470` |
+
+- **Before the first start:** the tools above, `pnpm install --frozen-lockfile`, a running Docker, and once `dotnet dev-certs https --trust`. The certificate must be
+  fully trusted; partial or unknown trust stops the start. No command creates, trusts or changes a certificate.
+- **Commands take no options.** Exit codes: `pnpm dev` and `dev:stop` 0 success, 1 failure, 2 usage or internal error; `dev:status` 0 ready, 1 starting,
+  stopping or degraded, 2 usage or internal error, 3 stopped.
+- **Changes:** Portal and Marketing reload by themselves. After a C# change, stop and start again; unchanged builds are reused.
+- **Registration** works with synthetic documents and Mailpit. `/{locale}/e2e-fixtures/error` is a page that fails on purpose. No user is created for you.
+- **Several checkouts** share this one environment; only one can run it at a time. A database that a newer branch migrated is refused by an older one.
+- **A manual environment** (below) keeps running beside it: other project, ports, volume, keys and user secrets. Open manual portals on `127.0.0.1`, not on
+  `localhost`: browsers share cookies between ports of the same host name.
+- **Logs** are in `~/.docrelay/dev/default.run/<n>/logs`, readable only by you. Port 3444 is internal and answers nobody but the HTTPS edge.
+
+### Where your data is
+| Place | Content | Lost if removed |
+|---|---|---|
+| Docker volume `docrelay-dev_postgres-data` | the database | all data |
+| `~/.docrelay/dev/default` | generated passwords and keys that belong to exactly this volume | access to the data, sessions, two-step verification |
+| `~/.docrelay/dev/default.run`, `default.build` | logs, build output | nothing |
+
+**Identity and content are two things.** The label `com.docrelay.dev.instance` proves only that a volume belongs to the saved state. The data survives because
+of how the volume is used:
+- `pnpm dev` creates the volume once, outside Compose (`external`). Compose neither creates nor removes it.
+- `pnpm dev:stop`, Ctrl+C, crashes, restarts, `docker compose stop`, `down` and even `down -v` for the project `docrelay-dev` leave it and its content in place. The
+  acceptance suite proves this with a marker record on a throwaway instance.
+- It is **not** protected against `docker volume rm`, `docker volume prune -a`, resetting Docker Desktop, or statements you run in the database.
+- Mailpit keeps no data: its inbox is empty after the container is recreated.
+
+A backup is the state directory **and** the volume, both taken while the environment is stopped.
+
+### Recovery
+When `pnpm dev` finds state that does not fit together, it stops before changing anything. Nothing is repaired, reset or deleted automatically.
+- **"accessible to" or "can be changed by other users":** run the `chmod` that is shown.
+- **"secrets are missing", "not the one these secrets were saved for", "volume is missing", "key … is missing":** first check `docker context ls`; another context has
+  other volumes. Then restore `~/.docrelay/dev/default` or the volume from your backup.
+- **"The saved password of docrelay_x is not the one in the database" or "has no password yet":** set the saved one again. Start only PostgreSQL with
+  `docker start docrelay-dev-postgres-1`, look up the role in `~/.docrelay/dev/default/secrets.json`, and enter that value at the prompt of:
+  ```sh
+  docker exec -it docrelay-dev-postgres-1 psql -U docrelay_admin -d docrelay -c '\password docrelay_app'
+  ```
+- **"queued emails, but the key that protects them is missing":** without a backup of `outbound-keys` those emails cannot be sent any more. Start over, or ask in the
+  team before you change the table.
+- **Start over (this deletes the development database for good):** only when you no longer need its data.
+  ```sh
+  pnpm dev:stop
+  docker rm docrelay-dev-postgres-1 docrelay-dev-mailpit-1
+  docker volume rm docrelay-dev_postgres-data
+  mv ~/.docrelay/dev/default ~/.docrelay/dev/default.old
+  ```
+- **"could not be proven to be ours":** processes of a crashed run whose identity is uncertain are never stopped for you. Look at them by their id.
+
+### Security limits of the local environment
+Local development with synthetic data only. None of this is acceptable for a shared or production environment.
+- **Port 3444 (Portal, internal)** refuses every request without the key that only the HTTPS edge has. The key is new for each run and stands in a file that only you can read.
+- **Port 5480 (API) accepts forwarded headers from any program on this computer** (`X-Forwarded-Proto`, `X-Forwarded-For`), because `127.0.0.1` is its known proxy. Such a program can use
+  the anonymous operations; signed-in operations still need valid credentials, CSRF token and origin. Accepted by the owner for local development only (DEVX-01-T02, O6).
+- **Programs that run as you** can read the key file, the saved secrets and the memory of these processes. Nothing here isolates against them.
+- **On a computer with several users,** another user could listen on port 3444 during the short moment in which Next.js restarts its server, and would then receive what the edge forwards.
+
 ## Doctor: check this computer (read-only)
 ```sh
 pnpm dev:doctor
 ```
-It checks whether this computer can run the planned one-command environment (`docrelay-dev`, DEVX-01): toolchain,
-dependencies, configuration, Docker, reserved ports, HTTPS certificate and saved local state. The one-command start
-itself (DEVX-01-T02) does not exist yet; until then use the manual steps below. A blocking result here does not mean
-that a manual environment is broken.
+It checks whether this computer can run `pnpm dev`: toolchain, dependencies, configuration, Docker, reserved ports, HTTPS
+certificate and saved local state. `pnpm dev` runs the same checks first. A blocking result here does not mean that a manual
+environment is broken.
 
 If pnpm refuses to run anything because the Node.js or pnpm version is wrong, start it directly:
 `node packages/dev-env/src/cli.mjs`. This is also the strictly read-only start with another pnpm version: pnpm 10 and
@@ -53,17 +128,17 @@ later can install the pinned pnpm by themselves before any script, including thi
 Exit codes: 0 ready (warnings allowed), 1 at least one blocking issue (pnpm then also prints `ELIFECYCLE`), 2 usage error
 or the Doctor itself failed.
 
-**It never changes anything.** It starts, stops, installs, creates and deletes nothing, opens no
-secret file of the environment and prints no value of a variable or file. It contacts a Docker engine only through a local socket; any other endpoint is reported and
-not contacted. To test a port it opens a loopback connection and briefly binds the port, then releases it.
+**It never changes anything.** It starts, stops, installs, creates and deletes nothing, opens no secret file of the
+environment and prints no value of a variable or file. It contacts a Docker engine only through a local socket; any other
+endpoint is reported and not contacted. To test a port it opens a loopback connection and briefly binds the port, then releases it.
 
-**HTTPS certificate.** The future portal address is `https://localhost:3443`, without an HTTP fallback. If the certificate
-is missing, expired or untrusted, run `dotnet dev-certs https --trust` once yourself. The Doctor never does it.
+**HTTPS certificate.** If the certificate is missing, expired or untrusted, run `dotnet dev-certs https --trust` once yourself. The Doctor never does it.
 - On macOS, `dotnet dev-certs https --check` can leave a temporary keychain file with a copy of the certificate's key in
   `$TMPDIR`. The Doctor uses macOS's own `security` queries instead, which read only public data.
 - On Linux, the Doctor starts the SDK's own certificate tool in report-only mode. That tool opens the certificate store,
   including the key, in its own memory; the Doctor receives only the report.
-- On Linux, trust depends on OpenSSL and each browser's store. "Only some programs trust it" is therefore a warning.
+- On Linux, trust depends on OpenSSL and each browser's store. "Only some programs trust it" is a warning here,
+  but `pnpm dev` needs full trust.
 
 **Environment** (saved state in `~/.docrelay/dev/default`, compared with the volume `docrelay-dev_postgres-data`):
 
@@ -78,10 +153,11 @@ is missing, expired or untrusted, run `dotnet dev-certs https --trust` once your
 A different Docker context has different volumes: if you use several, check `docker context ls` first.
 
 For `damaged`, **delete nothing**: the volume may hold the only copy of your data, and the state the only copy of its
-passwords and keys. If only permissions are wrong, restore them (`0700` for directories, `0600` for files). Otherwise
-restore the state directory from a backup. DEVX-01-T02 will document the remaining recovery steps.
+passwords and keys. See [Recovery](#recovery).
 
-## PostgreSQL
+## Manual environment: PostgreSQL
+The sections below describe the single parts. You need them for a second, manual environment or to understand `pnpm dev`.
+
 ```sh
 cp infra/docker/local.env.example infra/docker/local.env   # git-ignored; set a local-only password
 docker compose -f infra/docker/compose.yaml --env-file infra/docker/local.env up -d --wait
@@ -521,5 +597,5 @@ dotnet test --solution DocRelay.slnx -c Release --no-build
 | PostgreSQL | 5432 (loopback) |
 | Mailpit SMTP / inbox (compose, development and tests only) | 1025 / 8025 (loopback; `DOCRELAY_SMTP_PORT`, `DOCRELAY_MAILPIT_PORT`) |
 
-Reserved for the one-command environment (DEVX-01, loopback only), beside any manual environment above: Portal 3443
-(HTTPS), Marketing 3401, API 5480, PostgreSQL 55470, Mailpit SMTP / inbox 11470 / 18470.
+`pnpm dev` uses its own ports, all on loopback, beside any manual environment above: Portal 3443 (HTTPS) and 3444 (internal),
+Marketing 3401, API 5480, PostgreSQL 55470, Mailpit SMTP / inbox 11470 / 18470.
