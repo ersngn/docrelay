@@ -892,7 +892,7 @@ tests and this note only. Machine: owner's Mac (arm64, 16 GB), macOS, Node.js 26
 | AC6, AC7 | met | C1, L1–L5, P1–P12, `ownership.test.mjs`, `stopping.test.mjs`, A9, A11 |
 | AC8 | met | A12, GU10, GU14, X1 |
 | AC9 | met | §5.1; all seven requirements have the tests named there |
-| AC10 | **met except E6 and A13** | 14.4. E6 is not met: existing Portal defect, accepted by the owner (13.4). A13 (Safari) is open: the owner's manual check |
+| AC10 | **met except E6** | 14.4. **E6 is not met:** existing Portal defect, deferred by the owner to PORTAL-FIX-01 (13.4). A13 (Safari sign-in): **PASS**, manual check done and reported by the owner on 2026-12-22 |
 
 ### 14.2 Automated tests
 - **220 tests in `packages/dev-env`: 219 passed, 0 failed, 1 skipped** (P12, for Linux only; CI runs it). One other test runs on macOS only: "a group number is no proof any more". All 79 rows of section 7 for automated tests have at least one test that carries the row's id.
@@ -937,6 +937,7 @@ Complete run on the delivered code, on a disposable instance with its own projec
 | A9 | supervisor killed; host killed; both killed; Portal silent for 60 s; database container stopped: marker, session, keys and volume unchanged after each |
 | A10 | eight broken states refused without any change; the volume and its content survive `docker compose down -v`; a lost volume is reported, not replaced (disposable instance only) |
 | A12 | no secret, key, emailed token or cookie in output, logs, arguments, environments, pages, scripts or build files |
+| A13 | **PASS:** sign-in with Safari on the owner's Mac. Done by hand by the owner and reported on 2026-12-22; not part of the suite and not observed by the implementer |
 | A11 | all other containers, volumes, networks and listeners, user secrets, certificates and `~/.docrelay` unchanged |
 
 **Volume identity and content are proven separately:** identity by label and creation time, content by a marker workspace that is read back from the database after every restart, crash and Compose command.
@@ -1020,9 +1021,9 @@ Findings that mattered, all fixed:
 SIGKILL. It was in the code since the first version. Fixed in `8dd78df`: without a fresh list nothing is signalled.
 
 ### 14.7 Open points and known limits
-**For the owner to accept or schedule:**
-- **E6 / PORTAL-FIX-01** (13.4).
-- **A13:** sign in once with Safari.
+**Deferred:** E6 stays **not met** until PORTAL-FIX-01, which needs its own authorization (13.4).
+
+**Accepted by the owner on 2026-12-22, for local development only.** This is no acceptance for a shared or production environment:
 - A lock file that somebody deletes by hand while a newer one exists is not noticed.
 - Docker commands other than `up` are not in the run's record. They are short, but the supervisor enforces their time limit: after its crash one can go on until it ends by itself or its container stops.
 - After a start without any records of earlier runs, a leftover process that has neither a port nor a database session stays unnoticed, and a later stop can say "Stopped.". The start prints a note about it.
@@ -1031,11 +1032,11 @@ SIGKILL. It was in the code since the first version. Fixed in `8dd78df`: without
   later `dev:stop` that finds everything ended can exit 0.
 - If the process list fails for several seconds, "Had to be killed" can name a process that was in fact left alone; the exit code is 1 and the final look is right.
 
-**Accepted limits** (guide, "Security limits of the local environment"): forwarded headers on port 5480 (O6, local development only, no acceptance for a shared or production environment); programs of the same
+**Further limits, covered by the same acceptance** (guide, "Security limits of the local environment"): forwarded headers on port 5480 (O6, local development only, no acceptance for a shared or production environment); programs of the same
 user; takeover of port 3444 during a restart of Next.js on a shared computer, now including the key without browser activity (13.1). Mailpit has no login, so on a shared computer every
 local user can read the synthetic emails with their links; it is the same in the manual environment.
 
-**Not verified:** a real second Docker engine (simulated; the real run used another selection in the terminal); Linux beyond the automated tests in CI; Safari.
+**Not verified:** a real second Docker engine (simulated; the real run used another selection in the terminal); Linux beyond the automated tests in CI.
 
 ### 14.8 Incident during verification
 At 16:15 on 2026-12-22 an acceptance run, together with other work on an already 98 % full disk, used up the free space. Docker Desktop's virtual machine crashed and all containers stopped. The owner chose that it
@@ -1047,13 +1048,13 @@ should be restarted; its normal quit hung, so the remaining Docker process was e
 ### 14.9 Measurement (`DEVELOPMENT_WORKFLOW.md` §10)
 | | |
 |---|---|
-| Owner interactions | 8: design instruction; approval of revision 3 with conditions; answer on port 3444 (new design round); approval of revision 4; Docker restart; decisions after review round 3; decisions after round 4; owner prerequisites (SDK, certificate) |
+| Owner interactions | 9: design instruction; approval of revision 3 with conditions; answer on port 3444 (new design round); approval of revision 4; Docker restart; decisions after review round 3; decisions after round 4; owner prerequisites (SDK, certificate); acceptance of the open points and the Safari check |
 | Owner rounds that found a Blocker or Major | none so far |
 | Blockers and Majors before implementation | architect review: 10 Majors in round 1, none later |
 | Blockers and Majors after implementation | reviewers: 3 Blockers and 4 Majors in rounds 1–4 (counted once when both reported the same), none from round 5 on |
 | Duration | approval of revision 4 at 15:44, first version for review 16:12, delivered code 19:45 (2026-12-22, local time; includes about 80 minutes of waiting for decisions) |
 | Rework after the first version for review | 10 commits, 3 h 33 min |
-| CI | run #431 on `dd681a0`: failed, see 14.10; later results and the minutes are recorded in the pull request |
+| CI | three runs up to `e9cc377`, 108.7 job minutes: #431 failed (40.0), #432 (28.8) and #433 (39.9) passed; see 14.10 |
 
 Results from a single task are anecdotal.
 
@@ -1063,3 +1064,7 @@ Results from a single task are anecdotal.
   not the cause and is unchanged. The helpers now wait for the applications and for the complete output. To find every such test, all lifecycle files were run with applications that start 0.7 s late; that showed two more, also corrected.
 - **`AccountAdmissionTests.PC_1`**, one of 4,180 .NET tests: at one moment it counted one waiting database session instead of two (`AccountAdmissionTests.cs:239`). This work changes no file below `src/`, `tests/` or `infra/`. No earlier run with this
   failure was found among those looked at. The cause is **not proven**; the test was not changed. If it recurs, it needs its own investigation.
+
+**Runs #432 and #433** (`e9cc377`): all jobs and the CI gate passed; #433 ran because the pull request was marked ready. `packages/dev-env` on Linux: 220 tests, 219 passed, 1 skipped (macOS only). `AccountAdmissionTests.PC_1` passed in both without a change.
+
+The commit that records the owner's acceptance changes this file only. Its own CI result is in the pull request.
