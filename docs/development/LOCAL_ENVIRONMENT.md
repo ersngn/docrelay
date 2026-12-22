@@ -59,7 +59,8 @@ run and the Worker's own evidence.
 - **Several checkouts** share this one environment; only one can run it at a time. A database that a newer branch migrated is refused by an older one.
 - **A manual environment** (below) keeps running beside it: other project, ports, volume, keys and user secrets. Open manual portals on `127.0.0.1`, not on
   `localhost`: browsers share cookies between ports of the same host name.
-- **Logs** are in `~/.docrelay/dev/default.run/<n>/logs`, readable only by you. Port 3444 is internal and answers nobody but the HTTPS edge.
+- **Logs** are in `~/.docrelay/dev/default.run/<n>/logs`, readable only by you. Port 3444 is internal; do not use it.
+- **Disk space:** less than 3 GB free stops the start, less than 10 GB is a warning. A full disk can crash Docker with all its containers.
 
 ### Where your data is
 | Place | Content | Lost if removed |
@@ -79,7 +80,8 @@ of how the volume is used:
 A backup is the state directory **and** the volume, both taken while the environment is stopped.
 
 ### Recovery
-When `pnpm dev` finds state that does not fit together, it stops before changing anything. Nothing is repaired, reset or deleted automatically.
+When `pnpm dev` finds state that does not fit together, it stops. Everything that can refuse an existing database is checked before anything in
+it is changed. Nothing is reset or deleted automatically.
 - **"accessible to" or "can be changed by other users":** run the `chmod` that is shown.
 - **"secrets are missing", "not the one these secrets were saved for", "volume is missing", "key … is missing":** first check `docker context ls`; another context has
   other volumes. Then restore `~/.docrelay/dev/default` or the volume from your backup.
@@ -88,6 +90,12 @@ When `pnpm dev` finds state that does not fit together, it stops before changing
   ```sh
   docker exec -it docrelay-dev-postgres-1 psql -U docrelay_admin -d docrelay -c '\password docrelay_app'
   ```
+- **"its database is missing: its first setup was interrupted":** the volume was never finished and holds no data. Start over (below).
+- **"has no role docrelay_x" or "has more rights than it should":** run the role script again; it repairs roles and leaves passwords as they are:
+  ```sh
+  docker exec -i docrelay-dev-postgres-1 psql -U docrelay_admin -d docrelay -v ON_ERROR_STOP=1 -f - < infra/db/bootstrap-roles.sql
+  ```
+- **"containers of another saved state":** remove the containers with the command that is shown; the volume is not affected.
 - **"queued emails, but the key that protects them is missing":** without a backup of `outbound-keys` those emails cannot be sent any more. Start over, or ask in the
   team before you change the table.
 - **Start over (this deletes the development database for good):** only when you no longer need its data.
@@ -97,15 +105,20 @@ When `pnpm dev` finds state that does not fit together, it stops before changing
   docker volume rm docrelay-dev_postgres-data
   mv ~/.docrelay/dev/default ~/.docrelay/dev/default.old
   ```
+  `default.old` still holds the old passwords and keys. Delete it when you are sure that you do not need it.
 - **"could not be proven to be ours":** processes of a crashed run whose identity is uncertain are never stopped for you. Look at them by their id.
 
 ### Security limits of the local environment
 Local development with synthetic data only. None of this is acceptable for a shared or production environment.
-- **Port 3444 (Portal, internal)** refuses every request without the key that only the HTTPS edge has. The key is new for each run and stands in a file that only you can read.
+- **Port 3444 (Portal, internal)** refuses requests without a key that the HTTPS edge and the Portal's server process share. The key is new for each run and stands in a
+  file that only you can read. `pnpm dev` proves the refusal at the start and then every 15 seconds: if the protection were ever lost, the port could answer until the next check,
+  which then stops the environment. It also stops when the check gets no answer for about a minute.
 - **Port 5480 (API) accepts forwarded headers from any program on this computer** (`X-Forwarded-Proto`, `X-Forwarded-For`), because `127.0.0.1` is its known proxy. Such a program can use
   the anonymous operations; signed-in operations still need valid credentials, CSRF token and origin. Accepted by the owner for local development only (DEVX-01-T02, O6).
 - **Programs that run as you** can read the key file, the saved secrets and the memory of these processes. Nothing here isolates against them.
-- **On a computer with several users,** another user could listen on port 3444 during the short moment in which Next.js restarts its server, and would then receive what the edge forwards.
+- **On a computer with several users,** another user could listen on port 3444 during the short moment in which Next.js restarts its server, and would then
+  receive what the edge forwards: the edge key, session cookies and submitted passwords.
+- **The database administrator's password** is visible to you through `docker inspect`, because the PostgreSQL image takes it as a variable.
 
 ## Doctor: check this computer (read-only)
 ```sh
