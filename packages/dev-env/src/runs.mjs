@@ -57,8 +57,11 @@ export function latestRun(places, table) {
   }
 }
 
+/** Every run with a record, newest first. A record that another command closed and removed in this moment is none, not a damaged one. */
+export const allRuns = (places, table) => lockNumbers(places).map((n) => describeRun(places, n, table)).filter((run) => run.lock || existsSync(join(places.run, `lock.${run.number}`)));
+
 /** Runs that ended without releasing their record, newest first: something of them may still be there. */
-export const crashedRuns = (places, table) => (table ? lockNumbers(places).map((n) => describeRun(places, n, table)).filter((run) => run.state === "dead") : []);
+export const crashedRuns = (places, table) => (table ? allRuns(places, table).filter((run) => run.state === "dead") : []);
 
 /** `damaged`: the record cannot be trusted to name everything the run owns. */
 export function describeRun(places, number, table) {

@@ -9,6 +9,8 @@ import { startHost } from "../src/host-client.mjs";
 import { isAlive, processTable } from "../src/identity.mjs";
 import { lookAtTarget, resolveOwnership } from "../src/outcome.mjs";
 import { createReader } from "../src/reader.mjs";
+import { allRuns } from "../src/runs.mjs";
+import { isLastingWriteProblem, writeAdvice } from "../src/write.mjs";
 import { run } from "../src/run.mjs";
 import { INSTANCE } from "./fake-engine.mjs";
 import { fail, fakeRun, reply } from "./helpers.mjs";
@@ -218,6 +220,79 @@ test("a process host that hangs is ended after its limit, and its applications a
   assert.deepEqual([await w.alive(), isAlive(w.host(), await table()), w.read().up], [[], false, false]);
 });
 
+test("a process host that hangs without its supervisor is ended by dev:stop, and its applications as well", async (t) => {
+  const w = createWorld(t, { limits: { otherRun: 700, stop: { edge: 300, web: 300, hosts: 300, orphans: 300 } } }), it = await w.ready(), host = w.host();
+  process.kill(host.pid, "SIGSTOP");
+  it.child.kill("SIGKILL");
+  await it.exit;
+  const stop = w.command("stop");
+  assert.equal(await stop.exit, 0, stop.output);
+  assert.match(stop.output, new RegExp(`process host \\(PID ${host.pid}\\) does not answer any more and is ended[\\s\\S]*Stopped\\. Your data stays`));
+  assert.deepEqual([await w.alive(), isAlive(host, await table()), w.read().up], [[], false, false]);
+});
+
+test("a record that another command closes while it is read is no damaged one", async (t) => {
+  const w = createWorld(t), it = await w.ready();
+  it.child.kill("SIGINT");
+  await it.exit;
+  const now = await table(), text = readFileSync(join(w.places.run, "lock.1"), "utf8");
+  let reads = 0;
+  writeFileSync(join(w.places.run, "lock.2"), text.replace('"run":1', '"run":2'));
+  const racing = { ...w.places, get run() { reads += 1; if (reads === 2) rmSync(join(w.places.run, "lock.2")); return w.places.run; } }; // after the listing
+  assert.deepEqual(allRuns(racing, now).map((run) => [run.number, run.damaged]), [[1, false]]);
+});
+
+test("a stop without its lock gives way to a start that began meanwhile, and then ends that one", async (t) => {
+  const w = createWorld(t, { apps: { worker: { ignoreTerm: true } }, limits: { recovery: 2_500 } }), it = await w.ready();
+  await crashBoth(w, it);
+  w.fullDisk(true);
+  const stop = w.command("stop");
+  await until(() => /No file can be written/.test(stop.output) && w.events().includes("api stopped"), "stop at work without the lock");
+  w.set({ apps: {} });
+  w.fullDisk(false);
+  const start = w.command("start");
+  const code = await stop.exit;
+  await start.exit;
+  assert.match(stop.output, /Stopping the DocRelay development environment/, stop.output); // it followed the new run
+  assert.ok([0, 1].includes(code));
+  assert.match(stop.output, SAYS_STOPPED);
+  assert.deepEqual([await w.alive(), w.read().up], [[], false]); // true when it was said
+  await cleanEnd(w);
+});
+
+test("configuration files that cannot be removed keep the record open until they are", async (t) => {
+  const w = createWorld(t), it = await w.ready(), folder = join(w.places.run, "1", "config");
+  t.after(() => { if (existsSync(folder)) chmodSync(folder, 0o700); });
+  chmodSync(folder, 0o500);
+  it.child.kill("SIGINT");
+  assert.equal(await it.exit, 1);
+  assert.match(it.output, /could not be removed; the next command tries again[\s\S]*Stopped\.[^\n]*\nThe run's record could not be closed/);
+  assert.equal(record(w).released, false);
+  assert.equal(await w.command("stop").exit, 1); // still not possible
+  chmodSync(folder, 0o700);
+  await cleanEnd(w);
+  assert.equal(existsSync(folder), false);
+});
+
+test("a start without the records of earlier runs says so", async (t) => {
+  const w = createWorld(t), it = await w.ready();
+  assert.doesNotMatch(it.output, /records of earlier runs/);
+  it.child.kill("SIGINT");
+  await it.exit;
+  rmSync(w.places.run, { recursive: true });
+  const again = await w.ready();
+  assert.match(again.output, /Note: The records of earlier runs are missing/);
+  again.child.kill("SIGINT");
+  assert.equal(await again.exit, 0);
+});
+
+test("which write problems concern every start as well, and what helps", () => {
+  assert.deepEqual(["ENOSPC", "EROFS", "EACCES", "EMFILE", "EIO"].map((code) => isLastingWriteProblem({ code })), [true, true, true, false, false]);
+  assert.match(writeAdvice({ code: "ENOSPC" }), /disk space/);
+  assert.match(writeAdvice({ code: "EACCES" }), /permissions/);
+  assert.doesNotMatch(writeAdvice({ code: "EMFILE" }), /disk space|permissions/);
+});
+
 test("the recorded engine is asked directly; a remote or empty answer establishes nothing", async () => {
   const id = OTHER_ID, target = { endpoint: "unix:///recorded.sock", engineId: "ENGINE-1", instanceId: id, volume: "closed" };
   const look = async (overrides, change = {}) => {
@@ -339,6 +414,16 @@ test("the process host: no program runs without a saved identity, and a failed w
   assert.deepEqual(await host.stop(["four"], 400), ["four"]);
   assert.ok(!(await processTable({ platform: process.platform, run })).has(stubborn.leader.pid));
   assert.deepEqual(w.json(join(directory, "processes.json")).children, {});
+  // A helper that was recorded and then moved to its own session is still ours.
+  const helper = join(w.dir, "helper"), script = `import os,time;open(${JSON.stringify(helper)},"w").write(str(os.getpid()));time.sleep(1.2);os.setsid();open(${JSON.stringify(helper)}+"-moved","w");time.sleep(60)`;
+  const wanderer = await host.start({ name: "five", ...service, env: { PATH: process.env.PATH }, args: ["-e", `require('child_process').spawn("python3",["-c",${JSON.stringify(script)}],{stdio:"ignore"});setInterval(()=>{},1e3)`] });
+  const pid = Number(await until(() => existsSync(helper) && readFileSync(helper, "utf8"), "helper"));
+  await host.refresh();
+  assert.ok(w.json(join(directory, "processes.json")).children.five.members.some((m) => m.pid === pid));
+  await until(() => existsSync(`${helper}-moved`), "moved");
+  assert.notEqual((await table()).get(pid).pgid, wanderer.leader.pid);
+  await host.stop(["five"], 2_000);
+  assert.ok(!(await table()).has(pid));
   await host.close();
 });
 

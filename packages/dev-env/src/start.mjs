@@ -17,7 +17,7 @@ import { generateSecrets, readSecrets, secretValues, writeConfiguration } from "
 import { belongs, GUIDE, locations } from "./settings.mjs";
 import { findKeyFiles, KEY_DIRECTORIES } from "./state.mjs";
 import { status } from "./status.mjs";
-import { createDirectoryAtomically, isWriteProblem, makeDirectory, removeAbandoned, removeDisposable, removeFinderFile, replaceFile, writeNew } from "./write.mjs";
+import { createDirectoryAtomically, isWriteProblem, makeDirectory, removeAbandoned, removeDisposable, removeFinderFile, replaceFile, writeAdvice, writeNew } from "./write.mjs";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const seconds = (ms) => `${(ms / 1000).toFixed(1)} s`;
@@ -48,7 +48,7 @@ async function takeLock({ ctx, places, engine, output, cancelled }) {
     if (cancelled()) { output.line("Cancelled. Nothing was started, and the previous run is still stopping: pnpm dev:status"); return { code: 1 }; }
     if (!waited) output.line("Waiting for the previous run to finish stopping ...");
     waited = true;
-    if (Date.now() >= end) { output.line("The previous run is still stopping. Try again in a moment."); return { code: 1 }; }
+    if (Date.now() >= end) { output.line("The previous run is still stopping. Try again in a moment, or run pnpm dev:stop."); return { code: 1 }; }
     await sleep(500);
   }
 }
@@ -150,9 +150,10 @@ class Session {
     killed.push(...this.orphans);
     await this.infrastructure?.idle(); // an interrupted Docker command ends within its own limit
     if (this.manifest) try { this.updateInventory(); } catch { output.line("The key files could not be checked while stopping."); }
-    try { removeDisposable(this.configuration, places.run); } catch { output.line("This run's configuration files could not be removed; the next command tries again."); }
+    let removed = true;
+    try { removeDisposable(this.configuration, places.run); } catch { removed = false; output.line("This run's configuration files could not be removed; the next command tries again."); }
     // A request to stop ends the containers, too. After a failure, containers that ran before this start stay as they were.
-    const end = await endOpenRuns({ engine, places, instance, uid: this.ctx.uid, run: this.lock.number, keepContainers: failed && !this.startedContainers, failed, killed });
+    const end = await endOpenRuns({ engine, places, instance, uid: this.ctx.uid, run: this.lock.number, keepContainers: failed && !this.startedContainers, failed, killed, close: removed });
     this.save({ phase: failed ? "failed" : end.state });
     this.closed = true;
     return end;
@@ -162,7 +163,7 @@ class Session {
 /** Every reason to end that is not a plain Stop or a request. */
 function asStop(error) {
   if (error instanceof Stop || error instanceof Interrupted) return error;
-  if (isWriteProblem(error)) return new Stop(`A file could not be written (${error.code}).`, "Free some disk space, then run pnpm dev again. Your data stays.");
+  if (isWriteProblem(error)) return new Stop(`A file could not be written (${error.code}).`, `${writeAdvice(error)} Then run pnpm dev again. Your data stays.`);
   return new Stop(`Unexpected ${error?.name ?? "error"}.`, "Run pnpm dev:doctor.");
 }
 
@@ -181,6 +182,8 @@ async function bringUp(session) {
   });
   const warnings = report.results.filter((r) => r.status === "WARN" && r !== report.state.result);
   for (const w of warnings) output.line(`  Note: ${w.label}: ${w.detail}`);
+  // Ports and database sessions are checked, but a leftover without either would stay unnoticed.
+  if (report.state.manifest && !session.record.reference) output.line(`  Note: The records of earlier runs are missing. Whether processes of them still run is not known; see "Recovery" in ${GUIDE}.`);
 
   const certificate = await session.step("Certificate", async () => {
     // The Doctor's exit code is not enough: this needs a certificate that is certainly trusted (no HTTP fallback).
@@ -190,7 +193,7 @@ async function bringUp(session) {
     return { certificate: file.path, fingerprint: report.certificate.fingerprint };
   });
 
-  const infrastructure = session.infrastructure = engine.infrastructure(report.docker.endpoint);
+  const infrastructure = session.infrastructure = engine.infrastructure(report.docker.endpoint, report.docker.engineId);
   session.manifest = report.state.kind === "stop" ? undefined : report.state.manifest ?? undefined;
 
   await session.step("Saved state", async () => {
@@ -342,6 +345,7 @@ async function bringUp(session) {
 
 /** Lets the edge forward for a while, or not at all (0). Returns false when a permission could not be saved; without a file the edge does not forward. */
 function setLease(session, until) {
+  session.permit = until;
   try { replaceFile(session.leaseFile, String(until)); return true; } catch { try { removeDisposable(session.leaseFile, session.places.run); } catch { /* the last one ends by itself within seconds */ } return until === 0; }
 }
 
@@ -385,7 +389,7 @@ async function proveGuard(session) {
 async function keepVerifying(session) {
   const { limits } = session.engine;
   while (!session.reason) {
-    await Promise.race([sleep(session.unprovenSince ? limits.guardRetry : limits.guard), session.over]);
+    await Promise.race([sleep(session.unprovenSince || session.permit - Date.now() < 2 * limits.guard ? limits.guardRetry : limits.guard), session.over]);
     if (!session.reason) await verifyGuard(session);
   }
 }
@@ -435,7 +439,7 @@ export async function start(ctx) {
     taken = await takeLock({ ctx, places, engine, output, cancelled: () => asked > 0 });
   } catch (error) {
     if (!isWriteProblem(error)) throw error;
-    output.line(`pnpm dev did not start: its folder cannot be written (${error.code}). Free some disk space. Nothing was changed.`);
+    output.line(`pnpm dev did not start: its folder cannot be written (${error.code}). ${writeAdvice(error)} Nothing was changed.`);
     return 1;
   }
   const { lock, code } = taken;

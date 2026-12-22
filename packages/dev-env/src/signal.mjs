@@ -20,9 +20,10 @@ export const signalRecorded = (recorded, table, signal) => recorded.pid > 1 && i
 
 /**
  * A recorded application after a crash. If its leader is proven, the whole group is ours, including members started after the
- * last refresh; otherwise only recorded members that still match, one by one. Returns whether anything was signalled.
+ * last refresh; recorded members elsewhere, or without a proven leader, are signalled one by one if they still match. Returns whether
+ * anything was signalled.
  */
 export function signalApplication({ leader, members }, table, signal) {
-  if (leader.pid > 1 && isAlive(leader, table) && table.get(leader.pid).pgid === leader.pid) return send(-leader.pid, signal);
-  return members.map((m) => signalRecorded(m, table, signal)).some(Boolean);
+  const proven = leader.pid > 1 && isAlive(leader, table) && table.get(leader.pid).pgid === leader.pid, group = proven && send(-leader.pid, signal);
+  return members.filter((m) => !proven || table.get(m.pid)?.pgid !== leader.pid).map((m) => signalRecorded(m, table, signal)).some(Boolean) || group;
 }

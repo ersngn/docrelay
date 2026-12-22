@@ -9,7 +9,7 @@ import { describeRun, latestRun } from "./runs.mjs";
 import { directoryProblem } from "./safety.mjs";
 import { GUIDE, locations } from "./settings.mjs";
 import { signalRecorded } from "./signal.mjs";
-import { isWriteProblem, makeDirectory, replaceFile } from "./write.mjs";
+import { isLastingWriteProblem, isWriteProblem, makeDirectory, replaceFile } from "./write.mjs";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -25,13 +25,19 @@ export async function stop(ctx, earlier = []) {
   const unsafe = directoryProblem(places, { home, uid: ctx.uid });
   if (unsafe) { show(`Nothing was stopped: ${unsafe[0]}`); show(`Fix: ${unsafe[1]}`); return 1; }
 
-  let asked = 0, waited = false;
-  for (const end = Date.now() + engine.limits.otherRun + engine.limits.stop.hosts; ; await sleep(300)) {
+  let asked = 0, waited = false, hung = false;
+  for (let end = Date.now() + engine.limits.otherRun + engine.limits.stop.hosts; ; await sleep(300)) {
     const table = await engine.table(), run = latestRun(places, table);
     if (!table) { show("The processes of this computer could not be listed, so a running environment cannot be identified. Nothing was stopped."); return 1; }
     if (run.state === "unknown") { show(`The record of the latest run is damaged, so a running environment cannot be identified. Nothing was stopped. See "Recovery" in ${GUIDE}.`); return 1; }
     if (run.state !== "running" && run.state !== "host") break;
-    if (Date.now() >= end) { show("The environment is still stopping. Try again in a moment."); return 1; }
+    if (Date.now() >= end) {
+      const pid = (run.state === "host" ? run.host : run.lock.supervisor).pid;
+      // A host stops everything within its own limits, which are shorter. One that still lives hangs; the record knows its applications.
+      if (run.state === "host" && !hung) { hung = true; end += 5_000; show(`The process host (PID ${pid}) does not answer any more and is ended.`); signalRecorded(run.host, table, "SIGKILL"); continue; }
+      show(`The environment is still stopping (PID ${pid}). Try again in a moment.`);
+      return 1;
+    }
     if (run.state === "running" && run.lock.kind === "stop") { if (!waited) show("Another pnpm dev:stop is already at work; waiting for it ..."); waited = true; }
     else if (run.state === "running" && asked !== run.number) { asked = run.number; show("Stopping the DocRelay development environment ..."); signalRecorded(run.lock.supervisor, table, "SIGTERM"); }
     else if (run.state === "host") waited = true;
@@ -42,7 +48,7 @@ export async function stop(ctx, earlier = []) {
   const first = await observe({ engine, places, instance });
   if (first.runs.length === 0 && first.containers.own.length === 0) {
     const end = conclude(first, { killed });
-    if (end.state === "stopped" && !asked && !waited && end.code === 0) { show("Nothing runs."); return 0; }
+    if (end.state === "stopped" && !asked && !waited && end.code === 0) { show(`Nothing runs.${first.looks.some((look) => !look.docker) ? " (Docker does not answer, but there is no saved state, so it holds nothing of this environment.)" : ""}`); return 0; }
     return finish(end);
   }
   let lock = null;
@@ -51,7 +57,8 @@ export async function stop(ctx, earlier = []) {
     lock = await acquireLock({ places, table: engine.table, checkout: ctx.root, kind: "stop" });
   } catch (error) {
     if (!isWriteProblem(error)) throw error;
-    // No start can take the lock either, and everything done here may safely be done twice.
+    if (!isLastingWriteProblem(error)) { show(`No file can be written (${error.code}). Nothing was stopped. Try again.`); return 1; }
+    // As long as this lasts, no start can take the lock either; whether one did meanwhile is checked again below.
     show(`No file can be written (${error.code}). Stopping what can be stopped without it ...`);
   }
   if (lock?.busy) return stop(ctx, killed); // another start or stop was faster: follow it
@@ -60,7 +67,9 @@ export async function stop(ctx, earlier = []) {
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, notNow);
   try {
     if (lock) try { replaceFile(join(lock.directory, "run.json"), JSON.stringify({ phase: "stopping" })); } catch { /* for display only */ }
-    const end = await endOpenRuns({ engine, places, instance, uid: ctx.uid, killed, close: lock !== null });
+    const isFree = async () => { if (lock) return true; const run = latestRun(places, await engine.table()); return !["running", "host"].includes(run.state) || run.lock.supervisor.pid === process.pid; };
+    const end = await endOpenRuns({ engine, places, instance, uid: ctx.uid, killed, close: lock !== null, isFree });
+    if (!end) { for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.off(signal, notNow); return stop(ctx, killed); }
     if (end.stopped.length > 0) show(`Stopped what a crashed run left behind: ${end.stopped.join(", ")}`);
     for (const { pid } of end.foreign) show(`PID ${pid} now belongs to another program and was left alone.`);
     return finish(end, end.closed);

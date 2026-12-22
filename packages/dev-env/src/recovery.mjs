@@ -11,7 +11,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  */
 export async function recoverRun({ children }, { table, uid, limit }) {
   const names = Object.keys(children), stopped = [], killed = [];
-  const ours = ({ leader, members }, now) => (isAlive(leader, now) && now.get(leader.pid).pgid === leader.pid ? groupMembers(leader.pid, now) : members.filter((m) => isAlive(m, now)));
+  const ours = ({ leader, members }, now) => [...(isAlive(leader, now) && now.get(leader.pid).pgid === leader.pid ? groupMembers(leader.pid, now) : []), ...members.filter((m) => isAlive(m, now))];
   let now = await table();
   if (!now) return { stopped, killed, foreign: [], left: names.map((name) => ({ name, pid: children[name].leader.pid })) };
   const foreign = names.filter((name) => now.has(children[name].leader.pid) && !isAlive(children[name].leader, now)).map((name) => ({ name, pid: children[name].leader.pid }));

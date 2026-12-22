@@ -1,6 +1,6 @@
 // At most one start or stop acts at a time. A run holds the lock while its supervisor or its process host lives.
 import { join } from "node:path";
-import { describeRun, latestRun, lockNumbers, runDirectory, runNumbers } from "./runs.mjs";
+import { allRuns, describeRun, latestRun, lockNumbers, runDirectory, runNumbers } from "./runs.mjs";
 import { createExclusively, makeDirectory, removeDisposable, replaceFile } from "./write.mjs";
 
 const HISTORY = 5; // folders of ended runs that keep their logs
@@ -17,13 +17,13 @@ export async function acquireLock({ places, table, checkout, kind = "start" }) {
     const latest = latestRun(places, current);
     if (!self) return { busy: { ...latest, state: "unknown" } };
     if (["running", "host", "unknown"].includes(latest.state)) return { busy: latest };
-    const number = latest.number + 1, path = join(places.run, `lock.${number}`), before = lockNumbers(places).map((n) => describeRun(places, n, current));
+    const number = latest.number + 1, path = join(places.run, `lock.${number}`), before = allRuns(places, current);
     const reference = before.map((v) => v.lock?.docker ?? v.lock?.reference).find(Boolean) ?? null;
     const record = { run: number, kind, supervisor: self, checkout, docker: null, processes: false, reference, released: false };
     if (!createExclusively(path, JSON.stringify(record))) continue;
     if (lockNumbers(places)[0] !== number) { removeDisposable(path, places.run); continue; }
-    const directory = runDirectory(places, number), previous = lockNumbers(places).filter((n) => n < number).map((n) => describeRun(places, n, current)).filter((run) => run.state !== "released"), kept = new Set(previous.map((run) => run.number));
-    makeDirectory(directory);
+    const directory = runDirectory(places, number), previous = allRuns(places, current).filter((run) => run.number < number && run.state !== "released"), kept = new Set(previous.map((run) => run.number));
+    try { makeDirectory(directory); } catch (error) { removeDisposable(path, places.run); throw error; } // for example a full disk: leave no half-taken lock
     for (const old of lockNumbers(places)) if (old < number && !kept.has(old)) removeDisposable(join(places.run, `lock.${old}`), places.run);
     for (const old of runNumbers(places)) if (old <= number - HISTORY && !kept.has(old)) removeDisposable(runDirectory(places, old), places.run);
     return { number, directory, previous, record };

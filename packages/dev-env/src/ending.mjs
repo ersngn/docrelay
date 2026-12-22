@@ -8,20 +8,23 @@ import { recoverRun } from "./recovery.mjs";
 /**
  * @param run the number of the own open run, or 0
  * @param keepContainers after a failed start that did not start them
- * @param close false when this command could not take the lock, because nothing can be written
- * @returns the conclusion, with `stopped` and `foreign` for the report
+ * @param close false when the record must stay open: without the lock, or when secret files of the run could not be removed
+ * @param isFree asked before containers are stopped and before the end is judged; false when another run began meanwhile (without the lock only)
+ * @returns the conclusion, with `stopped` and `foreign` for the report; null when another run began
  */
-export async function endOpenRuns({ engine, places, instance, uid, run = 0, keepContainers = false, failed = false, killed = [], close = true }) {
+export async function endOpenRuns({ engine, places, instance, uid, run = 0, keepContainers = false, failed = false, killed = [], close = true, isFree = async () => true }) {
   const { runs, targets } = resolveOwnership({ places, instance, table: await engine.table(), run }), all = [...killed], stopped = [], foreign = [];
   for (const view of runs) {
     const result = await recoverRun(view, { table: engine.table, uid, limit: engine.limits.recovery });
     all.push(...result.killed); stopped.push(...result.stopped); foreign.push(...result.foreign);
   }
+  if (!await isFree()) return null;
   if (!keepContainers) for (const target of targets) {
     const look = await lookAtTarget(engine, target);
-    if (look.own.length > 0) await engine.infrastructure(look.docker.endpoint).stop(target.instanceId, target.engineId).catch(() => false);
+    if (look.own.length > 0) await engine.infrastructure(look.docker.endpoint, target.engineId).stop(target.instanceId).catch(() => false);
   }
   const end = conclude(await observe({ engine, places, instance, run }), { failed, killed: all });
+  if (!await isFree()) return null;
   return { ...end, stopped, foreign, closed: end.state === "stopped" && (runs.length === 0 || (close && closeRuns(places, runs, run, end.killed))) };
 }
 
@@ -31,4 +34,4 @@ function closeRuns(places, runs, own, killed) {
   for (const view of runs) try { if (view.number === own) releaseLock(places, own, { killed }); else settleRun(places, view); } catch { closed = false; }
   return closed;
 }
-export const NOT_CLOSED = "The run's record could not be closed, because its file cannot be written. Free some disk space, then run pnpm dev:stop.";
+export const NOT_CLOSED = "The run's record could not be closed, because its files cannot be changed. Free some disk space or check the permissions of ~/.docrelay/dev, then run pnpm dev:stop.";

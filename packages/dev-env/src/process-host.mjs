@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { spawnGated } from "./gate.mjs";
 import { groupMembers, isAlive, processTable } from "./identity.mjs";
 import { run } from "./run.mjs";
-import { signalOrphans, signalOwnChild } from "./signal.mjs";
+import { signalOrphans, signalOwnChild, signalRecorded } from "./signal.mjs";
 import { replaceFile } from "./write.mjs";
 
 const { directory, limits } = JSON.parse(process.argv[2]);
@@ -64,9 +64,11 @@ async function start({ name, file, args, cwd, env }) {
 }
 
 /** Ends a group: SIGTERM, then SIGKILL after the limit. Returns whether it had to be killed and whether it is really gone. */
-async function stopGroup({ child }, limit) {
-  const signal = async (name) => { signalOwnChild(child, name); const now = await table(); if (now) signalOrphans(child.pid, now, uid, name); };
-  const gone = async () => { const now = await table(); return now !== null && groupMembers(child.pid, now).length === 0; };
+async function stopGroup({ child, record }, limit) {
+  // Recorded members that moved to another group are still ours; they are proven one by one.
+  const elsewhere = (now) => (record?.members ?? []).filter((m) => isAlive(m, now) && now.get(m.pid).pgid !== child.pid);
+  const signal = async (name) => { signalOwnChild(child, name); const now = await table(); if (now) { signalOrphans(child.pid, now, uid, name); for (const m of elsewhere(now)) signalRecorded(m, now, name); } };
+  const gone = async () => { const now = await table(); return now !== null && groupMembers(child.pid, now).length === 0 && elsewhere(now).length === 0; };
   await signal("SIGTERM");
   for (const end = Date.now() + limit; Date.now() < end && !hurried; await sleep(100)) if (await gone()) return { killed: false, gone: true };
   if (await gone()) return { killed: false, gone: true };

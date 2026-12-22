@@ -6,6 +6,9 @@ import { lookAt } from "./safety.mjs";
 
 /** Whether an error means that nothing can be written at the moment, for example because the disk is full. */
 export const isWriteProblem = (error) => ["ENOSPC", "EDQUOT", "EROFS", "EACCES", "EPERM", "EIO", "EMFILE", "ENFILE"].includes(error?.code);
+/** Whether it concerns every process of this user, so that no start can take the lock either. */
+export const isLastingWriteProblem = (error) => ["ENOSPC", "EDQUOT", "EROFS", "EACCES", "EPERM"].includes(error?.code);
+export const writeAdvice = (error) => (["ENOSPC", "EDQUOT"].includes(error?.code) ? "Free some disk space first." : ["EACCES", "EPERM", "EROFS"].includes(error?.code) ? "Check the permissions of ~/.docrelay/dev and whether its disk is writable." : "Try again.");
 const discard = (path) => { try { rmSync(path, { force: true }); } catch { /* a leftover temporary file is never read */ } };
 const suffix = () => randomBytes(6).toString("hex");
 

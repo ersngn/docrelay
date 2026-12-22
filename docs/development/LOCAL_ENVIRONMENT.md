@@ -124,12 +124,14 @@ it is changed. Nothing is reset or deleted automatically.
 - **"still open on another Docker engine":** run `pnpm dev:stop`. It uses the earlier engine by itself; that engine must be running.
 - **"Another Docker engine answers at the address this environment used":** nothing on it was touched. Start the earlier engine again, then run `pnpm dev:stop`. If the earlier engine is
   gone for good, for example after a reset of Docker Desktop, its containers and the database are gone too: close the record as in the next entry, then start over.
-- **"record … is damaged", "records of earlier runs are missing":** nobody can tell any more which processes belong to this environment. Nothing is guessed or stopped.
-  1. Look for leftovers: `ps -axo pid,lstart,command | grep -E "docrelay-dev|dev-env|\.docrelay"` and `docker ps --filter label=com.docker.compose.project=docrelay-dev`. Stop what belongs to this environment.
+- **"record … is damaged", "records of earlier runs are missing":** nobody can tell any more which processes belong to this environment. Nothing is guessed: only processes and
+  containers that are still provable are stopped, and the result stays "unknown".
+  1. Look for leftovers and stop what belongs to this environment. API, Worker and edge: `ps -axo pid,lstart,command | grep -E "dev-env|\.docrelay"`. Portal, Marketing and everything else with a port:
+     `lsof -nP -iTCP:3401 -iTCP:3443 -iTCP:3444 -iTCP:5480 -sTCP:LISTEN`. Containers: `docker ps --filter label=com.docker.compose.project=docrelay-dev`, for each engine you use (`docker context ls`).
   2. Move the damaged records away: `mv ~/.docrelay/dev/default.run ~/.docrelay/dev/default.run.old`. This does not touch your data.
-  3. Run `pnpm dev`. It checks its ports and the database's sessions first, so an overlooked leftover stops the start.
+  3. Run `pnpm dev`. It checks its ports and the database's sessions first, so most overlooked leftovers stop the start, and it notes that the records are missing.
 - **"No file can be written", "could not be closed", ENOSPC:** the disk is full. `pnpm dev:stop` still ends everything that is provably part of this environment, but it cannot close its record and
-  therefore ends with exit code 1. Free some space, then run `pnpm dev:stop` again. A start needs space from its first step.
+  therefore ends with exit code 1. Without write access to the folder it is the same. Free some space or repair the permissions, then run `pnpm dev:stop` again. A start needs space from its first step.
 
 ### Security limits of the local environment
 Local development with synthetic data only. None of this is acceptable for a shared or production environment.

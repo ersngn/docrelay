@@ -3,6 +3,7 @@
 import { accepts, childEnvironment } from "./execute.mjs";
 import { spawnGatedCommand } from "./gate.mjs";
 import { INSTANCE_LABEL } from "./settings.mjs";
+import { groupMembers } from "./identity.mjs";
 import { signalOrphans, signalOwnChild } from "./signal.mjs";
 
 const UUID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
@@ -55,7 +56,12 @@ async function executeInGroup(file, args, { env = {}, timeout = 15_000, input = 
     const code = await exit;
     if (!why) await Promise.race([closed, stopped]); // a helper may keep the output open; the limits still count
     if (why) { // the command was stopped: end helpers that outlived it, too
-      for (let i = 0; i < 80; i++) { const now = await table(); if (!now || !signalOrphans(child.pid, now, process.getuid(), i < 50 ? "SIGTERM" : "SIGKILL")) break; await sleep(100); }
+      for (let i = 0, silent = 0; i < 80 && silent < 10; i++) {
+        const now = await table();
+        if (now && !signalOrphans(child.pid, now, process.getuid(), i < 50 ? "SIGTERM" : "SIGKILL")) break;
+        if (!now) silent += 1;
+        await sleep(100);
+      }
       await Promise.race([closed, sleep(500)]);
     }
     const reason = why ?? (code === 0 ? "ok" : code === 127 ? "missing" : "failed");
@@ -64,6 +70,8 @@ async function executeInGroup(file, args, { env = {}, timeout = 15_000, input = 
     clearTimeout(timer);
     clearTimeout(killer);
     signal?.removeEventListener("abort", abort);
-    try { record?.(null); } catch { /* the old entry names a process that is gone */ }
+    // The entry goes only when the system confirms that nothing of the command is left; an entry that names too much is safe.
+    const now = record ? await table() : null;
+    if (now && (now.has(child.pid) || groupMembers(child.pid, now).length === 0)) try { record(null); } catch { /* the old entry stays */ }
   }
 }

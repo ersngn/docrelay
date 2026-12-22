@@ -87,6 +87,33 @@ test("a command that must be recorded runs only after its record exists", async 
   assert.equal(existsSync(join(dir, "ran")), false);
 });
 
+test("a recorded command stays recorded until the system confirms that it is gone", async (t) => {
+  fakeDocker(t, () => "sleep 30\n");
+  const records = [], create = ["volume", "create", "--label", `com.docrelay.dev.instance=${newInstanceId()}`, VOLUME];
+  let answers = true;
+  const silent = createChange(DEFAULT, { table: async () => (answers ? table() : null) });
+  const result = await silent("docker", create, { timeout: 400, record: (identity) => { records.push(identity?.pid ?? null); answers = false; } });
+  assert.equal(result.reason, "timeout");
+  assert.equal(records.length, 1); // not cleared
+  assert.ok(records[0] > 0);
+});
+
+test("nothing is created on another engine than the checked one, also when it takes over the address in between", async () => {
+  const id = newInstanceId();
+  for (const answers of [['"ENGINE-2"\n'], ['"ENGINE-1"\n', '"ENGINE-2"\n'], ['""\n']]) {
+    let asked = 0;
+    const calls = [], fake = fakeRun({ "docker volume ls": reply(`${VOLUME}\t${id}\n`) }).run;
+    const run = async (file, args, options) => (args[0] === "info" ? reply(answers[Math.min(asked++, answers.length - 1)]) : fake(file, args, options));
+    const on = createInfrastructure({ instance: DEFAULT, root: "/r", endpoint: "unix:///s", engineId: "ENGINE-1", run, change: async (_, args) => { calls.push(args[0]); return reply(""); } });
+    await assert.rejects(on.createVolume(id), /not answer as the engine/);
+    assert.equal(calls.length, answers.length - 1); // refused before it, or at the check right after it
+    asked = 0; calls.length = 0;
+    await assert.rejects(on.up("/c", 5), /not answer as the engine/);
+    assert.equal(calls.length, answers.length - 1);
+    assert.equal(await on.stop(id), false);
+  }
+});
+
 test("whether the database exists: only the server's answer counts", async () => {
   const ask = (answer) => setup("x", async (file, args) => { assert.ok(args.includes("postgres")); return answer; }).databaseExists();
   assert.deepEqual([await ask(reply("1\n")), await ask(reply("0\n")), await ask(fail()), await ask(fail("timeout", null)), await ask(reply(""))], [true, false, null, null, null]);

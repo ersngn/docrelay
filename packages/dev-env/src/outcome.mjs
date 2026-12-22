@@ -5,7 +5,7 @@
 // Whatever cannot be established is said to be unknown.
 import { readdirSync } from "node:fs";
 import { groupMembers, isAlive } from "./identity.mjs";
-import { describeRun, lockNumbers, ownProcessIds } from "./runs.mjs";
+import { allRuns, ownProcessIds } from "./runs.mjs";
 import { readManifest } from "./state.mjs";
 
 const ask = async (question) => { try { return await question(); } catch { return null; } };
@@ -19,7 +19,7 @@ const hasState = (places) => { try { return readdirSync(places.state).some((name
  */
 export function resolveOwnership({ places, instance, table, run = 0 }) {
   const manifest = readManifest(places.state, instance), saved = hasState(places), unknown = [];
-  const views = lockNumbers(places).map((n) => describeRun(places, n, table));
+  const views = allRuns(places, table);
   const ownsSomething = (v) => !v.lock || Boolean(v.lock.docker) || v.lock.processes === true || v.damaged;
   const runs = views.filter((v) => v.number === run || (["dead", "unknown"].includes(v.state) && table !== null && ownsSomething(v)));
   if (runs.some((v) => v.damaged)) unknown.push("The record of a run is damaged or incomplete, so its processes are not all known.");
