@@ -13,14 +13,15 @@ const tokens = (list) => new Set(list.filter(([name]) => name.toLowerCase() === 
 
 /** Client headers that may travel on, by lower-case name; everything about the connection or the forwarding path is dropped. */
 function forwardedHeaders(request, { authority, key }) {
-  const list = pairs(request.rawHeaders), named = tokens(list), headers = {};
+  const list = pairs(request.rawHeaders), named = tokens(list), headers = Object.create(null);
   for (const [name, value] of list) {
     const lower = name.toLowerCase();
+    if (lower === "content-length") { headers[lower] = value; continue; } // framing: a Connection header cannot remove it
     if (HOP_BY_HOP.has(lower) || named.has(lower) || lower === "forwarded" || lower.startsWith("x-forwarded-") || lower === "x-real-ip" || lower === GUARD_HEADER) continue;
-    if (lower === "host" || lower === "content-length") headers[lower] = value;
-    else if (lower === "cookie") headers.cookie = headers.cookie ? `${headers.cookie}; ${value}` : value;
+    if (lower === "cookie") headers.cookie = headers.cookie ? `${headers.cookie}; ${value}` : value;
     else headers[lower] = lower in headers ? [headers[lower], value].flat() : value;
   }
+  if (request.headers["transfer-encoding"] !== undefined) headers["transfer-encoding"] = "chunked"; // for every method, not only POST
   return { ...headers, host: authority, "x-forwarded-for": request.socket.remoteAddress?.replace(/^::ffff:/, "") ?? "127.0.0.1", "x-forwarded-proto": "https",
     "x-forwarded-host": authority, [GUARD_HEADER]: key };
 }
@@ -32,6 +33,7 @@ function responseHeaders(raw, keep = []) {
 }
 
 const refusal = (request, authority) => {
+  if (!request.url.startsWith("/")) return 400; // no absolute targets
   const hosts = pairs(request.rawHeaders).filter(([name]) => name.toLowerCase() === "host");
   if (hosts.length !== 1) return 400;
   return hosts[0][1] === authority ? 0 : 421;
@@ -45,7 +47,8 @@ export function createEdge({ identity, key, port, upstreamPort, idle = 300_000 }
   const onRequest = (request, response) => {
     const status = refusal(request, authority);
     if (status) return plain(response, status, `Open ${origin}`);
-    const outgoing = http.request(upstream(request));
+    let outgoing;
+    try { outgoing = http.request(upstream(request)); } catch { return plain(response, 400, "Bad request"); } // for example a target Node.js refuses to send
     outgoing.setTimeout(idle, () => outgoing.destroy(new Error("idle")));
     outgoing.on("response", (incoming) => {
       response.writeHead(incoming.statusCode, incoming.statusMessage, responseHeaders(incoming.rawHeaders).flat());
@@ -64,11 +67,12 @@ export function createEdge({ identity, key, port, upstreamPort, idle = 300_000 }
   const onUpgrade = (request, socket, head) => {
     const refuse = (status, text) => socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
     socket.on("error", () => socket.destroy());
-    if (refusal(request, authority)) return refuse(421, "Misdirected Request");
+    const status = refusal(request, authority);
+    if (status) return refuse(status, status === 421 ? "Misdirected Request" : "Bad Request");
     // Only Next.js's own development channel uses WebSockets.
     if (!request.url.startsWith("/_next/") || request.headers.origin !== origin || request.headers.upgrade?.toLowerCase() !== "websocket") return refuse(403, "Forbidden");
-    const options = upstream(request);
-    const outgoing = http.request({ ...options, headers: { ...options.headers, connection: "Upgrade", upgrade: "websocket" } });
+    let outgoing;
+    try { const options = upstream(request); outgoing = http.request({ ...options, headers: { ...options.headers, connection: "Upgrade", upgrade: "websocket" } }); } catch { return refuse(400, "Bad Request"); }
     outgoing.setTimeout(30_000, () => outgoing.destroy(new Error("idle")));
     outgoing.on("upgrade", (incoming, tunnel, first) => {
       tunnel.setTimeout(0);

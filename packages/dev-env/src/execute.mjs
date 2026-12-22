@@ -1,4 +1,4 @@
-// Runs one command that an allowlist accepted. Only run.mjs and change.mjs may import this module (enforced by a test).
+// Runs one reading command that the allowlist accepted, and builds the environment of every child. A test controls who imports this.
 import { execFile } from "node:child_process";
 
 const INHERITED = ["PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "DOTNET_ROOT", "SSL_CERT_DIR", "DOCKER_CONFIG",
@@ -18,16 +18,14 @@ export const accepts = (list, file, args) => list.some((entry) => entry.length =
  * Error output is never returned, because it can contain endpoints and paths.
  * @returns {Promise<{ok: boolean, code: number|null, reason: "ok"|"missing"|"timeout"|"denied"|"failed", stdout: string}>}
  */
-export function execute(file, args, { env = {}, cwd = "/", timeout = 15_000, input, signal } = {}) {
+export function execute(file, args, { env = {}, cwd = "/", timeout = 15_000 } = {}) {
   return new Promise((resolve) => {
     // cwd "/" by default: no project file (global.json, .env) can change what the tool does.
-    const options = { cwd, env: { ...childEnvironment(process.env), ...env }, timeout, killSignal: "SIGKILL", maxBuffer: 8 << 20, signal };
-    const child = execFile(file, args, options, (error, stdout, stderr) => {
+    const options = { cwd, env: { ...childEnvironment(process.env), ...env }, timeout, killSignal: "SIGKILL", maxBuffer: 8 << 20 };
+    execFile(file, args, options, (error, stdout, stderr) => {
       if (!error) return resolve({ ok: true, code: 0, reason: "ok", stdout });
       const reason = error.code === "ENOENT" ? "missing" : error.killed ? "timeout" : /permission denied/i.test(stderr) ? "denied" : "failed";
       resolve({ ok: false, code: typeof error.code === "number" ? error.code : null, reason, stdout: "" });
     });
-    child.stdin?.on("error", () => {}); // the command ended before it read everything; its result says so
-    child.stdin?.end(input ?? "");
   });
 }

@@ -1,5 +1,5 @@
 // The only module that writes files (besides the build output of the .NET SDK and the logs of the process host).
-import { closeSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { lookAt } from "./safety.mjs";
@@ -8,7 +8,7 @@ const suffix = () => randomBytes(6).toString("hex");
 
 export function writeNew(path, content) {
   const fd = openSync(path, "wx", 0o600);
-  try { writeSync(fd, content); fsyncSync(fd); } finally { closeSync(fd); }
+  try { writeFileSync(fd, content); fsyncSync(fd); } finally { closeSync(fd); }
 }
 
 /** Readers see the old or the new content, never a part. */
@@ -42,6 +42,11 @@ export function createDirectoryAtomically(path, files, directories) {
   for (const dir of directories) mkdirSync(join(temporary, dir), { mode: 0o700 });
   for (const [name, content] of Object.entries(files)) writeNew(join(temporary, name), content);
   renameSync(temporary, path);
+}
+
+/** An otherwise empty state directory that Finder has opened. */
+export function removeFinderFile(directory) {
+  if (lookAt(directory)?.isDirectory() && readdirSync(directory).join() === ".DS_Store") rmSync(join(directory, ".DS_Store"));
 }
 
 /** Temporary siblings of an interrupted createDirectoryAtomically: never used by any database. */

@@ -3,7 +3,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import http from "node:http";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -12,17 +13,20 @@ import { plainRequest, upgrade } from "../src/web.mjs";
 import { GUARD_HEADER, GUARD_TEXT } from "../src/settings.mjs";
 import { secretValues } from "../src/secrets.mjs";
 import { exposedListeners } from "./listeners.mjs";
-import { CHECKOUT, createStage, docker, fingerprintTree, sleep, surroundings, table, until } from "./stage.mjs";
+import { assertRoom, CHECKOUT, createStage, docker, fingerprintTree, sleep, surroundings, table, until } from "./stage.mjs";
 
 const { chromium } = createRequire(join(CHECKOUT, "apps/portal/package.json"))("@playwright/test"); // the Portal's pinned version
 const messages = async (name) => (await import(join(CHECKOUT, "apps/portal/lib/i18n/messages", `${name}.ts`)))[name];
 const [auth, workspaces, access, activity] = await Promise.all(["auth", "workspaces", "access", "activity"].map(messages));
 const PASSPHRASE = `synthetic ${randomUUID()}`, UUID = "[0-9a-f-]{36}";
+let interrupted = false;
+for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => { if (!interrupted) console.log("Interrupted: cleaning up ..."); interrupted = true; });
 const results = [], measured = {}, observed = new Set([PASSPHRASE]); // values that must never appear in a log
 
 async function check(id, title, action) {
   const began = Date.now();
-  try { const note = await action(); results.push([id, true]); console.log(`PASS  ${id.padEnd(5)}${title}${note ? `: ${note}` : ""}  (${((Date.now() - began) / 1000).toFixed(0)} s)`); }
+  if (interrupted) return;
+  try { assertRoom(1.5e9); const note = await action(); results.push([id, true]); console.log(`PASS  ${id.padEnd(5)}${title}${note ? `: ${note}` : ""}  (${((Date.now() - began) / 1000).toFixed(0)} s)`); }
   catch (error) { results.push([id, false]); console.log(`FAIL  ${id.padEnd(5)}${title}\n      ${String(error.message).split("\n").slice(0, 12).join("\n      ")}`); }
 }
 
@@ -31,10 +35,7 @@ console.log(`Disposable instance ${instance.project}\n`);
 // A stand-in for a developer's manual environment: a container with a volume, and a local server.
 const manual = `docrelay-manualdummy-${stage.id}`, manualServer = http.createServer((_, r) => r.end("manual"));
 await new Promise((r) => manualServer.listen(0, "127.0.0.1", r));
-docker("volume", "create", manual);
-docker("run", "-d", "--name", manual, "-v", `${manual}:/data`, "axllent/mailpit@sha256:1c0beb8db617aa61841cfcbb166529a6c246f606059038e3b0bf08d609fbfb3d");
-const before = await surroundings(stage);
-let browser, session, running;
+let before, browser, session, running;
 
 const memory = { peak: 0, last: 0, stop: false, by: {} };
 async function watchMemory() {
@@ -48,7 +49,7 @@ async function watchMemory() {
   }
 }
 const marker = `Marker ${randomUUID().slice(0, 8)}`;
-const markerThere = () => stage.sql(`SELECT count(*) FROM workspace.workspaces WHERE name = '${marker}'`) === "1";
+const markerThere = (name = marker) => stage.sql(`SELECT count(*) FROM workspace.workspaces WHERE name = '${name}'`) === "1";
 const harvested = new Map(); // logs and edge keys of every run: old run folders are removed while the suite goes on
 function harvest() {
   for (const run of readdirSync(stage.places.run)) {
@@ -110,12 +111,27 @@ const direct = (method, path, headers = {}, body) => plainRequest(ports.portalIn
 const refused = (r) => { assert.equal(r.status, 403); assert.equal(r.text, GUARD_TEXT); };
 
 try {
+  const began = Date.now();
+  stage.prepare();
+  docker("volume", "create", manual);
+  docker("run", "-d", "--name", manual, "-v", `${manual}:/data`, "axllent/mailpit@sha256:1c0beb8db617aa61841cfcbb166529a6c246f606059038e3b0bf08d609fbfb3d");
+  before = await surroundings(stage);
   watchMemory();
+  await check("C1", "Ctrl+C while the containers start: nothing starts afterwards", async () => {
+    const it = stage.command("start");
+    await until(() => stage.file("run.json").step === "PostgreSQL and Mailpit" && existsSync(join(stage.places.run, "1", "config", "compose.env")), "container step");
+    await sleep(700);
+    process.kill(it.child.pid, "SIGINT");
+    assert.equal(await it.exit, 0, it.output);
+    for (let i = 0; i < 10; i++) { assert.equal(docker("ps", "-q", "--filter", `label=com.docker.compose.project=${instance.project}`), "", "no container runs"); await sleep(1000); }
+    assert.equal(stage.manifest().phase, "initializing"); // the next start resumes this setup
+  });
   await check("A8", "status while stopped, starting and ready", async () => {
     const first = stage.command("status");
     assert.equal(await first.exit, 3);
     running = stage.command("start");
-    await until(() => stage.number() === 1 && stage.file("run.json").step, "starting");
+    const n = stage.number() + 1;
+    await until(() => stage.number() === n && stage.file("run.json").step, "starting");
     assert.equal(await stage.command("status").exit, 1);
     await until(() => /Ready after/.test(running.output) || running.child.exitCode !== null, "ready", 400_000);
     assert.match(running.output, /Ready after/, running.output);
@@ -123,13 +139,18 @@ try {
     const second = stage.command("start");
     assert.equal(await second.exit, 0);
     assert.match(second.output, /already runs/);
+    const doctor = stage.command("doctor");
+    assert.equal(await doctor.exit, 0, doctor.output);
+    assert.match(doctor.output, new RegExp(`in use by this environment: ${ports.portal}, ${ports.portalInternal}, ${ports.marketing}, ${ports.api}, ${ports.postgres}, ${ports.smtp}, ${ports.mailpit}`));
   });
   if (!/Ready after/.test(running?.output ?? "")) throw new Error("The first start failed.");
   measured.cold = /Ready after ([\d.]+) s/.exec(running.output)[1];
   measured.steps = [...running.output.matchAll(/^ {2}(\S.*?) {2,}([\d.]+) s/gm)].map((m) => `${m[1]} ${m[2]}`).join(", ");
 
   await check("A1", "every listener is on loopback only", async () => {
-    assert.deepEqual(exposedListeners(Object.values(ports)), []);
+    const own = await stage.processes();
+    assert.ok(own.length >= 9);
+    assert.deepEqual(exposedListeners(Object.values(ports), own), []);
     assert.equal(stage.manifest().phase, "ready");
     return `cold start ${measured.cold} s`;
   });
@@ -250,7 +271,7 @@ try {
   const signedIn = async () => (await session.page.request.get(`${PORTAL}/api/v1/auth/session`)).status();
   await check("A7", "stop and start: data, session, secrets and keys stay; the build is reused", async () => {
     harvest();
-    assert.ok(markerThere());
+    assert.ok(markerThere() && !markerThere(`${marker} x`)); // the second is the control
     assert.equal(await signedIn(), 200);
     const saved = kept(), old = stage.file("run.json");
     assert.equal(await stage.stop(running), 0);
@@ -300,8 +321,8 @@ try {
   await check("A10", "broken states stop the start and change nothing", async () => {
     assert.equal(await stage.stop(running), 0);
     const { state } = stage.places, away = `${state}.away`, volume = () => docker("volume", "inspect", "-f", "{{.CreatedAt}} {{json .Labels}}", instance.volume), saved = volume();
-    const refuse = async (pattern) => {
-      const tree = fingerprintTree(state), it = stage.command("start");
+    const refuse = async (pattern, env) => {
+      const tree = fingerprintTree(state), it = stage.command("start", env);
       assert.equal(await it.exit, 1, it.output);
       assert.match(it.output, pattern);
       assert.equal(fingerprintTree(state), tree);
@@ -314,6 +335,15 @@ try {
     const edit = async (name, change, pattern) => { const path = join(state, name), text = readFileSync(path, "utf8"); writeFileSync(path, change(text)); await refuse(pattern); writeFileSync(path, text); };
     await edit("manifest.json", (t) => t.replace(stage.manifest().instanceId, randomUUID()), /not the one these secrets were saved for/);
     await edit("secrets.json", (t) => { const s = JSON.parse(t); s.roles.control = "0".repeat(48); return JSON.stringify(s); }, /saved password of docrelay_control/);
+    await refuse(/Docker/, { DOCKER_HOST: `unix://${stage.folder}/no-docker.sock` });
+    chmodSync(state, 0o755);
+    await refuse(/accessible to other users/);
+    chmodSync(state, 0o700);
+    chmodSync(stage.places.dev, 0o775);
+    const parent = stage.command("start");
+    assert.equal(await parent.exit, 1);
+    assert.match(parent.output, /can be changed by other users/);
+    chmodSync(stage.places.dev, 0o700);
     const key = readdirSync(join(state, "api-keys"))[0];
     renameSync(join(state, "api-keys", key), `${state}.key`);
     await refuse(/recorded key file in "api-keys"/);
@@ -345,7 +375,10 @@ try {
     for (const [i, it] of stage.outputs.entries()) scan(`output ${i}`, it.output);
     for (const [name, text] of harvested) scan(name, text);
     assert.ok([...harvested.keys()].some((name) => name.startsWith("1/")), "the logs of the registrations are included");
-    for (const pid of await stage.processes()) scan(`process ${pid}`, execFileSync("ps", ["eww", "-o", "command=", "-p", String(pid)], { encoding: "utf8" }));
+    let environments = 0;
+    for (const pid of await stage.processes()) { const text = execFileSync("ps", ["eww", "-o", "command=", "-p", String(pid)], { encoding: "utf8" }); if (/ PATH=/.test(text)) environments += 1; scan(`process ${pid}`, text); }
+    assert.ok(environments >= 5, "ps shows the environments, so the scan means something");
+    for (const name of readdirSync(tmpdir())) { const path = join(tmpdir(), name), info = statSync(path, { throwIfNoEntry: false }); if (info?.isFile() && info.mtimeMs >= began && info.size < 5e6) try { scan(`temporary file ${name}`, readFileSync(path, "latin1")); } catch { /* not readable */ } }
     const page = await browser.newPage(), seen = [];
     page.on("response", async (r) => seen.push([r.url(), JSON.stringify(await r.allHeaders().catch(() => ({}))), await r.text().catch(() => "")]));
     await page.goto(`${PORTAL}/en/login`); await page.goto(`${PORTAL}/en/e2e-fixtures/error`).catch(() => {}); await page.waitForLoadState("networkidle");
@@ -362,6 +395,15 @@ try {
 
   await check("A8", "stop twice", async () => { assert.equal(await stage.stop(running), 0); const again = stage.command("stop"); assert.equal(await again.exit, 0); assert.match(again.output, /Nothing runs/); assert.equal(await stage.command("status").exit, 3); });
 
+  await check("A10", "a lost volume is reported, not replaced (disposable instance only)", async () => {
+    for (const name of instance.containers) docker("rm", name);
+    docker("volume", "rm", instance.volume);
+    const it = stage.command("start");
+    assert.equal(await it.exit, 1);
+    assert.match(it.output, /their database volume is missing/);
+    assert.equal(docker("volume", "ls", "-q", "--filter", `name=${instance.volume}`), "");
+  });
+
   await check("A11", "everything else on this computer is unchanged", async () => {
     const after = await surroundings(stage);
     assert.deepEqual(after, before);
@@ -377,10 +419,11 @@ try {
   await browser?.close().catch(() => {});
   if (process.env.DOCRELAY_ACCEPTANCE_KEEP) console.log(`Kept: ${stage.folder}`);
   else { const left = await stage.teardown(); if (left.length > 0) { results.push(["teardown", false]); console.log(`FAIL  left behind: ${left.join(", ")}`); } }
-  docker("rm", "-f", manual); docker("volume", "rm", manual);
+  try { docker("rm", "-f", manual); docker("volume", "rm", manual); } catch { /* not created */ }
   manualServer.close();
 }
 console.log(`\nMeasured: cold start ${measured.cold} s (${measured.steps}); warm start ${measured.warm} s; application memory (sum of resident sizes) peak ${Math.round(memory.peak)} MB, steady ${measured.steady} MB; containers ${measured.steadyContainers}`);
+if (interrupted) results.push(["interrupted", false]);
 const failed = results.filter(([, ok]) => !ok);
 console.log(failed.length === 0 ? `All ${results.length} checks passed.` : `${failed.length} of ${results.length} checks failed.`);
 process.exit(failed.length === 0 ? 0 : 1);

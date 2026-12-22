@@ -1,12 +1,13 @@
 // Helpers around fake-engine.mjs: a temporary world, commands as real processes, and waiting for events instead of guessing times.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { groupMembers, processTable } from "../src/identity.mjs";
+import { processTable } from "../src/identity.mjs";
 import { run } from "../src/run.mjs";
+import { ownProcessIds } from "../src/runs.mjs";
 import { locations } from "../src/settings.mjs";
 import { INSTANCE } from "./fake-engine.mjs";
 
@@ -49,10 +50,12 @@ export function createWorld(t, initial = {}) {
     async ready(options) { const it = world.command("start", options); await until(() => /Ready after/.test(it.output) || it.child.exitCode !== null, "ready"); assert.match(it.output, /Ready after/); return it; },
     /** Every process of the recorded groups, plus stand-in applications of this world anywhere. */
     async alive() {
-      const now = await table(), groups = new Set();
-      for (let n = 1; n < 10; n++) for (const { leader } of Object.values(world.record(n))) groups.add(leader.pid);
-      const ran = world.events().flatMap((e) => (/ ran (\d+)$/.exec(e) ? [Number(RegExp.$1)] : []));
-      return [...new Set([...[...groups].flatMap((g) => groupMembers(g, now).map((p) => p.pid)), ...ran.filter((pid) => now.has(pid))])];
+      // By identity, or by a command line that names this temporary world: a reused id must never be killed by the clean-up.
+      const now = await table(), ids = new Set();
+      for (let n = 1; n < 10; n++) for (const pid of ownProcessIds({ children: world.record(n) }, now)) ids.add(pid);
+      const named = (pid) => { try { return execFileSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" }).includes(dir); } catch { return false; } };
+      for (const e of world.events()) { const pid = Number(/ ran (\d+)$/.exec(e)?.[1]); if (pid && now.has(pid) && !ids.has(pid) && named(pid)) ids.add(pid); }
+      return [...ids];
     },
   };
   t.after(async () => {

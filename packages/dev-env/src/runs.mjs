@@ -1,10 +1,11 @@
 // What is known about runs of the environment. Reads only, so the Doctor and `dev:status` can use it.
 //
-//   default.run/lock.<n>          { run, supervisor, checkout, released }; the highest number counts
+//   default.run/lock.<n>          { run, kind: "start" | "stop", supervisor, checkout, released }; the highest number holds the lock.
+//                                 The file of a crashed run stays until everything it left behind is dealt with.
 //   default.run/<n>/host.json     identity of the process host
 //   default.run/<n>/processes.json  { children: { name: { leader, members } } }, written by the host
 //   default.run/<n>/run.json      { phase, step, monitor, ... }, written by the supervisor
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { groupMembers, isAlive } from "./identity.mjs";
 
@@ -22,8 +23,18 @@ export function lockNumbers(places) {
  * host lives (it is stopping the applications); "dead" when both are gone; "unknown" when that cannot be determined.
  */
 export function latestRun(places, table) {
-  const number = lockNumbers(places)[0];
-  if (!number) return { state: "none", number: 0 };
+  for (;;) {
+    const number = lockNumbers(places)[0];
+    if (!number) return { state: "none", number: 0 };
+    const view = describeRun(places, number, table);
+    if (view.lock || existsSync(join(places.run, `lock.${number}`))) return view; // otherwise a newer holder just removed it: look again
+  }
+}
+
+/** Runs that ended without releasing their lock, newest first: their processes and secret files may still be there. */
+export const crashedRuns = (places, table) => (table ? lockNumbers(places).map((n) => describeRun(places, n, table)).filter((run) => run.state === "dead") : []);
+
+function describeRun(places, number, table) {
   const directory = runDirectory(places, number), lock = readJson(join(places.run, `lock.${number}`));
   const view = { number, directory, lock, host: readJson(join(directory, "host.json")), info: readJson(join(directory, "run.json")), children: readJson(join(directory, "processes.json"))?.children ?? {} };
   if (lock?.released === true) return { ...view, state: "released" };

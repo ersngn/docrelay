@@ -165,6 +165,34 @@ test("E5, E6, GU10: HSTS and the key header are removed, everything else passes 
   assert.equal(page.headers[GUARD_HEADER], undefined);
 });
 
+test("request bodies stay framed for every method, and odd targets cannot end the edge", async (t) => {
+  // The bytes on the upstream connection, recorded without an HTTP parser.
+  const e = await setup(t), bytes = [], recorder = net.createServer((s) => { let text = ""; s.on("data", (d) => { text += d; }).on("end", () => { bytes.push(text); s.end(); }).on("error", () => {}); setTimeout(() => s.end("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"), 150); });
+  const recorderPort = await new Promise((r) => recorder.listen(0, "127.0.0.1", () => r(recorder.address().port)));
+  t.after(() => recorder.close());
+  const port = await freePort(), [{ server }] = createEdge({ identity: { pfx: e.certificate.pfx }, key: KEY, port, upstreamPort: recorderPort });
+  await new Promise((r) => server.listen(port, "127.0.0.1", r));
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const inner = "GET /smuggled HTTP/1.1\r\nHost: x\r\n\r\n", chunk = `${inner.length.toString(16)}\r\n${inner}\r\n0\r\n\r\n`;
+  const send = (text) => new Promise((resolve) => { const s = tls.connect({ port, host: "127.0.0.1", servername: "localhost", ca: e.certificate.cert }, () => s.write(text)); s.on("data", () => {}).on("close", resolve).on("error", () => {}); });
+  for (const method of ["DELETE", "GET", "POST"]) {
+    await send(`${method} /x HTTP/1.1\r\nHost: localhost:${port}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n${chunk}`);
+    await send(`${method} /x HTTP/1.1\r\nHost: localhost:${port}\r\nContent-Length: ${inner.length}\r\nConnection: content-length, close\r\n\r\n${inner}`);
+  }
+  assert.equal(bytes.length, 6);
+  for (const [i, text] of bytes.entries()) {
+    const [head, ...rest] = text.split("\r\n\r\n"), body = rest.join("\r\n\r\n");
+    if (i % 2 === 0) { assert.match(head, /^transfer-encoding: chunked$/im); assert.ok(body.startsWith(`${inner.length.toString(16)}\r\n`), text); } else { assert.match(head, new RegExp(`^content-length: ${inner.length}$`, "im")); assert.equal(body, inner); }
+  }
+  await e.raw(`DELETE /x HTTP/1.1\r\nHost: ${e.host}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n${chunk}`);
+  assert.deepEqual(e.seen.map((s) => [s.url, s.body.length]), [["/x", inner.length]]); // one request, no second one inside
+
+  for (const target of ["/a\tb", "/a\fb", "/a\x7fb", "/a\u00e9b", "http://other.test/", "*"]) assert.match(await e.raw(`GET ${target} HTTP/1.1\r\nHost: ${e.host}\r\nConnection: close\r\n\r\n`), /^(HTTP\/1\.1 (400|200)|$)/, JSON.stringify(target));
+  assert.ok(!e.seen.some((s) => s.url.includes("other.test")));
+  await e.get("/after", { headers: { constructor: "x" } });
+  assert.deepEqual([e.seen.at(-1).url, e.seen.at(-1).headers.constructor], ["/after", "x"]);
+});
+
 test("bodies of every size and kind arrive unchanged", async (t) => {
   const e = await setup(t);
   const large = "x".repeat(300_000);

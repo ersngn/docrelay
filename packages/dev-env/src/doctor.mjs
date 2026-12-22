@@ -1,10 +1,11 @@
 import { checkCertificate } from "./certificate.mjs";
+import { checkDisk } from "./disk.mjs";
 import { inspectDocker } from "./docker.mjs";
 import { processTable } from "./identity.mjs";
 import { checkPorts } from "./ports.mjs";
-import { render } from "./report.mjs";
+import { fail, render } from "./report.mjs";
 import { readRequirements, RequirementError } from "./requirements.mjs";
-import { latestRun, ownProcessIds } from "./runs.mjs";
+import { crashedRuns, latestRun, ownProcessIds } from "./runs.mjs";
 import { DEFAULT, locations } from "./settings.mjs";
 import { checkState } from "./state.mjs";
 import { checkDotnet, checkNode, checkPnpm } from "./toolchain.mjs";
@@ -29,16 +30,18 @@ export async function diagnose(ctx) {
     processTable(ctx),
   ]);
   const run = latestRun(places, table);
-  const own = table && run.state !== "none" ? ownProcessIds(run, table) : new Set();
+  const own = new Set(table && run.state !== "none" ? [run, ...crashedRuns(places, table)].flatMap((r) => [...ownProcessIds(r, table)]) : []);
   const [ports, certificate] = await Promise.all([
     checkPorts({ probe: ctx.probe, publishers: docker.publishers, run: ctx.run, platform: ctx.platform, own, instance }),
     checkCertificate({ platform: ctx.platform, run: ctx.run, now: ctx.now, sdks: dotnet.sdks }),
   ]);
   const state = checkState({ home: stateHome, volume: docker.volume, uid: ctx.uid, instance });
+  const strangers = [...docker.services].filter(([, c]) => c.instanceId !== state.manifest?.instanceId).map(([name]) => name);
+  const containers = strangers.length > 0 && state.kind !== "stop" ? [fail("Docker resources", `containers of another saved state: ${strangers.join(", ")}`, `Look at them, then remove them yourself (the volume is not affected): docker rm ${strangers.join(" ")}`)] : [];
   return {
     environment: state.environment, docker, certificate, state, run,
     results: [checkNode(requirements, ctx.nodeVersion), pnpm, dotnet.result, checkDependencies(ctx.root), ...checkConfiguration(ctx.root, ctx.env),
-      ...docker.results, ...ports, certificate, state.result],
+      (ctx.checkDisk ?? checkDisk)(stateHome), ...docker.results, ...containers, ...ports, certificate, state.result],
   };
 }
 

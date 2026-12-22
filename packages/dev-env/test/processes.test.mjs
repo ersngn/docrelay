@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { groupMembers, isAlive, processTable } from "../src/identity.mjs";
@@ -75,10 +75,22 @@ test("L2, P4, P12: a reused process id is neither a holder nor a target", async 
   const children = { api: { leader: stale, members: [stale] } };
   assert.equal(signalApplication(children.api, await table(), "SIGKILL"), false);
   assert.equal(signalRecorded(stale, await table(), "SIGKILL"), false);
-  const { stopped, left } = await recoverRun({ children }, { table, uid, limit: 200 });
-  assert.deepEqual([stopped, left], [[], [{ name: "api", pid: other.pid }]]); // reported, not signalled
+  const { stopped, left, foreign: reused } = await recoverRun({ children }, { table, uid, limit: 200 });
+  assert.deepEqual([stopped, left, reused], [[], [], [{ name: "api", pid: other.pid }]]); // reported, not signalled
   assert.ok(isAlive(other, await table()));
   assert.equal(isAlive({ ...other, uid: uid + 1 }, await table()), false);
+
+  // After a restart of the computer the recorded ids belong to anybody: a normal start follows.
+  const again = createWorld(t), it = await again.ready();
+  it.child.kill("SIGTERM");
+  await it.exit;
+  writeFileSync(join(again.places.run, "lock.1"), JSON.stringify({ run: 1, kind: "start", supervisor: stale, checkout: "x", released: false }));
+  writeFileSync(join(again.places.run, "1", "processes.json"), JSON.stringify({ children }));
+  writeFileSync(join(again.places.run, "1", "host.json"), JSON.stringify(stale));
+  const next = await again.ready();
+  assert.ok(isAlive(other, await table()));
+  next.child.kill("SIGTERM");
+  assert.equal(await next.exit, 0);
 });
 
 test("P12: the identity does not depend on language or time zone; without one the lock counts as held", async (t) => {
@@ -155,6 +167,54 @@ test("P3: both killed: the next command recovers, also a member that started aft
   }
 });
 
+/** Supervisor and host end without a chance to react; the applications stay. */
+async function crashBoth(w, it) {
+  process.kill(w.host().pid, "SIGSTOP");
+  it.child.kill("SIGKILL");
+  process.kill(w.host().pid, "SIGKILL");
+  await it.exit;
+}
+
+test("P3, B1: an interrupted recovery loses nothing: the next command still knows the crashed run", async (t) => {
+  for (const command of ["stop", "start"]) {
+    const w = createWorld(t, { apps: { worker: { ignoreTerm: true } }, limits: { recovery: 2_500 } }), it = await w.ready();
+    await crashBoth(w, it);
+    const first = w.command(command);
+    await until(() => w.current() === 2 && w.events().includes("api stopped"), "recovery at work");
+    first.child.kill("SIGKILL");
+    await first.exit;
+    assert.ok((await w.alive()).length > 0);
+    const status = w.command("status");
+    assert.equal(await status.exit, 1);
+    assert.match(status.output, /crashed run are still there/);
+    const next = w.command("stop");
+    assert.equal(await next.exit, 1, next.output);
+    assert.match(next.output, /killed after the time limit: worker/);
+    assert.deepEqual(await w.alive(), []);
+    assert.equal(existsSync(join(w.places.run, "1", "config")), false); // its secret files are gone too
+    assert.equal(await w.command("stop").exit, 0);
+    assert.equal(await w.command("status").exit, 3);
+  }
+});
+
+test("P3, B1: Ctrl+C does not cut a recovery short, and a second dev:stop waits instead of ending the first", async (t) => {
+  const w = createWorld(t, { apps: { worker: { ignoreTerm: true } }, limits: { recovery: 2_000 } }), it = await w.ready();
+  await crashBoth(w, it);
+  const first = w.command("stop");
+  await until(() => w.current() === 2 && w.events().includes("api stopped"), "recovery at work");
+  first.child.kill("SIGINT");
+  const second = w.command("stop"), start = w.command("start");
+  await until(() => /already at work/.test(second.output), "second waits");
+  assert.equal(await first.exit, 1, first.output); // the Worker had to be killed
+  assert.match(first.output, /Finishing the clean-up first[\s\S]*Stopped\. Your data stays/);
+  assert.deepEqual((await w.alive()).filter((pid) => Object.values(w.record(1)).some((c) => c.leader.pid === pid)), []);
+  await until(() => /Ready after/.test(start.output) || start.child.exitCode !== null, "the start waited for both");
+  start.child.kill("SIGTERM");
+  await Promise.all([second.exit, start.exit]);
+  assert.equal(await w.command("stop").exit, 0);
+  assert.deepEqual(await w.alive(), []);
+});
+
 test("L3: while an old host still stops applications, a new start waits and its files stay untouched", async (t) => {
   const w = createWorld(t, { apps: { api: { slow: 1200 } } }), it = await w.ready();
   it.child.kill("SIGKILL");
@@ -207,6 +267,25 @@ test("P7: an application that ignores the request is killed after its limit and 
   assert.equal(await it.exit, 1);
   assert.deepEqual(await w.alive(), []);
   assert.equal(w.events().at(-1), "containers stop");
+});
+
+test("P7: a remaining process that had to be killed is named, also when its parent ended in time", async (t) => {
+  const w = createWorld(t, { apps: { api: { grandchild: "stubborn" } }, limits: { stop: { edge: 500, web: 500, hosts: 700, orphans: 300 } } }), it = await w.ready();
+  await until(async () => groupMembers(w.record().api.leader.pid, await table()).length === 2, "grandchild");
+  const stop = w.command("stop");
+  assert.equal(await stop.exit, 1);
+  assert.match(stop.output, /killed after the time limit: api/);
+  await it.exit;
+  assert.deepEqual(await w.alive(), []);
+});
+
+test("L1: a lock file that a new holder just removed is not an unknown run", async (t) => {
+  const w = createWorld(t), now = await table();
+  prepare(w);
+  writeNew(join(w.places.run, "lock.1"), JSON.stringify({ run: 1, supervisor: now.get(process.pid), checkout: "x", released: true }));
+  let reads = 0;
+  const racing = { ...w.places, get run() { reads += 1; if (reads === 2) { rmSync(join(w.places.run, "lock.1")); writeNew(join(w.places.run, "lock.2"), JSON.stringify({ run: 2, supervisor: now.get(process.pid), checkout: "x", released: false })); } return w.places.run; } };
+  assert.deepEqual([latestRun(racing, now).number, latestRun(w.places, now).state], [2, "running"]);
 });
 
 test("P8: if the starter ends before the record is saved, the program never runs", async (t) => {

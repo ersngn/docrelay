@@ -5,17 +5,17 @@ import { join } from "node:path";
 import { Interrupted, Stop } from "./failure.mjs";
 import { startHost } from "./host-client.mjs";
 import { newInstanceId } from "./infrastructure.mjs";
-import { acquireLock, releaseLock } from "./lock.mjs";
+import { acquireLock, releaseLock, settleRun } from "./lock.mjs";
 import { prove, waitFor } from "./readiness.mjs";
-import { recoverRun } from "./recovery.mjs";
+import { recoverAll, recoverRun } from "./recovery.mjs";
 import { sanitize } from "./report.mjs";
 import { readJson } from "./runs.mjs";
 import { directoryProblem } from "./safety.mjs";
 import { generateSecrets, readSecrets, secretValues, writeConfiguration } from "./secrets.mjs";
-import { GUIDE, locations } from "./settings.mjs";
+import { belongs, GUIDE, locations } from "./settings.mjs";
 import { findKeyFiles, KEY_DIRECTORIES } from "./state.mjs";
 import { status } from "./status.mjs";
-import { createDirectoryAtomically, makeDirectory, removeAbandoned, removeDisposable, replaceFile, writeNew } from "./write.mjs";
+import { createDirectoryAtomically, makeDirectory, removeAbandoned, removeDisposable, removeFinderFile, replaceFile, writeNew } from "./write.mjs";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const seconds = (ms) => `${(ms / 1000).toFixed(1)} s`;
@@ -33,10 +33,10 @@ export function createOutput(ctx) {
 async function takeLock({ ctx, places, engine, output }) {
   let waited = false;
   for (const end = Date.now() + engine.limits.otherRun; ;) {
-    const lock = await acquireLock({ places, table: engine.table, checkout: ctx.root, uid: ctx.uid });
+    const lock = await acquireLock({ places, table: engine.table, checkout: ctx.root });
     if (!lock.busy) return { lock };
     const { state, lock: other, info } = lock.busy;
-    if (state === "running") {
+    if (state === "running" && other.kind !== "stop") {
       if (other.checkout !== ctx.root) { output.line(`The environment already runs from another checkout: ${other.checkout}\nStop it there first: pnpm dev:stop`); return { code: 1 }; }
       if (info?.phase !== "ready") { output.line(`The environment is ${info?.phase === "stopping" ? "stopping" : "already starting"}. Follow it with: pnpm dev:status`); return { code: 1 }; }
       output.line("The environment already runs.\n");
@@ -55,6 +55,7 @@ class Session {
     Object.assign(this, { ctx, engine, places, lock, output, instance: ctx.instance });
     this.info = { phase: "starting", step: "", checkout: ctx.root, startedAt: Date.now(), monitorAt: 0, issues: [], killed: [] };
     this.expected = new Set();
+    this.orphans = new Set(); // applications of which a remaining process had to be killed
     this.abort = new AbortController();
     this.over = new Promise((resolve) => { this.end = (reason) => { this.reason ??= reason; this.abort.abort(); resolve(); }; });
     this.runId = `dev-${randomBytes(8).toString("hex")}`;
@@ -81,7 +82,7 @@ class Session {
 
   async launch(name, service) {
     const { exited } = await this.host.start({ name, ...service });
-    exited.then(() => { if (!this.expected.has(name)) this.end(new Stop(`${name} ended unexpectedly.`, "See the log file.", this.log(name))); });
+    exited.then(({ killed }) => { if (killed) this.orphans.add(name); if (!this.expected.has(name)) this.end(new Stop(`${name} ended unexpectedly.`, "See the log file.", this.log(name))); });
   }
 
   /** A program that ends by itself. Returns its exit code, or null when it was stopped or too slow. */
@@ -113,7 +114,7 @@ class Session {
   async shutdown() {
     const { engine: { limits }, output } = this, failed = this.reason instanceof Stop;
     this.save({ phase: "stopping" });
-    await Promise.race([this.current, sleep(2_000)]);
+    await Promise.race([this.current, sleep(8_000)]); // a stopped Compose command ends within its own limit
     const killed = [], stop = async (names, limit) => {
       for (const name of names) this.expected.add(name);
       if (!this.host.ended) killed.push(...await this.host.stop(names, limit).catch(() => []));
@@ -132,12 +133,13 @@ class Session {
     }
     if (this.manifest) try { this.updateInventory(); } catch { output.line("The key files could not be checked while stopping."); }
     let stopped = null; // null: containers were not this run's business (yet)
-    if (this.infrastructure && !(failed && this.wereRunning)) stopped = await this.infrastructure.stop();
+    if (this.infrastructure && !(failed && this.wereRunning)) stopped = await this.infrastructure.stop(this.manifest?.instanceId);
     removeDisposable(this.configuration, this.places.run);
+    for (const name of this.orphans) if (!killed.includes(name)) killed.push(name);
     this.save({ phase: failed ? "failed" : "stopped", killed, left: this.left ?? [], infrastructureStopped: stopped });
     for (const { name, pid } of this.left ?? []) output.line(`A process of ${name} (PID ${pid}) could not be proven to be ours and was left alone.`);
     if (killed.length > 0) output.line(`Had to be killed after the time limit: ${killed.join(", ")}`);
-    if (stopped === false) output.line("PostgreSQL and Mailpit could not be stopped. Try: pnpm dev:stop");
+    if (stopped === false) output.line("PostgreSQL and Mailpit still run, or Docker does not answer. Try: pnpm dev:stop");
     releaseLock(this.places, this.lock.number);
   }
 }
@@ -164,11 +166,13 @@ async function bringUp(session) {
 
   const infrastructure = session.infrastructure = engine.infrastructure(report.docker.endpoint);
   session.wereRunning = [...report.docker.services.values()].some((c) => c.running);
+  session.manifest = report.state.kind === "stop" ? undefined : report.state.manifest ?? undefined;
 
   await session.step("Saved state", async () => {
     const { kind, manifest } = report.state;
     if (kind === "stop") throw new Stop(report.state.result.detail, report.state.result.fix);
     removeAbandoned(places.state, ctx.uid);
+    if (kind === "first") removeFinderFile(places.state);
     if (kind === "first") {
       const instanceId = newInstanceId();
       createDirectoryAtomically(places.state, {
@@ -190,6 +194,15 @@ async function bringUp(session) {
     writeConfiguration({ directory: session.configuration, root: ctx.root, secrets, instance, instanceId, settings: engine.hostSettings({ runId: session.runId, state: places.state, secrets }) });
     await infrastructure.up(session.configuration, limits.firstUp, session.abort.signal);
     await infrastructure.sql("SELECT 1;").catch(() => { throw new Stop("PostgreSQL is healthy, but its database is missing: its first setup was interrupted.", `See "Recovery" in ${GUIDE}.`); });
+  });
+
+  await session.step("Database checks", async () => {
+    // Everything that can refuse this database comes before anything that changes it.
+    const quiet = await waitFor(async () => ((await db.sessions(infrastructure)).length === 0 ? true : undefined), { limit: limits.sessions, ended: session.ended });
+    if (!quiet) throw new Stop(`Another process uses this database (${(await db.sessions(infrastructure)).map((s) => s.role).join(", ")}).`, "Find and stop it yourself; nothing was stopped or changed.");
+    const unknown = await db.unknownMigrations(infrastructure, ctx.root);
+    if (unknown.length > 0) throw new Stop(`The database is newer than this checkout (${unknown.length} unknown migration(s), for example ${unknown[0]}).`, "Switch to the branch that created them, or update this one. Nothing was changed.");
+    if (!initializing) await db.verifyRoles(infrastructure, secrets, { onlyExisting: true });
   });
 
   await session.step("Database roles", async () => {
@@ -227,10 +240,6 @@ async function bringUp(session) {
   const services = engine.services({ build: directory, configuration: session.configuration, keyFile, runId: session.runId, certificate });
 
   await session.step("Migrations", async () => {
-    const quiet = await waitFor(async () => ((await db.sessions(infrastructure)).length === 0 ? true : undefined), { limit: limits.sessions, ended: session.ended });
-    if (!quiet) throw new Stop(`Another process uses this database (${(await db.sessions(infrastructure)).map((s) => s.role).join(", ")}).`, "Find and stop it yourself; nothing was stopped or migrated.");
-    const unknown = await db.unknownMigrations(infrastructure, ctx.root);
-    if (unknown.length > 0) throw new Stop(`The database is newer than this checkout (${unknown.length} unknown migration(s), for example ${unknown[0]}).`, "Switch to the branch that created them, or update this one. Nothing was migrated.");
     const code = await session.job("migrator", services.migrator, limits.migrate);
     if (code !== 0) throw new Stop(`The Migrator failed (exit code ${code ?? "none"}).`, "The applications were not started.", session.log("migrator"));
   });
@@ -270,36 +279,45 @@ async function bringUp(session) {
   session.authority = authority.found;
   await session.step("Final check", async () => {
     await session.host.refresh();
-    const ok = await waitFor(async () => ((await monitor(session)).length === 0 ? true : undefined), { limit: limits.edge, ended: session.ended });
+    const ok = await waitFor(async () => { await checkGuard(session); return (await checkHealth(session)).length === 0 ? true : undefined; }, { limit: limits.edge, ended: session.ended });
     if (!ok) throw new Stop(`Not everything is healthy: ${session.info.issues.join(", ")}.`, "See the log files.", join(session.lock.directory, "logs"));
   });
 }
 
-/** One monitor round. Losing the refusal of the internal port ends the environment; everything else is reported as degraded. */
-export async function monitor(session) {
+/**
+ * The internal port must keep refusing everybody but the edge. An answer without the key ends the environment at once; so does a port that
+ * gives no answer for several rounds, because its protection can then no longer be verified.
+ */
+async function checkGuard(session) {
+  const { engine } = session, found = await engine.checks.internalPort().catch(() => "silent");
+  session.port = found;
+  session.silent = found === "silent" ? (session.silent ?? 0) + 1 : 0;
+  if (found === "open") session.end(new Stop("The Portal's internal port answers without the edge key.", "The environment was stopped. Report this.", session.log("portal")));
+  else if (session.watching && session.silent >= engine.limits.silentRounds) session.end(new Stop("The Portal's internal port did not answer for too long, so its protection cannot be verified.", "Start again: pnpm dev", session.log("portal")));
+}
+
+/** One round of the other checks, with the latest result of the guard check. Everything it finds is reported as degraded. */
+async function checkHealth(session) {
   const { engine, infrastructure, instance } = session, issues = [];
-  const [port, page, docker] = await Promise.all([
-    engine.checks.internalPort().catch(() => "silent"),
-    engine.checks.edge(session.authority).catch(() => false),
-    infrastructure.inspect().catch(() => null),
-  ]);
-  if (port === "open") { session.end(new Stop("The Portal's internal port answers without the edge key.", "The environment was stopped. Report this.", session.log("portal"))); return ["portal"]; }
-  if (port !== "closed" || !page) issues.push("portal");
-  for (const [name, label] of [[instance.containers[0], "postgres"], [instance.containers[1], "mailpit"]]) if (!docker?.services.get(name)?.healthy) issues.push(label);
+  const [page, docker] = await Promise.all([engine.checks.edge(session.authority).catch(() => false), infrastructure.inspect().catch(() => null)]);
+  if (session.port !== "closed" || !page) issues.push("portal");
+  for (const [name, label] of [[instance.containers[0], "postgres"], [instance.containers[1], "mailpit"]]) { const found = docker?.services.get(name); if (!found?.healthy || !belongs(found, session.manifest)) issues.push(label); }
   try { session.updateInventory(); } catch { issues.push("key files"); }
   if (!session.reason) session.save({ monitorAt: Date.now(), issues });
   return issues;
 }
 
+/** Both checks repeat independently: a hanging Docker must not delay the guard check. */
 async function keepWatch(session) {
+  const repeat = async (action) => { while (!session.reason) { await Promise.race([sleep(session.engine.limits.monitor), session.over]); if (!session.reason) await Promise.race([action(), session.over]); } };
   let before = "";
-  while (!session.reason) {
-    await Promise.race([sleep(session.engine.limits.monitor), session.over]);
+  session.watching = true;
+  await Promise.all([repeat(() => checkGuard(session)), repeat(async () => {
+    const issues = (await checkHealth(session)).join(", ");
     if (session.reason) return;
-    const issues = (await monitor(session)).join(", ");
     if (issues !== before) session.output.line(issues ? `Degraded: ${issues}` : "Everything is healthy again.");
     before = issues;
-  }
+  })]);
 }
 
 export async function start(ctx) {
@@ -322,9 +340,8 @@ export async function start(ctx) {
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => onSignal(signal));
 
   try {
-    if (lock.previous) {
-      const { stopped, killed, left } = await recoverRun(lock.previous, { table: engine.table, uid: ctx.uid, limit: engine.limits.recovery });
-      removeDisposable(join(lock.previous.directory, "config"), places.run);
+    if (lock.previous.length > 0) {
+      const { stopped, killed, left } = await recoverAll(lock.previous, { table: engine.table, uid: ctx.uid, limit: engine.limits.recovery }, (run) => settleRun(places, run));
       if (stopped.length > 0) output.line(`Stopped what a crashed run left behind: ${stopped.join(", ")}${killed.length > 0 ? ` (killed: ${killed.join(", ")})` : ""}`);
       if (left.length > 0) throw new Stop(`Processes of a crashed run could not be proven to be ours: ${left.map((p) => `${p.name} (PID ${p.pid})`).join(", ")}.`, "Look at them and stop them yourself.");
     }

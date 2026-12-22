@@ -39,12 +39,12 @@ async function start({ name, file, args, cwd, env }) {
     child.once("exit", (code, signal) => resolve({ code, signal }));
   });
   children.set(name, entry);
-  entry.done.then(async (result) => {
+  entry.ended = entry.done.then(async (result) => {
     // Next.js leaves its server behind when only its parent ends.
-    if (child.pid) await stopGroup(entry, limits.orphans);
+    if (child.pid && await stopGroup(entry, limits.orphans)) entry.killed = true;
     children.delete(name);
     if (!closing) saveRecord();
-    say({ event: "exited", name, ...result });
+    say({ event: "exited", name, killed: entry.killed === true, ...result });
   });
   const leader = child.pid && (await table())?.get(child.pid);
   if (!leader || leader.pgid !== child.pid) { abandon(); throw new Error("not identified"); }
@@ -69,9 +69,9 @@ async function stopGroup({ child }, limit) {
 async function stop(names, limit) {
   const running = names.filter((name) => children.has(name)).map(async (name) => {
     const entry = children.get(name);
-    const killed = await stopGroup(entry, limit);
-    await entry.done;
-    return killed ? name : null;
+    if (await stopGroup(entry, limit)) entry.killed = true;
+    await entry.ended;
+    return entry.killed ? name : null;
   });
   return (await Promise.all(running)).filter(Boolean);
 }

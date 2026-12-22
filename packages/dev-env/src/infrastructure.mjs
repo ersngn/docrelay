@@ -27,9 +27,14 @@ export function createInfrastructure({ instance, root, run, change, endpoint }) 
         "up", "-d", "--wait", "--wait-timeout", String(seconds), "postgres", "mailpit"], { env, timeout: (seconds + 20) * 1000, signal });
       if (!reply.ok) throw new Stop("PostgreSQL and Mailpit did not become healthy.", `Look at: docker compose -p ${instance.project} logs. The database volume was not changed.`);
     },
-    async stop() {
-      const reply = await change("docker", ["compose", "-p", instance.project, "stop", "--timeout", "30"], { env, timeout: 60_000 });
-      return reply.ok;
+    /**
+     * Stops our containers, each only if it carries the instance id of the saved state. True only when Docker confirms afterwards that
+     * none of them runs; "no answer" is never taken for "stopped".
+     */
+    async stop(instanceId) {
+      const running = async () => { const { volume, services } = await inspect(); return volume.state === "unknown" ? null : [...services].filter(([, c]) => c.running); };
+      for (const [name, container] of await running() ?? []) if (instanceId && container.instanceId === instanceId) await change("docker", ["stop", "-t", "30", name], { env, timeout: 60_000 });
+      return (await running())?.length === 0;
     },
     /** Runs SQL as the container's administrator over standard input; the text is never part of an error. */
     async sql(text) {

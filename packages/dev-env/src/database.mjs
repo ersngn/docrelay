@@ -20,12 +20,13 @@ export async function createRoles(db, root, secrets) {
 export const repeatBootstrap = (db, root) => db.sql(bootstrapScript(root));
 
 /** Compares the saved passwords with PostgreSQL's verifiers. No login, no password sent. */
-export async function verifyRoles(db, secrets) {
+export async function verifyRoles(db, secrets, { onlyExisting = false } = {}) {
   const rows = await db.sql(`SELECT rolname, coalesce(rolpassword, ''), rolcanlogin AND NOT (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication)
     FROM pg_catalog.pg_authid WHERE rolname IN (${ROLES.map((role) => `'docrelay_${role}'`).join(", ")});`);
   const found = new Map(rows.map(([name, verifier, restricted]) => [name, { verifier, restricted: restricted === "t" }]));
   for (const role of ROLES) {
     const row = found.get(`docrelay_${role}`);
+    if (!row && onlyExisting) continue; // a newer role script adds it; checked again afterwards
     if (!row) throw new Stop(`The database has no role docrelay_${role}.`, RECOVERY);
     if (!row.verifier) throw new Stop(`The database role docrelay_${role} has no password yet.`, RECOVERY);
     if (!matchesVerifier(secrets.roles[role], row.verifier)) throw new Stop(`The saved password of docrelay_${role} is not the one in the database.`, RECOVERY);

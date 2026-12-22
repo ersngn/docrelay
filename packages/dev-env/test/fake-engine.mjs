@@ -14,7 +14,7 @@ import { checkState, findKeyFiles } from "../src/state.mjs";
 export const ROOT = fileURLToPath(new URL("../../../", import.meta.url)).replace(/\/$/, "");
 export const INSTANCE = describeInstance({ name: "test", project: "docrelay-test", ports: { portal: 1, portalInternal: 2, marketing: 3, api: 4, postgres: 5, smtp: 6, mailpit: 7 } });
 const APP = fileURLToPath(new URL("./fake-app.mjs", import.meta.url));
-export const LIMITS = { otherRun: 15_000, firstUp: 5, build: 10_000, sessions: 300, migrate: 5_000, api: 3_000, worker: 3_000, web: 3_000, edge: 3_000, monitor: 150,
+export const LIMITS = { otherRun: 15_000, firstUp: 5, build: 10_000, sessions: 300, migrate: 5_000, api: 3_000, worker: 3_000, web: 3_000, edge: 3_000, monitor: 150, silentRounds: 40,
   stop: { edge: 2_000, web: 2_000, hosts: 2_000, orphans: 600 }, recovery: 1_500, signals: 300 };
 
 export function fakeContext(dir, { root = ROOT } = {}) {
@@ -26,9 +26,11 @@ export function fakeContext(dir, { root = ROOT } = {}) {
   const uid = process.getuid(), places = locations(dir, INSTANCE), table = () => (world().noTable ? null : processTable({ platform: process.platform, run }));
   const volume = () => { const v = world().volume; return v === "unknown" ? { state: "unknown" } : v ? { state: "present", instanceId: v } : { state: "absent" }; };
   const docker = async () => {
+    await barrier("docker");
+    if (world().noDocker) return { endpoint: null, volume: { state: "unknown" }, publishers: new Map(), results: [], services: new Map() };
     const { up = false, unhealthy = [] } = world();
     return { endpoint: "unix:///fake.sock", volume: volume(), publishers: new Map(), results: [],
-      services: new Map(world().containers ? INSTANCE.containers.map((name) => [name, { instanceId: world().containers, running: up, healthy: up && !unhealthy.includes(name) }]) : []) };
+      services: new Map(world().containers ? INSTANCE.containers.map((name) => [name, { instanceId: world().strange?.[name] ?? world().containers, running: up, healthy: up && !unhealthy.includes(name) }]) : []) };
   };
   const step = async (name) => { event(name); await barrier(name); fault(name); };
   const engine = {
@@ -43,14 +45,14 @@ export function fakeContext(dir, { root = ROOT } = {}) {
       inspect: docker,
       createVolume: async (id) => { await step("volume create"); change((w) => { w.volume ??= w.stolen ?? id; }); if (volume().instanceId !== id) throw new Stop("not ours", "look"); },
       up: async () => { await step("up"); change((w) => { w.up = true; w.containers = w.volume; }); },
-      stop: async () => { event("containers stop"); change((w) => { w.up = false; }); return !world().faults?.containersStop; },
+      stop: async (id) => { event("containers stop"); if (world().faults?.containersStop || world().noDocker || world().containers !== id) return false; change((w) => { w.up = false; }); return true; },
       sql: async () => { await step("sql"); return []; },
     }),
     database: {
       bootstrapScript: () => world().script ?? "script", sha256,
       createRoles: async (_, __, secrets) => { await step("roles create"); change((w) => { w.passwords ??= sha256(JSON.stringify(secrets.roles)); }); },
       repeatBootstrap: () => step("roles repeat"),
-      verifyRoles: async (_, secrets) => { await step("roles verify"); if (world().passwords !== sha256(JSON.stringify(secrets.roles))) throw new Stop("The saved password of docrelay_app is not the one in the database.", "see Recovery"); },
+      verifyRoles: async (_, secrets, { onlyExisting } = {}) => { await step(onlyExisting ? "roles compare" : "roles verify"); if (world().passwords !== sha256(JSON.stringify(secrets.roles))) throw new Stop("The saved password of docrelay_app is not the one in the database.", "see Recovery"); },
       outboundMessages: async () => world().messages ?? 0,
       sessions: async () => world().sessions ?? [],
       unknownMigrations: async () => world().unknown ?? [],

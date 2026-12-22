@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createWorld, until } from "./world.mjs";
 import { ROOT } from "./fake-engine.mjs";
@@ -40,11 +40,37 @@ test("S2: a crash in any step of the first setup resumes with the same secrets",
   }
 });
 
-test("S2: before the state is complete, nothing is left but an unused temporary directory", async (t) => {
+test("S2: an abandoned, incomplete state directory is never used; other hidden files stay", async (t) => {
   const w = createWorld(t);
-  const it = await w.ready();
-  await stopped(w, it);
-  assert.deepEqual(readdirSync(w.places.dev).filter((n) => n.startsWith(".")), []);
+  mkdirSync(w.places.dev, { recursive: true, mode: 0o700 });
+  mkdirSync(join(w.places.dev, ".test.new-0123456789ab"), { mode: 0o700 }); // a crash while the state was written
+  writeFileSync(join(w.places.dev, ".test.new-0123456789ab", "secrets.json"), "half");
+  mkdirSync(join(w.places.dev, ".test.new-mine"), { mode: 0o700 });
+  await stopped(w, await w.ready());
+  assert.deepEqual(readdirSync(w.places.dev).filter((n) => n.startsWith(".")), [".test.new-mine"]);
+  assert.ok(!secrets(w).includes("half"));
+});
+
+test("S9, S10, S11: an unsafe directory stops start and stop before anything is written", async (t) => {
+  for (const [name, spoil] of [["link", (w) => { mkdirSync(join(w.dir, "real"), { mode: 0o700 }); symlinkSync(join(w.dir, "real"), w.places.state); }], ["readable", (w) => { mkdirSync(w.places.state, { mode: 0o755 }); chmodSync(w.places.state, 0o755); }],
+    ["parent", (w) => chmodSync(w.places.root, 0o775)], ["build", (w) => { mkdirSync(w.places.build); chmodSync(w.places.build, 0o755); }]]) {
+    const w = createWorld(t);
+    mkdirSync(w.places.dev, { recursive: true, mode: 0o700 });
+    spoil(w);
+    const before = readdirSync(w.dir, { recursive: true }).sort();
+    for (const command of ["start", "stop"]) { const it = w.command(command); assert.equal(await it.exit, 1, name); assert.match(it.output, /Fix: /); }
+    assert.deepEqual(readdirSync(w.dir, { recursive: true }).sort(), before, name);
+    assert.deepEqual(w.events(), []);
+  }
+});
+
+test("a state directory that only Finder has touched is still a first setup", async (t) => {
+  const w = createWorld(t);
+  mkdirSync(w.places.state, { recursive: true, mode: 0o700 });
+  for (const p of [w.places.root, w.places.dev]) chmodSync(p, 0o700);
+  writeFileSync(join(w.places.state, ".DS_Store"), "x");
+  await stopped(w, await w.ready());
+  assert.ok(existsSync(join(w.places.state, "secrets.json")));
 });
 
 test("S3, S4, S5, S8: a mismatch stops before any changing command", async (t) => {
@@ -158,6 +184,63 @@ test("R5, M1, M2: foreign sessions, a newer database and a failing Migrator stop
   }
 });
 
+test("an existing database is changed only after every check that can refuse it", async (t) => {
+  const w = createWorld(t);
+  await stopped(w, await w.ready());
+  for (const refusal of [{ sessions: [{ role: "docrelay_app", application: "old" }] }, { unknown: ["20990101000000_Newer"] }, { passwords: "other" }]) {
+    const saved = w.read();
+    w.set({ script: "changed", ...refusal });
+    w.clear();
+    await failed(w, /The environment stops/);
+    assert.ok(!w.events().some((e) => /roles (repeat|create)|migrator/.test(e)), JSON.stringify(refusal));
+    w.set({ sessions: [], unknown: [], passwords: saved.passwords });
+  }
+  w.clear();
+  await stopped(w, await w.ready());
+  const order = ["roles compare", "roles repeat", "roles verify"].map((e) => w.events().indexOf(e));
+  assert.ok(order[0] >= 0 && order[0] < order[1] && order[1] < order[2]);
+});
+
+test("B2: when Docker does not answer or refuses, nobody says stopped", async (t) => {
+  // The supervisor could not stop the containers.
+  const w = createWorld(t), it = await w.ready();
+  w.set({ faults: { containersStop: true } });
+  const first = w.command("stop");
+  assert.equal(await first.exit, 1);
+  assert.doesNotMatch(first.output, /Stopped\. Your data/);
+  assert.equal(await it.exit, 1);
+  assert.match(it.output, /still run, or Docker does not answer/);
+  // Then Docker does not answer at all: neither dev:stop nor dev:status may claim anything.
+  w.set({ noDocker: true });
+  const second = w.command("stop"), status = w.command("status");
+  assert.equal(await second.exit, 1);
+  assert.match(second.output, /Docker does not answer/);
+  assert.doesNotMatch(second.output, /Stopped\.|Nothing runs/);
+  assert.equal(await status.exit, 1);
+  assert.match(status.output, /unknown/);
+  w.set({ noDocker: false, faults: {} });
+  assert.equal(await w.command("stop").exit, 0);
+  assert.equal(w.read().up, false);
+
+  // Without any saved state there is nothing to claim about.
+  const fresh = createWorld(t, { noDocker: true });
+  assert.equal(await fresh.command("stop").exit, 0);
+});
+
+test("containers of another saved state are neither stopped nor counted as ours", async (t) => {
+  const w = createWorld(t);
+  await stopped(w, await w.ready());
+  const own = w.read().containers;
+  w.set({ up: true, containers: "99999999-2222-3333-4444-555555555555" });
+  const stop = w.command("stop"), status = w.command("status");
+  assert.equal(await stop.exit, 1);
+  assert.equal(w.read().up, true);
+  assert.equal(await status.exit, 1);
+  assert.doesNotMatch(status.output, /up {4}PostgreSQL/);
+  w.set({ containers: own });
+  assert.equal(await w.command("stop").exit, 0);
+});
+
 test("a failing build shows compiler errors only; a failure keeps containers that ran before", async (t) => {
   const w = createWorld(t, { buildExit: 1 });
   const it = await failed(w, /build failed/);
@@ -191,6 +274,29 @@ test("GU7, GU13: the edge opens only behind a proven refusal; losing it later en
   assert.equal(await it.exit, 1);
   assert.match(it.output, /answers without the edge key/);
   assert.deepEqual(await w.alive(), []);
+});
+
+test("GU7: an open internal port ends the environment at once, even while Docker hangs", async (t) => {
+  const w = createWorld(t), it = await w.ready();
+  w.set({ hold: ["docker"] });
+  await until(() => w.events().includes("held docker"), "Docker hangs");
+  w.set({ internalPort: "open" });
+  await until(() => /answers without the edge key/.test(it.output), "stop", 5_000);
+  w.set({ hold: [] });
+  assert.equal(await it.exit, 1);
+});
+
+test("GU13: a port whose protection cannot be verified for long ends the environment", async (t) => {
+  const w = createWorld(t, { limits: { silentRounds: 3 } }), it = await w.ready();
+  w.set({ internalPort: "silent" });
+  assert.equal(await it.exit, 1);
+  assert.match(it.output, /Degraded: portal[\s\S]*protection cannot be verified/);
+});
+
+test("GU9: every run has its own edge key", async (t) => {
+  const w = createWorld(t), keys = [];
+  for (const n of ["1", "2"]) { const it = await w.ready(); keys.push(readFileSync(join(w.places.run, n, "config", "edge-key"), "utf8")); await stopped(w, it); }
+  assert.ok(keys.every((k) => /^[0-9a-f]{64}$/.test(k)) && keys[0] !== keys[1]);
 });
 
 test("GU12: a Portal that refuses everybody is degraded, never ready", async (t) => {
@@ -244,7 +350,6 @@ test("W1: a stopped environment of one checkout never blocks another; a running 
   const w = createWorld(t);
   const a = await w.ready();
   const other = `${w.dir}/other`; // same files through another path
-  const { symlinkSync } = await import("node:fs");
   symlinkSync(ROOT, other);
   const refused = w.command("start", { root: other });
   assert.equal(await refused.exit, 1);
@@ -336,6 +441,11 @@ test("ST1: status is ready only with living processes, healthy containers and a 
     assert.equal(await status.exit, 1, name);
     writeFileSync(record, saved);
   }
+  const hostFile = join(w.places.run, "1", "host.json"), host = readFileSync(hostFile, "utf8");
+  writeFileSync(hostFile, JSON.stringify({ ...JSON.parse(host), start: "another start" }));
+  assert.equal(await w.command("status").exit, 1);
+  writeFileSync(hostFile, host);
+  assert.equal(await w.command("status").exit, 0);
   it.child.kill("SIGCONT");
   await stopped(w, it);
   assert.equal(await w.command("status").exit, 3);

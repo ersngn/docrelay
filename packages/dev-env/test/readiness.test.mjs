@@ -7,7 +7,7 @@ import { buildArguments, compilerErrors, fingerprint, hostProgram, HOSTS, isBuil
 import { checkoutMigrations, unknownMigrations, verifyRoles } from "../src/database.mjs";
 import { checkApi, isHostCookie, judgeWorker } from "../src/readiness.mjs";
 import { generateSecrets, matchesVerifier, readSecrets, ROLES, scramVerifier, secretValues, writeConfiguration } from "../src/secrets.mjs";
-import { describeServices, hostSettings } from "../src/services.mjs";
+import { buildEnvironment, describeServices, hostSettings } from "../src/services.mjs";
 import { DEFAULT, describeInstance } from "../src/settings.mjs";
 import { ROOT } from "./fake-engine.mjs";
 import { tempDir, write } from "./helpers.mjs";
@@ -81,13 +81,22 @@ test("role passwords: SCRAM verifiers, comparison without a login, and no passwo
   for (const bad of ["", null, "md5abc", "SCRAM-SHA-256$x"]) assert.equal(matchesVerifier("x", bad), false);
 });
 
-test("M1: a database with a migration this checkout does not know is refused", async () => {
-  const known = [...checkoutMigrations(ROOT)];
-  assert.ok(known.length > 20 && known.every((id) => /^\d{14}_\w+$/.test(id) && !id.endsWith("Designer")));
+/** The few backend facts pnpm dev relies on, as a small synthetic checkout; the real ones are proven by the acceptance suite. */
+function backend(t) {
+  const root = tempDir(t);
+  for (const host of ["Api", "Worker", "Migrator"]) write(root, `src/Hosts/DocRelay.${host}/DocRelay.${host}.csproj`, `<Project><PropertyGroup><UserSecretsId>docrelay-${host.toLowerCase()}-synthetic</UserSecretsId></PropertyGroup></Project>`);
+  for (const file of ["20260101000000_First.cs", "20260101000000_First.Designer.cs", "20260102000000_Second.cs", "ModelSnapshot.cs"]) write(root, `src/Modules/A/A.Infrastructure/Persistence/Migrations/${file}`);
+  write(root, "src/BuildingBlocks/Infrastructure/Messaging/Migrations/20260103000000_Third.cs");
+  return root;
+}
+
+test("M1: a database with a migration this checkout does not know is refused", async (t) => {
+  const root = backend(t), known = [...checkoutMigrations(root)].sort();
+  assert.deepEqual(known, ["20260101000000_First", "20260102000000_Second", "20260103000000_Third"]);
   const db = (ids) => ({ sql: async (text) => (text.includes("pg_tables") ? (ids ? [["identity"], ["workspace"]] : []) : ids.map((id) => [id])) });
-  assert.deepEqual(await unknownMigrations(db(null), ROOT), []);
-  assert.deepEqual(await unknownMigrations(db(known), ROOT), []);
-  assert.deepEqual(await unknownMigrations(db([...known, "20990101000000_Newer"]), ROOT), ["20990101000000_Newer"]);
+  assert.deepEqual(await unknownMigrations(db(null), root), []);
+  assert.deepEqual(await unknownMigrations(db(known), root), []);
+  assert.deepEqual(await unknownMigrations(db([...known, "20990101000000_Newer"]), root), ["20990101000000_Newer"]);
 });
 
 test("B1, B2: unchanged inputs are reused; every change, another SDK or a failed build is built", (t) => {
@@ -135,9 +144,9 @@ test("B2: the stamp is taken before the build and written after it", () => {
 });
 
 test("CF1: exactly the designed configuration reaches each process, and no secret an environment or argument", (t) => {
-  const secrets = generateSecrets(), directory = join(tempDir(t), "config"), state = "/state";
+  const secrets = generateSecrets(), directory = join(tempDir(t), "config"), state = "/state", root = backend(t);
   const settings = hostSettings({ instance: DEFAULT, runId: RUN, state, secrets });
-  writeConfiguration({ directory, root: ROOT, secrets, instance: DEFAULT, instanceId: "11111111-2222-3333-4444-555555555555", settings });
+  writeConfiguration({ directory, root, secrets, instance: DEFAULT, instanceId: "11111111-2222-3333-4444-555555555555", settings });
   const services = describeServices({ instance: DEFAULT, root: ROOT, build: "/build", configuration: directory, keyFile: join(directory, "edge-key"), runId: RUN,
     certificate: { certificate: "/c.pfx", fingerprint: "F" }, env: { PATH: "/bin", HOME: "/h", NODE_OPTIONS: "--inherited", ConnectionStrings__DocRelayRuntime: "x", DOCRELAY_TERMS_URL: "x" } });
   assert.deepEqual(Object.keys(settings.Api).sort(), ["Api:Csrf:AllowedOrigins:0", "Api:DataProtection:GenerateKeys", "Api:DataProtection:KeyDirectory", "Api:ForwardedHeaders:KnownProxies:0", "ConnectionStrings:DocRelayControl", "ConnectionStrings:DocRelayRuntime",
@@ -150,7 +159,7 @@ test("CF1: exactly the designed configuration reaches each process, and no secre
 
   // The isolated user-secrets files hold exactly these settings.
   const file = (host, id) => JSON.parse(readFileSync(join(directory, host, "Microsoft/UserSecrets", id, "secrets.json"), "utf8"));
-  const id = (host) => /<UserSecretsId>(.+)<\/UserSecretsId>/.exec(readFileSync(join(ROOT, `src/Hosts/DocRelay.${host}/DocRelay.${host}.csproj`), "utf8"))[1];
+  const id = (host) => `docrelay-${host.toLowerCase()}-synthetic`;
   assert.deepEqual(file("api", id("Api")), settings.Api);
   assert.deepEqual(file("worker", id("Worker")), settings.Worker);
   assert.equal(services.api.env.APPDATA, join(directory, "api"));
@@ -161,6 +170,11 @@ test("CF1: exactly the designed configuration reaches each process, and no secre
   for (const [name, host] of [["api", "Api"], ["worker", "Worker"], ["migrator", "Migrator"]]) assert.equal(join(services[name].cwd, `DocRelay.${host}.dll`), services[name].args[0]);
   assert.equal(services.api.env.ASPNETCORE_ENVIRONMENT, "Development");
   assert.equal(services.worker.env.DOTNET_ENVIRONMENT, "Development");
+  assert.deepEqual(["migrator", "api", "worker"].map((n) => services[n].env.PGPASSFILE), ["migrator.pgpass", "api.pgpass", "worker.pgpass"].map((f) => join(directory, f)));
+  assert.deepEqual([services.api.env.ASPNETCORE_URLS, services.worker.env.APPDATA, services.portal.env.DOCRELAY_API_ORIGIN], ["http://127.0.0.1:5480", join(directory, "worker"), "http://127.0.0.1:5480"]);
+  for (const n of ["api", "worker"]) assert.equal(services[n].env["Logging__LogLevel__Microsoft.EntityFrameworkCore.Database.Command"], "Warning");
+  for (const n of ["portal", "marketing"]) assert.deepEqual([services[n].env.NEXT_TELEMETRY_DISABLED, services[n].args.slice(1, 4).join(" ")], ["1", "dev --hostname 127.0.0.1"]);
+  for (const env of [services.api.env, services.migrator.env, buildEnvironment({ PATH: "/bin", SECRET: "x" })]) assert.deepEqual([env.DOTNET_CLI_TELEMETRY_OPTOUT, env.DOTNET_GENERATE_ASPNET_CERTIFICATE, env.SECRET], ["1", "false", undefined]);
 
   const everything = JSON.stringify(services);
   for (const value of secretValues(secrets)) assert.ok(!everything.includes(value));

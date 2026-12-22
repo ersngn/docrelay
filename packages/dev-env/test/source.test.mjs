@@ -31,17 +31,17 @@ test("D3: the Doctor and dev:status can neither change, write, start nor signal 
     for (const forbidden of ["change.mjs", "write.mjs", "signal.mjs", "host-client.mjs", "gate.mjs", "start.mjs", "stop.mjs", "engine.mjs", "infrastructure.mjs"]) assert.ok(!reachable.has(forbidden), `${entry} reaches ${forbidden}`);
     for (const file of reachable) for (const { module, names } of imports(file)) {
       if (module === "node:fs") for (const name of names) assert.doesNotMatch(name, WRITING, `${file} imports ${name}`);
-      if (module === "node:child_process") assert.equal(file, "execute.mjs");
+      if (module === "node:child_process") assert.deepEqual([file, names], ["execute.mjs", ["execFile"]]);
     }
   }
 });
 
 test("each dangerous ability lives in one place", () => {
   assert.deepEqual(files.filter((f) => /process\.kill\(/.test(text(f))), ["signal.mjs"]);
-  assert.deepEqual(importers(({ module }) => module === "./execute.mjs"), ["change.mjs", "host-client.mjs", "run.mjs", "services.mjs"]); // the latter two use childEnvironment only
-  for (const f of ["host-client.mjs", "services.mjs"]) assert.deepEqual(imports(f).find((i) => i.module === "./execute.mjs").names, ["childEnvironment"]);
+  assert.deepEqual(importers(({ module }) => module === "./execute.mjs"), ["change.mjs", "host-client.mjs", "run.mjs", "services.mjs"]);
+  assert.deepEqual(files.filter((f) => imports(f).some(({ module, names }) => module === "./execute.mjs" && names.includes("execute"))), ["run.mjs"]); // the others use its pure parts
   assert.deepEqual(importers(({ module }) => module === "./change.mjs"), ["engine.mjs", "infrastructure.mjs"]);
-  assert.deepEqual(importers(({ module }) => module === "node:child_process"), ["execute.mjs", "gate.mjs", "host-client.mjs"]);
+  assert.deepEqual(importers(({ module }) => module === "node:child_process"), ["change.mjs", "execute.mjs", "gate.mjs", "host-client.mjs"]);
   assert.deepEqual(importers(({ module, names }) => module === "node:fs" && names.some((n) => WRITING.test(n))), ["host-client.mjs", "process-host.mjs", "write.mjs"]);
   for (const f of ["host-client.mjs", "process-host.mjs"]) assert.deepEqual(imports(f).find((i) => i.module === "node:fs").names, ["openSync"]); // log files
 });
@@ -65,12 +65,12 @@ test("G1: the changing commands name this project, and none removes anything", (
   const ok = (...line) => isChangeAllowed(DEFAULT, line[0], line.slice(1));
   const id = "11111111-2222-3333-4444-555555555555", up = ["docker", "compose", "-p", "docrelay-dev", "-f", "/r/infra/docker/compose.yaml", "-f", "/r/packages/dev-env/compose.dev.yaml", "--env-file", "/c/compose.env", "up", "-d", "--wait", "--wait-timeout", "600", "postgres", "mailpit"];
   assert.ok(ok(...up));
-  assert.ok(ok("docker", "compose", "-p", "docrelay-dev", "stop", "--timeout", "30"));
+  for (const name of DEFAULT.containers) assert.ok(ok("docker", "stop", "-t", "30", name));
   assert.ok(ok("docker", "volume", "create", "--label", `${INSTANCE_LABEL}=${id}`, "docrelay-dev_postgres-data"));
   assert.ok(ok("docker", "exec", "-i", "docrelay-dev-postgres-1", ...PSQL));
   const other = (line, from, to) => line.map((x) => (x === from ? to : x));
   for (const bad of [other(up, "docrelay-dev", "docrelay-local"), other(up, "up", "down"), [...up, "-v"], other(up, "/c/compose.env", "/c/other"), other(up, "/r/infra/docker/compose.yaml", "evil.yaml"),
-    ["docker", "compose", "-p", "docrelay-dev", "down"], ["docker", "compose", "-p", "docrelay-dev", "down", "-v"], ["docker", "compose", "-p", "docrelay-dev", "rm", "-f"], ["docker", "compose", "-p", "docrelay-local", "stop", "--timeout", "30"], ["docker", "compose", "stop", "--timeout", "30"],
+    ["docker", "compose", "-p", "docrelay-dev", "down"], ["docker", "compose", "-p", "docrelay-dev", "down", "-v"], ["docker", "compose", "-p", "docrelay-dev", "rm", "-f"], ["docker", "compose", "-p", "docrelay-local", "stop", "--timeout", "30"], ["docker", "compose", "-p", "docrelay-dev", "stop", "--timeout", "30"], ["docker", "stop", "-t", "30", "docrelay-local-postgres-1"], ["docker", "stop", "-t", "30", ...DEFAULT.containers],
     ["docker", "volume", "rm", "docrelay-dev_postgres-data"], ["docker", "volume", "prune", "-f"], ["docker", "system", "prune"], ["docker", "volume", "create", "docrelay-dev_postgres-data"], ["docker", "volume", "create", "--label", `${INSTANCE_LABEL}=${id}`, "other"],
     ["docker", "exec", "-i", "docrelay-local-postgres-1", ...PSQL], ["docker", "exec", "-i", "docrelay-dev-postgres-1", "sh"], ["docker", "rm", "-f", "x"], ["docker", "stop", "x"], ["kill", "1"], ["pnpm", "install"], ["dotnet", "dev-certs", "https", "--trust"]]) {
     assert.equal(ok(...bad), false, bad.join(" "));
@@ -80,9 +80,12 @@ test("G1: the changing commands name this project, and none removes anything", (
 
 test("G3: a listener that is not on loopback is found", async (t) => {
   const open = (host) => new Promise((r) => { const s = net.createServer().listen(0, host, () => r(s)); t.after(() => s.close()); });
-  const local = await open("127.0.0.1"), exposed = await open("0.0.0.0");
-  assert.deepEqual(exposedListeners([local.address().port]), []);
-  assert.deepEqual(exposedListeners([local.address().port, exposed.address().port]), [exposed.address().port]);
+  const local = await open("127.0.0.1"), exposed = await open("0.0.0.0"), closed = await open("127.0.0.1"), port = (s) => s.address().port, free = port(closed);
+  await new Promise((r) => closed.close(r));
+  assert.deepEqual(exposedListeners([port(local)], []), []);
+  assert.deepEqual(exposedListeners([port(local), port(exposed)], []), [`port ${port(exposed)}: exposed`]);
+  assert.deepEqual(exposedListeners([free], []), [`port ${free}: no listener found`]); // no evidence is no success
+  assert.deepEqual(exposedListeners([port(local)], [process.pid]), [`process ${process.pid} listens on ${port(exposed)}: exposed`]); // also on ports nobody asked about
   assert.equal(parseProcNet("h\n0: 0100007F:0D73 0:0 0A x x x 0 0 1", 3443)[0].loopback, true);
 });
 

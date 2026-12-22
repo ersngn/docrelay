@@ -49,4 +49,7 @@ export function locations(home, { name }) {
   return { root, dev, state: join(dev, name), run: join(dev, `${name}.run`), build: join(dev, `${name}.build`) };
 }
 
+/** Whether a container belongs to the saved state. */
+export const belongs = (container, manifest) => Boolean(container && manifest && container.instanceId === manifest.instanceId);
+
 export const APPLICATIONS = ["edge", "portal", "marketing", "api", "worker"];

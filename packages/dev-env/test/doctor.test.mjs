@@ -4,6 +4,7 @@ import { execFile } from "node:child_process";
 import { readdirSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
+import { checkDisk, freeBytes } from "../src/disk.mjs";
 import { main } from "../src/doctor.mjs";
 import { isAllowed, childEnvironment, run } from "../src/run.mjs";
 import { render, sanitize } from "../src/report.mjs";
@@ -18,7 +19,7 @@ function setup(t, overrides = {}, context = {}) {
   const f = fakeRun({ "dotnet /": reply(TRUSTED), "dotnet --list-sdks": reply(`10.0.405 [${sdk}]\n`), ...overrides });
   let output = "";
   const ctx = { root, home, env: { npm_config_user_agent: "pnpm/9.15.9 npm/?" }, platform: "linux", nodeVersion: "26.13.1", now: NOW,
-    uid: process.getuid(), run: f.run, probe: async () => "free", write: (s) => { output += s; }, ...context };
+    uid: process.getuid(), run: f.run, probe: async () => "free", checkDisk: () => ({ label: "Disk space", status: "PASS", detail: "enough" }), write: (s) => { output += s; }, ...context };
   return { root, home, calls: f.calls, start: async (args = []) => ({ code: await main(args, ctx), output }) };
 }
 
@@ -49,6 +50,33 @@ test("D1: a missing prerequisite file blocks", async (t) => {
     assert.equal(code, 1);
     assert.ok(output.includes(`missing repository files: ${file}`));
   }
+});
+
+test("P6: while the environment runs, the Doctor accepts exactly its ports", async (t) => {
+  const pid = 4242, start = "Tue Dec 22 10:00:00 2026", table = (at) => reply(`  ${pid} ${pid} ${process.getuid()} S ${at}\n`), lsof = (id) => reply(`p${id}\ncnode\n`);
+  for (const [holder, at, code] of [[pid, start, 0], [777, start, 1], [pid, "Tue Dec 22 11:00:00 2026", 1]]) {
+    const s = setup(t, { ps: table(at), lsof: lsof(holder), "security find-certificate": fail("timeout", null) }, { platform: "darwin", probe: async (port) => (port === 3443 ? "busy" : "free") });
+    const leader = { pid, pgid: pid, uid: process.getuid(), start }, run = ".docrelay/dev/default.run";
+    write(s.home, `${run}/lock.1`, JSON.stringify({ run: 1, supervisor: leader, checkout: "x", released: false }));
+    write(s.home, `${run}/1/processes.json`, JSON.stringify({ children: { edge: { leader, members: [leader] } } }));
+    const result = await s.start();
+    assert.equal(result.code, code, result.output);
+    assert.match(result.output, code === 0 ? /in use by this environment: 3443/ : /FAIL {2}Port 3443/);
+  }
+});
+
+test("containers of another saved state are reported", async (t) => {
+  const s = setup(t, { ...volumeListed, "docker ps": reply("docrelay-dev-postgres-1\tdocrelay-dev\t99999999-2222-3333-4444-555555555555\t\tExited (0)\n") });
+  saveState(s.home);
+  const { code, output } = await s.start();
+  assert.equal(code, 1);
+  assert.match(output, /containers of another saved state: docrelay-dev-postgres-1/);
+});
+
+test("disk space: too little blocks, little warns, unknown is said", () => {
+  assert.deepEqual([1e9, 5e9, 50e9, null].map((free) => checkDisk("/", free).status), ["FAIL", "WARN", "PASS", "WARN"]);
+  assert.ok(freeBytes("/") > 0);
+  assert.equal(freeBytes("/nonexistent"), null);
 });
 
 test("warnings alone do not block", async (t) => {

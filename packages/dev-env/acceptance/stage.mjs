@@ -7,8 +7,10 @@ import net from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { groupMembers, processTable } from "../src/identity.mjs";
+import { freeBytes } from "../src/disk.mjs";
+import { isAlive, processTable } from "../src/identity.mjs";
 import { run } from "../src/run.mjs";
+import { ownProcessIds } from "../src/runs.mjs";
 import { describeInstance, INSTANCE_LABEL, locations } from "../src/settings.mjs";
 
 export const CHECKOUT = fileURLToPath(new URL("../../../", import.meta.url)).replace(/\/$/, "");
@@ -33,28 +35,42 @@ export function fingerprintTree(root, { hash = true } = {}) {
   return createHash("sha256").update(out.join("\n")).digest("hex");
 }
 
+/** Copies the checkout without local environment files; a copy-on-write clone where the file system supports it. pnpm's links are relative. */
+function copyCheckout(root) {
+  const flags = process.platform === "darwin" ? ["-cR"] : ["-R", "--reflink=auto"], skip = (name) => name === ".git" || name === ".next" || (/(^|\.)env(\.|$)/.test(name) && !name.endsWith(".example"));
+  const copy = (from, to, nested) => {
+    mkdirSync(to, { recursive: true });
+    for (const name of readdirSync(from)) if (!skip(name)) { if (nested.includes(name)) copy(join(from, name), join(to, name), ["portal", "marketing", "docker"]); else execFileSync("cp", [...flags, join(from, name), join(to, name)]); }
+  };
+  copy(CHECKOUT, root, ["apps", "infra"]);
+}
+
+/** Enough room for the suite, so that it cannot be the one that fills the disk (which would crash Docker for everybody). */
+export const NEEDED = 4e9;
+export function assertRoom(least = NEEDED) { const free = freeBytes(tmpdir()); if (free === null || free < least) throw new Error(`Only ${((free ?? 0) / 1e9).toFixed(1)} GB of disk space are free; the suite needs ${(least / 1e9).toFixed(0)} GB.`); }
+
 export async function createStage() {
+  assertRoom();
   const id = randomBytes(4).toString("hex"), folder = realpathSync(mkdtempSync(join(tmpdir(), "docrelay-accept-"))), project = `docrelay-accept-${id}`;
   chmodSync(folder, 0o700);
   const root = join(folder, "checkout"), stateHome = join(folder, "home"), names = ["portal", "portalInternal", "marketing", "api", "postgres", "smtp", "mailpit"], ports = {};
   for (const name of names) do ports[name] = await freePort(); while (new Set(Object.values(ports)).size !== Object.keys(ports).length);
   mkdirSync(stateHome, { mode: 0o700 });
-  // A copy-on-write clone where the file system supports it; pnpm's links are relative, so the copy is complete.
-  execFileSync("cp", process.platform === "darwin" ? ["-cR", CHECKOUT, root] : ["-R", "--reflink=auto", CHECKOUT, root]);
-  for (const app of ["portal", "marketing"]) rmSync(join(root, "apps", app, ".next"), { recursive: true, force: true });
   const file = join(folder, "instance.json");
   writeFileSync(file, JSON.stringify({ name: "accept", project, ports, stateHome, root }));
   const instance = describeInstance({ name: "accept", project, ports }), places = locations(stateHome, instance), outputs = [];
+  let instanceId = null;
 
   const stage = {
+    prepare: () => copyCheckout(root),
     id, folder, root, instance, places, outputs, ports,
-    manifest: () => JSON.parse(readFileSync(join(places.state, "manifest.json"), "utf8")),
+    manifest: () => { const m = JSON.parse(readFileSync(join(places.state, "manifest.json"), "utf8")); instanceId ??= m.instanceId; return m; },
     secrets: () => JSON.parse(readFileSync(join(places.state, "secrets.json"), "utf8")),
     number: () => Math.max(0, ...(existsSync(places.run) ? readdirSync(places.run) : []).map((n) => Number(/^lock\.(\d+)$/.exec(n)?.[1] ?? 0))),
     file: (name, n = stage.number()) => { try { return JSON.parse(readFileSync(join(places.run, String(n), name), "utf8")); } catch { return {}; } },
-    command(name) {
+    command(name, env = {}) {
       // The suite's own package code runs against the copied checkout.
-      const child = spawn(process.execPath, [fileURLToPath(new URL("./command.mjs", import.meta.url)), name, file], { stdio: ["ignore", "pipe", "pipe"], detached: true });
+      const child = spawn(process.execPath, [fileURLToPath(new URL("./command.mjs", import.meta.url)), name, file], { stdio: ["ignore", "pipe", "pipe"], detached: true, env: { ...process.env, ...env } });
       const it = { child, output: "", began: Date.now() };
       for (const stream of [child.stdout, child.stderr]) stream.on("data", (d) => { it.output += d; });
       outputs.push(it);
@@ -71,10 +87,13 @@ export async function createStage() {
     async stop(it) { const s = stage.command("stop"), code = await s.exit; if (code !== 0) throw new Error(`stop exited ${code}: ${s.output}`); return it ? it.exit : null; },
     sql: (text) => docker("exec", instance.containers[0], "psql", "-X", "-q", "-At", "-U", "docrelay_admin", "-d", "docrelay", "-c", text),
     async processes() {
+      // By identity: a reused id must never be measured, or killed by the clean-up.
       const now = await table(), ids = new Set();
-      for (let n = 1; n <= stage.number(); n++) for (const { leader } of Object.values(stage.file("processes.json", n).children ?? {})) for (const p of groupMembers(leader.pid, now)) ids.add(p.pid);
-      const host = stage.file("host.json");
-      if (host.pid && now.get(host.pid)?.start === host.start) ids.add(host.pid);
+      for (let n = 1; n <= stage.number(); n++) {
+        for (const pid of ownProcessIds({ children: stage.file("processes.json", n).children ?? {} }, now)) ids.add(pid);
+        const host = stage.file("host.json", n);
+        if (isAlive(host, now)) ids.add(host.pid);
+      }
       return [...ids];
     },
     async teardown() {
@@ -82,10 +101,11 @@ export async function createStage() {
       if (stage.number() > 0) await stage.command("stop").exit;
       for (const it of outputs) if (it.child.exitCode === null && it.child.signalCode === null) { it.child.kill("SIGKILL"); left.push("a command"); }
       for (const pid of await stage.processes()) { left.push(`process ${pid}`); try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } }
-      const instanceId = existsSync(join(places.state, "manifest.json")) ? stage.manifest().instanceId : null;
+      if (existsSync(join(places.state, "manifest.json"))) stage.manifest();
       for (const name of instance.containers) { let label = ""; try { label = docker("inspect", "-f", `{{index .Config.Labels "${INSTANCE_LABEL}"}}`, name); } catch { continue; } if (label === instanceId) docker("rm", "-f", name); }
       try { docker("network", "rm", instance.network); } catch { /* not created */ }
       try { if (docker("volume", "inspect", "-f", `{{index .Labels "${INSTANCE_LABEL}"}}`, instance.volume) === instanceId) docker("volume", "rm", instance.volume); } catch { /* not created */ }
+      try { if (docker("ps", "-aq", "--filter", `name=${project}`) || docker("volume", "ls", "-q", "--filter", `name=${project}`)) left.push(`Docker resources of ${project}`); } catch { left.push(`Docker does not answer; look for ${project}`); }
       rmSync(folder, { recursive: true, force: true });
       return left;
     },
