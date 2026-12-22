@@ -1,6 +1,9 @@
 # DEVX-01-T01 — Read-only local development environment Doctor
 
-**Status: implementation evidence for a PR awaiting owner review. Not a completion record.**
+**Status: implemented and merged (PR #105, merge commit `6d2fb1f`). This is a work package: it has no `progress.json`
+entry, and this file is its record.**
+- **Where to look:** completed T01 work is in sections 1–5, 7 and 8; open findings are in section 6; requirements for the
+  future DEVX-01-T02 are in section 9. Nothing in section 9 is implemented.
 - **Authorization:** owner-authorized work package (owner instruction, 2026-12-22). `progress.json`,
   `amendment_progress.json` and the execution plan are unchanged.
 - **Order:** the selector reports `NEXT N01`. The owner scheduled DEVX-01-T01 and DEVX-01-T02 before N01 and deferred
@@ -47,7 +50,8 @@ Local: macOS arm64, Node.js 26.13.1, pnpm 9.15.9, Docker 29.3.1.
 |---|---|
 | Tests first | the test files were written before `src/`; all failed on the missing modules |
 | `node --test` in `packages/dev-env` | 54 passed, 0 failed, 0 skipped |
-| `pnpm verify` (lint, typecheck, build, tests; all packages) | exit 0 |
+| `pnpm verify` (lint, typecheck, build, tests; all packages) | exit 0 locally at `64f2e54`; at the final head it ran in CI |
+| Script unit tests (`scripts/tests`) with the package tracked by Git | 305 passed locally before `906528b` was committed, and in CI runs #425 and #427 |
 | Negative controls: single-line faults in the checks, guards and redaction | first set of 15: 13 caught at once, the other 2 led to stronger tests; after the reviews 12 more. All 27 caught |
 | Linux certificate tool in a disposable offline container (`aspnet:10.0.16-noble`, the tool of SDK 10.0.404) | without a certificate it reports `[]` and creates none; with a synthetic one it reports the fields the Doctor reads. No file left behind; only the timestamp of `/tmp` changed |
 | pnpm 12.26.0 `--version` in a folder that pins 9.15.9 | without the guards it installs a pnpm into the home directory; with the Doctor's guards nothing is written |
@@ -90,7 +94,7 @@ Blocking: .NET SDK, HTTPS certificate
 
 | Criterion | Proof |
 |---|---|
-| All listed diagnostics | `toolchain`, `docker`, `ports`, `certificate`, `state` and `workspace` tests; the real run above |
+| All listed diagnostics | `toolchain`, `docker`, `ports`, `certificate`, `state` and `workspace` tests; the real run above. Exception: the Compose and database bootstrap files are not checked (sections 8 and 9) |
 | Versions from canonical files | `requirements come from the canonical repository files` |
 | First-time setup versus damaged environment | `state.test.mjs` |
 | PASS/WARN/FAIL, remediation, summary, blocking issues, exit codes | `doctor.test.mjs` |
@@ -99,19 +103,23 @@ Blocking: .NET SDK, HTTPS certificate
 | No sensitive output | redaction, manifest, variable and `.env` tests |
 | macOS and Linux | platform-specific certificate tests; local macOS run; Linux CI |
 
-## 6. Known limits
+## 6. Remaining findings and known limits
+**Open minor findings (not fixed in T01):**
+- **Empty state directory:** an empty `~/.docrelay/dev/default` that other users can read passes as a first-time setup.
+  Its permissions are checked only once it has content. No secret exists at that point.
+- **Parent directories:** for `~/.docrelay` and `~/.docrelay/dev` the Doctor checks that they are not links and that other
+  users cannot change them, but not who owns them. The owner of the state directory itself and of its entries is checked.
+- **pnpm download guards:** tested with pnpm 12.26.0 only; pnpm 10 and 11 were not run.
+- **Portal accessibility failure:** `mfa.spec.ts` M1 tr failed once, in run 51039695221, with a colour-contrast finding. It
+  passed in the next two runs, #425 and #427, without any Portal change. The root cause is **not proven**. If it recurs,
+  investigate it separately; this work package does not change Portal tests.
+
+**Known limits:**
 - A local socket that someone forwards to a remote engine looks local.
 - Port 55470 is inside the range that macOS and Linux use for outgoing connections, so another program can occasionally
   hold it. The Doctor then reports it; T02 should expect it.
 - The Doctor checks the `dotnet` on `PATH` only.
 - `pnpm dev:doctor` itself: pnpm 10 and later may install the pinned pnpm before the Doctor starts (documented).
-
-**For the T02 design:**
-- Identify the database volume by a random label that is also in the manifest. Docker's `CreatedAt`, used now, may change
-  when Docker's data is migrated or restored; that would report a healthy environment as `damaged` (it fails safe).
-- Record the expected key files per directory. The Doctor only sees that a key directory is not empty.
-- Teach the Doctor to recognise T02's own Portal, Marketing and API processes; today they would count as port conflicts.
-- Check for the infrastructure files it uses, and decide their CI classification (section 8).
 
 ## 7. Reviews
 Round 1, base `6ff6a71`, head `c82ebab`: `code-reviewer` (Sonnet) and `security-reviewer` (session model). No Blocker.
@@ -129,7 +137,7 @@ Round 1, base `6ff6a71`, head `c82ebab`: `code-reviewer` (Sonnet) and `security-
 | `Admission__*`, `Kestrel__*` and `*_PORTS` variables not reported | Minor (both) | Fixed |
 | A switched Docker context looks like a damaged environment | Minor (code) | Remediation and documentation name the context first |
 | "Never reads the key" was too broad for Linux | Minor (code) | Wording narrowed; behaviour verified in a container |
-| `CreatedAt` as volume identity | Minor (security) | Deferred to the T02 design (section 6) |
+| `CreatedAt` as volume identity | Minor (security) | Deferred: mandatory for T02 (section 9) |
 | Nits: `PATH` with `node_modules/.bin`, writable parent directories, invisible characters, import guard, `.DS_Store` | Nit | Fixed. URL passwords containing `@` or `/` are only partly redacted; no check prints URLs |
 
 Round 2, head `ac5d041`, same reviewers: **no open Blocker or Major**; both Majors confirmed closed.
@@ -141,7 +149,15 @@ Round 2, head `ac5d041`, same reviewers: **no open Blocker or Major**; both Majo
 | An empty answer for the volume counted as described | Nit (security) | Fixed: FAIL |
 | Certificate version not used on Linux; two pnpm guards not asserted | Nit | Fixed |
 
-These last fixes came after round 2 and were checked by the tests and the main session's final diff review only.
+**What the independent reviews cover.** The reviewers saw the change up to `ac5d041`. Two later commits are in the merged
+result without another independent review; the tests, CI and the main session's final diff review checked them:
+
+| Commit | Content | Independent review |
+|---|---|---|
+| `c82ebab` | the Doctor | round 1 |
+| `ac5d041` | round 1 fixes | round 2 |
+| `64f2e54` | round 2 fixes (table above) | none |
+| `906528b` | paths removed for the CI scope guard; Compose files compared with the checkout folder (section 8) | none |
 
 The security reviewer also asked for a run on the owner's machine to exercise the version check on a real certificate:
 the line is unchanged ("valid until 2027-03-31, but not trusted on this computer").
@@ -161,4 +177,38 @@ Doctor starts. `node packages/dev-env/src/cli.mjs` avoids this.
   - **Portal end-to-end, `mfa.spec.ts` M1 tr: not caused by this change.** One axe colour-contrast finding on a button in
     the recovery-codes dialog; the other 72 tests passed. This branch changes nothing under `apps/`, `packages/ui`,
     `src/` or `tests/`. Likely cause, not proven: axe measured the button during its colour transition.
-- The result for the final head is reported in PR #105, because a commit cannot contain its own result.
+- **Validation gap behind the first failure:** some repository checks, among them `test_ci_scope` and the hygiene guard,
+  read only files that Git tracks. New files must be added to the index before these checks count as evidence.
+
+**Final result:**
+
+| Step | Commit | CI |
+|---|---|---|
+| Final PR head | `906528bfa27923dfeace205f3d820b7ced98307a` | run #425 (51044422644): success, including the CI gate |
+| Merge to main (PR #105, 2026-12-22) | `6d2fb1fdb046694168d99866fc844c6c09e6b294` | push run #427 (51047252688): success, including the CI gate |
+
+In both runs 305 script tests, 54 Doctor tests and 73 Portal end-to-end tests passed. The OpenAPI comparison was skipped,
+because the contract did not change. The merge commit's content equals the PR head's.
+
+## 9. Mandatory requirements for DEVX-01-T02
+Owner directive, 2026-12-22. **None of this is implemented.** The HIGH-risk T02 design must address every item before the
+architecture review and the owner's design approval.
+
+1. **Prerequisite files.** Check again that the Compose file and the database role bootstrap script exist, in a way that
+   satisfies the CI scope guard without weakening CI safeguards (section 8).
+2. **Volume identity.** Identify the database volume by something stable, for example a random label that is also in the
+   manifest. Docker's `CreatedAt`, used today, may change when Docker's data is migrated or restored; a healthy
+   environment would then be reported as `damaged` (it fails safe).
+3. **Certificate trust.** Do not rely on Doctor exit code 0 alone. Partial or undetermined trust is a `WARN`, and warnings
+   exit with 0. The start must establish for itself that the certificate is trusted, and there is no HTTP fallback.
+4. **Private key.** State explicitly how a key export works: file permissions, lifecycle, cleanup and protection against
+   disclosure. Include the temporary keychain files that `dotnet dev-certs` can leave in `$TMPDIR` on macOS (section 3).
+5. **Existing environments.** Preserve all existing manual development environments: their containers, volumes,
+   credentials and processes.
+6. **State directory.** Establish safe permissions and ownership of the state directory and its parents before writing
+   anything sensitive. This includes the first two open findings in section 6.
+7. **Own processes.** Distinguish processes started by the orchestrator from unrelated port conflicts. Today the Doctor
+   would report T02's own Portal, Marketing and API as conflicts.
+
+From the T01 reviews, also for the design: record the expected key files per directory, because the Doctor only sees that
+a key directory is not empty.
