@@ -1,0 +1,11 @@
+{
+  "name": "@docrelay/dev-env",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local development environment tooling (DEVX-01). Node.js built-ins only; never part of a production build.",
+  "type": "module",
+  "scripts": {
+    "doctor": "node src/cli.mjs",
+    "test": "node --test \"test/*.test.mjs\""
+  }
+}

@@ -6,7 +6,7 @@ marketing site. Status: **F01 foundation scaffold**. There is no product functio
 
 - Agent/contributor rules: [`CLAUDE.md`](CLAUDE.md)
 - Workspace and tooling setup: [`README_SETUP.md`](README_SETUP.md), [`FIRST_DAY_START.md`](FIRST_DAY_START.md)
-- Local services: [`docs/development/LOCAL_ENVIRONMENT.md`](docs/development/LOCAL_ENVIRONMENT.md)
+- Local services: [`docs/development/LOCAL_ENVIRONMENT.md`](docs/development/LOCAL_ENVIRONMENT.md); check this computer with `pnpm dev:doctor` (read-only)
 - Toolchain, layout and boundary decisions (accepted): [`docs/decisions/ADR-012-f01-foundation-toolchain-and-layout.md`](docs/decisions/ADR-012-f01-foundation-toolchain-and-layout.md)
 - Frontend licence review notes: [`docs/development/FRONTEND_LICENSES.md`](docs/development/FRONTEND_LICENSES.md)
 
