@@ -195,7 +195,7 @@ try {
       const created = await inPage(page, "POST", `/api/v1/workspaces/${workspaceId}/templates`, { body: { name: "Synthetic template", fields: [field] } });
       assert.equal(created.status, 201, "Templates needs the development configuration of the API"); // 503 without it
       const began = Date.now();
-      await until(async () => { await page.goto(`${PORTAL}/${locale}/w/${workspaceId}/activity`); return page.locator('[data-activity-row][data-action="workspace.created"]').first().isVisible({ timeout: 2_000 }).catch(() => false); }, "audit entry written by the Worker", 90_000, 1_000);
+      await until(async () => { await page.goto(`${PORTAL}/${locale}/w/${workspaceId}/activity`); return page.locator('[data-activity-row][data-action="workspace.created"]').first().waitFor({ state: "visible", timeout: 3_000 }).then(() => true, () => false); }, "audit entry written by the Worker", 90_000, 1_000);
       return `audit entry visible after ${((Date.now() - began) / 1000).toFixed(0)} s, Templates ${created.status}`;
     });
     if (locale === "en") {
