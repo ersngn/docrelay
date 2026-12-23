@@ -1,6 +1,8 @@
 # ADR-019: Module-graph cycles through dependency-free Contracts — a registered, narrowly constrained exception (OD-6)
 
 - **Status:** **Accepted** by the owner on 2026-12-20.
+- **Amendment A1 (scheduling a module's own job from a port):** approved by the owner on 2026-12-23 with the N01 design
+  (revision 4, `549b4ed`); see the last section. It amends §2.5.3 (2) and §2.5.4.
 - **Date:** 2026-12-19. **Owner:** product/engineering owner. **Decision:** OD-6 (`docs/evidence/ENT-00.md` §13 OD-6 row,
   §19); gate `GATE-OD6`. **Risk:** HIGH (loosens an enforced architecture rule).
 - **Direction:** the owner's preferred option (a) in a narrowly constrained form, not a blanket Contracts-cycle exception
@@ -398,3 +400,20 @@ closure (class-typed static holders, DI-registered delegates, the member's own B
 review convention, and §4 states it. m2 → resolved with N-M1. m3/n1 → save-event and `ChangeTracker` subscriptions declared
 in §2.5.5 and §5; `OnConfiguring` allowed. n2 → §3 Release and Debug. n3 → OD-19-2. n4 → §2.6 deterministic path. Probe
 gaps → genuine-override check, namespace-qualified synthesized types, nested `<>c`/`<>O` check (§3.1).
+
+## Amendment A1 — Scheduling a module's own job from a port (owner-approved 2026-12-23, N01)
+
+- **Status:** approved with the N01 design (`docs/evidence/N01.md` revision 4 at `549b4ed`, Appendix A.2), for development;
+  applied in N01 PR 1. It registers no component and permits no cycle.
+- **§2.5.3 (2):** `IJobScheduler`, `ModuleJobType` and the types of its public surface (lane, `ExternalOutcomePolicy`,
+  backoff) join the allow-list. **§2.5.4:** they are not on the global prohibited list; `IOutbox` stays on it.
+- **Why they differ.** `IOutbox` publishes an event whose consumers are resolved from a registry and may belong to any
+  module. `IJobScheduler` inserts a job that runs the declaring module's own handler, later, in another transaction. It calls
+  nothing and takes no callback.
+- **What enforces it:**
+  - the scheduler accepts only a registered declaration object. Registrations are held in a BuildingBlocks-internal wrapper
+    (as `EventRegistration` is), so no module can obtain another module's declaration from the container;
+  - each declaration is `internal` to its module (compiler);
+  - an architecture test: every `ModuleJobType` is declared, registered and used in one module only.
+  The scheduler itself does not know its caller. ADR019-T01 takes the architecture test over.
+- **Tests:** `ModuleJobTypeOwnershipTests`, `JobSchedulerTests` (T35), `JobTypeRegistryTests`.

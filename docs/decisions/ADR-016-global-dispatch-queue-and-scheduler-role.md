@@ -12,6 +12,8 @@
 - **Date:** 2026-11-29
 - **Amendment A1 (consumer catch-up):** approved by the owner on 2026-12-21 with the U01 design (revision 2.2,
   `15a299c`); applied in U01-T01. See the section at the end of this ADR.
+- **Amendment A2 (external provider step and queue lanes):** approved by the owner on 2026-12-23 with the N01 design
+  (revision 4, `549b4ed`); applied in N01 PR 1. See the last section of this ADR. It amends §1–§8 where it says so.
 - **Owner:** product/engineering owner. A security review is required before the first production
   environment (ADR-013 deferred decisions).
 - **Story:** F04 — Outbox, inbox ve job runtime (F04-T01..T04)
@@ -66,7 +68,7 @@ and exact policies. This ADR defines them.
   the runtime data source.
 
 ### 2. `messaging.dispatch_queue`: shape and database-enforced invariants
-These are the columns from Database Design §08 (no payload, no PII):
+These are the columns from Database Design §08 (no payload, no PII). **Amendment A2** adds `lane`:
 
 | Column | Type / default | Notes |
 |---|---|---|
@@ -98,7 +100,7 @@ These are the columns from Database Design §08 (no payload, no PII):
   - A forged or cross-tenant `(hint, job)` pair cannot exist.
 - **Registry FK:** `FOREIGN KEY (workspace_hint_id) REFERENCES workspace.workspaces (id) ON DELETE RESTRICT`
   (Database Design §08).
-- **Indexes:** `(available_at, id) WHERE status = 'queued'` and `(lease_until, id) WHERE status = 'running'`.
+- **Indexes:** `(available_at, id) WHERE status = 'queued'` (**Amendment A2:** `(lane, available_at, id)`) and `(lease_until, id) WHERE status = 'running'`.
 
 ### 2a. Additive schema amendment: `messaging.jobs.attempt_fence` (revision 3)
 - **The bug fixed:** Database Design §08 defines `messaging.jobs.version bigint DEFAULT 1` as the
@@ -180,7 +182,7 @@ Then, under the lock:
 On the first claim, `attempt_fence` is 0 and N is 1, so the last row applies. That is the documented
 database default, and test Q28 checks it.
 
-1. **Eligible claim** (never returns exhausted rows):
+1. **Eligible claim** (never returns exhausted rows; **Amendment A2:** one lane per claim, in both branches):
    ```sql
    WITH candidates AS (
      SELECT id FROM messaging.dispatch_queue
@@ -476,3 +478,39 @@ The existing rules keep catching `TO PUBLIC` reachability and PUBLIC grants (W00
 - **Adoption:** U01 adopts it for (`audit.audit_requested`, `audit.recorder`). `RECON-01` decides on
   `billing.trial-provisioning`.
 
+## Amendment A2 — External provider step and lanes (owner-approved 2026-12-23, N01)
+
+- **Status:** approved with the N01 design (`docs/evidence/N01.md` revision 4 at `549b4ed`, §4.5–§4.7, Appendix A.1), for
+  development; applied in N01 PR 1. The runtime part has no module user until N01 PR 2.
+- **§1, §2, §3, §6.3 (queue shape and grants).** `messaging.dispatch_queue` gains `lane varchar(16) NOT NULL DEFAULT
+  'default' CHECK (lane IN ('default','email'))`, metadata only. The queued index becomes `(lane, available_at, id) WHERE
+  status = 'queued'`. `docrelay_app` INSERT and `docrelay_scheduler` SELECT gain `lane`. Policies are unchanged.
+- **§4.1.** The eligible claim takes one lane, in both branches of its predicate, and returns it.
+- **§4.2, §4.7.** The exhausted claim is unchanged and takes every lane. Finalization now also calls the job type's
+  `RecordAsync`, **without a result**. That code reads no payload, uses no key or provider and updates by id only, so the
+  no-starvation argument still holds. It closes any open attempt marker, also one of an earlier attempt, as unknown. For
+  a job type with an external step, `FinalizeDeadJob` is used only by the exhausted claim and for a job that cannot run; a
+  permanent failure of a started attempt is recorded by `CompleteJob` (§4.6). New codes: `provider_refused`, `expired`.
+- **§4.3.** After an external step has started, a lost lease does not stop it. The worker lets it end and tries to record;
+  the fence refuses a late record. A failed renewal is retried at the next interval.
+- **§4.5.** Attempts and backoff are declared per job type; the previous values stay the default. A result may ask for a longer
+  minimum delay.
+- **§4.6.** For a job type with an external step, `CompleteJob` records every result and sets the job status that the
+  recorded (effective) result requires: `succeeded`, `failed` (retry scheduled) or `dead`. It may be repeated with the same
+  result when its answer was lost. The step itself is never repeated.
+- **§5.** `PrepareExternalStepCommand(ClaimedPointer)` runs between `StartJob` and the external step, in its own tenant unit
+  of work, authorized by `WorkerJobAuthorizer`. It commits a durable attempt marker, or returns a result without a call,
+  which `CompleteJob` records. Its result is a sealed, redacted, in-memory input for the `IJobExecutor`, never stored or logged. It replaces "receives only
+  the descriptor": `StartJob`'s descriptor itself stays reference-only.
+- **§8.** The start-up check is implemented: an external job type needs a supported policy, one handler and one executor.
+  `DeadLetterOnAmbiguous` also applies when a later claim finds an open marker. The other policies are refused until
+  implemented. For SMTP the key `job:{jobId}` is carried as `Message-ID: <{jobId}@{domain}>`.
+- **§7.** Q3, Q14, Q16, Q24 and Q32 gain lane and external-type cases; Q27 runs with a real external step.
+- **Implementation** (`DocRelay.BuildingBlocks.Infrastructure.Jobs`):
+  - `ModuleJobType` declares a type; `IJobScheduler` inserts its job; `IExternalJobHandler` owns the module rows;
+    `IJobExecutor` makes the one provider call; `JobLaneRunner` applies gate and backpressure; `JobTypeRegistry` holds the
+    start-up check, which the Worker runs before any loop (`JobRuntimeCheckService`).
+  - A type with an external step cannot be declared for the `default` lane, and its lane needs exactly one gate.
+  - Migration `20261223101643_MessagingJobLanes`. Its rollback refuses while a pointer outside the `default` lane is open.
+- **Deployment:** stop the old Worker before the new API and Worker start. An older Worker ignores the lane; from the first
+  producer of `email` jobs on (K02), the Worker is forward-only.
