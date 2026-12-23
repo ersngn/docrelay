@@ -19,7 +19,7 @@ export function readWorld(dir) {
 }
 
 let count = 0;
-/** Writes only the given fields, each in one step. */
+/** Writes only the given fields, each in one step and in their order. Apart from `hold`, several fields do not arrive together. */
 export function writeWorld(dir, change) {
   for (const [name, value] of Object.entries(change).sort(([a], [b]) => (a === HOLD) - (b === HOLD))) {
     const next = join(folder(dir), `${name}.${process.pid}.${count++}`);
@@ -28,7 +28,7 @@ export function writeWorld(dir, change) {
   }
 }
 
-/** Edits a copy and writes only the fields that the edit really changed. */
+/** Edits a copy and writes only the fields that the edit really changed. Two writers of the SAME field still race: give each field one writer. */
 export function editWorld(dir, edit) {
   const before = readWorld(dir), after = structuredClone(before);
   edit(after);

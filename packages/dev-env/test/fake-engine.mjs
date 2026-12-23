@@ -1,9 +1,9 @@
 // A world for the lifecycle tests: the real supervisor, lock, state, process host and recovery with a stand-in Docker, database and
-// applications. The world is a file, so several processes share it like they share a real Docker.
+// applications. The world is a folder of small files, so several processes share it like they share a real Docker.
 import { spawn } from "node:child_process";
 import { failWritesWhile } from "./full-disk.mjs";
 import { editWorld, readWorld } from "./world-file.mjs";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -55,7 +55,7 @@ export function fakeContext(dir, { root = ROOT } = {}) {
       up: async (_, __, { record } = {}) => {
         await step("up");
         if (world().slowUp) { // a Docker command that works on by itself and starts the containers late
-          const code = `setTimeout(async()=>{const m=await import(${JSON.stringify(new URL("./world-file.mjs", import.meta.url).href)}),d=${JSON.stringify(dir)};m.writeWorld(d,{up:true,containers:m.readWorld(d).volume})},${world().slowUp})`;
+          const code = `setTimeout(async()=>{const m=await import(${JSON.stringify(new URL("./world-file.mjs", import.meta.url).href)}),d=${JSON.stringify(dir)};m.writeWorld(d,{containers:m.readWorld(d).volume,up:true})},${world().slowUp})`;
           const child = spawn(process.execPath, ["-e", code], { detached: true, stdio: "ignore" });
           record((await table()).get(child.pid));
           event("compose works");
