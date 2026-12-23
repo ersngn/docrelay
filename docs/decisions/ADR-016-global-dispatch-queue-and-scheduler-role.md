@@ -371,7 +371,7 @@ The existing rules keep catching `TO PUBLIC` reachability and PUBLIC grants (W00
 | Q10 | **Forged hint:** a pointer row edited by the administrator to another workspace's hint → composite FK violation. The authorizer path denies a pointer whose lease was re-read with a mismatching hint or job (`scope_mismatch`) |
 | Q11 | **Concurrent claims:** two scheduler connections get disjoint rows (`SKIP LOCKED`); attempt counts increment |
 | Q12 | **Lease expiry:** re-claim gets a new token; the stale completion affects 0 rows; the tenant-side stale completion with the old `version` affects 0 rows and rolls back its effect |
-| Q13 | **Renewal:** renewing with the right token extends the lease; a lost lease affects 0 rows and the worker aborts without committing |
+| Q13 | **Renewal:** renewing with the right token extends the lease and never shortens it (A3); a lost lease affects 0 rows and the worker aborts without committing |
 | Q14 | **Exhausted:** an expired `running` pointer with `attempt_count >= max_attempts` is returned **only** by the bounded exhausted claim, never by the eligible claim. Finalization sets the tenant job to `dead` with `attempts_exhausted`, then the pointer to `dead` |
 | Q15 | **Connection isolation:** the scheduler data source refuses runtime credentials and vice versa; a preset `app.workspace_id` is refused at open; the two data sources never share a backend (`pg_backend_pid` sets are disjoint) |
 | Q16 | **Catalog:** the §6 exception passes; negative fixtures (a `TO PUBLIC` queue policy, an extra scheduler grant, a missing composite FK, `ON DELETE CASCADE`) each fail |
@@ -527,7 +527,7 @@ The existing rules keep catching `TO PUBLIC` reachability and PUBLIC grants (W00
     or the end of the Worker, and no attempt is used meanwhile. A recording cannot ask for a longer delay than its result.
     - **In operation:** a held pointer reads `running` for up to the delay although nothing runs, also when the job is already
       final and only its queue update was lost. A Worker restart does not shorten it, and it must not be expired by hand.
-    - **Limits:** the bound starts when the hold is confirmed. Before that, a Worker that ends, a scheduler connection that fails,
+    - **Limits (accepted by the owner for development only, 2026-12-23):** the bound starts when the hold is confirmed. Before that, a Worker that ends, a scheduler connection that fails,
       or a Prepare whose own commit fails or stays unanswered costs one early attempt each time it happens. With an open attempt
       marker there is no early attempt but an unknown outcome, and nothing is sent again. A hold that was made but not confirmed
       still holds.
@@ -550,6 +550,9 @@ The existing rules keep catching `TO PUBLIC` reachability and PUBLIC grants (W00
   - claims (§4.1, §4.2), completion and retry (§4.5) set their own values: a retry or a completion ends a hold, and the next claim
     starts with the ordinary lease;
   - roles, grants, policies and the table.
-- **Consequence.** A confirmed lease can no longer be shortened by a renewal. It ends by retry, completion or time.
-- **Not promised.** The minimum retry delay is not guaranteed before its hold is confirmed (A2, limits).
+- **Consequence.** A confirmed lease can no longer be shortened by a renewal. It ends by retry, completion or time (the database's
+  clock). So a lease that is too long, for example after a clock step, is not corrected by the next heartbeat either. That can
+  delay one job, never run it twice.
+- **Not promised.** The minimum retry delay is not guaranteed before its hold is confirmed (A2, limits; accepted for development
+  only).
 - **Tests:** the Q13 cases in `DispatchQueueSecurityTests`, with a negative control that restores the old expression.
