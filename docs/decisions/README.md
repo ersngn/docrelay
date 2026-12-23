@@ -45,7 +45,8 @@ ADR-016 (**Accepted** by the owner 2026-11-29, revision 3) defines the global
   `FinalizeDeadJob`;
 - the reviewed catalog exception, and 33 real-role PostgreSQL tests (Q1–Q33);
 - **Amendment A1** (2026-12-21, U01): consumer catch-up. **Amendment A2** (2026-12-23, N01): the external provider step
-  (durable attempt marker, one provider call per marker, recording-only retries) and queue lanes.
+  (durable attempt marker, one provider call per marker, recording-only retries) and queue lanes. **Amendment A3**
+  (2026-12-23, N01-R1): a lease renewal never shortens a lease.
 
 ADR-014's **F04 amendment** (**Accepted** 2026-11-29, revision 3) adds `TransactionBehavior` (authorization → validation →
 transaction/unit of work → idempotency → handler) for scoped commands. It defines the transactional

@@ -13,7 +13,9 @@
 - **Amendment A1 (consumer catch-up):** approved by the owner on 2026-12-21 with the U01 design (revision 2.2,
   `15a299c`); applied in U01-T01. See the section at the end of this ADR.
 - **Amendment A2 (external provider step and queue lanes):** approved by the owner on 2026-12-23 with the N01 design
-  (revision 4, `549b4ed`); applied in N01 PR 1. See the last section of this ADR. It amends §1–§8 where it says so.
+  (revision 4, `549b4ed`); applied in N01 PR 1. See its section at the end of this ADR. It amends §1–§8 where it says so.
+- **Amendment A3 (monotonic lease renewal):** authorized by the owner on 2026-12-23 in the review of N01 PR 1 (finding N01-R1). It
+  amends §4.3's statement only. See the last section.
 - **Owner:** product/engineering owner. A security review is required before the first production
   environment (ADR-013 deferred decisions).
 - **Story:** F04 — Outbox, inbox ve job runtime (F04-T01..T04)
@@ -219,9 +221,9 @@ database default, and test Q28 checks it.
      - the eligible claim never sees exhausted rows (the candidate predicate excludes them);
      - finalization is bounded per cycle and uses `SKIP LOCKED`;
      - finalization loads no payload, so it cannot itself be poisoned by payload content.
-3. **Renewal:** long jobs heartbeat every `lease / 3`:
+3. **Renewal:** long jobs heartbeat every `lease / 3` (**Amendment A3:** a renewal never shortens a lease; before: `now() + $lease`):
    ```sql
-   UPDATE … SET lease_until = now() + $lease
+   UPDATE … SET lease_until = GREATEST(lease_until, now() + $lease)
    WHERE id = $id AND lease_token = $token AND status = 'running';
    ```
    If that affects 0 rows, the lease was lost. The worker abandons the attempt and runs `CompleteJob` for
@@ -520,8 +522,8 @@ The existing rules keep catching `TO PUBLIC` reachability and PUBLIC grants (W00
     connections of an executor whose disposal does not end after its result. Event 46007 (Error) without a later 46008 for the
     same job, and event 46011 (Error), mean: restart the Worker.
   - **Minimum retry delay (§4.5; owner finding N01-R1):** before such a result is recorded, the runtime renews the pointer's lease
-    for the whole delay, with the token-fenced renewal of §4.3 and a longer `$lease`. No statement, grant, policy or column
-    changes. Once the result is recorded, no Worker claims the job early, also after a lost commit answer, failing queue updates
+    for the whole delay, with the token-fenced renewal of §4.3 (as amended by A3) and a longer `$lease`. No grant, policy or
+    column changes. Once the result is recorded, no Worker claims the job early, also after a lost commit answer, failing queue updates
     or the end of the Worker, and no attempt is used meanwhile. A recording cannot ask for a longer delay than its result.
     - **In operation:** a held pointer reads `running` for up to the delay although nothing runs, also when the job is already
       final and only its queue update was lost. A Worker restart does not shorten it, and it must not be expired by hand.
@@ -529,10 +531,25 @@ The existing rules keep catching `TO PUBLIC` reachability and PUBLIC grants (W00
       or a Prepare whose own commit fails or stays unanswered costs one early attempt each time it happens. With an open attempt
       marker there is no early attempt but an unknown outcome, and nothing is sent again. A hold that was made but not confirmed
       still holds.
-    - **Limit of the heartbeat:** no heartbeat of the process shortens the hold. One that the client gave up on before the hold, and
-      that the server runs only after it, could put the ordinary lease back. That needs several faults at once and costs one early
-      attempt. Only a database-side `GREATEST` in §4.3's statement would exclude it.
   - A type with an external step cannot be declared for the `default` lane, and its lane needs exactly one gate.
   - Migration `20261223101643_MessagingJobLanes`. Its rollback refuses while a pointer outside the `default` lane is open.
 - **Deployment:** stop the old Worker before the new API and Worker start. An older Worker ignores the lane; from the first
   producer of `email` jobs on (K02), the Worker is forward-only.
+
+## Amendment A3 — Monotonic lease renewal (owner-authorized 2026-12-23, N01-R1)
+
+- **Status:** authorized by the owner in the review of N01 PR 1 at `2d06972`, for exactly this statement; applied in N01 PR 1.
+- **§4.3.** The renewal becomes `SET lease_until = GREATEST(lease_until, now() + $lease)`. The predicate (`id`, `lease_token`,
+  `status = 'running'`) and the meaning of the affected rows are unchanged: 1 row means the lease is held, 0 rows that it was lost.
+- **Why.** A renewal can hold a pointer longer than the ordinary lease (A2, minimum retry delay). A heartbeat that the server ran
+  only after that hold would have put the ordinary lease back and allowed an early retry. PostgreSQL now computes the later of
+  both ends from the current row, also when the renewal waited for a concurrent one.
+- **Unchanged:**
+  - fencing: a replaced token affects no row, whatever the length;
+  - an ordinary renewal still extends a running lease to `$lease` from now, and revives one that ran out and nobody claimed;
+  - claims (§4.1, §4.2), completion and retry (§4.5) set their own values: a retry or a completion ends a hold, and the next claim
+    starts with the ordinary lease;
+  - roles, grants, policies and the table.
+- **Consequence.** A confirmed lease can no longer be shortened by a renewal. It ends by retry, completion or time.
+- **Not promised.** The minimum retry delay is not guaranteed before its hold is confirmed (A2, limits).
+- **Tests:** the Q13 cases in `DispatchQueueSecurityTests`, with a negative control that restores the old expression.

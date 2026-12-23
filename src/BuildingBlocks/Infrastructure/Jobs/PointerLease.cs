@@ -5,8 +5,8 @@ namespace DocRelay.BuildingBlocks.Infrastructure.Jobs;
 /// <summary>
 /// The lease of one claimed pointer while this Worker processes it: the heartbeat of ADR-016 §4.3, and a longer hold for a result that
 /// must not be retried before a minimum delay (Amendment A2 §4.5; N01-R1). Both are the same token-fenced renewal with a length.
-/// Renewals run one at a time, and after a hold every later heartbeat uses at least its length, so no heartbeat of this process shortens
-/// it. (One the client gave up on before the hold, and that the server runs only after it, still could; ADR-016 A2 states that limit.)
+/// Renewals run one at a time, and after a hold every later heartbeat renews the hold's length. That no renewal shortens a confirmed hold,
+/// also one the server runs late, is enforced by the statement itself (Amendment A3).
 /// </summary>
 internal sealed class PointerLease(DispatchQueueClient queue, ClaimedPointer pointer, TimeSpan length) : IDisposable
 {
