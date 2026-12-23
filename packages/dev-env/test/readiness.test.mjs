@@ -40,7 +40,7 @@ test("R3: with an empty key ring only the relay's own report proves that everyth
   assert.equal(judge(OPEN + KEY_MISSING, [], false), undefined);
 });
 
-test("R3: the lane of invitation emails must report itself, and may be closed only because no key exists yet", () => {
+test("R3: the lane of invitation emails must report itself, and may be closed only while it waits for a usable key", () => {
   const found = [session("scheduler"), session("mailer")];
   assert.equal(judge("", found, true), undefined); // silence of the lane
   assert.equal(judge(OPEN, found, true), null);

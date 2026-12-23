@@ -10,8 +10,8 @@ namespace DocRelay.Automation.Infrastructure.Protection;
 /// The API's side of the notification ring: it encrypts, and on the one designated instance the framework may create the key (N01 design §4.4). It uses a
 /// provider of its own, without the host's logger, and never the host's <see cref="IDataProtectionProvider"/>. A ring that is not usable is tried again at
 /// the next call, so an instance becomes ready without a restart. It is part of the port's closure (ADR-019 §2.5.2) and therefore locates no service.
-/// <para>What it returns, the Worker can read: the framework keeps its keys in memory for a day, so the ring is opened again every minute, and the key of every
-/// payload must be in the directory and must not have ended. When the files of a ring that this process has used are gone, an unmounted volume for example,
+/// <para>It must not return what the Worker cannot read. The framework keeps its keys in memory for a day, so the ring is opened again every minute, and the key
+/// of every payload must be in the directory and must not have ended. (A revoked key can still be used for that minute.) When the files of a ring that this process has used are gone, an unmounted volume for example,
 /// no new key is created in their place: it would start a ring that the Worker does not share. A restart is the deliberate way to do that.</para>
 /// </summary>
 internal sealed partial class InvitationPayloadProtector(IOptions<NotificationProtectionOptions> options, OtherKeyDirectories others, TimeProvider clock,

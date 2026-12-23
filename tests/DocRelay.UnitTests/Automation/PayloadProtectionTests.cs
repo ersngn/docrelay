@@ -248,6 +248,56 @@ public sealed class PayloadProtectionTests : IDisposable
         Assert.Equal(PayloadReadingStatus.Read, _ring.Reader(keys).Read(NotificationRing.Stored(payload, _content, _binding)).Status);
     }
 
+    /// <summary>The instance that may create keys goes on doing so after it has used its ring: when its key was revoked, the next invitation gets a new one without a restart. Only the files of
+    /// a lost ring are never replaced.</summary>
+    [Fact]
+    public void A_running_designated_producer_creates_the_next_key()
+    {
+        var keys = _ring.Directory_("keys");
+        var producer = _ring.Producer(keys);
+        Assert.NotNull(producer.TryProtect(_binding, _content));
+        NotificationRing.RevokeKeys(keys);
+        _ring.Clock.Advance(TimeSpan.FromMinutes(1));
+
+        var payload = producer.TryProtect(_binding, _content)!;
+
+        Assert.Equal(PayloadReadingStatus.Read, _ring.Reader(keys).Read(NotificationRing.Stored(payload, _content, _binding)).Status);
+        Assert.Empty(_ring.Log.Events);
+    }
+
+    /// <summary>The ring in memory never refuses an invitation alone: when its key is gone, the directory is looked at once more, and a newer key that is there is used at once.</summary>
+    [Fact]
+    public void A_newer_key_is_used_at_once_when_the_one_in_memory_is_gone()
+    {
+        var keys = _ring.Directory_("keys");
+        NotificationRing.AddKey(keys, TimeSpan.FromDays(-2), TimeSpan.FromDays(30));
+        var first = KeyFiles(keys).Single();
+        var producer = _ring.Producer(keys, "false");
+        Assert.NotNull(producer.TryProtect(_binding, _content));
+        NotificationRing.AddKey(keys, TimeSpan.FromDays(-1), TimeSpan.FromDays(30));
+        File.Delete(Path.Combine(keys, first));
+
+        var payload = producer.TryProtect(_binding, _content)!; // within the same minute
+
+        Assert.Equal(PayloadReadingStatus.Read, _ring.Reader(keys).Read(NotificationRing.Stored(payload, _content, _binding)).Status);
+        Assert.Empty(_ring.Log.Events);
+    }
+
+    /// <summary>The directory is a path, not an address: nothing in its name has a special meaning.</summary>
+    [Theory]
+    [InlineData("/", "keys")] // "$HOME/keys" where HOME is "/"
+    [InlineData("", "100% keys #1 ?a=b")]
+    [InlineData("", "a%20b")]
+    public void A_key_directory_may_have_any_name(string prefix, string name)
+    {
+        var keys = prefix + _ring.Directory_(name);
+
+        var payload = _ring.Producer(keys).TryProtect(_binding, _content);
+
+        Assert.NotNull(payload);
+        Assert.Equal(PayloadReadingStatus.Read, _ring.Reader(keys).Read(NotificationRing.Stored(payload, _content, _binding)).Status);
+    }
+
     /// <summary>The same for a file that is damaged while the API runs: the Worker's lane is closed by then, and the caller is told.</summary>
     [Fact]
     public void A_running_producer_notices_a_damaged_ring_within_a_minute()
