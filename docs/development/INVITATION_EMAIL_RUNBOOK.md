@@ -30,7 +30,7 @@ email" in `LOCAL_ENVIRONMENT.md`. Both channels use the same `Email:Smtp` settin
 |---|---|---|---|
 | `Automation:EmailDelivery:Enabled` | Worker | The kill switch. Only `true` is on; anything else, also nothing, is off | before the next email when it stands in a configuration file; an environment variable needs a Worker restart |
 | `Automation:EmailDelivery:RecipientOrigin` | Worker | Origin of the recipient's link: https. http only for a loopback address in `Development` or `Testing` | the same |
-| `Automation:NotificationProtection:KeyDirectory` | API and Worker | The key ring that protects the content: one existing, absolute directory, the same for both hosts, never the directory of another key ring | after a restart. Both hosts notice changed files in the directory within a minute |
+| `Automation:NotificationProtection:KeyDirectory` | API and Worker | The key ring that protects the content: one existing, absolute directory, the same for both hosts, never the directory of another key ring | after a restart. Each process opens the ring again about once a minute and then sees changed files. That is no deadline for a revocation (§5) |
 | `Automation:NotificationProtection:GenerateKeys` | exactly one API instance | `true` lets this instance create keys. The Worker never creates one | after a restart |
 | `Email:Smtp:*` | Worker | The mail server | after a restart |
 
@@ -59,7 +59,7 @@ change.
 | 46102 | Information | The lane is open | Nothing |
 | 46103 | Warning | The lane is paused until the time shown: the server cannot be reached, refuses the TLS connection, the login or the sender, demands a login that is not configured, or left three messages without a definite answer | Check the mail server and the SMTP settings. After the pause the lane tries one message by itself. A certificate whose revocation service (OCSP or CRL) cannot be reached has the same effect; the notifications then show `tls_failed` |
 | 46104 | Warning | A cycle of the lane failed | Usually the database. The lane goes on by itself |
-| 46001 | Error | A job could not be ended | Check the database. The job is taken again after its lease of two minutes. After an outage of the tenant database look for 46012. If the same job repeats this although the database works, report a defect |
+| 46001 | Error | A job could not be ended | Check the database. The job is taken again after its lease of two minutes. During an outage of the tenant database it repeats for every job that has used up its attempts; look for 46012 afterwards. If the same job repeats this although the database works, report a defect |
 | 46002 | Warning | Preparing an attempt failed; nothing was sent | Nothing. The attempt is repeated later |
 | 46003 | Warning | The send failed in an unexpected way; its outcome is unknown unless the server had already answered | Report a defect if it repeats. Never send again by hand |
 | 46004 | Error | The result of an attempt could not be stored | Check the database. If the message was handed to the server (its attempt is `sending`), the notification ends as `outcome_unknown`; see §6.6. Otherwise it is tried again |
@@ -70,7 +70,7 @@ change.
 | 46009 | Warning | The result is stored, but the queue entry could not be updated | Nothing. The entry is corrected when it is next taken |
 | 46010 | Error | The sender could not be created | A deployment or configuration defect. The lane pauses; correct it and restart the Worker |
 | **46011** | Error | A send has its result, but its connection does not end | §6.1 |
-| **46012** | Error | A database job of a module ended without its effect. For `automation.expire_notification`, after 20 attempts over some hours (about 40 minutes when the Worker cannot log in to the tenant database): the encrypted content can still be stored. **It does not come while the tenant database cannot be reached:** 46001 repeats instead, and 46012 follows when it works again | §6.4 |
+| **46012** | Error | A database job of a module ended without its effect. For `automation.expire_notification`, after 20 attempts over some hours (about 40 minutes when the Worker cannot log in to the tenant database): the encrypted content can still be stored. **It comes only once the job can be ended in the tenant database.** Until then 46001 repeats, and during the attempts before that neither event names the job | §6.4 |
 | **47001** | Error | API: invitations cannot be queued; the reason names the setting. Sending an invitation fails for the user until this is corrected | §5 |
 | 47002 | Warning | The stored content cannot be read or does not belong to its row; nothing was sent and the notification ends as `payload_invalid` | Expected for the messages of a key that was revoked (§5). Otherwise find out who changed the row, or whether data of two databases was mixed, and treat it as a security finding |
 
@@ -82,7 +82,7 @@ change.
 | The same later: a damaged or unreadable file | **One** such file is enough, for example an empty or cut-off copy, or missing permissions. No other event names it | Look at the files (`key-….xml`) and their permissions. Restore the damaged file from the backup, or move it away if it is no key of this ring |
 | The same later: every key has ended | Keys live 90 days. The API instance that may create keys has not queued an invitation in the last days of the newest one | The next invitation queued through that instance creates a key. Until then the other instances refuse invitations (47001). The Worker then opens the lane and sends what waits; keep the old key files for that |
 | The same later: the key files are gone | For example an unmounted volume. A running API that has used the ring refuses invitations (47001) and creates no new key | Bring the files back. **Do not restart the API before that:** after a restart, the instance that may create keys starts a new ring in the empty directory, and a Worker with the old files cannot read it |
-| The same later: the keys were revoked | | A new key is needed. **A revocation does not act at once:** the API and the Worker each go on with the ring in memory for up to a minute. Until then the API still encrypts with the revoked key and creates no new one, and the Worker still reads messages of that key and would send them. After that, the next invitation queued through the instance that may create keys creates the new key, and messages of the revoked key end as `payload_invalid` with event 47002, which is expected here. Never remove a revocation file. A tested procedure does not exist yet (§8) |
+| The same later: the keys were revoked | | A new key is needed. **A revocation does not act at once:** the API and the Worker each go on with the ring in memory until they open it again, about once a minute. Until then the API still encrypts with the revoked key and creates no new one, and the Worker still reads messages of that key and would send them. **The minute is no deadline:** a message that was read before is still sent, which can take 25 seconds, or longer when a send ignores its limit (§6.1). After that, the next invitation queued through the instance that may create keys creates the new key, and messages of the revoked key end as `payload_invalid` with event 47002, which is expected here. Never remove a revocation file. A tested procedure does not exist yet (§8) |
 | 46101 or 47001 with `(missing or not an existing absolute path)` | The setting is missing or wrong, or the directory does not exist | Correct the setting or the directory. It is never created for you |
 | 46101 or 47001 with `(also configured for another key ring)` | The directory is the one of the API's session keys or of the verification emails | Use a directory of its own |
 | Notifications stay `queued` with `key_unavailable`, and the lane is open | The Worker reads **another usable** ring than the API writes to | Point both hosts at the same directory and restart the Worker. The messages go out at their next attempt, up to two hours later. If this is not corrected within about 14 hours, they end as `failed` |
@@ -193,7 +193,8 @@ WHERE j.job_type LIKE 'automation.%' ORDER BY j.created_at DESC LIMIT 20;
 ## 8. Not available yet
 
 - **Required by the owner before production or any real recipient:** durable recovery and verification of failed secret-expiry jobs; monitoring and alerting for retained
-  expired ciphertext; key rotation, key availability and revocation procedures.
+  expired ciphertext, which covers 46001 and 46012 and identifies such content independently of them; key rotation, key availability and revocation procedures that also consider
+  sends in progress.
 - Alarms and metrics (NFR-08); an operator view and a way to resolve `outcome_unknown` (H05).
 - A sending limit and a stop for one workspace (K02); fairness between workspaces in the lane (D-09): one business whose recipients' server
   hangs can keep the lane paused for everybody.
