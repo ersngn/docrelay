@@ -9,6 +9,8 @@ namespace DocRelay.IntegrationTests.Email;
 /// The adapter contract (ADR-015 §8, Amendment A7; matrix A1–A14, A15 in the unit tests): every <see cref="IEmailSender"/>
 /// adapter must pass it. The SMTP adapter runs against Mailpit (the real submission path) and a scripted loopback SMTP
 /// endpoint (TLS, stalls, drops and exact replies at each stage). All addresses are synthetic; nothing leaves the machine.
+/// <para>Amendment A13 (N01; T9, T10): the mark "definitely not accepted" is part of every compared outcome. A7, A8, A10 and A13 compare whole outcomes, so they now also
+/// prove that an interruption after the recipient was accepted is <b>not</b> marked.</para>
 /// </summary>
 public sealed class EmailSenderContractTests(MailpitFixture mailpit) : IClassFixture<MailpitFixture>, IAsyncLifetime
 {
@@ -126,7 +128,7 @@ public sealed class EmailSenderContractTests(MailpitFixture mailpit) : IClassFix
         {
             await using var server = ScriptedSmtpServer.Start(script, ca.Server);
             var refused = await Sender(Tls(server.Port, security, anchor)).SendAsync(Message(), Ct);
-            Assert.Equal(SendOutcome.Transient("tls_failed", serverUnavailable: true), refused);
+            Assert.Equal(SendOutcome.Transient("tls_failed", serverUnavailable: true, definitelyNotAccepted: true), refused);
             Assert.DoesNotContain("MAIL", server.Verbs);
         }
     }
@@ -139,7 +141,7 @@ public sealed class EmailSenderContractTests(MailpitFixture mailpit) : IClassFix
 
         var outcome = await Sender(Tls(server.Port, SmtpSecurity.StartTls, ca.RootPemPath)).SendAsync(Message(), Ct);
 
-        Assert.Equal(SendOutcome.Transient("tls_failed", serverUnavailable: true), outcome);
+        Assert.Equal(SendOutcome.Transient("tls_failed", serverUnavailable: true, definitelyNotAccepted: true), outcome);
         Assert.DoesNotContain("MAIL", server.Verbs);
         Assert.Equal(0, server.MessagesReceived);
     }
@@ -163,7 +165,8 @@ public sealed class EmailSenderContractTests(MailpitFixture mailpit) : IClassFix
         };
         await using var server = ScriptedSmtpServer.Start(script);
 
-        Assert.Equal(new SendOutcome(status, code, unavailable), await Sender(Plain(server.Port)).SendAsync(Message(), Ct));
+        var expected = status == EmailSendStatus.PermanentFailure ? SendOutcome.Permanent(code) : SendOutcome.Transient(code, unavailable, definitelyNotAccepted: true);
+        Assert.Equal(expected, await Sender(Plain(server.Port)).SendAsync(Message(), Ct));
     }
 
     [Theory]
@@ -178,6 +181,7 @@ public sealed class EmailSenderContractTests(MailpitFixture mailpit) : IClassFix
 
         Assert.Equal(status, outcome.Status);
         Assert.Equal(expected, outcome.Code);
+        Assert.Equal(status == EmailSendStatus.TransientFailure, outcome.DefinitelyNotAccepted);
         Assert.Empty(await mailpit.MessagesAsync());
     }
 
@@ -193,7 +197,7 @@ public sealed class EmailSenderContractTests(MailpitFixture mailpit) : IClassFix
 
         var outcome = await Sender(options).SendAsync(Message(), Ct);
 
-        Assert.Equal(SendOutcome.Transient("auth_failed", serverUnavailable: true), outcome);
+        Assert.Equal(SendOutcome.Transient("auth_failed", serverUnavailable: true, definitelyNotAccepted: true), outcome);
         Assert.DoesNotContain("MAIL", server.Verbs);
     }
 
@@ -229,6 +233,20 @@ public sealed class EmailSenderContractTests(MailpitFixture mailpit) : IClassFix
         Assert.Equal(1, server.MessagesReceived);
     }
 
+    /// <summary>N01 PR 1 security review: after the 250 a server that never answers QUIT holds the caller for seconds, not for the configured operation timeout (up to
+    /// 60 s): the job runtime gives an executor its limit plus 30 s.</summary>
+    [Fact]
+    public async Task A9_a_stalled_quit_is_not_waited_for_whatever_the_timeout_is()
+    {
+        await using var server = ScriptedSmtpServer.Start(new SmtpScript { Quit = SmtpReply.Stalls });
+        var clock = Stopwatch.StartNew();
+
+        Assert.Equal(SendOutcome.Accepted, await Sender(Plain(server.Port, timeoutSeconds: 60)).SendAsync(Message(), Ct));
+
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(20), $"took {clock.Elapsed}");
+        Assert.Contains("QUIT", server.Verbs);
+    }
+
     [Fact]
     public async Task A10_cancellation_before_connect_opens_no_connection_and_mid_data_is_interrupted()
     {
@@ -239,7 +257,7 @@ public sealed class EmailSenderContractTests(MailpitFixture mailpit) : IClassFix
 
             var outcome = await Sender(Plain(server.Port)).SendAsync(Message(), cancelled.Token);
 
-            Assert.NotEqual(EmailSendStatus.Accepted, outcome.Status);
+            Assert.Equal(SendOutcome.Transient("connection_failed", serverUnavailable: true, definitelyNotAccepted: true), outcome);
             await Task.Delay(200, Ct);
             Assert.Equal(0, server.Connections);
         }
@@ -291,6 +309,66 @@ public sealed class EmailSenderContractTests(MailpitFixture mailpit) : IClassFix
         await using var server = ScriptedSmtpServer.Start(new SmtpScript { AfterData = SmtpReply.Of("garbage without a status code") });
 
         Assert.Equal(SendOutcome.Transient("submission_interrupted"), await Sender(Plain(server.Port, timeoutSeconds: 2)).SendAsync(Message(), Ct));
+    }
+
+    /// <summary>
+    /// T9 and T10 (Amendment A13): where the server cannot have the message, the outcome says so; from the moment it accepted the recipient, an interruption is uncertain, also
+    /// when no content was sent yet. The same with PIPELINING and CHUNKING, where the client sends several commands at once and content without DATA.
+    /// </summary>
+    [Theory]
+    [InlineData("Greeting", "stall", "connection_failed", true, true)]
+    [InlineData("Greeting", "drop", "connection_failed", true, true)]
+    [InlineData("MailFrom", "stall", "submission_interrupted", false, true)]
+    [InlineData("MailFrom", "drop", "submission_interrupted", false, true)]
+    [InlineData("MailFrom", "garbage", "submission_interrupted", false, true)]
+    [InlineData("RcptTo", "stall", "submission_interrupted", false, true)]
+    [InlineData("RcptTo", "drop", "submission_interrupted", false, true)]
+    [InlineData("RcptTo", "garbage", "submission_interrupted", false, true)]
+    [InlineData("Data", "stall", "submission_interrupted", false, false)]
+    [InlineData("Data", "drop", "submission_interrupted", false, false)]
+    [InlineData("AfterData", "stall", "submission_interrupted", false, false)]
+    [InlineData("AfterData", "drop", "submission_interrupted", false, false)]
+    [InlineData("AfterData", "garbage", "submission_interrupted", false, false)]
+    public async Task A17_only_what_the_server_cannot_have_accepted_is_marked(string stage, string fault, string code, bool unavailable, bool definite)
+    {
+        var reply = fault switch { "stall" => SmtpReply.Stalls, "drop" => SmtpReply.Drops, _ => SmtpReply.Of("garbage without a status code") };
+        foreach (var extensions in new string[][] { [], ["PIPELINING"], ["CHUNKING"], ["PIPELINING", "CHUNKING"] })
+        {
+            if (stage == "Data" && extensions.Contains("CHUNKING"))
+            {
+                continue; // BDAT carries its content at once: there is no answer in between
+            }
+
+            var script = new SmtpScript { Extensions = extensions };
+            script = stage switch
+            {
+                "Greeting" => script with { Greeting = reply },
+                "MailFrom" => script with { MailFrom = reply },
+                "RcptTo" => script with { RcptTo = reply },
+                "Data" => script with { Data = reply },
+                _ => script with { AfterData = reply },
+            };
+            await using var server = ScriptedSmtpServer.Start(script);
+
+            var outcome = await Sender(Plain(server.Port, timeoutSeconds: 1)).SendAsync(Message(), Ct);
+
+            Assert.Equal(SendOutcome.Transient(code, unavailable, definite), outcome);
+            Assert.Equal(stage == "AfterData" ? 1 : 0, server.MessagesReceived);
+            if (definite)
+            {
+                Assert.DoesNotContain(server.Verbs, static v => v is "DATA" or "BDAT"); // the proof behind the mark
+            }
+        }
+    }
+
+    /// <summary>The fail-safe default: a sender that does not say so reports an uncertain submission.</summary>
+    [Fact]
+    public void A17_the_mark_is_off_by_default()
+    {
+        Assert.False(SendOutcome.Transient("anything").DefinitelyNotAccepted);
+        Assert.False(SendOutcome.Transient("connection_failed", serverUnavailable: true).DefinitelyNotAccepted);
+        Assert.False(new SendOutcome(EmailSendStatus.TransientFailure, "anything", ServerUnavailable: false).DefinitelyNotAccepted);
+        Assert.False(SendOutcome.Accepted.DefinitelyNotAccepted);
     }
 
     [Fact]

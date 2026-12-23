@@ -42,7 +42,7 @@ public static class ShownBusinessName
 
         public bool IsSeparator { get; } = Form.AsSpan().ContainsAny(@"/\@:");
 
-        public bool IsDot { get; } = Form.AsSpan().ContainsAny(".。");
+        public bool IsDot { get; } = Form.AsSpan().ContainsAny(".\u3002");
 
         public int Digits { get; } = Form.EnumerateRunes().Count(static r => Rune.GetUnicodeCategory(r) == UnicodeCategory.DecimalDigitNumber);
 
@@ -55,6 +55,8 @@ public static class ShownBusinessName
             var text = rune.ToString();
             return new Mark(text, text.Normalize(NormalizationForm.FormKC));
         }
+
+        public override string ToString() => $"{nameof(Mark)} {{ redacted }}";
     }
 
     /// <summary>Characters without a look of their own: they could hide what stands around them from these rules.</summary>

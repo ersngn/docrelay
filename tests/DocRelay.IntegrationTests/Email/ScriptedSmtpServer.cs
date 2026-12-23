@@ -27,6 +27,9 @@ internal sealed record SmtpScript
 
     public bool OfferAuth { get; init; }
 
+    /// <summary>Further EHLO keywords, for example PIPELINING and CHUNKING (the client then sends commands in one write, and content with BDAT).</summary>
+    public string[] Extensions { get; init; } = [];
+
     public SmtpReply Greeting { get; init; } = SmtpReply.Of("220 scripted.test ESMTP");
 
     public SmtpReply Auth { get; init; } = SmtpReply.Of("235 2.7.0 authenticated");
@@ -34,6 +37,9 @@ internal sealed record SmtpScript
     public SmtpReply MailFrom { get; init; } = SmtpReply.Ok;
 
     public SmtpReply RcptTo { get; init; } = SmtpReply.Ok;
+
+    /// <summary>The answer to DATA, before any content. BDAT has none: its content follows at once.</summary>
+    public SmtpReply Data { get; init; } = SmtpReply.Of("354 end with <CRLF>.<CRLF>");
 
     public SmtpReply AfterData { get; init; } = SmtpReply.Of("250 2.0.0 queued");
 
@@ -138,6 +144,7 @@ internal sealed class ScriptedSmtpServer : IAsyncDisposable
                             capabilities.Add("250-AUTH PLAIN LOGIN");
                         }
 
+                        capabilities.AddRange(_script.Extensions.Select(static e => "250-" + e));
                         capabilities.Add("250 ENHANCEDSTATUSCODES");
                         await WriteAsync(stream, string.Join("\r\n", capabilities));
                         break;
@@ -167,9 +174,29 @@ internal sealed class ScriptedSmtpServer : IAsyncDisposable
 
                         break;
                     case "DATA":
-                        await WriteAsync(stream, "354 end with <CRLF>.<CRLF>");
+                        if (!await ReplyAsync(stream, _script.Data))
+                        {
+                            return;
+                        }
+
                         while (await ReadLineAsync(stream) is { } body && body != ".")
                         {
+                        }
+
+                        Verbs.Enqueue("DATA-END");
+                        if (!await ReplyAsync(stream, _script.AfterData))
+                        {
+                            return;
+                        }
+
+                        break;
+                    case "BDAT":
+                        var chunk = new byte[int.Parse(line.Split(' ')[1], System.Globalization.CultureInfo.InvariantCulture)];
+                        await stream.ReadExactlyAsync(chunk, _stop.Token);
+                        if (!line.EndsWith("LAST", StringComparison.OrdinalIgnoreCase))
+                        {
+                            await WriteAsync(stream, "250 2.0.0 chunk received");
+                            break;
                         }
 
                         Verbs.Enqueue("DATA-END");
