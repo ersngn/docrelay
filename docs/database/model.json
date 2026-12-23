@@ -4227,14 +4227,20 @@
           "created_at",
           "timestamptz=now()",
           "Oluşturma zamanı (UTC)"
+        ],
+        [
+          "lane",
+          "varchar(16)='default'",
+          "Queue lane: default or email (ADR-016 Amendment A2, N01)"
         ]
       ],
       "keys": [
         "UNIQUE(workspace_hint_id,job_id)",
-        "CHECK (attempt_count>=0 AND max_attempts>0)"
+        "CHECK (attempt_count>=0 AND max_attempts>0)",
+        "CHECK (lane IN ('default','email'))"
       ],
       "indexes": [
-        "available_at,id WHERE status='queued'",
+        "lane,available_at,id WHERE status='queued'",
         "lease_until,id WHERE status='running'"
       ],
       "refs": [

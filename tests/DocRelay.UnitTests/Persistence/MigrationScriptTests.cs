@@ -112,6 +112,8 @@ public sealed class MigrationScriptTests
         ["Messaging/Migrations/20261221134432_MessagingCatchUpAccess/010_tenant_scope_named_role.up.sql"] = "73e668d4bc4a2f76a901ba6ac8e1f28998e6710928732b59bb40cd922445845e",
         ["Messaging/Migrations/20261221134432_MessagingCatchUpAccess/011_scheduler_catch_up_read.up.sql"] = "e6262ad62c87278f09c41295df27d56b206b9ba326a138ca9f605461c9513a2d",
         ["Messaging/Migrations/20261221134432_MessagingCatchUpAccess/090_restore.down.sql"] = "6c03e24fa66bc8cef6e87356786ca898283dbbfd29cc6ec76a9767f6e62334f9",
+        ["Messaging/Migrations/20261223101643_MessagingJobLanes/010_dispatch_queue_lane.up.sql"] = "0e081ed879ad79be87d7a743a75cebde33f123a77328a00fd45a01d5be2fc341",
+        ["Messaging/Migrations/20261223101643_MessagingJobLanes/090_restore.down.sql"] = "de839958f9c02dab6468e25c7b5a12b10d1590068b6143637cdd4905be2f899f",
     };
 
     [Fact]

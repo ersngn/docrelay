@@ -1115,10 +1115,12 @@ CREATE TABLE messaging.dispatch_queue (
   attempt_count integer NOT NULL DEFAULT 0,
   max_attempts integer NOT NULL DEFAULT 8,
   created_at timestamptz NOT NULL DEFAULT now(),
+  lane varchar(16) NOT NULL DEFAULT 'default',
   PRIMARY KEY (id),
   CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'dead', 'cancelled')),
   UNIQUE(workspace_hint_id,job_id),
-  CHECK (attempt_count>=0 AND max_attempts>0)
+  CHECK (attempt_count>=0 AND max_attempts>0),
+  CHECK (lane IN ('default', 'email'))
 );
 
 CREATE TABLE messaging.idempotency_requests (
@@ -1427,7 +1429,7 @@ ALTER TABLE messaging.jobs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE messaging.jobs FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_scope ON messaging.jobs USING (workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid) WITH CHECK (workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid);
 ALTER TABLE messaging.dispatch_queue ADD CONSTRAINT fk_messaging_dispatch_queue_job_id FOREIGN KEY (workspace_hint_id,job_id) REFERENCES messaging.jobs(workspace_id,id) ON DELETE RESTRICT;
-CREATE INDEX ix_messaging_dispatch_queue_1 ON messaging.dispatch_queue (available_at,id) WHERE status='queued';
+CREATE INDEX ix_messaging_dispatch_queue_1 ON messaging.dispatch_queue (lane,available_at,id) WHERE status='queued';
 CREATE INDEX ix_messaging_dispatch_queue_2 ON messaging.dispatch_queue (lease_until,id) WHERE status='running';
 ALTER TABLE messaging.idempotency_requests ADD CONSTRAINT fk_messaging_idempotency_requests_workspace FOREIGN KEY (workspace_id) REFERENCES workspace.workspaces(id) ON DELETE RESTRICT;
 CREATE INDEX ix_messaging_idempotency_requests_1 ON messaging.idempotency_requests (workspace_id,expires_at);

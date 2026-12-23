@@ -29,6 +29,8 @@
                       LogicalName="Messaging/Migrations/20261129190027_MessagingSchema/%(Filename)%(Extension)" />
     <EmbeddedResource Include="Messaging/Migrations/Sql/20261221134432_MessagingCatchUpAccess/*.sql"
                       LogicalName="Messaging/Migrations/20261221134432_MessagingCatchUpAccess/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Messaging/Migrations/Sql/20261223101643_MessagingJobLanes/*.sql"
+                      LogicalName="Messaging/Migrations/20261223101643_MessagingJobLanes/%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

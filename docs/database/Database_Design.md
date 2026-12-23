@@ -26,7 +26,7 @@ Bu belge öneri niteliğindedir. PostgreSQL runtime veya .NET SDK ile doğrulanm
 
 **Bootstrap:** Login + workspace discovery dar kapsamlı kontrol düzlemi servisi/rolü ile yapılır; kullanıcı kendi üyeliklerinin minimal listesine erişir. Workspace oluşturma yetkisi onaylı registration işlemi altında yeni UUID ile scoped transaction. Link/OTP davet formatı workspace UUID selector + opaque secret; selector yetki değildir, HMAC ve policy eşleşmesi zorunlu. Raw tokens, OTP, signed URL saklanmaz/loglanmaz; teslim için şifreli kısa ömürlü payload ve key version.
 
-**Global scheduler:** dispatch_queue sadece workspace_hint_id, job ID, lease, retry metadata taşır. Ayrı scheduler rolü ile claim; global payload okuma yok, ardından scoped worker transaction. Global identity/billing catalog/webhook/admin kayıtları ayrıca kısıtlanır. Uygulama genel SELECT/DELETE/UPDATE GRANT almaz; production grant matrix ayrı güvenlik incelemesi.
+**Global scheduler:** dispatch_queue sadece workspace_hint_id, job ID, lane, lease, retry metadata taşır. Ayrı scheduler rolü ile claim; global payload okuma yok, ardından scoped worker transaction. Global identity/billing catalog/webhook/admin kayıtları ayrıca kısıtlanır. Uygulama genel SELECT/DELETE/UPDATE GRANT almaz; production grant matrix ayrı güvenlik incelemesi.
 
 **RLS negatif testleri:** Scope yoksa boş sonuç; A scope’unda B satırı select/update/delete olmaz, insert hataya düşer; FK başka tenant parent kabul etmez. Aynı pooled connection A→B→no scope; admin ve worker negatif senaryoları. REVOKE/expire link sonrası açılmış oturum ve yeni signed URL reddedilir.
 
@@ -1650,10 +1650,11 @@ Global narrow scheduler envelope; no PII/payload
 | `attempt_count` | `integer=0` | Attempts |
 | `max_attempts` | `integer=8` | Retry limit |
 | `created_at` | `timestamptz=now()` | Oluşturma zamanı (UTC) |
+| `lane` | `varchar(16)='default'` | Queue lane: `default` or `email` (ADR-016 Amendment A2, N01); inserted by the runtime role, read by the scheduler, never updated |
 
-**Constraints:** `UNIQUE(workspace_hint_id,job_id)`; `CHECK (attempt_count>=0 AND max_attempts>0)`
+**Constraints:** `UNIQUE(workspace_hint_id,job_id)`; `CHECK (attempt_count>=0 AND max_attempts>0)`; `CHECK (lane IN ('default','email'))`
 
-**Indexes:** `available_at,id WHERE status='queued'`; `lease_until,id WHERE status='running'`
+**Indexes:** `lane,available_at,id WHERE status='queued'`; `lease_until,id WHERE status='running'`
 
 **References:** `workspace_hint_id>workspace.workspaces.id`; `job_id>messaging.jobs.id`
 

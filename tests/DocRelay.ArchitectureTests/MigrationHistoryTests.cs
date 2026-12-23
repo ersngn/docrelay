@@ -57,6 +57,8 @@ public sealed class MigrationHistoryTests
         // B01-T01 (design §5.2): the global catalogue with its inactive seed, the five billing tenant tables, and the frozen RLS,
         // grant and foreign-key scripts.
         ["DocRelay.Billing.Infrastructure.Persistence.Migrations.BillingTrialsAndUsage"] = "ad22bf9ddc51400014796de55f34759942abe746dc2567a8946e1abe849979ef",
+        // N01 (design §4.6, ADR-016 Amendment A2): the dispatch queue lane, its CHECK, index and column grants (frozen scripts, up and down).
+        ["DocRelay.BuildingBlocks.Infrastructure.Messaging.Migrations.MessagingJobLanes"] = "8d01b3e70d4dafdca7348d5a4d911fb22f296ed7824e8f4aec5fea7042388b2b",
     };
 
     private static readonly List<Type> Migrations = IlCalls.DocRelayAssemblies().SelectMany(static a => a.GetTypes())
@@ -96,6 +98,7 @@ public sealed class MigrationHistoryTests
             "20261219100813_WorkspaceSettings",
             "20261220074059_BillingTrialsAndUsage",
             "20261220190642_IdentityMfa", "20261221134312_AuditEvents", "20261221134432_MessagingCatchUpAccess",
+            "20261223101643_MessagingJobLanes",
         ], ids);
     }
 

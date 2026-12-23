@@ -8,7 +8,8 @@ namespace DocRelay.IntegrationTests.Database;
 /// no tenant policy, the runtime role may only enqueue, the scheduler reads and leases through column grants, and the
 /// four tenant tables carry the canonical tenant policy. A deliberate schema or privilege change edits this file in the
 /// same reviewed change as the new migration. U01 (ADR-016 Amendment A1, ADR-015 A12.1): the outbox, inbox and jobs policies
-/// name <c>docrelay_app</c>, and the scheduler reads their metadata columns through narrowed SELECT policies.
+/// name <c>docrelay_app</c>, and the scheduler reads their metadata columns through narrowed SELECT policies. N01 (ADR-016 Amendment
+/// A2): the queue lane, its CHECK, the lane-leading queued index and one INSERT and one SELECT column grant; no policy changed.
 /// </summary>
 internal static class MessagingCatalogExpectation
 {
@@ -27,6 +28,7 @@ internal static class MessagingCatalogExpectation
         "dispatch_queue|8|attempt_count|integer|t|0",
         "dispatch_queue|9|max_attempts|integer|t|8",
         "dispatch_queue|10|created_at|timestamp with time zone|t|now()",
+        "dispatch_queue|11|lane|character varying(16)|t|'default'::character varying",
         "idempotency_requests|1|id|uuid|t|",
         "idempotency_requests|2|workspace_id|uuid|t|",
         "idempotency_requests|3|actor_scope_hash|bytea|t|",
@@ -73,6 +75,7 @@ internal static class MessagingCatalogExpectation
     {
         "dispatch_queue|ck_dispatch_queue_attempts|CHECK (((attempt_count >= 0) AND ((max_attempts >= 1) AND (max_attempts <= 20))))",
         "dispatch_queue|ck_dispatch_queue_id_uuidv7|CHECK ((COALESCE((uuid_extract_version(id))::integer, 0) = 7))",
+        "dispatch_queue|ck_dispatch_queue_lane|CHECK (((lane)::text = ANY ((ARRAY['default'::character varying, 'email'::character varying])::text[])))",
         "dispatch_queue|ck_dispatch_queue_lease_only_running|CHECK ((((status)::text = 'running'::text) OR ((lease_token IS NULL) AND (lease_until IS NULL))))",
         "dispatch_queue|ck_dispatch_queue_queued_attempt_left|CHECK ((((status)::text <> 'queued'::text) OR (attempt_count < max_attempts)))",
         "dispatch_queue|ck_dispatch_queue_running_lease|CHECK ((((status)::text <> 'running'::text) OR ((lease_token IS NOT NULL) AND (lease_until IS NOT NULL))))",
@@ -105,7 +108,7 @@ internal static class MessagingCatalogExpectation
     /// <summary>Every index: <c>table|name|definition</c> (partial-index predicates included).</summary>
     public static IReadOnlySet<string> Indexes { get; } = new HashSet<string>(StringComparer.Ordinal)
     {
-        "dispatch_queue|ix_dispatch_queue_queued|CREATE INDEX ix_dispatch_queue_queued ON messaging.dispatch_queue USING btree (available_at, id) WHERE ((status)::text = 'queued'::text)",
+        "dispatch_queue|ix_dispatch_queue_queued|CREATE INDEX ix_dispatch_queue_queued ON messaging.dispatch_queue USING btree (lane, available_at, id) WHERE ((status)::text = 'queued'::text)",
         "dispatch_queue|ix_dispatch_queue_running|CREATE INDEX ix_dispatch_queue_running ON messaging.dispatch_queue USING btree (lease_until, id) WHERE ((status)::text = 'running'::text)",
         "dispatch_queue|pk_dispatch_queue|CREATE UNIQUE INDEX pk_dispatch_queue ON messaging.dispatch_queue USING btree (id)",
         "dispatch_queue|uq_dispatch_queue_pointer|CREATE UNIQUE INDEX uq_dispatch_queue_pointer ON messaging.dispatch_queue USING btree (workspace_hint_id, job_id)",
@@ -166,6 +169,8 @@ internal static class MessagingCatalogExpectation
         "dispatch_queue|id|docrelay_scheduler|SELECT",
         "dispatch_queue|job_id|docrelay_app|INSERT",
         "dispatch_queue|job_id|docrelay_scheduler|SELECT",
+        "dispatch_queue|lane|docrelay_app|INSERT",
+        "dispatch_queue|lane|docrelay_scheduler|SELECT",
         "dispatch_queue|lease_token|docrelay_scheduler|SELECT",
         "dispatch_queue|lease_token|docrelay_scheduler|UPDATE",
         "dispatch_queue|lease_until|docrelay_scheduler|SELECT",
@@ -216,12 +221,12 @@ internal static class MessagingCatalogExpectation
     /// <summary>The dispatch queue's exact column privileges per role (ADR-016 §6), by privilege.</summary>
     public static IReadOnlyDictionary<string, string[]> SchedulerQueueColumnGrants { get; } = new Dictionary<string, string[]>(StringComparer.Ordinal)
     {
-        ["SELECT"] = ["attempt_count", "available_at", "id", "job_id", "lease_token", "lease_until", "max_attempts", "status", "workspace_hint_id"],
+        ["SELECT"] = ["attempt_count", "available_at", "id", "job_id", "lane", "lease_token", "lease_until", "max_attempts", "status", "workspace_hint_id"],
         ["UPDATE"] = ["attempt_count", "available_at", "lease_token", "lease_until", "status"],
     };
 
     public static IReadOnlyDictionary<string, string[]> RuntimeQueueColumnGrants { get; } = new Dictionary<string, string[]>(StringComparer.Ordinal)
     {
-        ["INSERT"] = ["available_at", "id", "job_id", "max_attempts", "workspace_hint_id"],
+        ["INSERT"] = ["available_at", "id", "job_id", "lane", "max_attempts", "workspace_hint_id"],
     };
 }
