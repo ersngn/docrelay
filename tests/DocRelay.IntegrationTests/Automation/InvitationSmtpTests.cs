@@ -38,10 +38,12 @@ public sealed class InvitationSmtpTests(PostgresFixture fixture) : IAsyncLifetim
     [InlineData("Greeting", "421 4.3.2 sentinel.person@example.test later", "queued/service_unavailable payload [1:failed/service_unavailable]", true, 0)]
     [InlineData("Greeting", "drop", "queued/connection_failed payload [1:failed/connection_failed]", true, 0)]
     [InlineData("MailFrom", "550 5.7.1 sender refused", "queued/sender_rejected payload [1:failed/sender_rejected]", true, 0)]
+    [InlineData("MailFrom", "530 5.7.0 authentication required", "queued/auth_failed payload [1:failed/auth_failed]", true, 0)]
     [InlineData("MailFrom", "stall", "queued/submission_interrupted payload [1:failed/submission_interrupted]", false, 0)]
     [InlineData("RcptTo", "451 4.3.0 try later", "queued/smtp_4xx payload [1:failed/smtp_4xx]", false, 0)]
     [InlineData("RcptTo", "550 5.1.1 <sentinel.person@example.test> unknown", "bounced/recipient_rejected erased [1:bounced/recipient_rejected]", false, 0)]
     [InlineData("RcptTo", "drop", "queued/submission_interrupted payload [1:failed/submission_interrupted]", false, 0)]
+    [InlineData("Data", "554 5.5.1 no valid recipients", "failed/message_rejected erased [1:failed/message_rejected]", false, 0)]
     [InlineData("Data", "drop", "failed/outcome_unknown erased [1:failed/outcome_unknown]", false, 0)]
     [InlineData("AfterData", "452 4.3.1 no space", "queued/smtp_4xx payload [1:failed/smtp_4xx]", false, 1)]
     [InlineData("AfterData", "554 5.6.0 refused", "failed/message_rejected erased [1:failed/message_rejected]", false, 1)]
@@ -58,6 +60,7 @@ public sealed class InvitationSmtpTests(PostgresFixture fixture) : IAsyncLifetim
 
         Assert.Equal(notification, await k.NotificationAsync(queued.Id));
         Assert.Equal((1, pauses), (report.Claimed, report.PausedUntil is not null));
+        await server.SettledAsync();
         Assert.Equal((1, received), (server.Connections, server.MessagesReceived));
         k.AssertNothingLeaked(); // the server's text carried the address
     }

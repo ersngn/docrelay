@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text.Json;
 using DocRelay.Automation.Application.Invitations.Delivery;
@@ -12,16 +11,15 @@ namespace DocRelay.Automation.Infrastructure.Protection;
 
 /// <summary>
 /// The Worker's side of the notification ring (N01 design §4.4): it reads the ring and never creates a key. It is ready when the directory holds a
-/// current key; that is checked again every minute, every few seconds while it is not ready, and at once when a payload names a key the ring does not hold. A
-/// ready ring can still be the wrong one: then its payloads are <see cref="PayloadReadingStatus.KeyUnavailable"/>.
+/// current key; that is checked again every minute, every few seconds while it is not ready, and at once when a payload cannot be read. A
+/// ready ring can still be the wrong one: then its payloads are <see cref="PayloadReadingStatus.KeyUnavailable"/>. Whatever keeps the ring from opening, a
+/// damaged key file included, is a reason: it is never ready without a ring, because the lane would then use up the attempts of every waiting message.
 /// <para>After decryption the content must match its row. A payload that was moved to another row, or a row whose address, language or expiry was
 /// changed, is invalid and is never sent.</para>
 /// </summary>
 internal sealed partial class InvitationPayloadReader(IOptions<NotificationProtectionOptions> options, OtherKeyDirectories others, TimeProvider clock,
     ILogger<InvitationPayloadReader> logger) : IInvitationPayloadReader, IDisposable
 {
-    private const uint PayloadMagic = 0x09F0C9F0; // the documented Data Protection payload header: this value, then the 16-byte key id
-
     private static readonly byte[] Probe = "readiness"u8.ToArray();
     private static readonly TimeSpan ReadyCheckInterval = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan NotReadyCheckInterval = TimeSpan.FromSeconds(5);
@@ -37,7 +35,7 @@ internal sealed partial class InvitationPayloadReader(IOptions<NotificationProte
     {
         lock (_gate)
         {
-            return Current(again: false) is null ? _problem : null;
+            return Current(again: false) is null ? _problem ?? NotificationKeyDirectory.Unusable : null;
         }
     }
 
@@ -47,9 +45,10 @@ internal sealed partial class InvitationPayloadReader(IOptions<NotificationProte
         lock (_gate)
         {
             var reading = Read(Current(again: false), invitation);
-            if (reading.Status == PayloadReadingStatus.KeyUnavailable)
+            if (reading.Status != PayloadReadingStatus.Read)
             {
-                reading = Read(Current(again: true), invitation); // the key can be newer than the last look at the ring
+                // Only a ring opened just now decides: the key can be newer than the last look, and a ring whose own key has just ended fails for every payload.
+                reading = Read(Current(again: true), invitation);
             }
 
             if (reading.Status == PayloadReadingStatus.Invalid)
@@ -89,7 +88,7 @@ internal sealed partial class InvitationPayloadReader(IOptions<NotificationProte
         }
         catch (CryptographicException)
         {
-            return new PayloadReading(KeyId(invitation.ProtectedPayload) is { } id && ring.Keys.GetAllKeys().All(k => k.KeyId != id)
+            return new PayloadReading(InvitationPayloadFormat.KeyIdOf(invitation.ProtectedPayload) is { } id && !Holds(ring, id)
                 ? PayloadReadingStatus.KeyUnavailable
                 : PayloadReadingStatus.Invalid);
         }
@@ -99,8 +98,20 @@ internal sealed partial class InvitationPayloadReader(IOptions<NotificationProte
         }
     }
 
-    private static Guid? KeyId(byte[] payload) =>
-        payload.Length >= 20 && BinaryPrimitives.ReadUInt32BigEndian(payload) == PayloadMagic ? new Guid(payload.AsSpan(4, 16)) : null;
+    /// <summary>Whether the ring is known to hold the key. A ring that cannot be read now says nothing, and nothing is concluded about the payload.</summary>
+    private static bool Holds(KeyRing ring, Guid id)
+    {
+        try
+        {
+            return ring.Keys.GetAllKeys().Any(k => k.KeyId == id);
+        }
+#pragma warning disable CA1031 // a damaged file in the directory, for example: the payload then waits like any payload without its key
+        catch (Exception)
+#pragma warning restore CA1031
+        {
+            return false;
+        }
+    }
 
     private KeyRing? Current(bool again)
     {
@@ -112,11 +123,10 @@ internal sealed partial class InvitationPayloadReader(IOptions<NotificationProte
         if (again || _checkedAt is not { } last || clock.GetElapsedTime(last) >= (_ring is null ? NotReadyCheckInterval : ReadyCheckInterval))
         {
             _checkedAt = clock.GetTimestamp();
-            var previous = _ring;
+            _ring?.Owner.Dispose(); // used under the lock only
+            _ring = null;
             _problem = NotificationKeyDirectory.Problem(options.Value.KeyDirectory, others);
             _ring = _problem is null ? Open(options.Value.KeyDirectory!) : null; // Problem checked the directory
-            _problem ??= _ring is null ? NotificationKeyDirectory.Unusable : null;
-            previous?.Owner.Dispose(); // used under the lock only
         }
 
         return _ring;
@@ -142,7 +152,9 @@ internal sealed partial class InvitationPayloadReader(IOptions<NotificationProte
                 return ready;
             }
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or CryptographicException or InvalidOperationException)
+#pragma warning disable CA1031 // whatever the directory holds, a ring that cannot be opened is not usable: the lane stays closed
+        catch (Exception)
+#pragma warning restore CA1031
         {
         }
         finally

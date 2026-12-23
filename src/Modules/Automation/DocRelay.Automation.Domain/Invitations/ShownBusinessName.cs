@@ -65,7 +65,7 @@ public static class ShownBusinessName
             or UnicodeCategory.PrivateUse or UnicodeCategory.OtherNotAssigned
         || rune.Value is 0x034F // combining grapheme joiner
             or (>= 0xFE00 and <= 0xFE0F) or (>= 0xE0100 and <= 0xE01EF) or (>= 0x180B and <= 0x180F) // variation selectors
-            or 0x115F or 0x1160 or 0x3164 or 0xFFA0 or 0x17B4 or 0x17B5; // Hangul fillers, Khmer inherent vowels
+            or 0x115F or 0x1160 or 0x3164 or 0xFFA0 or 0x17B4 or 0x17B5 or 0x2800; // Hangul fillers, Khmer inherent vowels, the blank Braille pattern
 
     /// <summary>Separators become spaces; then every run of <see cref="TelephoneDigits"/> digits or more, first digit to last, becomes one.</summary>
     private static List<Mark> WithoutTelephoneNumbers(List<Mark> marks)

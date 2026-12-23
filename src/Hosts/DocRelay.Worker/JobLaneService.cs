@@ -5,9 +5,9 @@ namespace DocRelay.Worker;
 
 /// <summary>
 /// One loop per gated lane (ADR-016 Amendment A2), beside the default lane's <see cref="JobOrchestratorService"/>, so a slow or
-/// switched-off lane never holds the default lane back. Without a registered gate there is no loop. A closed gate and a pause are logged
-/// when they change; failures are logged by exception type only and the loop goes on. On shutdown no new job is claimed; a provider call
-/// in flight ends and is recorded under its own time limits.
+/// switched-off lane never holds the default lane back. Without a registered gate there is no loop. The lane's first state, open or
+/// closed, is logged, then every change and every pause; failures are logged by exception type only and the loop goes on. On shutdown no
+/// new job is claimed; a provider call in flight ends and is recorded under its own time limits.
 /// </summary>
 internal sealed partial class JobLaneService(IServiceProvider services, ILogger<JobLaneService> logger) : BackgroundService
 {
@@ -18,6 +18,7 @@ internal sealed partial class JobLaneService(IServiceProvider services, ILogger<
     {
         await Task.Yield(); // the first cycle never delays the host's start
         var interval = services.GetRequiredService<JobRuntimeOptions>().PollInterval;
+        var reported = false;
         string? closed = null;
         DateTimeOffset? paused = null;
         while (!stoppingToken.IsCancellationRequested)
@@ -25,8 +26,9 @@ internal sealed partial class JobLaneService(IServiceProvider services, ILogger<
             try
             {
                 var report = await services.GetRequiredKeyedService<JobLaneRunner>(lane).RunCycleAsync(stoppingToken).ConfigureAwait(false);
-                if (report.ClosedReason != closed)
+                if (!reported || report.ClosedReason != closed)
                 {
+                    reported = true;
                     closed = report.ClosedReason;
                     if (closed is null)
                     {

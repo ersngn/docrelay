@@ -1,3 +1,4 @@
+using System.Xml.Linq;
 using DocRelay.Automation.Application.Invitations;
 using DocRelay.Automation.Application.Invitations.Delivery;
 using DocRelay.Automation.Infrastructure.Protection;
@@ -34,13 +35,17 @@ internal sealed class NotificationRing : IDisposable
         return reader;
     }
 
-    /// <summary>A key with chosen times, as an operator's tool or an earlier year would have left it.</summary>
+    /// <summary>A key with chosen times. The framework always stamps the creation with today; a key that has been active for long was also created long ago.</summary>
     public static void AddKey(string directory, TimeSpan activated, TimeSpan expires, bool revoked = false)
     {
         using var services = new ServiceCollection().AddDataProtection().PersistKeysToFileSystem(new DirectoryInfo(directory))
             .SetApplicationName(InvitationPayloadFormat.ApplicationName).Services.BuildServiceProvider();
         var keys = services.GetRequiredService<IKeyManager>();
         var key = keys.CreateNewKey(DateTimeOffset.UtcNow + activated, DateTimeOffset.UtcNow + expires);
+        var file = Path.Combine(directory, $"key-{key.KeyId:D}.xml");
+        var xml = XElement.Load(file);
+        xml.Element("creationDate")!.Value = xml.Element("activationDate")!.Value;
+        xml.Save(file);
         if (revoked)
         {
             keys.RevokeKey(key.KeyId, "test");

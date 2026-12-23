@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using System.Reflection;
 using DocRelay.Automation.Contracts;
 using DocRelay.BuildingBlocks.Application.Messaging;
@@ -47,6 +48,12 @@ public sealed class InvitationPortArchitectureTests
     [InlineData(typeof(PublishesAnEvent), "PublishesAnEvent references DocRelay.BuildingBlocks.Application.Messaging.IOutbox")]
     [InlineData(typeof(HoldsACallback), "HoldsACallback.OnQueued is a static holder of Action")]
     [InlineData(typeof(ActivatesByName), "ActivatesByName invokes through Activator.CreateInstance")]
+    [InlineData(typeof(CompilesAnExpression), "CompilesAnExpression invokes through Expression`1.Compile")]
+    [InlineData(typeof(EmitsCode), "EmitsCode binds or builds code at run time (DynamicMethod)")]
+    [InlineData(typeof(BindsAtRunTime), "binds or builds code at run time (Binder)")]
+    [InlineData(typeof(UsesAnOpenClass), "LocatesInAnOverride locates services (IServiceProvider)")]
+    [InlineData(typeof(UsesAnOpenClass), "LocatesInAnInterceptor locates services (IServiceProvider)")] // no type names it; EF runs it around every statement
+    [InlineData(typeof(UsesAnOpenClass), "LocatesInAnOptionsCheck locates services (IServiceProvider)")]
     public void T26_a_forbidden_way_out_is_reported(Type fixture, string expected) =>
         Assert.Contains(PortClosure.Violations(fixture, static t => t.Assembly == typeof(LocatesAService).Assembly && t.Namespace == typeof(LocatesAService).Namespace),
             v => v.Contains(expected, StringComparison.Ordinal));
@@ -157,5 +164,48 @@ public sealed class InvitationPortArchitectureTests
     private static class ActivatesByName
     {
         public static object? Queue(Type type) => Activator.CreateInstance(type);
+    }
+
+    private static class CompilesAnExpression
+    {
+        public static int Queue(Expression<Func<int>> work) => work.Compile()();
+    }
+
+    private static class EmitsCode
+    {
+        public static object Queue() => new System.Reflection.Emit.DynamicMethod("queue", typeof(void), null);
+    }
+
+    private static class BindsAtRunTime
+    {
+        public static object Queue(dynamic port) => port.Queue();
+    }
+
+    private class OpenClass
+    {
+        public virtual void Queue()
+        {
+        }
+    }
+
+    private sealed class LocatesInAnOverride(IServiceProvider services) : OpenClass
+    {
+        public override void Queue() => services.GetService(typeof(string));
+    }
+
+    private static class UsesAnOpenClass
+    {
+        public static void Queue(OpenClass work) => work.Queue();
+    }
+
+    private sealed class LocatesInAnInterceptor(IServiceProvider services) : Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor
+    {
+        public object? Queue() => services.GetService(typeof(string));
+    }
+
+    private sealed class LocatesInAnOptionsCheck(IServiceProvider services) : Microsoft.Extensions.Options.IValidateOptions<object>
+    {
+        public Microsoft.Extensions.Options.ValidateOptionsResult Validate(string? name, object options) =>
+            services.GetService(typeof(string)) is null ? Microsoft.Extensions.Options.ValidateOptionsResult.Skip : Microsoft.Extensions.Options.ValidateOptionsResult.Success;
     }
 }

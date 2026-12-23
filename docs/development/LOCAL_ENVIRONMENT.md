@@ -376,7 +376,8 @@ scheduler connections (above). Register in the portal, then open the email in Ma
 invitation, the Worker's email lane stays closed (event 46101), and nothing else is affected.
 
 The invitation emails have **a key ring of their own**. Both hosts name the same existing, absolute directory. Exactly one API creates keys; the
-Worker never does. Both hosts refuse the directory of another ring:
+Worker never does. A host refuses the directory of every other ring that its own configuration names (the Worker does not know the API's session ring
+unless `Api:DataProtection:KeyDirectory` is set there too):
 ```sh
 mkdir -p ~/.docrelay/notification-keys
 for host in Api Worker; do

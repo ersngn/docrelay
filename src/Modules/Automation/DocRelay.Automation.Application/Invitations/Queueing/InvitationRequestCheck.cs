@@ -30,7 +30,8 @@ internal static class InvitationRequestCheck
     private static bool IsBusinessName(string? value) =>
         !string.IsNullOrWhiteSpace(value) && value.EnumerateRunes().Count() <= InvitationRules.BusinessNameMaxCodePoints;
 
-    /// <summary>An IANA id in its exact spelling: the email shows it.</summary>
+    /// <summary>An IANA id in its exact spelling: the email shows it. Its form comes first, because the platform looks an id up as a file path.</summary>
     private static bool IsTimeZone(string? value) =>
-        value is not null && TimeZoneInfo.TryFindSystemTimeZoneById(value, out var zone) && zone.HasIanaId && zone.Id == value;
+        value is not null && value.Split('/').All(static part => part.Length > 0 && part.All(static c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '+'))
+        && TimeZoneInfo.TryFindSystemTimeZoneById(value, out var zone) && zone.HasIanaId && zone.Id == value;
 }

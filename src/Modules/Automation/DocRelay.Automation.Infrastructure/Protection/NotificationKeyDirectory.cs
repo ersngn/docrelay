@@ -31,6 +31,10 @@ internal static class NotificationKeyDirectory
         }
     }
 
+    /// <summary>Whether the directory still holds the key of a payload, under the framework's documented file name.</summary>
+    public static bool HoldsKeyOf(byte[] payload, string directory) =>
+        InvitationPayloadFormat.KeyIdOf(payload) is { } id && File.Exists(Path.Combine(directory, $"key-{id:D}.xml"));
+
     /// <summary>The path with every symbolic link in it followed, so that two names of one directory compare equal.</summary>
     private static string Resolve(string path)
     {

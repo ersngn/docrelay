@@ -16,13 +16,15 @@ const RUN = "dev-0123456789abcdef";
 const session = (role, application = RUN) => ({ role: `docrelay_${role}`, application });
 const event = (id, text) => `warn: DocRelay.Worker.IdentityEmailRelayService[${id}]\n      ${text}\n`;
 const KEY_MISSING = event(43002, "Identity email relay is not ready (key_ring_unavailable); nothing is claimed");
+const closed = (reason) => `warn: DocRelay.Worker.JobLaneService[46101]\n      Job lane Email is closed (${reason}); its jobs stay queued and use no attempt\n`;
+const OPEN = "info: DocRelay.Worker.JobLaneService[46102]\n      Job lane Email is open\n";
 const judge = (log, found, hasEmailKey) => judgeWorker({ log, found, runId: RUN, hasEmailKey });
 
 test("R2: with an email key the Worker needs both database sessions of this run and no complaint", () => {
-  assert.equal(judge("", [session("scheduler"), session("mailer")], true), null);
-  assert.equal(judge("", [session("scheduler")], true), undefined);
-  assert.equal(judge("", [session("scheduler"), session("mailer", "dev-old")], true), undefined);
-  assert.equal(judge("", [session("scheduler", "dev-old"), session("mailer")], true), undefined);
+  assert.equal(judge(OPEN, [session("scheduler"), session("mailer")], true), null);
+  assert.equal(judge(OPEN, [session("scheduler")], true), undefined);
+  assert.equal(judge(OPEN, [session("scheduler"), session("mailer", "dev-old")], true), undefined);
+  assert.equal(judge(OPEN, [session("scheduler", "dev-old"), session("mailer")], true), undefined);
   for (const reason of ["sender_disabled (invalid_configuration: Email:Smtp:Host)", "mailer_connection_missing", "relay_configuration_invalid (x)"]) {
     assert.match(judge(event(43002, `Identity email relay is not ready (${reason}); nothing is claimed`), [session("scheduler"), session("mailer")], true), /43002/);
   }
@@ -30,21 +32,23 @@ test("R2: with an email key the Worker needs both database sessions of this run 
 
 test("R3: with an empty key ring only the relay's own report proves that everything else is configured", () => {
   const found = [session("scheduler")];
-  assert.equal(judge(KEY_MISSING, found, false), null);
-  assert.equal(judge("", found, false), undefined); // silence
+  assert.equal(judge(OPEN + KEY_MISSING, found, false), null);
+  assert.equal(judge(OPEN, found, false), undefined); // silence of the relay
   assert.match(judge(event(43001, "Identity email delivery is disabled"), found, false), /43001/);
   assert.match(judge(event(43012, "Identity email cycle failed (X)"), found, false), /43012/);
   assert.match(judge(KEY_MISSING + event(43012, "Identity email cycle failed (X)"), found, false), /43012/);
-  assert.equal(judge(KEY_MISSING, [], false), undefined);
+  assert.equal(judge(OPEN + KEY_MISSING, [], false), undefined);
 });
 
-test("R3: the lane of invitation emails may be closed only because no key exists yet", () => {
+test("R3: the lane of invitation emails must report itself, and may be closed only because no key exists yet", () => {
   const found = [session("scheduler"), session("mailer")];
-  const lane = (reason) => `warn: DocRelay.Worker.JobLaneService[46101]\n      Job lane Email is closed (${reason}); its jobs stay queued and use no attempt\n`;
-  assert.equal(judge(lane("Automation:NotificationProtection:KeyDirectory (no usable key)"), found, true), null);
+  assert.equal(judge("", found, true), undefined); // silence of the lane
+  assert.equal(judge(OPEN, found, true), null);
+  assert.equal(judge(closed("Automation:NotificationProtection:KeyDirectory (no usable key)"), found, true), null);
   for (const reason of ["Automation:EmailDelivery:Enabled (off)", "Email:Smtp (not_configured)", "Automation:EmailDelivery:RecipientOrigin (missing or not an origin)",
     "Automation:NotificationProtection:KeyDirectory (also configured for another key ring)", "Automation:NotificationProtection:KeyDirectory (missing or not an existing absolute path)"]) {
-    assert.match(judge(lane(reason), found, true), /46101/, reason);
+    assert.match(judge(closed(reason), found, true), /46101/, reason);
+    assert.match(judge(OPEN + closed(reason), found, true), /46101/, reason);
   }
 });
 

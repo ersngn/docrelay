@@ -49,7 +49,8 @@ internal sealed record SmtpScript
 /// <summary>
 /// A minimal in-test SMTP endpoint on a free loopback port (ADR-015 A7 adapter contract): plain, STARTTLS or implicit
 /// TLS with a throwaway certificate, replies scripted per stage. It records connections, command verbs and whether a
-/// message body arrived — never sends anything anywhere.
+/// message body arrived — never sends anything anywhere. The record is a proof for the mark "definitely not accepted": it also holds what a client sends ahead
+/// while the server stalls or before it drops the connection, and a body counts only when it is complete. Read it after <see cref="SettledAsync"/>.
 /// </summary>
 internal sealed class ScriptedSmtpServer : IAsyncDisposable
 {
@@ -58,6 +59,7 @@ internal sealed class ScriptedSmtpServer : IAsyncDisposable
     private readonly X509Certificate2? _certificate;
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _accepting;
+    private readonly ConcurrentBag<Task> _sessions = [];
     private int _connections;
 
     private ScriptedSmtpServer(SmtpScript script, X509Certificate2? certificate)
@@ -77,6 +79,9 @@ internal sealed class ScriptedSmtpServer : IAsyncDisposable
     public ConcurrentQueue<string> Verbs { get; } = new();
 
     public int MessagesReceived => Verbs.Count(static v => v == "DATA-END");
+
+    /// <summary>Every session so far has ended (the client hung up), so nothing is missing in the record.</summary>
+    public Task SettledAsync() => Task.WhenAll(_sessions).WaitAsync(TimeSpan.FromSeconds(10));
 
     public async ValueTask DisposeAsync()
     {
@@ -99,7 +104,7 @@ internal sealed class ScriptedSmtpServer : IAsyncDisposable
         {
             var client = await _listener.AcceptTcpClientAsync(_stop.Token);
             Interlocked.Increment(ref _connections);
-            _ = Task.Run(() => ServeAsync(client));
+            _sessions.Add(Task.Run(() => ServeAsync(client)));
         }
     }
 
@@ -127,7 +132,7 @@ internal sealed class ScriptedSmtpServer : IAsyncDisposable
                     return;
                 }
 
-                var verb = line.Split(' ', 2)[0].ToUpperInvariant();
+                var verb = VerbOf(line);
                 Verbs.Enqueue(verb);
                 switch (verb)
                 {
@@ -179,8 +184,19 @@ internal sealed class ScriptedSmtpServer : IAsyncDisposable
                             return;
                         }
 
-                        while (await ReadLineAsync(stream) is { } body && body != ".")
+                        if (_script.Data.Line?.StartsWith("354", StringComparison.Ordinal) != true)
                         {
+                            break; // refused: whatever comes next is recorded as a command
+                        }
+
+                        string? body;
+                        while ((body = await ReadLineAsync(stream)) is not null && body != ".")
+                        {
+                        }
+
+                        if (body is null)
+                        {
+                            return; // hung up inside the content: no message
                         }
 
                         Verbs.Enqueue("DATA-END");
@@ -243,8 +259,9 @@ internal sealed class ScriptedSmtpServer : IAsyncDisposable
         if (reply.Stall)
         {
             Verbs.Enqueue("STALL");
-            while (await ReadLineAsync(stream) is not null)
+            while (await ReadLineAsync(stream) is { } ahead)
             {
+                Verbs.Enqueue(VerbOf(ahead));
             }
 
             return false;
@@ -253,6 +270,20 @@ internal sealed class ScriptedSmtpServer : IAsyncDisposable
         if (reply.Drop)
         {
             Verbs.Enqueue("DROP");
+            using var soon = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+            soon.CancelAfter(TimeSpan.FromMilliseconds(200));
+            try
+            {
+                while (await ReadLineAsync(stream, soon.Token) is { } ahead)
+                {
+                    Verbs.Enqueue(VerbOf(ahead));
+                }
+            }
+            catch (OperationCanceledException) when (!_stop.IsCancellationRequested)
+            {
+                // nothing more was sent ahead
+            }
+
             return false;
         }
 
@@ -266,14 +297,18 @@ internal sealed class ScriptedSmtpServer : IAsyncDisposable
         await stream.FlushAsync(_stop.Token);
     }
 
+    private static string VerbOf(string line) => line.Split(' ', 2)[0].ToUpperInvariant();
+
+    private Task<string?> ReadLineAsync(Stream stream) => ReadLineAsync(stream, _stop.Token);
+
     /// <summary>Byte by byte, so nothing is buffered past a STARTTLS upgrade.</summary>
-    private async Task<string?> ReadLineAsync(Stream stream)
+    private static async Task<string?> ReadLineAsync(Stream stream, CancellationToken token)
     {
         var line = new List<byte>();
         var one = new byte[1];
         while (true)
         {
-            if (await stream.ReadAsync(one, _stop.Token) == 0)
+            if (await stream.ReadAsync(one, token) == 0)
             {
                 return null;
             }

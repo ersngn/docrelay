@@ -40,19 +40,21 @@ export async function checkApi({ instance, runId, db }) {
 }
 
 const RELAY_EVENT = /\[(4300[12]|43012)\]\s*\n?\s*([^\n]*)/g;
-/** The lane of invitation emails is closed. Until the API has encrypted the first one its key ring is empty, and only that is expected. */
-const LANE_EVENT = /\[46101\]\s*\n?\s*([^\n]*)/g;
+/** The lane of invitation emails is closed (46101) or open (46102). Until the API has encrypted the first one its key ring is empty, and only that is expected. */
+const LANE_EVENT = /\[(4610[12])\]\s*\n?\s*([^\n]*)/g;
 
 /**
  * Worker: its queue session, and proof that email delivery is configured. With an empty key ring that is the relay's own report that only
- * the key is missing (its last check); otherwise its database session. Silence is not proof.
+ * the key is missing (its last check); otherwise its database session. The lane of invitation emails reports its first state. Silence is not proof.
  * Returns null when proven, undefined while undecided, or the reason.
  */
 export function judgeWorker({ log, found, runId, hasEmailKey }) {
   const events = [...log.matchAll(RELAY_EVENT)].map(([, id, text]) => ({ id, keyMissing: id === "43002" && /key_ring_unavailable/.test(text) }));
   const bad = events.find((event) => !event.keyMissing);
   if (bad) return `the Worker's email delivery is not ready (event ${bad.id})`;
-  if ([...log.matchAll(LANE_EVENT)].some(([, text]) => !/KeyDirectory \(no usable key\)/.test(text))) return "the Worker's invitation emails are not configured (event 46101)";
+  const lane = [...log.matchAll(LANE_EVENT)];
+  if (lane.some(([, id, text]) => id === "46101" && !/KeyDirectory \(no usable key\)/.test(text))) return "the Worker's invitation emails are not configured (event 46101)";
+  if (lane.length === 0) return undefined;
   const has = (role) => found.some((s) => s.role === role && s.application === runId);
   if (!has("docrelay_scheduler")) return undefined;
   if (hasEmailKey) return has("docrelay_mailer") ? null : undefined;

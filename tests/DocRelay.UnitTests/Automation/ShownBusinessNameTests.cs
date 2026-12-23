@@ -49,6 +49,7 @@ public sealed class ShownBusinessNameTests
     [InlineData("\uFF10\uFF15\uFF13\uFF12\uFF11\uFF12\uFF13\uFF14\uFF15 Acme", "Acme")] // full-width digits
     [InlineData("\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668 Acme", "Acme")] // Arabic-Indic digits
     [InlineData("555\u3164123\u3164456", null)]
+    [InlineData("555\u2800123\u2800456", null)] // the blank Braille pattern is a symbol by category, and looks like a space
     [InlineData("evil.(555123456)com", "evil. ( )com")]                // the run between a dot and letters does not join them
     [InlineData("Acme 444 1 234", "Acme 444 1 234")]                  // seven digits: a short service number
     [InlineData("Acme 12345678", "Acme 12345678")]
@@ -67,6 +68,7 @@ public sealed class ShownBusinessNameTests
     [InlineData("")]
     [InlineData(" \u00A0 ")]
     [InlineData("\u200B\u202E\uFE0F")]
+    [InlineData("\u2800\u2800")]
     [InlineData("://@\\")]
     [InlineData("555 123 45 67 89")]
     public void Nothing_to_show_is_null(string name) => Assert.Null(ShownBusinessName.From(name));
@@ -87,7 +89,7 @@ public sealed class ShownBusinessNameTests
     public void The_result_is_harmless_for_any_text()
     {
         string[] parts = ["a", "Ş", "1", "555123456", ".", "\u3002", "\uFF0E", "\uFF61", "\u2024", "\uFE52", "\u2026", "\u2488", "/", "\uFF0F", "\\", "@", "\uFF20", ":", "\uFF1A",
-            "\u2100", "(", ")", "-", "+", " ", "\u00A0", "\u200B", "\uFE0F", "\u034F", "\u3164", "\u202E", "\u0301", "\r", "\n", "\t", "<", "&", "\uD800", "\U0001F600"];
+            "\u2100", "(", ")", "-", "+", " ", "\u00A0", "\u200B", "\uFE0F", "\u034F", "\u3164", "\u2800", "\u202E", "\u0301", "\r", "\n", "\t", "<", "&", "\uD800", "\U0001F600"];
         var random = new Random(20261223); // fixed: a failure repeats
         for (var i = 0; i < 20_000; i++)
         {

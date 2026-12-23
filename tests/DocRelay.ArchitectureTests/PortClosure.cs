@@ -30,7 +30,7 @@ internal static class PortClosure
     private static readonly HashSet<string> Invoking = new(StringComparer.Ordinal)
     {
         "System.Reflection.MethodBase.Invoke", "System.Reflection.ConstructorInfo.Invoke", "System.Type.InvokeMember", "System.Type.GetType", "System.Activator.CreateInstance",
-        "System.Linq.Expressions.LambdaExpression.Compile", "System.Delegate.DynamicInvoke", "System.Delegate.CreateDelegate", "System.Reflection.MethodInfo.CreateDelegate",
+        "System.Linq.Expressions.LambdaExpression.Compile", "System.Linq.Expressions.Expression`1.Compile", "System.Delegate.DynamicInvoke", "System.Delegate.CreateDelegate", "System.Reflection.MethodInfo.CreateDelegate",
         "System.Reflection.Assembly.GetType", "System.Reflection.Assembly.Load", "System.Reflection.Assembly.LoadFrom", "System.Reflection.Assembly.LoadFile", "System.AppContext.GetData",
         "System.Runtime.InteropServices.Marshal.GetDelegateForFunctionPointer", "System.RuntimeMethodHandle.GetFunctionPointer", "System.Reflection.DispatchProxy.Create",
     };
@@ -39,7 +39,7 @@ internal static class PortClosure
     {
         var module = root.Assembly.GetTypes().Concat(IlCalls.DocRelayAssemblies().SelectMany(static a => a.GetTypes())).Where(inModule).Distinct().ToList();
         var closure = new HashSet<Type>();
-        var pending = new Queue<Type>([root]);
+        var pending = new Queue<Type>([root, .. module.Where(RunsAroundDataAccess)]);
         while (pending.TryDequeue(out var type))
         {
             if (!inModule(type) || !closure.Add(type))
@@ -55,7 +55,7 @@ internal static class PortClosure
             foreach (var referenced in References(type).Select(static r => r.Type))
             {
                 pending.Enqueue(referenced);
-                if (IsDocRelay(referenced) && (referenced.IsInterface || referenced.IsAbstract))
+                if (IsDocRelay(referenced) && !referenced.IsSealed) // an interface, or a class whose members a subtype can override
                 {
                     foreach (var implementation in module.Where(t => t != referenced && Implements(t, referenced)))
                     {
@@ -84,9 +84,14 @@ internal static class PortClosure
                     found.Add($"{type.Name} references {referenced.FullName}");
                 }
 
-                if (member is not null && Invoking.Contains($"{member.DeclaringType?.FullName}.{member.Name}"))
+                if (referenced.Namespace is "System.Reflection.Emit" or "Microsoft.CSharp.RuntimeBinder" || referenced.FullName?.StartsWith("System.Runtime.CompilerServices.CallSite", StringComparison.Ordinal) == true)
                 {
-                    found.Add($"{type.Name} invokes through {member.DeclaringType!.Name}.{member.Name}");
+                    found.Add($"{type.Name} binds or builds code at run time ({referenced.Name})");
+                }
+
+                if (member?.DeclaringType is { } owner && Invoking.Contains($"{(owner.IsGenericType ? owner.GetGenericTypeDefinition() : owner).FullName}.{member.Name}"))
+                {
+                    found.Add($"{type.Name} invokes through {owner.Name}.{member.Name}");
                 }
             }
 
@@ -108,6 +113,10 @@ internal static class PortClosure
     /// <summary>The compiler's caches of non-capturing lambdas and method groups (§2.5.3 (5)).</summary>
     private static bool IsCompilerCache(FieldInfo field) =>
         field.DeclaringType!.IsDefined(typeof(CompilerGeneratedAttribute)) && field.DeclaringType!.Name is "<>c" or "<>O" && field.Name.StartsWith('<');
+
+    /// <summary>What EF Core or the options system runs around a port's data access without being named by it (§2.5.2).</summary>
+    private static bool RunsAroundDataAccess(Type type) =>
+        type.IsClass && type.GetInterfaces().Any(static i => i.FullName == "Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor" || (i.IsGenericType && i.GetGenericTypeDefinition().FullName == "Microsoft.Extensions.Options.IValidateOptions`1"));
 
     private static bool IsDocRelay(Type type) => type.Assembly.GetName().Name!.StartsWith("DocRelay.", StringComparison.Ordinal);
 

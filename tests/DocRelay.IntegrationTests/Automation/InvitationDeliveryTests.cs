@@ -458,13 +458,13 @@ public sealed class InvitationDeliveryTests(PostgresFixture fixture) : IAsyncLif
         Assert.Equal(JobStepOutcome.Dead, (await _k.RunEmailAsync())!.Outcome);
         Assert.Equal("dead/scope_mismatch pointer dead after 1", await _k.JobAsync(send));
 
-        for (var attempt = 1; attempt <= 8; attempt++)
+        for (var attempt = 1; attempt <= 20; attempt++)
         {
             await _k.MakeDueAsync(expire);
             await _k.RunDefaultAsync();
         }
 
-        Assert.Equal("dead/handler_failed pointer dead after 8", await _k.JobAsync(expire));
+        Assert.Equal("dead/handler_failed pointer dead after 20", await _k.JobAsync(expire));
         var dead = Assert.Single(_k.Logs.Of(46012)); // §4.4: an expiry that ends dead is a distinct error
         Assert.Equal((Microsoft.Extensions.Logging.LogLevel.Error, "automation.expire_notification", "handler_failed"), (dead.Level, dead.Fields["JobType"], dead.Fields["Code"]));
         Assert.Equal("queued/- payload", await _k.NotificationAsync(victim.Id));
@@ -563,6 +563,25 @@ public sealed class InvitationDeliveryTests(PostgresFixture fixture) : IAsyncLif
         Assert.Equal("queued/- pointer queued after 0", await _k.JobAsync(queued.SendJob));
         Assert.Equal(1, (await k.RunDefaultAsync()).Succeeded); // F15: the expiry needs none of it
         Assert.Equal("failed/expired erased", await _k.NotificationAsync(expired.Id));
+        Assert.Equal("queued/- payload", await _k.NotificationAsync(queued.Id));
+    }
+
+    /// <summary>T15, F11: one damaged file in the key directory, for example an interrupted copy, makes the ring unreadable. A Worker that starts then keeps the lane closed at every check; a
+    /// lane that opened without a ring would use up all attempts of every waiting invitation.</summary>
+    [Fact]
+    public async Task T15_a_damaged_key_file_closes_the_lane_at_every_check_and_uses_no_attempt()
+    {
+        var queued = await _k.QueueAsync();
+        await File.WriteAllTextAsync(Path.Combine(_k.Keys, "key-damaged.xml"), "", Ct);
+        await using var k = await InvitationKit.CreateAsync(db, shareWith: _k);
+
+        for (var check = 1; check <= 3; check++)
+        {
+            var report = await k.Runner.RunCycleAsync(Ct);
+            Assert.Equal((0, "Automation:NotificationProtection:KeyDirectory (no usable key)"), (report.Claimed, report.ClosedReason));
+        }
+
+        Assert.Equal("queued/- pointer queued after 0", await _k.JobAsync(queued.SendJob));
         Assert.Equal("queued/- payload", await _k.NotificationAsync(queued.Id));
     }
 

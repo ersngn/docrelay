@@ -215,7 +215,8 @@ public sealed class InvitationQueueTests(PostgresFixture fixture) : IAsyncLifeti
     {
         { "CollectionId", "empty" }, { "LinkEpoch", "-1" }, { "RecipientEmail", "sentinel@localhost" }, { "RecipientEmail", "Sentinel <sentinel@example.test>" }, { "Locale", "de" },
         { "Locale", "EN" }, { "BusinessName", " " }, { "BusinessName", "long" }, { "TimeZoneId", "Mars/Olympus" }, { "TimeZoneId", "europe/istanbul" },
-        { "TimeZoneId", "Turkey Standard Time" }, { "LinkExpiresAt", "past" },
+        { "TimeZoneId", "Turkey Standard Time" }, { "TimeZoneId", "Europe//Istanbul" }, { "TimeZoneId", "../zoneinfo/Europe/Istanbul" }, { "TimeZoneId", "/usr/share/zoneinfo/Europe/Istanbul" },
+        { "LinkExpiresAt", "past" },
     };
 
     /// <summary>§4.2: input that can never be sent throws with the field's name, never its value, and writes nothing.</summary>

@@ -3,8 +3,8 @@
 **Status:** for the invitation emails of N01 (Automation module), with synthetic recipients in development. This document approves
 nothing. Production sending stays disabled until the owner closes the open gates (`docs/evidence/N01.md` §7).
 
-Verification emails are a separate channel with their own switch, key ring and events: see "Verification email" in
-`LOCAL_ENVIRONMENT.md`. Both channels use the same `Email:Smtp` settings.
+Verification emails are a separate channel with their own key ring and events, and **without a switch of their own**: see "Verification
+email" in `LOCAL_ENVIRONMENT.md`. Both channels use the same `Email:Smtp` settings; without `Email:Smtp:Host` neither sends anything.
 
 ## 1. How an invitation is delivered
 
@@ -44,23 +44,24 @@ The switch stops the invitation emails of **all** workspaces. A stop for one wor
 2. Check the Worker's log: event 46101 with `Automation:EmailDelivery:Enabled (off)`.
 3. A send in progress ends and is recorded. After that nothing is taken from the lane and no attempt is used.
 4. Waiting messages stay `queued`. When their content expires they end as `failed` with `expired` and are not sent later.
-5. To start again, set it to `true`. Event 46102 reports the open lane.
+5. To start again, set it to `true`. Event 46102 reports the open lane, also when the lane is open from the Worker's start.
 
 ## 4. Events
 
 Events name jobs, notifications, settings and codes, never an address, a name or a link. No alarm exists yet (NFR-08 is open). Watch every
-**Error** event, and 46101 when the lane should be open.
+**Error** event, and 46101 when the lane should be open. The Worker reports the lane's state once at its start (46101 or 46102) and then every
+change.
 
 | Event | Level | Meaning | What to do |
 |---|---|---|---|
 | 46101 | Warning | The lane is closed; the reason names the setting | Correct that setting (§2). Key ring: §5 |
 | 46102 | Information | The lane is open | Nothing |
-| 46103 | Warning | The lane is paused until the time shown: the server cannot be reached, refuses the TLS connection, the login or the sender, or left three messages without a definite answer | Check the mail server and the SMTP settings. After the pause the lane tries one message by itself. A certificate whose revocation service (OCSP or CRL) cannot be reached has the same effect; the notifications then show `tls_failed` |
+| 46103 | Warning | The lane is paused until the time shown: the server cannot be reached, refuses the TLS connection, the login or the sender, demands a login that is not configured, or left three messages without a definite answer | Check the mail server and the SMTP settings. After the pause the lane tries one message by itself. A certificate whose revocation service (OCSP or CRL) cannot be reached has the same effect; the notifications then show `tls_failed` |
 | 46104 | Warning | A cycle of the lane failed | Usually the database. The lane goes on by itself |
 | 46001 | Error | A job could not be ended | Check the database. The job is taken again after its lease of two minutes. If the same job repeats this, report a defect |
 | 46002 | Warning | Preparing an attempt failed; nothing was sent | Nothing. The attempt is repeated later |
 | 46003 | Warning | The send failed in an unexpected way; its outcome is unknown unless the server had already answered | Report a defect if it repeats. Never send again by hand |
-| 46004 | Error | The result of a send could not be stored | Check the database. The notification ends as `outcome_unknown`; see §6.6 |
+| 46004 | Error | The result of an attempt could not be stored | Check the database. If the message was handed to the server (its attempt is `sending`), the notification ends as `outcome_unknown`; see §6.6. Otherwise it is tried again |
 | 46005 | Warning | The server accepted a message after its job had ended; the late result was dropped | Nothing is sent again. The email probably arrived, whatever the notification says |
 | 46006 | Warning | A lease renewal failed | Nothing. It is tried again |
 | **46007** | Error | A send ignored its time limit and is no longer waited for | Wait for 46008 with the same job id. Without it: §6.1 |
@@ -68,7 +69,7 @@ Events name jobs, notifications, settings and codes, never an address, a name or
 | 46009 | Warning | The result is stored, but the queue entry could not be updated | Nothing. The entry is corrected when it is next taken |
 | 46010 | Error | The sender could not be created | A deployment or configuration defect. The lane pauses; correct it and restart the Worker |
 | **46011** | Error | A send has its result, but its connection does not end | §6.1 |
-| **46012** | Error | A database job of a module ended without its effect. For `automation.expire_notification`: the encrypted content can still be stored | §6.4 |
+| **46012** | Error | A database job of a module ended without its effect. For `automation.expire_notification`, after about a day of attempts: the encrypted content can still be stored | §6.4 |
 | **47001** | Error | API: invitations cannot be queued; the reason names the setting. Sending an invitation fails for the user until this is corrected | §5 |
 | 47002 | Warning | The stored content cannot be read or does not belong to its row; nothing was sent and the notification ends as `payload_invalid` | Find out who changed the row, or whether data of two databases was mixed. Treat it as a security finding |
 
@@ -76,11 +77,14 @@ Events name jobs, notifications, settings and codes, never an address, a name or
 
 | What you see | Cause | What to do |
 |---|---|---|
-| 46101 with `KeyDirectory (no usable key)` | The directory is empty, or its keys are expired or revoked | In a new environment this is normal until the API has queued the first invitation; the Worker then opens the lane within seconds. Otherwise restore the keys |
-| 46101 or 47001 with `(missing or not an existing absolute path)` | The setting is missing or wrong, or the directory does not exist or cannot be read | Correct the setting or the directory. It is never created for you |
+| 46101 with `KeyDirectory (no usable key)` in a new environment | The directory is empty | Normal until the API has queued the first invitation; the Worker then opens the lane within seconds |
+| The same later: a damaged or unreadable file | **One** such file is enough, for example an empty or cut-off copy, or missing permissions. No other event names it | Look at the files (`key-….xml`) and their permissions. Restore the damaged file from the backup, or move it away if it is no key of this ring |
+| The same later: every key has expired | The API instance that may create keys has not queued an invitation in the last days of the key (keys live 90 days) | The next invitation queued through that instance creates a key. The Worker then opens the lane and sends what waits; the old key stays needed for that |
+| The same later: the keys are gone or revoked | | Restore the keys. Messages encrypted with a revoked key end as `payload_invalid` |
+| 46101 or 47001 with `(missing or not an existing absolute path)` | The setting is missing or wrong, or the directory does not exist | Correct the setting or the directory. It is never created for you |
 | 46101 or 47001 with `(also configured for another key ring)` | The directory is the one of the API's session keys or of the verification emails | Use a directory of its own |
 | Notifications stay `queued` with `key_unavailable`, and the lane is open | The Worker reads **another usable** ring than the API writes to | Point both hosts at the same directory and restart the Worker. The messages go out at their next attempt, up to two hours later. If this is not corrected within about 14 hours, they end as `failed` |
-| 47001 with `(no usable key)` | No API instance may create a key, or the instance that may has not done so | Set `GenerateKeys` on exactly one API instance |
+| 47001 with `(no usable key)` | This API instance may not create a key and finds no current one; or a key file is damaged, unreadable or gone | Set `GenerateKeys` on exactly one API instance and queue an invitation through it. Otherwise as above |
 
 **Never delete or replace a key while notifications are `queued`.** Their content cannot be read any more; they end as `failed` and the
 business has to send again. Never copy keys into tickets, logs or the repository.
@@ -106,7 +110,7 @@ A restored database brings back notifications that were `queued` when the backup
 DocRelay cannot know that.
 
 1. Switch the lane off (§3) or stop the Worker **before** the restore.
-2. Restore the database. Keep the current key ring: it still holds the older keys.
+2. Restore the database. Keep the current key ring; it still holds the older keys.
 3. Start the Worker with the lane off. The expiry jobs run in the default lane and end the restored notifications when their content
    expires, after 72 hours at the latest. New invitations wait during this time too; an operation that ends the restored ones at once does
    not exist yet (H05).

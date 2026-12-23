@@ -146,6 +146,8 @@ public sealed class EmailSenderContractTests(MailpitFixture mailpit) : IClassFix
         Assert.Equal(0, server.MessagesReceived);
     }
 
+    /// <summary>A reply to a command of the submission is always definite, whatever extensions the server offers (T9, T10): a 4xx may work later, a 5xx for the recipient or the message is final,
+    /// and what every message would get now (a refused sender, a login the server demands) marks the server unavailable.</summary>
     [Theory]
     [InlineData("RcptTo", "451 4.3.0 try later", EmailSendStatus.TransientFailure, "smtp_4xx", false)]
     [InlineData("RcptTo", "550 5.1.1 no such user", EmailSendStatus.PermanentFailure, "recipient_rejected", false)]
@@ -154,19 +156,48 @@ public sealed class EmailSenderContractTests(MailpitFixture mailpit) : IClassFix
     [InlineData("MailFrom", "550 5.7.1 sender not allowed", EmailSendStatus.TransientFailure, "sender_rejected", true)]
     [InlineData("MailFrom", "451 4.7.1 sender deferred", EmailSendStatus.TransientFailure, "sender_rejected", true)]
     [InlineData("Greeting", "421 4.3.2 service not available", EmailSendStatus.TransientFailure, "service_unavailable", true)]
+    [InlineData("RcptTo", "554 5.7.1 relay access denied", EmailSendStatus.PermanentFailure, "recipient_rejected", false)]
+    [InlineData("Data", "451 4.3.0 try later", EmailSendStatus.TransientFailure, "smtp_4xx", false)]
+    [InlineData("Data", "554 5.5.1 no valid recipients", EmailSendStatus.PermanentFailure, "message_rejected", false)]
+    [InlineData("MailFrom", "530 5.7.0 authentication required", EmailSendStatus.TransientFailure, "auth_failed", true)]
+    [InlineData("RcptTo", "530 5.7.0 authentication required", EmailSendStatus.TransientFailure, "auth_failed", true)]
+    [InlineData("Data", "530 5.7.0 authentication required", EmailSendStatus.TransientFailure, "auth_failed", true)]
+    [InlineData("AfterData", "530 5.7.0 authentication required", EmailSendStatus.TransientFailure, "auth_failed", true)]
     public async Task A5_replies_are_classified_by_stage_and_status(string stage, string reply, EmailSendStatus status, string code, bool unavailable)
     {
-        var script = stage switch
-        {
-            "RcptTo" => new SmtpScript { RcptTo = SmtpReply.Of(reply) },
-            "AfterData" => new SmtpScript { AfterData = SmtpReply.Of(reply) },
-            "MailFrom" => new SmtpScript { MailFrom = SmtpReply.Of(reply) },
-            _ => new SmtpScript { Greeting = SmtpReply.Of(reply) },
-        };
-        await using var server = ScriptedSmtpServer.Start(script);
-
         var expected = status == EmailSendStatus.PermanentFailure ? SendOutcome.Permanent(code) : SendOutcome.Transient(code, unavailable, definitelyNotAccepted: true);
-        Assert.Equal(expected, await Sender(Plain(server.Port)).SendAsync(Message(), Ct));
+        foreach (var script in Scripts(stage, SmtpReply.Of(reply)))
+        {
+            await using var server = ScriptedSmtpServer.Start(script);
+
+            Assert.Equal(expected, await Sender(Plain(server.Port)).SendAsync(Message(), Ct));
+
+            await server.SettledAsync();
+            Assert.Equal(stage == "AfterData" ? 1 : 0, server.MessagesReceived);
+            Assert.Empty(server.Verbs.SkipWhile(static v => v != "DATA").Skip(1).Except(stage == "AfterData" ? ["DATA-END", "RSET", "QUIT"] : ["RSET", "QUIT"])); // no content after a refusal
+        }
+    }
+
+    /// <summary>One stage with one reply, for a plain server and for one that offers PIPELINING, CHUNKING or both.</summary>
+    private static IEnumerable<SmtpScript> Scripts(string stage, SmtpReply reply)
+    {
+        foreach (var extensions in new string[][] { [], ["PIPELINING"], ["CHUNKING"], ["PIPELINING", "CHUNKING"] })
+        {
+            if (stage == "Data" && extensions.Contains("CHUNKING"))
+            {
+                continue; // BDAT carries its content at once: there is no answer in between
+            }
+
+            var script = new SmtpScript { Extensions = extensions };
+            yield return stage switch
+            {
+                "Greeting" => script with { Greeting = reply },
+                "MailFrom" => script with { MailFrom = reply },
+                "RcptTo" => script with { RcptTo = reply },
+                "Data" => script with { Data = reply },
+                _ => script with { AfterData = reply },
+            };
+        }
     }
 
     [Theory]
@@ -372,31 +403,18 @@ public sealed class EmailSenderContractTests(MailpitFixture mailpit) : IClassFix
     public async Task A17_only_what_the_server_cannot_have_accepted_is_marked(string stage, string fault, string code, bool unavailable, bool definite)
     {
         var reply = fault switch { "stall" => SmtpReply.Stalls, "drop" => SmtpReply.Drops, _ => SmtpReply.Of("garbage without a status code") };
-        foreach (var extensions in new string[][] { [], ["PIPELINING"], ["CHUNKING"], ["PIPELINING", "CHUNKING"] })
+        foreach (var script in Scripts(stage, reply))
         {
-            if (stage == "Data" && extensions.Contains("CHUNKING"))
-            {
-                continue; // BDAT carries its content at once: there is no answer in between
-            }
-
-            var script = new SmtpScript { Extensions = extensions };
-            script = stage switch
-            {
-                "Greeting" => script with { Greeting = reply },
-                "MailFrom" => script with { MailFrom = reply },
-                "RcptTo" => script with { RcptTo = reply },
-                "Data" => script with { Data = reply },
-                _ => script with { AfterData = reply },
-            };
             await using var server = ScriptedSmtpServer.Start(script);
 
             var outcome = await Sender(Plain(server.Port, timeoutSeconds: 1)).SendAsync(Message(), Ct);
 
+            await server.SettledAsync();
             Assert.Equal(SendOutcome.Transient(code, unavailable, definite), outcome);
             Assert.Equal(stage == "AfterData" ? 1 : 0, server.MessagesReceived);
             if (definite)
             {
-                Assert.DoesNotContain(server.Verbs, static v => v is "DATA" or "BDAT"); // the proof behind the mark
+                Assert.DoesNotContain(server.Verbs, static v => v is "DATA" or "BDAT"); // the proof behind the mark: also nothing sent ahead of an answer
             }
         }
     }

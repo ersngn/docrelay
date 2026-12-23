@@ -6,7 +6,7 @@ namespace DocRelay.Automation.Contracts;
 /// commit, at most once per notification.
 /// <list type="bullet">
 /// <item>Without an active unit of work or an entered workspace it throws before any data access.</item>
-/// <item>Input that can never be sent (unknown language or zone, an address the mail server would be refused with, an expired link) throws
+/// <item>Input that can never be sent (unknown language or zone, an address that the email sender would refuse, an expired link) throws
 /// <see cref="ArgumentException"/> with the field's name, never its value. Callers validate before.</item>
 /// <item>For any status but <see cref="InvitationQueueStatus.Queued"/> nothing was written and the caller fails its operation. A concurrent call with the
 /// same key fails on the unique constraint and rolls its caller back.</item>

@@ -218,7 +218,8 @@ public sealed class InvitationDeliveryCompositionTests : IDisposable
         Assert.Equal((JobLane.Email, ExternalOutcomePolicy.DeadLetterOnAmbiguous, 8), (send.Lane, send.ExternalOutcomePolicy, send.MaxAttempts));
         Assert.Equal((TimeSpan.FromMinutes(1), TimeSpan.FromHours(2), TimeSpan.FromSeconds(25)), (send.RetryBase, send.RetryCap, send.ExecutionBudget));
         var expire = NotificationJobs.ExpireNotification;
-        Assert.Equal((JobLane.Default, ExternalOutcomePolicy.None), (expire.Lane, expire.ExternalOutcomePolicy));
+        Assert.Equal((JobLane.Default, ExternalOutcomePolicy.None, 20), (expire.Lane, expire.ExternalOutcomePolicy, expire.MaxAttempts)); // tries for about a day: only it erases a secret that is never sent
+        Assert.Equal((TimeSpan.FromMinutes(1), TimeSpan.FromHours(2)), (expire.RetryBase, expire.RetryCap));
 
         Worker(new Dictionary<string, string?>()).Services.GetRequiredService<JobTypeRegistry>().EnsureWorkerReady(); // also without any setting
     }

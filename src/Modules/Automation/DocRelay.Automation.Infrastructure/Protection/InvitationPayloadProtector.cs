@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using DocRelay.Automation.Application.Invitations;
 using DocRelay.Automation.Application.Invitations.Queueing;
 using Microsoft.AspNetCore.DataProtection;
@@ -11,12 +10,12 @@ namespace DocRelay.Automation.Infrastructure.Protection;
 /// The API's side of the notification ring: it encrypts, and on the one designated instance the framework may create the key (N01 design §4.4). It uses a
 /// provider of its own, without the host's logger, and never the host's <see cref="IDataProtectionProvider"/>. A ring that is not usable is tried again at
 /// the next call, so an instance becomes ready without a restart. It is part of the port's closure (ADR-019 §2.5.2) and therefore locates no service.
+/// <para>The framework keeps its keys in memory for a day. The directory is therefore looked at for every payload: one whose key is no longer there could be
+/// read by nobody else, and the framework would later create a lost directory again, with a ring that the Worker does not share.</para>
 /// </summary>
 internal sealed partial class InvitationPayloadProtector(IOptions<NotificationProtectionOptions> options, OtherKeyDirectories others, ILogger<InvitationPayloadProtector> logger)
     : IInvitationPayloadProtector
 {
-    private static readonly byte[] Probe = "readiness"u8.ToArray();
-
     private readonly Lock _gate = new();
     private IDataProtector? _ring;
     private string? _reported;
@@ -25,59 +24,48 @@ internal sealed partial class InvitationPayloadProtector(IOptions<NotificationPr
     {
         ArgumentNullException.ThrowIfNull(binding);
         ArgumentNullException.ThrowIfNull(content);
+        var plain = InvitationPayloadFormat.Serialize(InvitationPayload.Of(content));
         lock (_gate)
         {
-            if ((_ring ??= Open()) is not { } ring)
+            if (NotificationKeyDirectory.Problem(options.Value.KeyDirectory, others) is { } problem)
             {
-                return null;
+                return Unavailable(problem);
             }
 
+            var directory = options.Value.KeyDirectory!; // Problem checked it
             try
             {
-                return ring.CreateProtector(InvitationPayloadFormat.Purposes(binding)).Protect(InvitationPayloadFormat.Serialize(InvitationPayload.Of(content)));
-            }
-            catch (CryptographicException) // the ring's last key ended and this instance may not create one
-            {
-                _ring = null;
-                return Unavailable<byte[]>(NotificationKeyDirectory.Unusable);
-            }
-        }
-    }
-
-    private IDataProtector? Open()
-    {
-        if (NotificationKeyDirectory.Problem(options.Value.KeyDirectory, others) is { } problem)
-        {
-            return Unavailable<IDataProtector>(problem);
-        }
-
-        try
-        {
-            var provider = DataProtectionProvider.Create(new DirectoryInfo(options.Value.KeyDirectory!), builder => // Problem checked the directory
-            {
-                builder.SetApplicationName(InvitationPayloadFormat.ApplicationName);
-                if (!options.Value.MayGenerateKeys)
+                var payload = (_ring ??= Open(directory)).CreateProtector(InvitationPayloadFormat.Purposes(binding)).Protect(plain);
+                if (NotificationKeyDirectory.HoldsKeyOf(payload, directory))
                 {
-                    builder.DisableAutomaticKeyGeneration();
+                    _reported = null;
+                    return payload;
                 }
-            });
-            var ring = provider.CreateProtector(InvitationPayloadFormat.Purpose);
-            if (ring.Unprotect(ring.Protect(Probe)).AsSpan().SequenceEqual(Probe)) // fails without a current key: expired and revoked ones do not count
-            {
-                _reported = null;
-                return ring;
             }
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or CryptographicException or InvalidOperationException)
-        {
-        }
+#pragma warning disable CA1031 // whatever keeps the ring from working, the answer is the same: nothing can be queued now, and the caller fails its operation
+            catch (Exception)
+#pragma warning restore CA1031
+            {
+            }
 
-        return Unavailable<IDataProtector>(NotificationKeyDirectory.Unusable);
+            return Unavailable(NotificationKeyDirectory.Unusable);
+        }
     }
 
-    private T? Unavailable<T>(string reason)
-        where T : class
+    /// <summary>Encrypting fails without a current key: the framework refuses an empty, expired or revoked ring when it may not create a key.</summary>
+    private IDataProtector Open(string directory) =>
+        DataProtectionProvider.Create(new DirectoryInfo(directory), builder =>
+        {
+            builder.SetApplicationName(InvitationPayloadFormat.ApplicationName);
+            if (!options.Value.MayGenerateKeys)
+            {
+                builder.DisableAutomaticKeyGeneration();
+            }
+        }).CreateProtector(InvitationPayloadFormat.Purpose);
+
+    private byte[]? Unavailable(string reason)
     {
+        _ring = null; // the next call opens it again
         if (reason != _reported)
         {
             _reported = reason; // once per reason: every refused call would repeat it

@@ -1,4 +1,5 @@
 using DocRelay.Automation.Infrastructure.Delivery;
+using DocRelay.Automation.Infrastructure.Protection;
 using DocRelay.BuildingBlocks.Application.Jobs;
 using DocRelay.BuildingBlocks.Infrastructure.Jobs;
 using DocRelay.Worker;
@@ -145,6 +146,32 @@ public sealed class WorkerHostTests
                     DateTimeOffset.UtcNow.AddDays(1)),
                 new DocRelay.Identity.Infrastructure.Outbound.OutboundPayload(new string('A', 64), Guid.NewGuid())));
             Assert.Same(protector, host.Services.GetRequiredService<DocRelay.Identity.Infrastructure.Outbound.OutboundMessageProtector>());
+            Assert.Empty(Directory.EnumerateFileSystemEntries(directory));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    /// <summary>T33, N01 design §4.4: the host itself passes the directories of its other rings, so the notification ring refuses each of them. The Worker knows the API's session ring only when
+    /// that setting is present here too.</summary>
+    [Theory]
+    [InlineData("Identity:OutboundProtection:KeyDirectory")]
+    [InlineData("Api:DataProtection:KeyDirectory")]
+    public void The_worker_refuses_the_key_directory_of_another_ring_for_notifications(string other)
+    {
+        var directory = Directory.CreateTempSubdirectory("docrelay-worker-shared-ring-").FullName;
+        try
+        {
+            string? Reason(params string[] settings)
+            {
+                using var host = WorkerHost.CreateBuilder([.. DevelopmentArgs, "--Automation:NotificationProtection:KeyDirectory", directory, .. settings]).Build();
+                return host.Services.GetRequiredService<InvitationPayloadReader>().NotReadyReason();
+            }
+
+            Assert.Equal("Automation:NotificationProtection:KeyDirectory (also configured for another key ring)", Reason($"--{other}", directory));
+            Assert.Equal("Automation:NotificationProtection:KeyDirectory (no usable key)", Reason()); // the control: alone it is accepted, and empty
             Assert.Empty(Directory.EnumerateFileSystemEntries(directory));
         }
         finally
