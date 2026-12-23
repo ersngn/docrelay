@@ -40,13 +40,13 @@ export function checkout(t) {
 
 export function stateManifest(overrides = {}) {
   return { schemaVersion: 2, instance: "default", instanceId: ID, phase: "ready", volume: VOLUME, bootstrapSha256: "a".repeat(64),
-    keyFiles: { "api-keys": ["key-1.xml"], "outbound-keys": [] }, ...overrides };
+    keyFiles: { "api-keys": ["key-1.xml"], "outbound-keys": [], "notification-keys": [] }, ...overrides };
 }
 
 /** Saved state as T02 writes it, with a secret value that must never reach the output. */
 export function saveState(home, manifest = stateManifest()) {
   const base = ".docrelay/dev/default";
-  mkdirSync(join(home, base, "outbound-keys"), { recursive: true, mode: 0o700 });
+  for (const dir of ["outbound-keys", "notification-keys"]) mkdirSync(join(home, base, dir), { recursive: true, mode: 0o700 });
   write(home, `${base}/manifest.json`, typeof manifest === "string" ? manifest : JSON.stringify(manifest));
   write(home, `${base}/secrets.json`, `{"password":"${SECRET}"}`);
   write(home, `${base}/api-keys/key-1.xml`, `<key>${SECRET}</key>`);

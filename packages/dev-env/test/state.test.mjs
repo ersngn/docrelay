@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, rmdirSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { checkState, findKeyFiles } from "../src/state.mjs";
 import { directoryProblem } from "../src/safety.mjs";
@@ -37,7 +37,7 @@ test("S4: a volume counts only with the label of the saved state", (t) => {
 });
 
 test("S6: a recorded file that is missing or empty stops the start", (t) => {
-  for (const lost of ["secrets.json", "api-keys/key-1.xml", "api-keys", "outbound-keys", "manifest.json"]) {
+  for (const lost of ["secrets.json", "api-keys/key-1.xml", "api-keys", "outbound-keys", "notification-keys", "manifest.json"]) {
     const home = tempDir(t);
     rmSync(join(saveState(home), lost), { recursive: true });
     for (const volume of [present, absent, unknown]) assert.deepEqual(check(home, volume), DAMAGED, lost);
@@ -53,7 +53,25 @@ test("S7: additional key files are fine; hidden files are no keys", (t) => {
   write(dir, "api-keys/key-2.xml");
   write(dir, "outbound-keys/.DS_Store");
   assert.equal(check(home, present)[0], "existing");
-  assert.deepEqual(findKeyFiles(dir), { "api-keys": ["key-1.xml", "key-2.xml"], "outbound-keys": [] });
+  assert.deepEqual(findKeyFiles(dir), { "api-keys": ["key-1.xml", "key-2.xml"], "outbound-keys": [], "notification-keys": [] });
+});
+
+test("N01: a state from before notification-keys stays valid; one that lost it does not", (t) => {
+  const before = { "api-keys": ["key-1.xml"], "outbound-keys": [] };
+  const home = tempDir(t), dir = saveState(home, stateManifest({ keyFiles: before }));
+  rmdirSync(join(dir, "notification-keys"));
+  assert.equal(check(home, present)[0], "existing");
+  assert.deepEqual(findKeyFiles(dir), { "api-keys": ["key-1.xml"], "outbound-keys": [] }); // nothing is said about a directory that never existed
+  mkdirSync(join(dir, "notification-keys"), { mode: 0o755 }); // created but not recorded before a crash: it must still be private
+  chmodSync(join(dir, "notification-keys"), 0o755);
+  assert.deepEqual(check(home, present), DAMAGED);
+  chmodSync(join(dir, "notification-keys"), 0o700);
+  assert.equal(check(home, present)[0], "existing");
+  for (const keyFiles of [{ ...before, "notification-keys": null }, { ...before, "notification-keys": ["../x"] }, { "api-keys": ["key-1.xml"], "notification-keys": [] }]) {
+    const bad = tempDir(t);
+    saveState(bad, stateManifest({ keyFiles }));
+    assert.deepEqual(check(bad, present), DAMAGED, JSON.stringify(keyFiles));
+  }
 });
 
 test("an invalid manifest is damaged and never repeated", (t) => {

@@ -38,6 +38,16 @@ test("R3: with an empty key ring only the relay's own report proves that everyth
   assert.equal(judge(KEY_MISSING, [], false), undefined);
 });
 
+test("R3: the lane of invitation emails may be closed only because no key exists yet", () => {
+  const found = [session("scheduler"), session("mailer")];
+  const lane = (reason) => `warn: DocRelay.Worker.JobLaneService[46101]\n      Job lane Email is closed (${reason}); its jobs stay queued and use no attempt\n`;
+  assert.equal(judge(lane("Automation:NotificationProtection:KeyDirectory (no usable key)"), found, true), null);
+  for (const reason of ["Automation:EmailDelivery:Enabled (off)", "Email:Smtp (not_configured)", "Automation:EmailDelivery:RecipientOrigin (missing or not an origin)",
+    "Automation:NotificationProtection:KeyDirectory (also configured for another key ring)", "Automation:NotificationProtection:KeyDirectory (missing or not an existing absolute path)"]) {
+    assert.match(judge(lane(reason), found, true), /46101/, reason);
+  }
+});
+
 test("R4: an API that answers 400 without a database session of this run is not ready", async (t) => {
   let cookie = "__Host-dr-csrf=v; path=/; secure; samesite=strict; httponly", status = 400, code = "VALIDATION_FAILED", seen;
   const server = http.createServer((q, r) => {
@@ -149,10 +159,17 @@ test("CF1: exactly the designed configuration reaches each process, and no secre
   writeConfiguration({ directory, root, secrets, instance: DEFAULT, instanceId: "11111111-2222-3333-4444-555555555555", settings });
   const services = describeServices({ instance: DEFAULT, root: ROOT, build: "/build", configuration: directory, keyFile: join(directory, "edge-key"), leaseFile: join(directory, "edge-lease"), runId: RUN,
     certificate: { certificate: "/c.pfx", fingerprint: "F" }, env: { PATH: "/bin", HOME: "/h", NODE_OPTIONS: "--inherited", ConnectionStrings__DocRelayRuntime: "x", DOCRELAY_TERMS_URL: "x" } });
-  assert.deepEqual(Object.keys(settings.Api).sort(), ["Api:Csrf:AllowedOrigins:0", "Api:DataProtection:GenerateKeys", "Api:DataProtection:KeyDirectory", "Api:ForwardedHeaders:KnownProxies:0", "ConnectionStrings:DocRelayControl", "ConnectionStrings:DocRelayRuntime",
+  assert.deepEqual(Object.keys(settings.Api).sort(), ["Api:Csrf:AllowedOrigins:0", "Api:DataProtection:GenerateKeys", "Api:DataProtection:KeyDirectory", "Api:ForwardedHeaders:KnownProxies:0",
+    "Automation:NotificationProtection:GenerateKeys", "Automation:NotificationProtection:KeyDirectory", "ConnectionStrings:DocRelayControl", "ConnectionStrings:DocRelayRuntime",
     "Identity:Consent:MarketingVersion", "Identity:Consent:TermsVersion", "Identity:OutboundProtection:KeyDirectory", "Identity:VerificationTokens:ActiveKeyVersion", "Identity:VerificationTokens:Keys:1"]);
   assert.deepEqual([settings.Api["Api:Csrf:AllowedOrigins:0"], settings.Api["Api:ForwardedHeaders:KnownProxies:0"], settings.Worker["Identity:EmailDelivery:PortalOrigin"]], ["https://localhost:3443", "127.0.0.1", "https://localhost:3443"]);
   assert.deepEqual([settings.Worker["Email:Smtp:Host"], settings.Worker["Email:Smtp:Port"]], ["127.0.0.1", "11470"]);
+  // Invitation emails (N01): one ring of their own, shared by both; only the API may create its key.
+  const automation = (host) => Object.fromEntries(Object.entries(settings[host]).filter(([key]) => key.startsWith("Automation:")));
+  assert.deepEqual(automation("Api"), { "Automation:NotificationProtection:KeyDirectory": "/state/notification-keys", "Automation:NotificationProtection:GenerateKeys": "true" });
+  assert.deepEqual(automation("Worker"), { "Automation:NotificationProtection:KeyDirectory": "/state/notification-keys", "Automation:EmailDelivery:Enabled": "true", "Automation:EmailDelivery:RecipientOrigin": "https://localhost:3443" });
+  const rings = Object.entries(settings.Api).filter(([key]) => key.endsWith(":KeyDirectory")).map(([, directory]) => directory);
+  assert.equal(new Set(rings).size, 3);
   assert.equal(settings.Api["Identity:Consent:TermsVersion"], services.portal.env.DOCRELAY_TERMS_VERSION);
   assert.equal(settings.Api["Identity:Consent:MarketingVersion"], services.portal.env.DOCRELAY_MARKETING_CONSENT_VERSION);
   for (const text of Object.values({ ...settings.Api, ...settings.Worker })) if (/^Host=/.test(text)) assert.match(text, /^Host=127\.0\.0\.1;Port=55470;Database=docrelay;Username=docrelay_\w+;Application Name=dev-/);
