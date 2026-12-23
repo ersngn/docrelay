@@ -1,4 +1,5 @@
 using System.Text.Json;
+using DocRelay.BuildingBlocks.Application.Jobs;
 using DocRelay.BuildingBlocks.Application.Messaging;
 using DocRelay.BuildingBlocks.Application.Results;
 using DocRelay.BuildingBlocks.Application.Tenancy;
@@ -172,13 +173,16 @@ public sealed class Outbox(
         CreatedAt = now,
     };
 
-    /// <summary>Runtime-role pointer insert, allowed by <c>dispatch_enqueue</c> only for the scoped workspace.</summary>
-    internal static async Task EnqueuePointerAsync(MessagingDbContext messaging, Guid workspaceId, Guid jobId, int maxAttempts, DateTimeOffset availableAt, CancellationToken cancellationToken)
+    /// <summary>Runtime-role pointer insert, allowed by <c>dispatch_enqueue</c> only for the scoped workspace. The messaging runtime's own
+    /// jobs use the default lane; a module job uses its declared one (<see cref="JobScheduler"/>).</summary>
+    internal static async Task EnqueuePointerAsync(MessagingDbContext messaging, Guid workspaceId, Guid jobId, int maxAttempts, DateTimeOffset availableAt,
+        CancellationToken cancellationToken, JobLane lane = JobLane.Default)
     {
         var pointerId = Guid.CreateVersion7();
+        var laneName = JobLanes.ToWire(lane);
         await messaging.Database.ExecuteSqlAsync($"""
-            INSERT INTO messaging.dispatch_queue (id, workspace_hint_id, job_id, available_at, max_attempts)
-            VALUES ({pointerId}, {workspaceId}, {jobId}, {availableAt}, {maxAttempts})
+            INSERT INTO messaging.dispatch_queue (id, workspace_hint_id, job_id, available_at, max_attempts, lane)
+            VALUES ({pointerId}, {workspaceId}, {jobId}, {availableAt}, {maxAttempts}, {laneName})
             """, cancellationToken).ConfigureAwait(false);
     }
 }

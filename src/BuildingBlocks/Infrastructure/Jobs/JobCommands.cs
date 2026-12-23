@@ -33,13 +33,16 @@ public sealed class WorkerSystemActor : ICurrentActor
 }
 
 /// <summary>
-/// Authorizes the three job commands (ADR-016 §5): the System worker actor and a live lease on exactly this
+/// Authorizes the four job commands (ADR-016 §5, Amendment A2): the System worker actor and a live lease on exactly this
 /// pointer, hint, job and token. Only then is the database-verified hint entered as the workspace scope.
 /// </summary>
 public sealed class WorkerJobAuthorizer(ILeaseVerifier leases)
-    : IRequestAuthorizer<StartJobCommand>, IRequestAuthorizer<CompleteJobCommand>, IRequestAuthorizer<FinalizeDeadJobCommand>
+    : IRequestAuthorizer<StartJobCommand>, IRequestAuthorizer<PrepareExternalStepCommand>, IRequestAuthorizer<CompleteJobCommand>, IRequestAuthorizer<FinalizeDeadJobCommand>
 {
     public Task<AuthorizationDecision> AuthorizeAsync(StartJobCommand request, ICurrentActor actor, CancellationToken cancellationToken) =>
+        DecideAsync(request?.Pointer, actor, cancellationToken);
+
+    public Task<AuthorizationDecision> AuthorizeAsync(PrepareExternalStepCommand request, ICurrentActor actor, CancellationToken cancellationToken) =>
         DecideAsync(request?.Pointer, actor, cancellationToken);
 
     public Task<AuthorizationDecision> AuthorizeAsync(CompleteJobCommand request, ICurrentActor actor, CancellationToken cancellationToken) =>
@@ -146,8 +149,11 @@ public sealed class StartJobHandler(MessagingDbContext messaging, ILeaseVerifier
 /// <summary>
 /// ADR-016 §4.6 "CompleteJob": job row lock + attempt fence, DB effect, lease re-verification <b>under the lock</b>,
 /// terminal state. A lost lease returns a failure, so the unit of work rolls the effect back.
+/// <para>For a type with an external step (Amendment A2) the "effect" is the module's recording of the step's result, for every kind of
+/// result, and the <b>effective</b> result it returns decides the job status: succeeded, failed (retry scheduled) or dead.</para>
 /// </summary>
-public sealed class CompleteJobHandler(MessagingDbContext messaging, ILeaseVerifier leases, IEnumerable<IJobTypeHandler> jobTypes)
+public sealed class CompleteJobHandler(MessagingDbContext messaging, ILeaseVerifier leases, IEnumerable<IJobTypeHandler> jobTypes, JobTypeRegistry registry,
+    IWorkspaceScope scope, IServiceProvider services)
     : ICommandHandler<CompleteJobCommand, CompleteJobOutcome>
 {
     public Task<Result<CompleteJobOutcome>> HandleAsync(CompleteJobCommand command, CancellationToken cancellationToken)
@@ -173,16 +179,10 @@ public sealed class CompleteJobHandler(MessagingDbContext messaging, ILeaseVerif
                 return new CompleteJobOutcome(CompleteJobResult.Superseded, status);
             }
 
-            if (command.Kind == JobCompletionKind.Succeeded)
+            var effect = await ApplyAsync(command, job, ct).ConfigureAwait(false);
+            if (!effect.IsSuccess)
             {
-                var handler = jobTypes.SingleOrDefault(t => string.Equals(t.JobType, job.JobType, StringComparison.Ordinal))
-                    ?? throw new InvalidOperationException("No handler is registered for this job type.");
-                var row = await messaging.Jobs.AsNoTracking().SingleAsync(j => j.Id == pointer.JobId, ct).ConfigureAwait(false);
-                var effect = await handler.ApplyAsync(row, ct).ConfigureAwait(false);
-                if (!effect.IsSuccess)
-                {
-                    return effect.Error; // rolls back the effect and any inbox row
-                }
+                return effect.Error; // rolls back the effect and any inbox row
             }
 
             // Re-verify the lease while holding the job row lock, after the effect (ADR-016 §4.6 step 3).
@@ -191,19 +191,52 @@ public sealed class CompleteJobHandler(MessagingDbContext messaging, ILeaseVerif
                 return new Error(ErrorCodes.StateConflict); // LeaseLost: roll back everything
             }
 
-            var next = command.Kind == JobCompletionKind.Succeeded ? "succeeded" : "failed";
-            var code = command.Kind == JobCompletionKind.Succeeded ? null : RedactedCode(command.ErrorCode);
-            await JobRows.SetAsync(messaging, pointer.JobId, next, pointer.Attempt, code, ct).ConfigureAwait(false);
-            return new CompleteJobOutcome(CompleteJobResult.Completed, JobStatuses.FromWire(next));
+            var (next, code, recorded) = effect.Value;
+            await JobRows.SetAsync(messaging, pointer.JobId, JobStatuses.ToWire(next), pointer.Attempt, code is null ? null : RedactedCode(code), ct).ConfigureAwait(false);
+            return new CompleteJobOutcome(CompleteJobResult.Completed, next) { Recorded = recorded };
         }, cancellationToken);
+    }
+
+    /// <summary>The effect of the attempt and the job state it requires.</summary>
+    private sealed record Effect(JobStatus Next, string? ErrorCode, ExternalStepResult? Recorded);
+
+    private async Task<Result<Effect>> ApplyAsync(CompleteJobCommand command, LockedJob job, CancellationToken cancellationToken)
+    {
+        var external = ExternalJobs.HandlerOf(registry, services, job.JobType);
+        if (external is null != command.External is null)
+        {
+            throw new InvalidOperationException("Only, and every, job type with an external step is completed with its result.");
+        }
+
+        if (external is not null)
+        {
+            var recorded = await external.RecordAsync(ExternalJobs.ContextOf(command.Pointer, job, scope), command.External, cancellationToken).ConfigureAwait(false);
+            var (status, code) = ExternalJobs.JobStateOf(recorded, command.Pointer.IsLastAttempt);
+            return new Effect(status, code, recorded);
+        }
+
+        if (command.Kind != JobCompletionKind.Succeeded)
+        {
+            return new Effect(JobStatus.Failed, RedactedCode(command.ErrorCode), null);
+        }
+
+        var handler = jobTypes.SingleOrDefault(t => string.Equals(t.JobType, job.JobType, StringComparison.Ordinal))
+            ?? throw new InvalidOperationException("No handler is registered for this job type.");
+        var row = await messaging.Jobs.AsNoTracking().SingleAsync(j => j.Id == command.Pointer.JobId, cancellationToken).ConfigureAwait(false);
+        var effect = await handler.ApplyAsync(row, cancellationToken).ConfigureAwait(false);
+        return effect.IsSuccess ? new Effect(JobStatus.Succeeded, null, null) : effect.Error;
     }
 
     internal static string RedactedCode(string? code) =>
         code is not null && JobErrorCodes.All.Contains(code) ? code : JobErrorCodes.HandlerFailed;
 }
 
-/// <summary>ADR-016 §4.7: fenced dead-letter finalization, including attempts that never reached StartJob.</summary>
-public sealed class FinalizeDeadJobHandler(MessagingDbContext messaging, ILeaseVerifier leases)
+/// <summary>
+/// ADR-016 §4.7: fenced dead-letter finalization, including attempts that never reached StartJob. For a type with an external step the
+/// module closes its rows in the same transaction, without a result (Amendment A2): an open attempt marker, also one of an earlier
+/// attempt, means the outcome is unknown.
+/// </summary>
+public sealed class FinalizeDeadJobHandler(MessagingDbContext messaging, ILeaseVerifier leases, JobTypeRegistry registry, IWorkspaceScope scope, IServiceProvider services)
     : ICommandHandler<FinalizeDeadJobCommand, CompleteJobOutcome>
 {
     public Task<Result<CompleteJobOutcome>> HandleAsync(FinalizeDeadJobCommand command, CancellationToken cancellationToken)
@@ -229,13 +262,23 @@ public sealed class FinalizeDeadJobHandler(MessagingDbContext messaging, ILeaseV
                 return new CompleteJobOutcome(CompleteJobResult.Superseded, status);
             }
 
+            var code = CompleteJobHandler.RedactedCode(command.ErrorCode);
+            if (ExternalJobs.HandlerOf(registry, services, job.JobType) is { } external)
+            {
+                var context = ExternalJobs.ContextOf(pointer, job, scope) with { IsLastAttempt = true, FinalizationCode = code };
+                var closed = await external.RecordAsync(context, result: null, ct).ConfigureAwait(false);
+                if (closed.Kind == ExternalStepResultKind.Unknown && code == JobErrorCodes.AttemptsExhausted)
+                {
+                    code = JobErrorCodes.OutcomeUnknown;
+                }
+            }
+
             if (!await leases.IsHeldAsync(pointer, ct).ConfigureAwait(false))
             {
                 return new Error(ErrorCodes.StateConflict); // stale finalizer: roll back
             }
 
-            await JobRows.SetAsync(messaging, pointer.JobId, "dead", pointer.Attempt, CompleteJobHandler.RedactedCode(command.ErrorCode), ct)
-                .ConfigureAwait(false);
+            await JobRows.SetAsync(messaging, pointer.JobId, "dead", pointer.Attempt, code, ct).ConfigureAwait(false);
             return new CompleteJobOutcome(CompleteJobResult.Completed, JobStatus.Dead);
         }, cancellationToken);
     }

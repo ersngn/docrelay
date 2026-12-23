@@ -25,6 +25,8 @@ public sealed partial class BackendStandardsTests
     private static readonly HashSet<string> HandlerBaseline = new(StringComparer.Ordinal)
     {
         "DocRelay.BuildingBlocks.Infrastructure.Jobs.StartJobHandler",
+        // N01 design §4.5 (ADR-016 Amendment A2): the fourth job command, between Start and the provider call.
+        "DocRelay.BuildingBlocks.Infrastructure.Jobs.PrepareExternalStepHandler",
         "DocRelay.BuildingBlocks.Infrastructure.Jobs.CompleteJobHandler",
         "DocRelay.BuildingBlocks.Infrastructure.Jobs.FinalizeDeadJobHandler",
         // U01 design §5.4 step 5 (focused review R-5): the consumer catch-up requests live next to OutboxPublishJob, because
@@ -365,6 +367,9 @@ public sealed partial class BackendStandardsTests
             // unit of work (it refuses to run without an active one).
             "DocRelay.Billing.Infrastructure.Quotas.UsageReservations",
             "DocRelay.BuildingBlocks.Infrastructure.ControlPlane.ControlPlaneTransaction",
+            // N01 (ADR-016 Amendment A2): a module's job row, inside ExecuteInTenantTransactionAsync work joined to the caller's tenant
+            // unit of work (it refuses to run without an active one).
+            "DocRelay.BuildingBlocks.Infrastructure.Jobs.JobScheduler",
             "DocRelay.BuildingBlocks.Infrastructure.Jobs.OutboxPublishJob",
             "DocRelay.BuildingBlocks.Infrastructure.Messaging.Outbox",
             "DocRelay.BuildingBlocks.Infrastructure.Persistence.TenantDbContext",

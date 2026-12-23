@@ -1,0 +1,26 @@
+using DocRelay.BuildingBlocks.Application.Jobs;
+
+namespace DocRelay.BuildingBlocks.Infrastructure.Jobs;
+
+/// <summary>
+/// The tenant side of a job type with an external step (ADR-016 §5, Amendment A2): the module's own rows. Both methods run under the
+/// job row lock, in the unit of work of the command that calls them, and never call a provider.
+/// </summary>
+public interface IExternalJobHandler
+{
+    /// <summary>
+    /// Decides about the attempt. To send, it writes a durable marker for <see cref="ExternalJobContext.Attempt"/> and returns the
+    /// input; the marker says "handed to the provider call". It returns <see cref="ExternalStepResult.Unknown"/> without a new marker
+    /// when an earlier marker, or this attempt's own, is still open.
+    /// </summary>
+    Task<ExternalStepPreparation> PrepareAsync(ExternalJobContext job, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Records <paramref name="result"/> and returns the <b>effective</b> result, which decides the job's status. A result of attempt
+    /// N closes only the marker of N; an open marker of an earlier attempt makes the effective result
+    /// <see cref="ExternalStepResult.Unknown"/>. Without a result (finalization, <see cref="ExternalJobContext.FinalizationCode"/> is
+    /// set) it closes any open marker as unknown; it then reads no payload, uses no key and updates by id only, so it cannot be
+    /// poisoned by content (ADR-016 §4.2).
+    /// </summary>
+    Task<ExternalStepResult> RecordAsync(ExternalJobContext job, ExternalStepResult? result, CancellationToken cancellationToken);
+}

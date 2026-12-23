@@ -73,6 +73,10 @@ public sealed class JobRuntimeOptions
 
     public TimeSpan PollInterval { get; set; } = TimeSpan.FromSeconds(1);
 
+    /// <summary>The waits between the tries to record a result after an external step (Amendment A2): only the recording is
+    /// repeated, never the step.</summary>
+    public IReadOnlyList<TimeSpan> RecordingRetryDelays { get; set; } = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3)];
+
     /// <summary>A lease must have at least this much time left to verify (ADR-016 §4.4; default lease / 3).</summary>
     public TimeSpan LeaseMargin => TimeSpan.FromTicks(Lease.Ticks / 3);
 }
@@ -85,16 +89,20 @@ public sealed class JobRuntimeOptions
 /// </summary>
 public sealed class DispatchQueueClient(SchedulerDataSource dataSource, JobRuntimeOptions options) : ILeaseVerifier
 {
-    private const string Returning = "RETURNING q.id, q.workspace_hint_id, q.job_id, q.lease_token, q.attempt_count, q.max_attempts";
+    private const string Returning = "RETURNING q.id, q.workspace_hint_id, q.job_id, q.lease_token, q.attempt_count, q.max_attempts, q.lane";
 
     public Task<IReadOnlyList<ClaimedPointer>> ClaimEligibleAsync(CancellationToken cancellationToken) =>
         ClaimEligibleAsync(options.ClaimBatch, cancellationToken);
 
     public Task<IReadOnlyList<ClaimedPointer>> ClaimEligibleAsync(int batch, CancellationToken cancellationToken) =>
+        ClaimEligibleAsync(batch, JobLane.Default, cancellationToken);
+
+    /// <summary>One lane only, in both branches: due queued pointers and expired running ones (Amendment A2).</summary>
+    public Task<IReadOnlyList<ClaimedPointer>> ClaimEligibleAsync(int batch, JobLane lane, CancellationToken cancellationToken) =>
         ClaimAsync($"""
             WITH candidates AS (
               SELECT id FROM messaging.dispatch_queue
-              WHERE attempt_count < max_attempts
+              WHERE lane = $3 AND attempt_count < max_attempts
                 AND ((status = 'queued' AND available_at <= now()) OR (status = 'running' AND lease_until < now()))
               ORDER BY available_at, id
               LIMIT $2
@@ -103,9 +111,10 @@ public sealed class DispatchQueueClient(SchedulerDataSource dataSource, JobRunti
             SET status = 'running', lease_token = gen_random_uuid(), lease_until = now() + $1, attempt_count = q.attempt_count + 1
             FROM candidates c WHERE q.id = c.id
             {Returning}
-            """, batch, cancellationToken);
+            """, batch, lane, cancellationToken);
 
-    /// <summary>Bounded, separate claim of exhausted expired pointers; they go only to finalization (ADR-016 §4.2).</summary>
+    /// <summary>Bounded, separate claim of exhausted expired pointers of every lane; they go only to finalization, which needs no
+    /// provider (ADR-016 §4.2, Amendment A2).</summary>
     public Task<IReadOnlyList<ClaimedPointer>> ClaimExhaustedAsync(CancellationToken cancellationToken) =>
         ClaimAsync($"""
             WITH candidates AS (
@@ -118,7 +127,7 @@ public sealed class DispatchQueueClient(SchedulerDataSource dataSource, JobRunti
             SET lease_token = gen_random_uuid(), lease_until = now() + $1
             FROM candidates c WHERE q.id = c.id
             {Returning}
-            """, options.FinalizeBatch, cancellationToken);
+            """, options.FinalizeBatch, lane: null, cancellationToken);
 
     public Task<bool> RenewAsync(ClaimedPointer pointer, CancellationToken cancellationToken) =>
         AffectsOneAsync("""
@@ -166,7 +175,7 @@ public sealed class DispatchQueueClient(SchedulerDataSource dataSource, JobRunti
         return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
     }
 
-    private async Task<IReadOnlyList<ClaimedPointer>> ClaimAsync(string sql, int batch, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<ClaimedPointer>> ClaimAsync(string sql, int batch, JobLane? lane, CancellationToken cancellationToken)
     {
         await using var connection = await dataSource.DataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
 #pragma warning disable CA2100 // constant SQL defined above; values are bind parameters
@@ -174,14 +183,22 @@ public sealed class DispatchQueueClient(SchedulerDataSource dataSource, JobRunti
 #pragma warning restore CA2100
         command.Parameters.Add(new NpgsqlParameter { Value = options.Lease });
         command.Parameters.Add(new NpgsqlParameter { Value = batch });
-        var claimed = new List<ClaimedPointer>();
+        if (lane is { } claimed)
+        {
+            command.Parameters.Add(new NpgsqlParameter { Value = JobLanes.ToWire(claimed) });
+        }
+
+        var pointers = new List<ClaimedPointer>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
-            claimed.Add(new ClaimedPointer(reader.GetGuid(0), reader.GetGuid(1), reader.GetGuid(2), reader.GetGuid(3), reader.GetInt32(4), reader.GetInt32(5)));
+            pointers.Add(new ClaimedPointer(reader.GetGuid(0), reader.GetGuid(1), reader.GetGuid(2), reader.GetGuid(3), reader.GetInt32(4), reader.GetInt32(5))
+            {
+                Lane = JobLanes.FromWire(reader.GetString(6)),
+            });
         }
 
-        return claimed;
+        return pointers;
     }
 
     private async Task<bool> AffectsOneAsync(string sql, ClaimedPointer pointer, object third, CancellationToken cancellationToken)
