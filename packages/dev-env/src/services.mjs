@@ -13,6 +13,7 @@ const connection = (instance, runId, role) => `Host=127.0.0.1;Port=${instance.po
 /** The isolated user-secrets files of API and Worker. */
 export function hostSettings({ instance, runId, state, secrets }) {
   const outbound = { "Identity:OutboundProtection:KeyDirectory": join(state, "outbound-keys") };
+  const notifications = { "Automation:NotificationProtection:KeyDirectory": join(state, "notification-keys") };
   return {
     Api: {
       "ConnectionStrings:DocRelayControl": connection(instance, runId, "control"),
@@ -22,6 +23,8 @@ export function hostSettings({ instance, runId, state, secrets }) {
       "Api:DataProtection:KeyDirectory": join(state, "api-keys"),
       "Api:DataProtection:GenerateKeys": "true",
       ...outbound,
+      ...notifications,
+      "Automation:NotificationProtection:GenerateKeys": "true",
       "Identity:VerificationTokens:ActiveKeyVersion": "1",
       "Identity:VerificationTokens:Keys:1": secrets.verificationKey,
       "Identity:Consent:TermsVersion": TERMS,
@@ -32,6 +35,9 @@ export function hostSettings({ instance, runId, state, secrets }) {
       "ConnectionStrings:DocRelayScheduler": connection(instance, runId, "scheduler"),
       "ConnectionStrings:DocRelayMailer": connection(instance, runId, "mailer"),
       ...outbound,
+      ...notifications,
+      "Automation:EmailDelivery:Enabled": "true",
+      "Automation:EmailDelivery:RecipientOrigin": instance.portal,
       "Email:Smtp:Host": "127.0.0.1",
       "Email:Smtp:Port": String(instance.ports.smtp),
       "Email:Smtp:Security": "None",

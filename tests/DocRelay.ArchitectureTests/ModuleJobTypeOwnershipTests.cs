@@ -6,7 +6,7 @@ namespace DocRelay.ArchitectureTests;
 /// <summary>
 /// ADR-019 Amendment A1 (N01 design Appendix A.2, matrix T35): a module schedules only its own jobs. A declaration
 /// (<see cref="ModuleJobType"/>) is never visible outside its module, and no other DocRelay assembly uses the type that holds it.
-/// ADR019-T01 takes this check over. No module declares a job type yet (N01 PR 1); the fixtures below are the negative controls.
+/// ADR019-T01 takes this check over. The fixtures below are the negative controls.
 /// </summary>
 public sealed class ModuleJobTypeOwnershipTests
 {
@@ -34,6 +34,22 @@ public sealed class ModuleJobTypeOwnershipTests
             .Select(static c => c.Owner).ToList();
 
         Assert.True(foreign.Count == 0, "job declarations outside a module's own layers: " + string.Join(", ", foreign));
+    }
+
+    /// <summary>Every declaration there is, and who names it: its own module only. A new one is added here by its story.</summary>
+    [Fact]
+    public void Each_declaration_is_used_by_its_own_module_only()
+    {
+        var assemblies = IlCalls.DocRelayAssemblies().Where(static a => !Infrastructure.Contains(a.GetName().Name)).ToList();
+        var declarations = assemblies.SelectMany(static a => a.GetTypes()).SelectMany(static t => t.GetFields(All)).Where(static f => f.FieldType == typeof(ModuleJobType) && f.IsStatic)
+            .ToDictionary(static f => f, static f => ((ModuleJobType)f.GetValue(null)!).Name);
+        Assert.Equal(["automation.expire_notification", "automation.send_invitation"], declarations.Values.Order(StringComparer.Ordinal));
+
+        var users = assemblies.SelectMany(static a => a.GetTypes())
+            .SelectMany(static t => t.GetMethods(All).Cast<MethodBase>().Concat(t.GetConstructors(All)).SelectMany(IlCalls.Operands).OfType<FieldInfo>().Select(f => (Field: f, User: t.Assembly.GetName().Name!)))
+            .Where(u => declarations.ContainsKey(u.Field)).ToList();
+        Assert.NotEmpty(users);
+        Assert.All(users, static u => Assert.Equal(Module(u.Field.DeclaringType!.Assembly.GetName().Name!), Module(u.User)));
     }
 
     /// <summary><c>internal</c> protects a declaration only while no assembly opens its internals to another module or to a host.</summary>

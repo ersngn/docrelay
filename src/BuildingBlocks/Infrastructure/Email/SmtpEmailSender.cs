@@ -18,8 +18,11 @@ namespace DocRelay.BuildingBlocks.Infrastructure.Email;
 /// <para>The outcome follows the stage the failure happened in, not the exception type alone: before or during
 /// connect, TLS and authentication nothing was submitted (<see cref="SendOutcome.ServerUnavailable"/>); during the send
 /// a 4xx is transient, a 5xx for the recipient or the content is permanent, a rejected sender marks the server
-/// unavailable, and anything else is an interrupted submission (transient: the server may have accepted it). Once the
+/// unavailable, and anything else is an interrupted submission (transient). Once the
 /// final 250 arrived the outcome is <see cref="EmailSendStatus.Accepted"/>, final; a failing disconnect only logs.</para>
+/// <para>What cannot have been accepted is marked (<see cref="SendOutcome.DefinitelyNotAccepted"/>, Amendment A13): every failure before the send, a 4xx
+/// answer, a rejected sender, and an interruption before the server accepted the recipient, because MailKit sends no content before that, with
+/// PIPELINING and CHUNKING too. An interruption after it stays uncertain, unless the server gave a definite answer (<see cref="SendOutcome.Answer"/>).</para>
 /// </summary>
 public sealed partial class SmtpEmailSender : IEmailSender
 {
@@ -28,6 +31,10 @@ public sealed partial class SmtpEmailSender : IEmailSender
     private readonly string _fromAddress;
     private readonly X509Certificate2? _trustedRoot;
     private readonly ILogger<SmtpEmailSender> _logger;
+
+    /// <summary>How long a server may take to answer QUIT. The message is accepted by then: waiting longer would only hold the caller, whatever the
+    /// configured operation timeout is.</summary>
+    private static readonly TimeSpan QuitTimeout = TimeSpan.FromSeconds(5);
 
     /// <summary>Only for options whose <see cref="SmtpOptions.Problems"/> are empty (the registration checks).</summary>
     public SmtpEmailSender(SmtpOptions options, ILogger<SmtpEmailSender> logger)
@@ -88,6 +95,7 @@ public sealed partial class SmtpEmailSender : IEmailSender
         }
 
         var stage = Stage.Connect;
+        var request = new Submission(mime);
         try
         {
             await client.ConnectAsync(_host, _options.Port, SocketOptions(), cancellationToken).ConfigureAwait(false);
@@ -98,18 +106,19 @@ public sealed partial class SmtpEmailSender : IEmailSender
             }
 
             stage = Stage.Send;
-            await client.SendAsync(new SmtpSendRequest(mime), cancellationToken).ConfigureAwait(false);
+            await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
         }
 #pragma warning disable CA1031 // every transport failure becomes a classified outcome; nothing of the exception leaves
         catch (Exception error)
 #pragma warning restore CA1031
         {
-            return Classify(stage, error);
+            return Classify(stage, error, request.RecipientAccepted);
         }
 
         try
         {
-            await client.DisconnectAsync(quit: true, CancellationToken.None).ConfigureAwait(false);
+            using var quit = new CancellationTokenSource(QuitTimeout);
+            await client.DisconnectAsync(quit: true, quit.Token).ConfigureAwait(false);
         }
 #pragma warning disable CA1031 // the message is accepted; a failing QUIT changes nothing
         catch (Exception error)
@@ -175,25 +184,42 @@ public sealed partial class SmtpEmailSender : IEmailSender
         return custom.Build(leaf);
     }
 
-    private static SendOutcome Classify(Stage stage, Exception error) => stage switch
+    private static SendOutcome Classify(Stage stage, Exception error, bool recipientAccepted) => stage switch
     {
         Stage.Connect => error switch
         {
-            SslHandshakeException or System.Security.Authentication.AuthenticationException or NotSupportedException
-                => SendOutcome.Transient("tls_failed", serverUnavailable: true),
-            SmtpCommandException => SendOutcome.Transient("service_unavailable", serverUnavailable: true),
-            _ => SendOutcome.Transient("connection_failed", serverUnavailable: true),
+            SslHandshakeException or System.Security.Authentication.AuthenticationException or NotSupportedException => NothingSubmitted("tls_failed"),
+            SmtpCommandException => NothingSubmitted("service_unavailable"),
+            _ => NothingSubmitted("connection_failed"),
         },
-        Stage.Authenticate => SendOutcome.Transient("auth_failed", serverUnavailable: true),
+        Stage.Authenticate => NothingSubmitted("auth_failed"),
         _ => error switch
         {
-            SmtpCommandException { ErrorCode: SmtpErrorCode.SenderNotAccepted } => SendOutcome.Transient("sender_rejected", serverUnavailable: true),
-            SmtpCommandException command when (int)command.StatusCode is >= 400 and < 500 => SendOutcome.Transient("smtp_4xx"),
+            // The answer 530 to any command: this server takes no message without a login.
+            ServiceNotAuthenticatedException or SmtpCommandException { StatusCode: SmtpStatusCode.AuthenticationRequired } => SendOutcome.Interrupted(NothingSubmitted("auth_failed")),
+            SmtpCommandException { ErrorCode: SmtpErrorCode.SenderNotAccepted } => NothingSubmitted("sender_rejected"),
+            SmtpCommandException command when (int)command.StatusCode is >= 400 and < 500 => SendOutcome.Transient("smtp_4xx", definitelyNotAccepted: true),
             SmtpCommandException { ErrorCode: SmtpErrorCode.RecipientNotAccepted } => SendOutcome.Permanent("recipient_rejected"),
             SmtpCommandException { ErrorCode: SmtpErrorCode.MessageNotAccepted } => SendOutcome.Permanent("message_rejected"),
-            _ => SendOutcome.Transient("submission_interrupted"),
+            SmtpCommandException command when (int)command.StatusCode is >= 500 and < 600 => SendOutcome.Interrupted(SendOutcome.Permanent("message_rejected")), // a refused DATA
+            _ => SendOutcome.Transient("submission_interrupted", definitelyNotAccepted: !recipientAccepted),
         },
     };
+
+    /// <summary>Every message would fail now, and no server has this one.</summary>
+    private static SendOutcome NothingSubmitted(string code) => SendOutcome.Transient(code, serverUnavailable: true, definitelyNotAccepted: true);
+
+    /// <summary>The submission of one message to one recipient. It notes when the server accepted the recipient: until then no content was sent.</summary>
+    private sealed class Submission(MimeMessage message) : SmtpSendRequest(message)
+    {
+        public bool RecipientAccepted { get; private set; }
+
+        public override void OnRecipientAccepted(MailboxAddress mailbox, SmtpResponse response)
+        {
+            RecipientAccepted = true;
+            base.OnRecipientAccepted(mailbox, response);
+        }
+    }
 
     private enum Stage
     {

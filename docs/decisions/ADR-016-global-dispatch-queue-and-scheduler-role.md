@@ -483,7 +483,8 @@ The existing rules keep catching `TO PUBLIC` reachability and PUBLIC grants (W00
 ## Amendment A2 — External provider step and lanes (owner-approved 2026-12-23, N01)
 
 - **Status:** approved with the N01 design (`docs/evidence/N01.md` revision 4 at `549b4ed`, §4.5–§4.7, Appendix A.1), for
-  development; applied in N01 PR 1. The runtime part has no module user until N01 PR 2.
+  development; applied in N01 PR 1. Its first module user is Automation (N01 PR 2: `automation.send_invitation`, and the database-only
+  `automation.expire_notification`).
 - **§1, §2, §3, §6.3 (queue shape and grants).** `messaging.dispatch_queue` gains `lane varchar(16) NOT NULL DEFAULT
   'default' CHECK (lane IN ('default','email'))`, metadata only. The queued index becomes `(lane, available_at, id) WHERE
   status = 'queued'`. `docrelay_app` INSERT and `docrelay_scheduler` SELECT gain `lane`. Policies are unchanged.
@@ -512,7 +513,9 @@ The existing rules keep catching `TO PUBLIC` reachability and PUBLIC grants (W00
   - `ModuleJobType` declares a type; `IJobScheduler` inserts its job; `IExternalJobHandler` owns the module rows;
     `IJobExecutor` makes the one provider call; `JobLaneRunner` applies gate and backpressure; `JobTypeRegistry` holds the
     start-up check, which the Worker runs before any loop (`JobRuntimeCheckService`). A module's database-only job implements
-    `IDatabaseJobHandler` and is bound to its declaration by registration, not by a name of its own.
+    `IDatabaseJobHandler` and is bound to its declaration by registration, not by a name of its own. When such a job ends dead, the
+    runtime writes event 46012 (Error; job id, type and code), because its module learns nothing of it (N01 PR 2, design §4.4). If the
+    answer of that finalization is lost, event 46001 stands in its place.
   - The runtime itself refuses a recording that would turn an accepted or unknown step into a retry: it is rolled back, the
     marker stays open and a later claim records the outcome as unknown.
   - An executor that cannot be created never called the provider: a definite result, and the lane pauses. An executor that

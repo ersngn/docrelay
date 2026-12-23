@@ -360,6 +360,10 @@ public sealed partial class BackendStandardsTests
 
         Assert.Equal(
         [
+            // N01: the attempt marker, joined to the job command's tenant unit of work (it refuses to run without an active one), and the queued
+            // notification, joined to the caller's (the port refuses to run without one).
+            "DocRelay.Automation.Infrastructure.Persistence.NotificationDeliveryStore",
+            "DocRelay.Automation.Infrastructure.Persistence.NotificationQueueStore",
             // B01-T01: trial provisioning's inserts, inside ExecuteInTenantTransactionAsync work joined to the delivery job's
             // CompleteJob unit of work (it refuses to run without an active one).
             "DocRelay.Billing.Infrastructure.Persistence.BillingStore",

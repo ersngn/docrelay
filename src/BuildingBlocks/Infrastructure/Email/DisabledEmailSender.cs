@@ -11,5 +11,5 @@ public sealed class DisabledEmailSender(string reason) : IEmailSender
     public bool IsConfigured => false;
 
     public Task<SendOutcome> SendAsync(EmailMessage message, CancellationToken cancellationToken) =>
-        Task.FromResult(SendOutcome.Transient("sender_disabled", serverUnavailable: true));
+        Task.FromResult(SendOutcome.Transient("sender_disabled", serverUnavailable: true, definitelyNotAccepted: true));
 }

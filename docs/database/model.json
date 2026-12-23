@@ -2751,7 +2751,7 @@
     },
     "automation.notifications": {
       "scope": "T",
-      "desc": "Message request; no durable document content",
+      "desc": "Message request; no durable document content (N01: encrypted payload bound to its row, gone in every final state)",
       "fields": [
         [
           "id",
@@ -2771,7 +2771,7 @@
         [
           "kind",
           "@notification_kind",
-          "Message kind"
+          "Message kind; N01 writes invitation only"
         ],
         [
           "delivery_address",
@@ -2781,7 +2781,7 @@
         [
           "locale",
           "varchar(10)",
-          "TR/EN"
+          "tr or en: the recipient's language"
         ],
         [
           "status",
@@ -2796,26 +2796,37 @@
         [
           "protected_payload",
           "bytea?",
-          "Encrypted short-lived delivery material"
+          "Encrypted short-lived delivery material; NULL in every final state"
         ],
         [
           "payload_expires_at",
           "timestamptz?",
-          "Secret expiry"
+          "Secret expiry: the earlier of the link expiry and 72 hours after queueing"
+        ],
+        [
+          "last_error_code",
+          "varchar(80)?",
+          "N01: stored reason of failed and bounced, or of the last retried attempt; NULL when sent"
         ],
         [
           "sent_at",
           "timestamptz?",
-          "Provider accepted"
+          "Provider accepted; not proof of delivery to the mailbox"
         ],
         [
           "created_at",
-          "timestamptz=now()",
+          "timestamptz=clock_timestamp()",
           "Oluşturma zamanı (UTC)"
         ]
       ],
       "keys": [
-        "UNIQUE(workspace_id,dedup_key)"
+        "UNIQUE(workspace_id,dedup_key)",
+        "CHECK (locale IN ('tr','en'))",
+        "CHECK ((status IN ('queued','sending')) = (protected_payload IS NOT NULL))",
+        "CHECK (protected_payload IS NULL OR payload_expires_at IS NOT NULL)",
+        "CHECK (status NOT IN ('sent','delivered') OR (sent_at IS NOT NULL AND last_error_code IS NULL))",
+        "CHECK (status NOT IN ('failed','bounced') OR last_error_code IS NOT NULL)",
+        "CHECK (last_error_code ~ '^[a-z0-9_]{1,80}$')"
       ],
       "indexes": [
         "workspace_id,status,created_at"
@@ -2823,11 +2834,11 @@
       "refs": [
         "collection_id>collections.collections.id"
       ],
-      "rules": ""
+      "rules": "docrelay_app only: SELECT, INSERT without sent_at and created_at, UPDATE of status, protected_payload, last_error_code and sent_at; no DELETE"
     },
     "automation.delivery_attempts": {
       "scope": "T",
-      "desc": "Provider attempt metadata",
+      "desc": "Provider attempt metadata (N01: one row per planned provider call, committed as sending before the call)",
       "fields": [
         [
           "id",
@@ -2847,7 +2858,7 @@
         [
           "attempt_no",
           "integer",
-          "Attempt"
+          "Attempt of the job, 1 to 20"
         ],
         [
           "provider",
@@ -2857,7 +2868,7 @@
         [
           "provider_message_id",
           "varchar(180)?",
-          "Provider response ID"
+          "Provider response ID; NULL for SMTP"
         ],
         [
           "status",
@@ -2867,29 +2878,34 @@
         [
           "error_code",
           "varchar(80)?",
-          "Redacted error"
+          "Redacted error; outcome_unknown: the provider may have accepted the message"
         ],
         [
           "finished_at",
           "timestamptz?",
-          "Result time"
+          "Result time; NULL only while sending"
         ],
         [
           "created_at",
-          "timestamptz=now()",
+          "timestamptz=clock_timestamp()",
           "Oluşturma zamanı (UTC)"
         ]
       ],
       "keys": [
-        "UNIQUE(workspace_id,notification_id,attempt_no)"
+        "UNIQUE(workspace_id,notification_id,attempt_no)",
+        "CHECK (attempt_no BETWEEN 1 AND 20)",
+        "CHECK ((status = 'sending') = (finished_at IS NULL))",
+        "CHECK (status <> 'failed' OR error_code IS NOT NULL)",
+        "CHECK (error_code ~ '^[a-z0-9_]{1,80}$')"
       ],
       "indexes": [
-        "workspace_id,provider,provider_message_id"
+        "UNIQUE workspace_id,notification_id WHERE status <> 'failed' OR error_code = 'outcome_unknown' (N01: at most one possibly accepted submission)",
+        "workspace_id,provider,provider_message_id (not created yet; N03 adds it)"
       ],
       "refs": [
         "notification_id>automation.notifications.id"
       ],
-      "rules": ""
+      "rules": "docrelay_app only: SELECT, INSERT without created_at, UPDATE of status, error_code and finished_at; no DELETE"
     },
     "billing.plans": {
       "scope": "G",

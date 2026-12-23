@@ -427,7 +427,8 @@ as a replay, so correctness does not depend on phase C.
   - **Fail-closed default:** until a provider is configured, the Worker registers `DisabledEmailSender`.
     Messages stay `queued` and nothing is sent or logged.
   - **N01 reuses and extends** the same port, for tenant notifications, sender identity, suppression and
-    bounce webhooks. N01 already depends on I01-T04 through W01 → I02 → I01, so there is no new edge and no
+    bounce webhooks (**amended by A13:** sender identity belongs to V05, suppression and bounce webhooks to N03).
+    N01 already depends on I01-T04 through W01 → I02 → I01, so there is no new edge and no
     cycle. The validator asserts N01 → I01-T04 and that I01-T04 never depends on N01.
 - **No synthetic workspace.** Audit records use `workspace_id` NULL (SAD §12).
 
@@ -1993,3 +1994,28 @@ The catalog invariants (`CatalogInvariants`, `MessagingCatalogExpectation`) are 
 **verified** only when the completion condition of U01 §5.4.8 has been recorded in the evidence for the database
 concerned. Until then, and until `RECON-01` (A10) is verified, **no outbox purge** may be introduced. D-18 stays open.
 
+## Amendment A13 — What a sender knows was not accepted, and the scope of N01 (owner-approved 2026-12-23)
+
+Approved with the N01 design (`docs/evidence/N01.md` revision 4 at `549b4ed`, §4.7, OD-N01-5, Appendix A.3), for development; applied in
+N01 PR 2.
+
+**A13.1 The mark (§8, A7.1, A7.4).** `SendOutcome` keeps its three outcomes. A transient outcome also says whether the server **cannot** have
+accepted the message (`DefinitelyNotAccepted`). It is false by default, so a sender that does not know, or forgets to say, reports an
+uncertain submission. The SMTP adapter sets it for a failure to connect, to agree on TLS or to log in, for a 4xx answer, for a rejected
+sender, and for an interruption before the server accepted the recipient, because no content is sent before that.
+
+**A13.2 Who decides about a repeat.** The caller. Tenant notifications (N01) repeat only what is marked, and never send an uncertain message
+again (ADR-016 §8, `DeadLetterOnAmbiguous`). Identity's relay does not look at the mark: A7.4 and its accepted risk of a bounded
+duplicate are unchanged.
+
+**A13.3 Scope (§8, last bullet).** N01 reuses the port for tenant notifications. Suppression, asynchronous bounces and the signed provider
+webhook belong to N03, per-workspace sender identity to V05. An immediate 5xx for the recipient is recorded as `bounced` by N01.
+
+**Implementation notes (not part of the approved text; N01 evidence §14.2):**
+- After the final 250 the SMTP adapter waits at most 5 seconds for the answer to QUIT, whatever `Email:Smtp:TimeoutSeconds` is. The outcome is
+  already accepted by then. This applies to Identity's relay too.
+- Two definite answers have always been reported as interruptions: 530 (authentication required) to any command, and a 5xx to DATA. They stay
+  that for Identity's relay, whose behaviour does not change. The exact answer is passed on beside the outcome (`SendOutcome.Answer`), and tenant
+  notifications use it: `auth_failed` with the server unavailable, and `message_rejected`, permanent.
+
+**Tests:** `EmailSenderContractTests` assert the mark on every outcome; a future adapter must pass them (§8).

@@ -15,7 +15,7 @@ import { readJson } from "./runs.mjs";
 import { directoryProblem } from "./safety.mjs";
 import { generateSecrets, readSecrets, secretValues, writeConfiguration } from "./secrets.mjs";
 import { belongs, GUIDE, locations } from "./settings.mjs";
-import { findKeyFiles, KEY_DIRECTORIES } from "./state.mjs";
+import { findKeyFiles, KEY_DIRECTORIES, newKeyDirectories } from "./state.mjs";
 import { status } from "./status.mjs";
 import { createDirectoryAtomically, isWriteProblem, makeDirectory, removeAbandoned, removeDisposable, removeFinderFile, replaceFile, writeAdvice, writeNew } from "./write.mjs";
 
@@ -121,8 +121,8 @@ class Session {
 
   /** Records key files the API created; recorded names are never dropped. */
   updateInventory() {
-    const found = findKeyFiles(this.places.state);
-    const keyFiles = Object.fromEntries(KEY_DIRECTORIES.map((dir) => [dir, [...new Set([...this.manifest.keyFiles[dir], ...found[dir]])].sort()]));
+    const found = findKeyFiles(this.places.state), recorded = this.manifest.keyFiles;
+    const keyFiles = Object.fromEntries(KEY_DIRECTORIES.filter((dir) => recorded[dir] || found[dir]).map((dir) => [dir, [...new Set([...recorded[dir] ?? [], ...found[dir] ?? []])].sort()]));
     if (JSON.stringify(keyFiles) !== JSON.stringify(this.manifest.keyFiles)) this.saveManifest({ keyFiles });
     return found;
   }
@@ -225,6 +225,7 @@ async function bringUp(session) {
       await infrastructure.createVolume(instanceId);
       session.own({ docker: { ...docker, volume: "present" } });
     }
+    for (const dir of newKeyDirectories(session.manifest)) makeDirectory(join(places.state, dir)); // an environment from before it; the inventory records it now
     session.updateInventory();
     return { first: "first-time setup", resume: "resuming an interrupted setup", existing: "existing" }[kind];
   });

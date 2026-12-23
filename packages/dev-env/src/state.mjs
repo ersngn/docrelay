@@ -2,9 +2,9 @@
 //
 //   ~/.docrelay/dev/default/      0700
 //     manifest.json               { schemaVersion: 2, instance, instanceId, phase: "initializing" | "ready", volume, bootstrapSha256,
-//                                   keyFiles: { "api-keys": [names], "outbound-keys": [names] } }; holds no secret
+//                                   keyFiles: { "api-keys": [names], "outbound-keys": [names], "notification-keys": [names] } }; holds no secret
 //     secrets.json                0600, one source of all generated secrets
-//     api-keys/, outbound-keys/   0700, ASP.NET Core Data Protection rings
+//     api-keys/, outbound-keys/, notification-keys/   0700, ASP.NET Core Data Protection rings
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT, GUIDE, locations } from "./settings.mjs";
@@ -12,7 +12,11 @@ import { pass, warn, fail } from "./report.mjs";
 import { directoryProblem, lookAt } from "./safety.mjs";
 
 const LABEL = "Saved local state";
-export const KEY_DIRECTORIES = ["api-keys", "outbound-keys"];
+export const KEY_DIRECTORIES = ["api-keys", "outbound-keys", "notification-keys"];
+/** Directories that environments from before them do not have (notification-keys: N01). Such a state stays valid; the next start creates them. */
+const ADDED_LATER = ["notification-keys"];
+/** The key directories this state has never had: neither recorded nor needed yet. */
+export const newKeyDirectories = (manifest) => ADDED_LATER.filter((dir) => manifest.keyFiles[dir] === undefined);
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
@@ -21,7 +25,8 @@ export function readManifest(state, instance) {
   if (!info?.isFile() || info.size > 1 << 20) return null;
   let m;
   try { m = JSON.parse(readFileSync(path, "utf8")); } catch { return null; }
-  const keysOk = KEY_DIRECTORIES.every((dir) => Array.isArray(m?.keyFiles?.[dir]) && m.keyFiles[dir].every((n) => typeof n === "string" && NAME.test(n)));
+  const recorded = (names) => Array.isArray(names) && names.every((n) => typeof n === "string" && NAME.test(n));
+  const keysOk = KEY_DIRECTORIES.every((dir) => recorded(m?.keyFiles?.[dir]) || (ADDED_LATER.includes(dir) && m?.keyFiles?.[dir] === undefined));
   const ok = m?.schemaVersion === 2 && m.instance === instance.name && UUID.test(m.instanceId) && ["initializing", "ready"].includes(m.phase)
     && m.volume === instance.volume && keysOk && (m.bootstrapSha256 === null || /^[0-9a-f]{64}$/.test(m.bootstrapSha256))
     && (m.phase === "initializing" || m.keyFiles["api-keys"].length > 0);
@@ -30,8 +35,8 @@ export function readManifest(state, instance) {
 
 const usable = (path) => { const info = lookAt(path); return Boolean(info?.isFile() && info.size > 0); };
 
-/** Usable key files on disk, by directory. Hidden files (editors, Finder) do not count. */
-export const findKeyFiles = (state) => Object.fromEntries(KEY_DIRECTORIES.map((dir) => [dir,
+/** Usable key files on disk, by directory; a directory that was added later and is not there yet is left out. Hidden files (editors, Finder) do not count. */
+export const findKeyFiles = (state) => Object.fromEntries(KEY_DIRECTORIES.filter((dir) => !ADDED_LATER.includes(dir) || lookAt(join(state, dir))).map((dir) => [dir,
   readdirSync(join(state, dir)).filter((name) => NAME.test(name) && usable(join(state, dir, name))).sort()]));
 
 function contentProblem(state, manifest, uid) {
@@ -42,9 +47,10 @@ function contentProblem(state, manifest, uid) {
   if (!isPrivate(secrets)) return '"secrets.json" is accessible to other users';
   for (const dir of KEY_DIRECTORIES) {
     const info = lookAt(join(state, dir));
+    if (!info && newKeyDirectories(manifest).includes(dir)) continue;
     if (!info?.isDirectory()) return `"${dir}" is missing or not a directory`;
     if (!isPrivate(info)) return `"${dir}" is accessible to other users`;
-    if (manifest.keyFiles[dir].some((name) => !usable(join(state, dir, name)))) return `a recorded key file in "${dir}" is missing or empty`;
+    if (manifest.keyFiles[dir]?.some((name) => !usable(join(state, dir, name)))) return `a recorded key file in "${dir}" is missing or empty`;
   }
   return null;
 }

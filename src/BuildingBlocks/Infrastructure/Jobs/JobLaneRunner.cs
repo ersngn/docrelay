@@ -46,6 +46,11 @@ public sealed class JobLaneRunner
         var claimed = 0;
         while (claimed < _runtime.MaxJobsPerCycle)
         {
+            if (_gate.ClosedReason() is { } reason) // before the pause: whoever closes the lane during one learns at once that it is closed
+            {
+                return new JobLaneCycleReport(claimed, reason, null);
+            }
+
             if (_pausedUntil is { } until)
             {
                 if (_clock.GetUtcNow() < until)
@@ -54,11 +59,6 @@ public sealed class JobLaneRunner
                 }
 
                 _pausedUntil = null;
-            }
-
-            if (_gate.ClosedReason() is { } reason)
-            {
-                return new JobLaneCycleReport(claimed, reason, null);
             }
 
             if (await _orchestrator.RunNextAsync(_lane, cancellationToken).ConfigureAwait(false) is not { } step)

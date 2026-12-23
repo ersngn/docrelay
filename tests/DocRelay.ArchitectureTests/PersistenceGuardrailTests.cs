@@ -15,6 +15,7 @@ public sealed partial class PersistenceGuardrailTests
     [InlineData("ExecutionStrategy(", "custom execution strategies stay disabled until a retry design is approved (ADR-013)")]
     [InlineData("AddDbContextPool", "tenant contexts bind the workspace scope per instance and must not be pooled (ADR-013)")]
     [InlineData("AddPooledDbContextFactory", "tenant contexts bind the workspace scope per instance and must not be pooled (ADR-013)")]
+    [InlineData("EnableSensitiveDataLogging", "it would write every parameter value, addresses and payloads included, to the log (N01 INV-5, standards §13)")]
     public void Production_code_does_not_use(string pattern, string reason)
     {
         var offenders = SourceFiles()

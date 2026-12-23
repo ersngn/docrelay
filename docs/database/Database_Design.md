@@ -1113,53 +1113,68 @@ PK id; UNIQUE(workspace_id,id); registry FK workspace_id; RLS.
 
 #### `automation.notifications` — T
 
-Message request; no durable document content
+Message request; no durable document content. N01 (design `docs/evidence/N01.md` §4.3): `last_error_code` added; the payload is
+encrypted, bound to its row, and gone in every final state.
 
 | Column | Type / NULL / default | Description |
 |---|---|---|
 | `id` | `uuid` | Uygulamada üretilen UUIDv7; PK |
 | `workspace_id` | `uuid` | Tenant sınırı; zorunlu |
 | `collection_id` | `uuid?` | Bound collection |
-| `kind` | `@notification_kind` | Message kind |
+| `kind` | `@notification_kind` | Message kind; N01 writes `invitation` only |
 | `delivery_address` | `varchar(256)` | Recipient email; access restricted |
-| `locale` | `varchar(10)` | TR/EN |
-| `status` | `@delivery_status` | Overall state |
-| `dedup_key` | `varchar(180)` | Business idempotency |
-| `protected_payload` | `bytea?` | Encrypted short-lived delivery material |
-| `payload_expires_at` | `timestamptz?` | Secret expiry |
-| `sent_at` | `timestamptz?` | Provider accepted |
-| `created_at` | `timestamptz=now()` | Oluşturma zamanı (UTC) |
+| `locale` | `varchar(10)` | `tr` or `en`: the recipient's language |
+| `status` | `@delivery_status` | Overall state; N01 writes `queued`, `sending`, `sent`, `bounced`, `failed` |
+| `dedup_key` | `varchar(180)` | Business idempotency; N01: `invitation:{collectionId}:{linkEpoch}` |
+| `protected_payload` | `bytea?` | Encrypted short-lived delivery material; NULL in every final state |
+| `payload_expires_at` | `timestamptz?` | Secret expiry: the earlier of the link expiry and 72 hours after queueing |
+| `last_error_code` | `varchar(80)?` | N01: stored reason of `failed` and `bounced`, or of the last retried attempt; NULL when sent |
+| `sent_at` | `timestamptz?` | Provider accepted; not proof of delivery to the mailbox |
+| `created_at` | `timestamptz=clock_timestamp()` | Oluşturma zamanı (UTC); not insertable by the runtime role |
 
-PK id; UNIQUE(workspace_id,id); registry FK workspace_id; RLS.
+PK id; UNIQUE(workspace_id,id); registry FK workspace_id (ON DELETE RESTRICT); CHECK id is UUIDv7; RLS ENABLE + FORCE with the
+canonical `tenant_scope` policy (TO PUBLIC; ADR-015 §9 rules 1 and 4). Grants to `docrelay_app` only: `SELECT`; `INSERT` of the 11
+columns other than `sent_at` and `created_at`; `UPDATE` of `status`, `protected_payload`, `last_error_code` and `sent_at`. No
+`DELETE`, `TRUNCATE`, `REFERENCES` or `TRIGGER`.
 
-**Constraints:** `UNIQUE(workspace_id,dedup_key)`
+**Constraints:** `UNIQUE(workspace_id,dedup_key)`; N01: `CHECK ((status IN ('queued','sending')) = (protected_payload IS NOT NULL))`;
+a payload requires `payload_expires_at`; `sent` and `delivered` require `sent_at` and no `last_error_code`; `failed` and `bounced`
+require `last_error_code`; `CHECK (last_error_code ~ '^[a-z0-9_]{1,80}$')`; `CHECK (locale IN ('tr','en'))`
 
 **Indexes:** `workspace_id,status,created_at`
 
-**References:** `collection_id>collections.collections.id`
+**References:** `collection_id>collections.collections.id` (no physical foreign key until K01 creates that table)
 
 #### `automation.delivery_attempts` — T
 
-Provider attempt metadata
+Provider attempt metadata. N01 (design `docs/evidence/N01.md` §4.3): one row per planned provider call, committed as `sending` before
+the call.
 
 | Column | Type / NULL / default | Description |
 |---|---|---|
 | `id` | `uuid` | Uygulamada üretilen UUIDv7; PK |
 | `workspace_id` | `uuid` | Tenant sınırı; zorunlu |
 | `notification_id` | `uuid` | Notification |
-| `attempt_no` | `integer` | Attempt |
-| `provider` | `varchar(40)` | Provider |
-| `provider_message_id` | `varchar(180)?` | Provider response ID |
-| `status` | `@delivery_status` | Outcome |
-| `error_code` | `varchar(80)?` | Redacted error |
-| `finished_at` | `timestamptz?` | Result time |
-| `created_at` | `timestamptz=now()` | Oluşturma zamanı (UTC) |
+| `attempt_no` | `integer` | Attempt of the job, 1 to 20 |
+| `provider` | `varchar(40)` | Provider; `smtp` in N01 |
+| `provider_message_id` | `varchar(180)?` | Provider response ID; NULL for SMTP |
+| `status` | `@delivery_status` | Outcome; N01 writes `sending`, `sent`, `bounced`, `failed` |
+| `error_code` | `varchar(80)?` | Redacted error; `outcome_unknown`: the provider may have accepted the message |
+| `finished_at` | `timestamptz?` | Result time; NULL only while `sending` |
+| `created_at` | `timestamptz=clock_timestamp()` | Oluşturma zamanı (UTC); not insertable by the runtime role |
 
-PK id; UNIQUE(workspace_id,id); registry FK workspace_id; RLS.
+PK id; UNIQUE(workspace_id,id); registry FK workspace_id (ON DELETE RESTRICT); CHECK id is UUIDv7; RLS ENABLE + FORCE with the
+canonical `tenant_scope` policy (TO PUBLIC; ADR-015 §9 rules 1 and 4). Grants to `docrelay_app` only: `SELECT`; `INSERT` of the 9
+columns other than `created_at`; `UPDATE` of `status`, `error_code` and `finished_at`. No `DELETE`, `TRUNCATE`, `REFERENCES` or
+`TRIGGER`.
 
-**Constraints:** `UNIQUE(workspace_id,notification_id,attempt_no)`
+**Constraints:** `UNIQUE(workspace_id,notification_id,attempt_no)`; N01: `CHECK (attempt_no BETWEEN 1 AND 20)`;
+`CHECK ((status = 'sending') = (finished_at IS NULL))`; `CHECK (status <> 'failed' OR error_code IS NOT NULL)`;
+`CHECK (error_code ~ '^[a-z0-9_]{1,80}$')`
 
-**Indexes:** `workspace_id,provider,provider_message_id`
+**Indexes:** `UNIQUE workspace_id,notification_id WHERE status <> 'failed' OR error_code = 'outcome_unknown'` (N01,
+`uq_delivery_attempts_possible_acceptance`: at most one possibly accepted submission per notification);
+`workspace_id,provider,provider_message_id` (not created yet; N03 adds it with the provider webhook)
 
 **References:** `notification_id>automation.notifications.id`
 

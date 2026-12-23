@@ -299,7 +299,7 @@ try {
     return `${times} suspension(s) before this check, during normal use and the restart`;
   });
 
-  const kept = () => [fingerprintTree(join(stage.places.state, "api-keys")), fingerprintTree(join(stage.places.state, "outbound-keys")), JSON.stringify(stage.secrets())].join();
+  const kept = () => [fingerprintTree(join(stage.places.state, "api-keys")), fingerprintTree(join(stage.places.state, "outbound-keys")), fingerprintTree(join(stage.places.state, "notification-keys")), JSON.stringify(stage.secrets())].join();
   const signedIn = async () => (await session.page.request.get(`${PORTAL}/api/v1/auth/session`)).status();
   await check("A7", "stop and start: data, session, secrets and keys stay; the build is reused", async () => {
     harvest();

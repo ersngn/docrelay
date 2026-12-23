@@ -305,7 +305,7 @@ public sealed class FinalizeDeadJobHandler(MessagingDbContext messaging, ILeaseV
             }
 
             await JobRows.SetAsync(messaging, pointer.JobId, "dead", pointer.Attempt, code, ct).ConfigureAwait(false);
-            return new CompleteJobOutcome(CompleteJobResult.Completed, JobStatus.Dead);
+            return new CompleteJobOutcome(CompleteJobResult.Completed, JobStatus.Dead) { DeadJobType = job.JobType };
         }, cancellationToken);
     }
 }

@@ -1,9 +1,12 @@
+using DocRelay.Automation.Infrastructure;
 using DocRelay.BuildingBlocks.Endpoints;
 using DocRelay.BuildingBlocks.Endpoints.Modules;
+using DocRelay.BuildingBlocks.Endpoints.Security;
 using DocRelay.BuildingBlocks.Infrastructure.Cqrs;
 using DocRelay.BuildingBlocks.Infrastructure.Jobs;
 using DocRelay.BuildingBlocks.Infrastructure.Persistence;
 using DocRelay.Identity.Endpoints.Sessions;
+using DocRelay.Identity.Infrastructure.Outbound;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 
 namespace DocRelay.Api;
@@ -36,6 +39,10 @@ public static class ApiHost
         builder.Services.AddDocRelayAdmission(builder.Configuration);
         // The business session scheme (I02, ADR-015 A8.1): the API's default authentication scheme.
         builder.Services.AddBusinessSessionAuthentication();
+        // The producer of invitation emails (N01): only this host may encrypt, with a key ring that is neither of its other two.
+        builder.Services.AddInvitationNotifications(builder.Configuration,
+            builder.Configuration[$"{ApiDataProtectionOptions.SectionName}:{nameof(ApiDataProtectionOptions.KeyDirectory)}"],
+            builder.Configuration[$"{OutboundProtectionOptions.SectionName}:{nameof(OutboundProtectionOptions.KeyDirectory)}"]);
         builder.Services.AddHealthChecks();
     }
 

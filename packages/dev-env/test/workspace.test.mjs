@@ -27,7 +27,7 @@ test("configuration: required files", (t) => {
 
 test("variables that open other addresses are recognised", (t) => {
   const root = checkout(t);
-  for (const name of ["Kestrel__Endpoints__x__Url", "ASPNETCORE_HTTP_PORTS", "ASPNETCORE_HTTPS_PORTS", "DOTNET_HTTP_PORTS", "DOTNET_URLS", "ASPNETCORE_Kestrel__Endpoints__x__Url", "URLS"]) {
+  for (const name of ["Automation__EmailDelivery__Enabled", "Kestrel__Endpoints__x__Url", "ASPNETCORE_HTTP_PORTS", "ASPNETCORE_HTTPS_PORTS", "DOTNET_HTTP_PORTS", "DOTNET_URLS", "ASPNETCORE_Kestrel__Endpoints__x__Url", "URLS"]) {
     assert.match(JSON.stringify(checkConfiguration(root, { [name]: "x" })), new RegExp(name), name);
   }
 });

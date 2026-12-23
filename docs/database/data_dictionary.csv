@@ -405,28 +405,29 @@ automation,reminder_schedules,T,due_at,timestamptz,False,,,UTC calculated,,
 automation,reminder_schedules,T,status,varchar(48),False,,job_status,Processing state,,
 automation,reminder_schedules,T,notification_id,uuid,True,,,Created notification,automation.notifications,FK
 automation,reminder_schedules,T,created_at,timestamptz,False,now(),,Oluşturma zamanı (UTC),,
-automation,notifications,T,id,uuid,False,,,Uygulamada üretilen UUIDv7; PK,,
-automation,notifications,T,workspace_id,uuid,False,,,Tenant sınırı; zorunlu,,
+automation,notifications,T,id,uuid,False,,,Uygulamada üretilen UUIDv7; PK,,CHECK
+automation,notifications,T,workspace_id,uuid,False,,,Tenant sınırı; zorunlu,workspace.workspaces,FK
 automation,notifications,T,collection_id,uuid,True,,,Bound collection,collections.collections,contract / framework
-automation,notifications,T,kind,varchar(48),False,,notification_kind,Message kind,,
+automation,notifications,T,kind,varchar(48),False,,notification_kind,Message kind; N01 writes invitation only,,CHECK
 automation,notifications,T,delivery_address,varchar(256),False,,,Recipient email; access restricted,,
-automation,notifications,T,locale,varchar(10),False,,,TR/EN,,
-automation,notifications,T,status,varchar(48),False,,delivery_status,Overall state,,
+automation,notifications,T,locale,varchar(10),False,,,tr or en: the recipient's language,,CHECK
+automation,notifications,T,status,varchar(48),False,,delivery_status,Overall state,,CHECK
 automation,notifications,T,dedup_key,varchar(180),False,,,Business idempotency,,
-automation,notifications,T,protected_payload,bytea,True,,,Encrypted short-lived delivery material,,
-automation,notifications,T,payload_expires_at,timestamptz,True,,,Secret expiry,,
-automation,notifications,T,sent_at,timestamptz,True,,,Provider accepted,,
-automation,notifications,T,created_at,timestamptz,False,now(),,Oluşturma zamanı (UTC),,
-automation,delivery_attempts,T,id,uuid,False,,,Uygulamada üretilen UUIDv7; PK,,
-automation,delivery_attempts,T,workspace_id,uuid,False,,,Tenant sınırı; zorunlu,,
+automation,notifications,T,protected_payload,bytea,True,,,Encrypted short-lived delivery material; NULL in every final state,,CHECK
+automation,notifications,T,payload_expires_at,timestamptz,True,,,Secret expiry: the earlier of the link expiry and 72 hours after queueing,,CHECK
+automation,notifications,T,last_error_code,varchar(80),True,,,N01: stored reason of failed and bounced or of the last retried attempt; NULL when sent,,CHECK
+automation,notifications,T,sent_at,timestamptz,True,,,Provider accepted; not proof of delivery to the mailbox,,CHECK
+automation,notifications,T,created_at,timestamptz,False,clock_timestamp(),,Oluşturma zamanı (UTC); not insertable by the runtime role,,
+automation,delivery_attempts,T,id,uuid,False,,,Uygulamada üretilen UUIDv7; PK,,CHECK
+automation,delivery_attempts,T,workspace_id,uuid,False,,,Tenant sınırı; zorunlu,workspace.workspaces,FK
 automation,delivery_attempts,T,notification_id,uuid,False,,,Notification,automation.notifications,FK
-automation,delivery_attempts,T,attempt_no,integer,False,,,Attempt,,
-automation,delivery_attempts,T,provider,varchar(40),False,,,Provider,,
-automation,delivery_attempts,T,provider_message_id,varchar(180),True,,,Provider response ID,,
-automation,delivery_attempts,T,status,varchar(48),False,,delivery_status,Outcome,,
-automation,delivery_attempts,T,error_code,varchar(80),True,,,Redacted error,,
-automation,delivery_attempts,T,finished_at,timestamptz,True,,,Result time,,
-automation,delivery_attempts,T,created_at,timestamptz,False,now(),,Oluşturma zamanı (UTC),,
+automation,delivery_attempts,T,attempt_no,integer,False,,,Attempt of the job: 1 to 20,,CHECK
+automation,delivery_attempts,T,provider,varchar(40),False,,,Provider; smtp in N01,,
+automation,delivery_attempts,T,provider_message_id,varchar(180),True,,,Provider response ID; NULL for SMTP,,
+automation,delivery_attempts,T,status,varchar(48),False,,delivery_status,Outcome,,CHECK
+automation,delivery_attempts,T,error_code,varchar(80),True,,,Redacted error; outcome_unknown: the provider may have accepted the message,,CHECK
+automation,delivery_attempts,T,finished_at,timestamptz,True,,,Result time; NULL only while sending,,CHECK
+automation,delivery_attempts,T,created_at,timestamptz,False,clock_timestamp(),,Oluşturma zamanı (UTC); not insertable by the runtime role,,
 billing,plans,G,id,uuid,False,,,Uygulamada üretilen UUIDv7; PK,,
 billing,plans,G,code,varchar(50),False,,,starter/professional/business,,
 billing,plans,G,name,varchar(100),False,,,Display name,,

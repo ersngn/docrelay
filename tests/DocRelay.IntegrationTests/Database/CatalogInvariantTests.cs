@@ -175,7 +175,16 @@ public sealed class CatalogInvariantTests(PostgresFixture db)
             "GRANT UPDATE ON audit.audit_events TO docrelay_app;",
             "GRANT INSERT (created_at) ON audit.audit_events TO docrelay_app;",
             "ALTER TABLE audit.audit_events DISABLE TRIGGER audit_events_no_truncate;",
-            "ALTER POLICY tenant_scope ON audit.audit_events TO docrelay_app;"),
+            "ALTER POLICY tenant_scope ON audit.audit_events TO docrelay_app;",
+            // 35. (N01 T19/S11, design §4.3) an address becomes updatable, attempts deletable, the notifications readable by the scheduler (rule 4) and
+            // visible across tenants; the backstop index of INV-1, the CHECK that closes its gap and the CHECK that erases the payload are dropped.
+            "GRANT UPDATE (delivery_address) ON automation.notifications TO docrelay_app;",
+            "GRANT DELETE ON automation.delivery_attempts TO docrelay_app;",
+            "GRANT SELECT ON automation.notifications TO docrelay_scheduler;",
+            "ALTER POLICY tenant_scope ON automation.notifications USING (true);",
+            "DROP INDEX automation.uq_delivery_attempts_possible_acceptance;",
+            "ALTER TABLE automation.delivery_attempts DROP CONSTRAINT ck_delivery_attempts_failed_code;",
+            "ALTER TABLE automation.notifications DROP CONSTRAINT ck_notifications_payload_erased;"),
             connection, transaction))
         {
             await setup.ExecuteNonQueryAsync(Ct);
@@ -264,6 +273,15 @@ public sealed class CatalogInvariantTests(PostgresFixture db)
         ExpectReviewed("audit", "unexpected or altered column privilege", "audit_events|created_at|docrelay_app|INSERT");
         ExpectReviewed("audit", "unexpected or altered trigger", "audit_events_no_truncate BEFORE TRUNCATE");
         Assert.True(Has("audit.audit_events: policy tenant_scope is not the canonical tenant_scope policy (roles docrelay_app)"), "audit policy narrowed");
+        // 35. N01: each notification rule fires.
+        ExpectReviewed("automation", "unexpected or altered column privilege", "notifications|delivery_address|docrelay_app|UPDATE");
+        ExpectReviewed("automation", "unexpected or altered table privilege", "delivery_attempts|docrelay_app|DELETE");
+        ExpectReviewed("automation", "unexpected or altered table privilege", "notifications|docrelay_scheduler|SELECT");
+        Assert.True(Has("automation.notifications: TO PUBLIC policy tenant_scope is reachable by role docrelay_scheduler"), "rule 4 on notifications");
+        ExpectReviewed("automation", "unexpected or altered policy", "notifications|tenant_scope|true|*|public|using=true|");
+        ExpectReviewed("automation", "reviewed index missing or altered", "uq_delivery_attempts_possible_acceptance");
+        ExpectReviewed("automation", "reviewed constraint missing or altered", "ck_delivery_attempts_failed_code");
+        ExpectReviewed("automation", "reviewed constraint missing or altered", "ck_notifications_payload_erased");
         Expect("parent_ok", "role docrelay_probe_reach holds TRUNCATE");
         Assert.Equal([$"{bad}.parent_ok: role docrelay_probe_reach holds TRUNCATE"],
             violations.Where(v => v.StartsWith($"{bad}.parent_ok:", StringComparison.Ordinal)));

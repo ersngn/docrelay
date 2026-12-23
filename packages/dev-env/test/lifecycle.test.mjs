@@ -15,7 +15,7 @@ test("S1: a first setup writes the complete state before the volume and ends as 
   await until(() => w.events().includes("held volume create"), "volume step");
   assert.equal(manifest(w).phase, "initializing"); // complete before the volume exists
   assert.ok(secrets(w).length > 100);
-  assert.deepEqual(readdirSync(w.places.state).sort(), ["api-keys", "manifest.json", "outbound-keys", "secrets.json"]);
+  assert.deepEqual(readdirSync(w.places.state).sort(), ["api-keys", "manifest.json", "notification-keys", "outbound-keys", "secrets.json"]);
   w.set({ hold: [] });
   await until(() => /Ready after/.test(it.output), "ready");
   assert.equal(manifest(w).phase, "ready");
@@ -121,6 +121,26 @@ test("S7, K1, K2: key files are recorded at once; a lost key is never replaced",
   w.clear();
   await failed(w, /recorded key file in "api-keys"/);
   assert.ok(!w.events().some((e) => /api key created|api ran/.test(e)));
+});
+
+test("N01: an environment from before notification-keys gets the directory at its next start and keeps everything else", async (t) => {
+  const w = createWorld(t);
+  await stopped(w, await w.ready());
+  const path = join(w.places.state, "manifest.json"), old = manifest(w), saved = secrets(w);
+  delete old.keyFiles["notification-keys"]; // exactly what an earlier checkout left
+  writeFileSync(path, JSON.stringify(old, null, 2), { mode: 0o600 });
+  rmSync(join(w.places.state, "notification-keys"), { recursive: true });
+
+  w.set({ sessions: [{ role: "docrelay_app", application: "other" }] }); // refused after the state was read: the directory and its record appear together
+  await failed(w, /Another process uses this database/);
+  assert.deepEqual(readdirSync(join(w.places.state, "notification-keys")), []);
+  assert.deepEqual(manifest(w).keyFiles, { ...old.keyFiles, "notification-keys": [] });
+
+  w.set({ sessions: [] });
+  await stopped(w, await w.ready());
+  assert.deepEqual([secrets(w), manifest(w).instanceId, manifest(w).keyFiles], [saved, old.instanceId, { ...old.keyFiles, "notification-keys": [] }]);
+  rmSync(join(w.places.state, "notification-keys"), { recursive: true }); // from now on it must not disappear
+  await failed(w, /"notification-keys" is missing/);
 });
 
 test("K1: queued emails without any email key stop the start; the API key is recorded before the Portal starts", async (t) => {

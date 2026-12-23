@@ -73,6 +73,16 @@ public sealed class WorkspaceRegistryMigrationTests(PostgresFixture db)
                 Assert.Equal(0L, await AdminCountAsync(database, "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'audit'"));
             }
 
+            // N01: the notification tables reference the registry, so Automation returns to its schema-only initial migration as well; this
+            // exercises the Notifications Down on a disposable database.
+            await using (var automation = Module(migrator, "Automation"))
+            {
+                var initial = automation.Database.GetMigrations().First();
+                await automation.GetService<IMigrator>().MigrateAsync(initial, cancellationToken: Ct);
+                Assert.Equal([initial], await automation.Database.GetAppliedMigrationsAsync(Ct));
+                Assert.Equal(0L, await AdminCountAsync(database, "SELECT count(*) FROM pg_tables WHERE schemaname = 'automation' AND tablename <> '__ef_migrations_history'"));
+            }
+
             // Messaging (F04) references the registry with ON DELETE RESTRICT FKs, so it is rolled back first,
             // in reverse migration order.
             await using (var messaging = Module(migrator, "Messaging"))

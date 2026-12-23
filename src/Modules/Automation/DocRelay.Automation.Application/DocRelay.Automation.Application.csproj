@@ -6,4 +6,11 @@
     <ProjectReference Include="../../../BuildingBlocks/Application/DocRelay.BuildingBlocks.Application.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- The module's job declarations stay internal (ADR-019 Amendment A1); its own Infrastructure registers them. -->
+    <InternalsVisibleTo Include="DocRelay.Automation.Infrastructure" />
+    <InternalsVisibleTo Include="DocRelay.IntegrationTests" />
+    <InternalsVisibleTo Include="DocRelay.UnitTests" />
+  </ItemGroup>
+
 </Project>

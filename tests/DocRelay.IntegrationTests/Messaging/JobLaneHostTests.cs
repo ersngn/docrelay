@@ -55,7 +55,7 @@ public sealed class JobLaneHostTests(PostgresFixture fixture) : IAsyncLifetime
         builder.Services.AddSingleton(_k.Probe);
         builder.Services.AddModuleJobType(ProbeJobs.Send).AddModuleJobType(ProbeJobs.Note);
         builder.Services.AddExternalJob<ProbeSendHandler, ProbeExecutor>(ProbeJobs.Send).AddDatabaseJob<ProbeNoteHandler>(ProbeJobs.Note);
-        builder.Services.AddJobLaneGate<ProbeGate>(JobLane.Email);
+        builder.Services.ReplaceEmailGate<ProbeGate>();
         if (reached is not null)
         {
             var lanes = builder.Services.Single(static d => d.ServiceType == typeof(IHostedService) && d.ImplementationType?.Name == "JobLaneService");
@@ -95,6 +95,32 @@ public sealed class JobLaneHostTests(PostgresFixture fixture) : IAsyncLifetime
         finally
         {
             release.TrySetResult();
+            await host.StopAsync(Ct);
+        }
+    }
+
+    /// <summary>A lane that is open from the start says so, once: an operator who has just switched it on, and <c>pnpm dev</c>, must not have to read silence as "open".</summary>
+    [Fact]
+    public async Task The_worker_reports_a_lane_that_is_open_from_the_start_once()
+    {
+        var logs = new EventCapture();
+        using var host = Worker(logs);
+        await host.StartAsync(Ct);
+        try
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(15);
+            while (!logs.Of(46102).Any())
+            {
+                Assert.True(DateTime.UtcNow < deadline, "the open lane was never reported");
+                await Task.Delay(20, Ct);
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(2.5), Ct); // more than two polls
+            Assert.Single(logs.Of(46102));
+            Assert.Empty(logs.Of(46101));
+        }
+        finally
+        {
             await host.StopAsync(Ct);
         }
     }
