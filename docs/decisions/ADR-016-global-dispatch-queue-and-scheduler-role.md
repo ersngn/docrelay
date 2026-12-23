@@ -484,7 +484,8 @@ The existing rules keep catching `TO PUBLIC` reachability and PUBLIC grants (W00
 
 - **Status:** approved with the N01 design (`docs/evidence/N01.md` revision 4 at `549b4ed`, §4.5–§4.7, Appendix A.1), for
   development; applied in N01 PR 1. Its first module user is Automation (N01 PR 2: `automation.send_invitation`, and the database-only
-  `automation.expire_notification`).
+  `automation.expire_notification`). The runtime additions of that PR (event 46012, a lane's state reported at the Worker's start, the gate
+  asked before the pause) were approved by the owner on 2026-12-23 with PR #110 at `b8c0223` (N01 evidence §14.2, items 5 and 16).
 - **§1, §2, §3, §6.3 (queue shape and grants).** `messaging.dispatch_queue` gains `lane varchar(16) NOT NULL DEFAULT
   'default' CHECK (lane IN ('default','email'))`, metadata only. The queued index becomes `(lane, available_at, id) WHERE
   status = 'queued'`. `docrelay_app` INSERT and `docrelay_scheduler` SELECT gain `lane`. Policies are unchanged.

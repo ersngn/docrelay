@@ -1997,7 +1997,7 @@ concerned. Until then, and until `RECON-01` (A10) is verified, **no outbox purge
 ## Amendment A13 — What a sender knows was not accepted, and the scope of N01 (owner-approved 2026-12-23)
 
 Approved with the N01 design (`docs/evidence/N01.md` revision 4 at `549b4ed`, §4.7, OD-N01-5, Appendix A.3), for development; applied in
-N01 PR 2.
+N01 PR 2 (#110, merged as `79302af`).
 
 **A13.1 The mark (§8, A7.1, A7.4).** `SendOutcome` keeps its three outcomes. A transient outcome also says whether the server **cannot** have
 accepted the message (`DefinitelyNotAccepted`). It is false by default, so a sender that does not know, or forgets to say, reports an
@@ -2011,11 +2011,23 @@ duplicate are unchanged.
 **A13.3 Scope (§8, last bullet).** N01 reuses the port for tenant notifications. Suppression, asynchronous bounces and the signed provider
 webhook belong to N03, per-workspace sender identity to V05. An immediate 5xx for the recipient is recorded as `bounced` by N01.
 
-**Implementation notes (not part of the approved text; N01 evidence §14.2):**
+**A13.4 Implementation extension (owner-approved 2026-12-23 with PR #110 at `b8c0223`, for development; N01 evidence §14.2 item 6, §14.10).** It
+covers exactly these two points:
 - After the final 250 the SMTP adapter waits at most 5 seconds for the answer to QUIT, whatever `Email:Smtp:TimeoutSeconds` is. The outcome is
   already accepted by then. This applies to Identity's relay too.
-- Two definite answers have always been reported as interruptions: 530 (authentication required) to any command, and a 5xx to DATA. They stay
-  that for Identity's relay, whose behaviour does not change. The exact answer is passed on beside the outcome (`SendOutcome.Answer`), and tenant
-  notifications use it: `auth_failed` with the server unavailable, and `message_rejected`, permanent.
+- Two definite answers have always been reported as interruptions: 530 (authentication required) to a command of the submission, and a 5xx to
+  DATA. They stay that for Identity's relay. The exact answer is passed on beside the outcome (`SendOutcome.Answer`), and tenant notifications use it:
+  `auth_failed` with the server unavailable, and `message_rejected`, permanent. Both carry the mark of A13.1, because the server refused the message.
+
+The scope of the shared sender does not grow beyond that. The outcomes of Identity's relay do not change, and the QUIT limit is the only part that reaches it. Any
+further change to either needs its own decision.
+
+**A13.5 Mandatory gates (owner, 2026-12-23).** Before production or any real recipient of an invitation email:
+1. durable recovery and verification of failed secret-expiry jobs;
+2. monitoring and alerting for retained expired ciphertext;
+3. key rotation, key availability and revocation procedures (A8.5).
+
+Revoking a key of the notification ring does not act at once: the API and the Worker each go on with the ring in memory for up to a minute (N01 evidence §14.11).
+Live invitation email stays unauthorized.
 
 **Tests:** `EmailSenderContractTests` assert the mark on every outcome; a future adapter must pass them (§8).
