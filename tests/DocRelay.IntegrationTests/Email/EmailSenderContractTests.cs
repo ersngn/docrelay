@@ -158,14 +158,30 @@ public sealed class EmailSenderContractTests(MailpitFixture mailpit) : IClassFix
     [InlineData("Greeting", "421 4.3.2 service not available", EmailSendStatus.TransientFailure, "service_unavailable", true)]
     [InlineData("RcptTo", "554 5.7.1 relay access denied", EmailSendStatus.PermanentFailure, "recipient_rejected", false)]
     [InlineData("Data", "451 4.3.0 try later", EmailSendStatus.TransientFailure, "smtp_4xx", false)]
+    public Task A5_replies_are_classified_by_stage_and_status(string stage, string reply, EmailSendStatus status, string code, bool unavailable) =>
+        AssertAnswerAsync(stage, reply, Definite(status, code, unavailable));
+
+    /// <summary>Amendment A13: two definite answers that have always been reported as interruptions, a login the server demands (530) and a refused DATA. For Identity's relay they stay that, because
+    /// N01's design leaves its behaviour alone (§4.7); the exact answer is passed on beside it for the invitation emails.</summary>
+    [Theory]
     [InlineData("Data", "554 5.5.1 no valid recipients", EmailSendStatus.PermanentFailure, "message_rejected", false)]
     [InlineData("MailFrom", "530 5.7.0 authentication required", EmailSendStatus.TransientFailure, "auth_failed", true)]
     [InlineData("RcptTo", "530 5.7.0 authentication required", EmailSendStatus.TransientFailure, "auth_failed", true)]
     [InlineData("Data", "530 5.7.0 authentication required", EmailSendStatus.TransientFailure, "auth_failed", true)]
     [InlineData("AfterData", "530 5.7.0 authentication required", EmailSendStatus.TransientFailure, "auth_failed", true)]
-    public async Task A5_replies_are_classified_by_stage_and_status(string stage, string reply, EmailSendStatus status, string code, bool unavailable)
+    public async Task A5_an_answer_reported_as_an_interruption_is_passed_on_exactly(string stage, string reply, EmailSendStatus status, string code, bool unavailable)
     {
-        var expected = status == EmailSendStatus.PermanentFailure ? SendOutcome.Permanent(code) : SendOutcome.Transient(code, unavailable, definitelyNotAccepted: true);
+        var interrupted = SendOutcome.Interrupted(Definite(status, code, unavailable));
+        Assert.Equal((EmailSendStatus.TransientFailure, "submission_interrupted", false, true), (interrupted.Status, interrupted.Code, interrupted.ServerUnavailable, interrupted.DefinitelyNotAccepted));
+
+        await AssertAnswerAsync(stage, reply, interrupted);
+    }
+
+    private static SendOutcome Definite(EmailSendStatus status, string code, bool unavailable) =>
+        status == EmailSendStatus.PermanentFailure ? SendOutcome.Permanent(code) : SendOutcome.Transient(code, unavailable, definitelyNotAccepted: true);
+
+    private async Task AssertAnswerAsync(string stage, string reply, SendOutcome expected)
+    {
         foreach (var script in Scripts(stage, SmtpReply.Of(reply)))
         {
             await using var server = ScriptedSmtpServer.Start(script);

@@ -2011,10 +2011,11 @@ duplicate are unchanged.
 **A13.3 Scope (§8, last bullet).** N01 reuses the port for tenant notifications. Suppression, asynchronous bounces and the signed provider
 webhook belong to N03, per-workspace sender identity to V05. An immediate 5xx for the recipient is recorded as `bounced` by N01.
 
-**Implementation notes (not part of the approved text; N01 evidence §14.2).** They apply to Identity's relay too:
+**Implementation notes (not part of the approved text; N01 evidence §14.2):**
 - After the final 250 the SMTP adapter waits at most 5 seconds for the answer to QUIT, whatever `Email:Smtp:TimeoutSeconds` is. The outcome is
-  already accepted by then.
-- Two definite answers were reported as interruptions until N01. The answer 530 (authentication required) to any command is now `auth_failed`,
-  with the server unavailable; a 5xx answer to DATA is now a refused message (`message_rejected`, permanent).
+  already accepted by then. This applies to Identity's relay too.
+- Two definite answers have always been reported as interruptions: 530 (authentication required) to any command, and a 5xx to DATA. They stay
+  that for Identity's relay, whose behaviour does not change. The exact answer is passed on beside the outcome (`SendOutcome.Answer`), and tenant
+  notifications use it: `auth_failed` with the server unavailable, and `message_rejected`, permanent.
 
 **Tests:** `EmailSenderContractTests` assert the mark on every outcome; a future adapter must pass them (§8).

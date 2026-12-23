@@ -161,6 +161,8 @@ public sealed class InvitationDeliveryCompositionTests : IDisposable
     [InlineData("auth_failed", "NotAccepted/auth_failed/- unavailable")]
     [InlineData("sender_disabled", "NotAccepted/sender_disabled/- unavailable")]
     [InlineData("submission_interrupted", "NotAccepted/submission_interrupted/-")]
+    [InlineData("a login the server demands", "NotAccepted/auth_failed/- unavailable")] // the answer counts, not the interruption that Identity's relay knows
+    [InlineData("a refused DATA", "Refused/message_rejected/provider_refused answered")]
     [InlineData("submission_interrupted after the recipient", "Unknown/outcome_unknown/outcome_unknown")]
     [InlineData("a sender without the mark", "Unknown/outcome_unknown/outcome_unknown")]
     [InlineData("a sender without the mark, unavailable", "Unknown/outcome_unknown/outcome_unknown")]
@@ -172,6 +174,8 @@ public sealed class InvitationDeliveryCompositionTests : IDisposable
             "recipient_rejected" or "message_rejected" or "recipient_invalid" or "message_too_large" or "message_invalid" => SendOutcome.Permanent(outcome),
             "smtp_4xx" or "submission_interrupted" => SendOutcome.Transient(outcome, definitelyNotAccepted: true),
             "submission_interrupted after the recipient" => SendOutcome.Transient("submission_interrupted"),
+            "a login the server demands" => SendOutcome.Interrupted(SendOutcome.Transient("auth_failed", serverUnavailable: true, definitelyNotAccepted: true)),
+            "a refused DATA" => SendOutcome.Interrupted(SendOutcome.Permanent("message_rejected")),
             "a sender without the mark" => SendOutcome.Transient("other_failure"),
             "a sender without the mark, unavailable" => SendOutcome.Transient("connection_failed", serverUnavailable: true),
             _ => SendOutcome.Transient(outcome, serverUnavailable: true, definitelyNotAccepted: true),
@@ -218,7 +222,7 @@ public sealed class InvitationDeliveryCompositionTests : IDisposable
         Assert.Equal((JobLane.Email, ExternalOutcomePolicy.DeadLetterOnAmbiguous, 8), (send.Lane, send.ExternalOutcomePolicy, send.MaxAttempts));
         Assert.Equal((TimeSpan.FromMinutes(1), TimeSpan.FromHours(2), TimeSpan.FromSeconds(25)), (send.RetryBase, send.RetryCap, send.ExecutionBudget));
         var expire = NotificationJobs.ExpireNotification;
-        Assert.Equal((JobLane.Default, ExternalOutcomePolicy.None, 20), (expire.Lane, expire.ExternalOutcomePolicy, expire.MaxAttempts)); // tries for about a day: only it erases a secret that is never sent
+        Assert.Equal((JobLane.Default, ExternalOutcomePolicy.None, 20), (expire.Lane, expire.ExternalOutcomePolicy, expire.MaxAttempts)); // hours, not minutes: only it erases a secret that is never sent
         Assert.Equal((TimeSpan.FromMinutes(1), TimeSpan.FromHours(2)), (expire.RetryBase, expire.RetryCap));
 
         Worker(new Dictionary<string, string?>()).Services.GetRequiredService<JobTypeRegistry>().EnsureWorkerReady(); // also without any setting

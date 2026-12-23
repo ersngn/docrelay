@@ -25,7 +25,7 @@ internal sealed class NotificationRing : IDisposable
     public string Path_(string name) => Path.Combine(_root.FullName, name);
 
     public InvitationPayloadProtector Producer(string? directory, string? generateKeys = "true", params string?[] others) =>
-        new(Options.Create(new NotificationProtectionOptions { KeyDirectory = directory, GenerateKeys = generateKeys }), OtherKeyDirectories.Of(others), Log.For<InvitationPayloadProtector>());
+        new(Options.Create(new NotificationProtectionOptions { KeyDirectory = directory, GenerateKeys = generateKeys }), OtherKeyDirectories.Of(others), Clock, Log.For<InvitationPayloadProtector>());
 
     public InvitationPayloadReader Reader(string? directory, params string?[] others)
     {
@@ -33,6 +33,18 @@ internal sealed class NotificationRing : IDisposable
             Log.For<InvitationPayloadReader>());
         _owned.Add(reader);
         return reader;
+    }
+
+    /// <summary>Revokes every key the directory holds now, as an operator does after a leak.</summary>
+    public static void RevokeKeys(string directory)
+    {
+        using var services = new ServiceCollection().AddDataProtection().PersistKeysToFileSystem(new DirectoryInfo(directory))
+            .SetApplicationName(InvitationPayloadFormat.ApplicationName).Services.BuildServiceProvider();
+        var keys = services.GetRequiredService<IKeyManager>();
+        foreach (var key in keys.GetAllKeys())
+        {
+            keys.RevokeKey(key.KeyId, "test");
+        }
     }
 
     /// <summary>A key with chosen times. The framework always stamps the creation with today; a key that has been active for long was also created long ago.</summary>

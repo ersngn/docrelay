@@ -40,7 +40,7 @@ export async function checkApi({ instance, runId, db }) {
 }
 
 const RELAY_EVENT = /\[(4300[12]|43012)\]\s*\n?\s*([^\n]*)/g;
-/** The lane of invitation emails is closed (46101) or open (46102). Until the API has encrypted the first one its key ring is empty, and only that is expected. */
+/** The lane of invitation emails is closed (46101) or open (46102). Only the wait for a usable key is accepted: until the API has encrypted the first one there is none. */
 const LANE_EVENT = /\[(4610[12])\]\s*\n?\s*([^\n]*)/g;
 
 /**

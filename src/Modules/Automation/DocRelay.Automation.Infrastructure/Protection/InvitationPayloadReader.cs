@@ -132,7 +132,7 @@ internal sealed partial class InvitationPayloadReader(IOptions<NotificationProte
         return _ring;
     }
 
-    private static KeyRing? Open(string directory)
+    private KeyRing? Open(string directory)
     {
         ServiceProvider? owner = null;
         try
@@ -143,9 +143,9 @@ internal sealed partial class InvitationPayloadReader(IOptions<NotificationProte
             owner = services.BuildServiceProvider();
             var keys = owner.GetRequiredService<IKeyManager>();
             var ring = owner.GetRequiredService<IDataProtectionProvider>().CreateProtector(InvitationPayloadFormat.Purpose);
-            // The framework's own rule for a current key: it refuses an empty, expired or revoked ring, and it allows for hosts whose clocks differ. Comparing the key's
-            // times with this host's clock would refuse a key that the API has just created.
-            if (ring.Unprotect(ring.Protect(Probe)).AsSpan().SequenceEqual(Probe))
+            var probe = ring.Protect(Probe);
+            // Whether the key has started is left to the framework, which allows for hosts whose clocks differ: a key that the API has just created is usable at once.
+            if (ring.Unprotect(probe).AsSpan().SequenceEqual(Probe) && NotificationKeyDirectory.HoldsCurrentKeyOf(probe, directory, clock.GetUtcNow()))
             {
                 var ready = new KeyRing(ring, keys, owner);
                 owner = null; // owned by the ring from here

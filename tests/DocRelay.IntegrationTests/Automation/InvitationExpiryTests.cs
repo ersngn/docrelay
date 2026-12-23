@@ -55,6 +55,32 @@ public sealed class InvitationExpiryTests(PostgresFixture fixture) : IAsyncLifet
         Assert.Equal("failed/expired erased", await _k.NotificationAsync(queued.Id));
     }
 
+    /// <summary>A known limit (evidence §14.9): when the Worker cannot even start the job, because its tenant login fails, no backoff applies. The twenty claims are then used up after about forty
+    /// minutes of two-minute leases, and the secret stays although the login works again. It is not silent: the dead job is reported.</summary>
+    [Fact]
+    public async Task An_expiry_that_can_never_start_ends_dead_keeps_the_secret_and_is_reported()
+    {
+        var queued = await _k.QueueAsync();
+        await ReachExpiryAsync(queued);
+        await using var broken = await InvitationKit.CreateAsync(db, shareWith: _k, runtime: static csb =>
+        {
+            csb.Host = "127.0.0.1";
+            csb.Port = 1;
+        });
+        for (var claim = 1; claim <= 20; claim++)
+        {
+            var report = await broken.RunDefaultAsync();
+            Assert.Equal((1, 1), (report.Claimed, report.Abandoned));
+            await _k.ExpireLeasesAsync();
+        }
+
+        Assert.Equal(1, (await _k.RunDefaultAsync()).DeadLettered);
+
+        Assert.Equal("dead/attempts_exhausted pointer dead after 20", await _k.JobAsync(queued.ExpiryJob));
+        Assert.Equal("queued/- payload", await _k.NotificationAsync(queued.Id));
+        Assert.Equal("automation.expire_notification", Assert.Single(_k.Logs.Of(46012)).Fields["JobType"]);
+    }
+
     /// <summary>T32, F15: the email lane never opens again. A waiting invitation expires, one whose send was never recorded becomes unknown with its attempt, a sent one stays as it is.</summary>
     [Fact]
     public async Task T32_waiting_and_stuck_invitations_end_and_lose_their_secret_while_the_lane_is_closed()

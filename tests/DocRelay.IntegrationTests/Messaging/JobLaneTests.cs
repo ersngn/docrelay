@@ -86,6 +86,24 @@ public sealed class JobLaneTests(PostgresFixture fixture) : IAsyncLifetime
         Assert.Equal((1L, 1), (await AttemptsAsync("email"), _k.Probe.Calls));
     }
 
+    /// <summary>The kill switch is answered at once, also while the lane is paused, when an operator is likely to use it. The pause itself is not forgotten.</summary>
+    [Fact]
+    public async Task T40_a_gate_closed_during_a_pause_is_reported_at_once()
+    {
+        await ScheduleManyAsync(2);
+        _k.Probe.Provider = static _ => Task.FromResult(Unavailable);
+        var runner = Runner();
+        var until = (await runner.RunCycleAsync(Ct)).PausedUntil;
+        Assert.NotNull(until);
+
+        _k.Probe.GateClosed = "Probe:Enabled";
+        Assert.Equal(new JobLaneCycleReport(0, "Probe:Enabled", null), await runner.RunCycleAsync(Ct));
+
+        _k.Probe.GateClosed = null;
+        Assert.Equal(new JobLaneCycleReport(0, null, until), await runner.RunCycleAsync(Ct));
+        Assert.Equal(1L, await AttemptsAsync("email"));
+    }
+
     [Fact]
     public async Task T16_a_blocked_email_step_does_not_delay_a_default_job()
     {

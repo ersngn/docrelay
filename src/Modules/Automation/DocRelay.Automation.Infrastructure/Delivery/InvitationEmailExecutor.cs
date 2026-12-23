@@ -16,8 +16,11 @@ internal sealed class InvitationEmailExecutor(IEmailSender sender) : IJobExecuto
         "service_unavailable", "sender_rejected", "smtp_4xx", "recipient_rejected", "message_rejected",
     };
 
-    public async Task<ExternalStepResult> ExecuteAsync(ExternalStepInput input, CancellationToken cancellationToken) =>
-        ResultOf(await sender.SendAsync(((InvitationEmailInput)input).Message, cancellationToken).ConfigureAwait(false));
+    public async Task<ExternalStepResult> ExecuteAsync(ExternalStepInput input, CancellationToken cancellationToken)
+    {
+        var outcome = await sender.SendAsync(((InvitationEmailInput)input).Message, cancellationToken).ConfigureAwait(false);
+        return ResultOf(outcome.Answer ?? outcome); // a definite answer of the server counts as what it is, not as an interruption
+    }
 
     internal static ExternalStepResult ResultOf(SendOutcome outcome)
     {

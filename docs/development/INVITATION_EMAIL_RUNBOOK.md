@@ -29,7 +29,7 @@ email" in `LOCAL_ENVIRONMENT.md`. Both channels use the same `Email:Smtp` settin
 |---|---|---|---|
 | `Automation:EmailDelivery:Enabled` | Worker | The kill switch. Only `true` is on; anything else, also nothing, is off | before the next email when it stands in a configuration file; an environment variable needs a Worker restart |
 | `Automation:EmailDelivery:RecipientOrigin` | Worker | Origin of the recipient's link: https. http only for a loopback address in `Development` or `Testing` | the same |
-| `Automation:NotificationProtection:KeyDirectory` | API and Worker | The key ring that protects the content: one existing, absolute directory, the same for both hosts, never the directory of another key ring | after a restart. The Worker sees new key files in the directory within a minute |
+| `Automation:NotificationProtection:KeyDirectory` | API and Worker | The key ring that protects the content: one existing, absolute directory, the same for both hosts, never the directory of another key ring | after a restart. Both hosts notice changed files in the directory within a minute |
 | `Automation:NotificationProtection:GenerateKeys` | exactly one API instance | `true` lets this instance create keys. The Worker never creates one | after a restart |
 | `Email:Smtp:*` | Worker | The mail server | after a restart |
 
@@ -41,7 +41,7 @@ Fixed values (owner decision OD-N01-8): 8 attempts; a random delay between them 
 The switch stops the invitation emails of **all** workspaces. A stop for one workspace does not exist yet (K02).
 
 1. Set `Automation:EmailDelivery:Enabled` to `false`. If it is an environment variable, restart the Worker.
-2. Check the Worker's log: event 46101 with `Automation:EmailDelivery:Enabled (off)`.
+2. Check the Worker's log: event 46101 with `Automation:EmailDelivery:Enabled (off)`. It comes at once, also while the lane is paused.
 3. A send in progress ends and is recorded. After that nothing is taken from the lane and no attempt is used.
 4. Waiting messages stay `queued`. When their content expires they end as `failed` with `expired` and are not sent later.
 5. To start again, set it to `true`. Event 46102 reports the open lane, also when the lane is open from the Worker's start.
@@ -69,7 +69,7 @@ change.
 | 46009 | Warning | The result is stored, but the queue entry could not be updated | Nothing. The entry is corrected when it is next taken |
 | 46010 | Error | The sender could not be created | A deployment or configuration defect. The lane pauses; correct it and restart the Worker |
 | **46011** | Error | A send has its result, but its connection does not end | §6.1 |
-| **46012** | Error | A database job of a module ended without its effect. For `automation.expire_notification`, after about a day of attempts: the encrypted content can still be stored | §6.4 |
+| **46012** | Error | A database job of a module ended without its effect. For `automation.expire_notification`, after 20 attempts over some hours (about 40 minutes when the Worker cannot log in to the tenant database): the encrypted content can still be stored | §6.4 |
 | **47001** | Error | API: invitations cannot be queued; the reason names the setting. Sending an invitation fails for the user until this is corrected | §5 |
 | 47002 | Warning | The stored content cannot be read or does not belong to its row; nothing was sent and the notification ends as `payload_invalid` | Find out who changed the row, or whether data of two databases was mixed. Treat it as a security finding |
 
@@ -79,12 +79,13 @@ change.
 |---|---|---|
 | 46101 with `KeyDirectory (no usable key)` in a new environment | The directory is empty | Normal until the API has queued the first invitation; the Worker then opens the lane within seconds |
 | The same later: a damaged or unreadable file | **One** such file is enough, for example an empty or cut-off copy, or missing permissions. No other event names it | Look at the files (`key-….xml`) and their permissions. Restore the damaged file from the backup, or move it away if it is no key of this ring |
-| The same later: every key has expired | The API instance that may create keys has not queued an invitation in the last days of the key (keys live 90 days) | The next invitation queued through that instance creates a key. The Worker then opens the lane and sends what waits; the old key stays needed for that |
-| The same later: the keys are gone or revoked | | Restore the keys. Messages encrypted with a revoked key end as `payload_invalid` |
+| The same later: every key has ended | Keys live 90 days. The API instance that may create keys has not queued an invitation in the last days of the newest one | The next invitation queued through that instance creates a key. Until then the other instances refuse invitations (47001). The Worker then opens the lane and sends what waits; keep the old key files for that |
+| The same later: the key files are gone | For example an unmounted volume. A running API that has used the ring refuses invitations (47001) and creates no new key | Bring the files back. **Do not restart the API before that:** after a restart, the instance that may create keys starts a new ring in the empty directory, and a Worker with the old files cannot read it |
+| The same later: the keys were revoked | | A new key is needed: the next invitation queued through the instance that may create keys creates it. Never remove a revocation file. Messages encrypted with a revoked key end as `payload_invalid`, also those of the first minute after the revocation |
 | 46101 or 47001 with `(missing or not an existing absolute path)` | The setting is missing or wrong, or the directory does not exist | Correct the setting or the directory. It is never created for you |
 | 46101 or 47001 with `(also configured for another key ring)` | The directory is the one of the API's session keys or of the verification emails | Use a directory of its own |
 | Notifications stay `queued` with `key_unavailable`, and the lane is open | The Worker reads **another usable** ring than the API writes to | Point both hosts at the same directory and restart the Worker. The messages go out at their next attempt, up to two hours later. If this is not corrected within about 14 hours, they end as `failed` |
-| 47001 with `(no usable key)` | This API instance may not create a key and finds no current one; or a key file is damaged, unreadable or gone | Set `GenerateKeys` on exactly one API instance and queue an invitation through it. Otherwise as above |
+| 47001 with `(no usable key)` | This API instance finds no current key and may not create one; or a key file is damaged, unreadable or gone | Set `GenerateKeys` on exactly one API instance and queue an invitation through it. Otherwise as above |
 
 **Never delete or replace a key while notifications are `queued`.** Their content cannot be read any more; they end as `failed` and the
 business has to send again. Never copy keys into tickets, logs or the repository.

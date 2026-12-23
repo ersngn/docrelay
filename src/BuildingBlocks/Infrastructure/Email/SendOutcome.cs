@@ -27,10 +27,20 @@ public sealed record SendOutcome(EmailSendStatus Status, string Code, bool Serve
     /// </summary>
     public bool DefinitelyNotAccepted { get; private init; }
 
+    /// <summary>
+    /// The server's definite answer when this outcome only says that the submission was interrupted (N01): a login that the server demands at some command, or a refused DATA. A caller that
+    /// treats a definite answer differently uses it instead of the outcome. Identity's relay does not look at it, so its approved behaviour stays as it is.
+    /// </summary>
+    public SendOutcome? Answer { get; private init; }
+
     public static SendOutcome Accepted { get; } = new(EmailSendStatus.Accepted, "accepted", ServerUnavailable: false);
 
     public static SendOutcome Transient(string code, bool serverUnavailable = false, bool definitelyNotAccepted = false) =>
         new(EmailSendStatus.TransientFailure, code, serverUnavailable) { DefinitelyNotAccepted = definitelyNotAccepted };
+
+    /// <summary>An interruption that the server caused with a definite answer.</summary>
+    public static SendOutcome Interrupted(SendOutcome answer) =>
+        new(EmailSendStatus.TransientFailure, "submission_interrupted", ServerUnavailable: false) { DefinitelyNotAccepted = true, Answer = answer };
 
     public static SendOutcome Permanent(string code) => new(EmailSendStatus.PermanentFailure, code, ServerUnavailable: false);
 }

@@ -43,7 +43,7 @@ public sealed class InvitationPortArchitectureTests
     /// <summary>The negative controls: each forbidden way out is found, also inside a lambda, behind an interface and in a static field.</summary>
     [Theory]
     [InlineData(typeof(LocatesAService), "LocatesAService locates services (IServiceProvider)")]
-    [InlineData(typeof(LocatesInALambda), "locates services (IServiceProvider)")]
+    [InlineData(typeof(LocatesInALambda), "<>c locates services (IServiceProvider)")] // only the compiler's class does; its name keeps the other fixtures from answering for it
     [InlineData(typeof(LocatesBehindAPort), "HiddenLocator locates services (IServiceScopeFactory)")]
     [InlineData(typeof(PublishesAnEvent), "PublishesAnEvent references DocRelay.BuildingBlocks.Application.Messaging.IOutbox")]
     [InlineData(typeof(HoldsACallback), "HoldsACallback.OnQueued is a static holder of Action")]
@@ -123,13 +123,9 @@ public sealed class InvitationPortArchitectureTests
         public object? Queue() => services.GetService(typeof(string));
     }
 
-    private sealed class LocatesInALambda
+    private static class LocatesInALambda
     {
-        public static Func<object?> Queue(string name)
-        {
-            IServiceProvider? services = name.Length > 0 ? null : new ServiceCollection().BuildServiceProvider();
-            return () => services?.GetService(typeof(string));
-        }
+        public static Func<ServiceProvider, object?> Queue() => static services => ((IServiceProvider)services).GetService(typeof(string));
     }
 
     private interface IHiddenPort

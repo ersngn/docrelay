@@ -1,3 +1,5 @@
+using System.Xml.Linq;
+
 namespace DocRelay.Automation.Infrastructure.Protection;
 
 /// <summary>Whether a configured directory may hold the notification ring.</summary>
@@ -31,9 +33,20 @@ internal static class NotificationKeyDirectory
         }
     }
 
-    /// <summary>Whether the directory still holds the key of a payload, under the framework's documented file name.</summary>
-    public static bool HoldsKeyOf(byte[] payload, string directory) =>
-        InvitationPayloadFormat.KeyIdOf(payload) is { } id && File.Exists(Path.Combine(directory, $"key-{id:D}.xml"));
+    /// <summary>
+    /// Whether the key that encrypted a payload is still in the directory and has not ended (ADR-015 A8.5): the one rule for a usable ring on both sides. The framework alone does not keep it:
+    /// it goes on with a key from memory, and when a ring holds no current key it falls back to an older one, ended or not. It never takes a revoked key. The names and the form of its key files
+    /// are documented. Throws what reading the file throws; the callers treat that as "not usable".
+    /// </summary>
+    public static bool HoldsCurrentKeyOf(byte[] payload, string directory, DateTimeOffset now)
+    {
+        if (InvitationPayloadFormat.KeyIdOf(payload) is not { } id || Path.Combine(directory, $"key-{id:D}.xml") is var file && !File.Exists(file))
+        {
+            return false;
+        }
+
+        return (DateTimeOffset?)XElement.Load(file).Element("expirationDate") > now;
+    }
 
     /// <summary>The path with every symbolic link in it followed, so that two names of one directory compare equal.</summary>
     private static string Resolve(string path)

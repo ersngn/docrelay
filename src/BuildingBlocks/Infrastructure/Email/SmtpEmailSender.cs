@@ -17,12 +17,12 @@ namespace DocRelay.BuildingBlocks.Infrastructure.Email;
 /// one custom root and nothing else.
 /// <para>The outcome follows the stage the failure happened in, not the exception type alone: before or during
 /// connect, TLS and authentication nothing was submitted (<see cref="SendOutcome.ServerUnavailable"/>); during the send
-/// a 4xx is transient, a 5xx for the recipient or the message is permanent, a rejected sender or a login the server demands
-/// marks the server unavailable, and anything else is an interrupted submission (transient). Once the
+/// a 4xx is transient, a 5xx for the recipient or the content is permanent, a rejected sender marks the server
+/// unavailable, and anything else is an interrupted submission (transient). Once the
 /// final 250 arrived the outcome is <see cref="EmailSendStatus.Accepted"/>, final; a failing disconnect only logs.</para>
 /// <para>What cannot have been accepted is marked (<see cref="SendOutcome.DefinitelyNotAccepted"/>, Amendment A13): every failure before the send, a 4xx
 /// answer, a rejected sender, and an interruption before the server accepted the recipient, because MailKit sends no content before that, with
-/// PIPELINING and CHUNKING too. An interruption after it stays uncertain.</para>
+/// PIPELINING and CHUNKING too. An interruption after it stays uncertain, unless the server gave a definite answer (<see cref="SendOutcome.Answer"/>).</para>
 /// </summary>
 public sealed partial class SmtpEmailSender : IEmailSender
 {
@@ -196,12 +196,12 @@ public sealed partial class SmtpEmailSender : IEmailSender
         _ => error switch
         {
             // The answer 530 to any command: this server takes no message without a login.
-            ServiceNotAuthenticatedException or SmtpCommandException { StatusCode: SmtpStatusCode.AuthenticationRequired } => NothingSubmitted("auth_failed"),
+            ServiceNotAuthenticatedException or SmtpCommandException { StatusCode: SmtpStatusCode.AuthenticationRequired } => SendOutcome.Interrupted(NothingSubmitted("auth_failed")),
             SmtpCommandException { ErrorCode: SmtpErrorCode.SenderNotAccepted } => NothingSubmitted("sender_rejected"),
             SmtpCommandException command when (int)command.StatusCode is >= 400 and < 500 => SendOutcome.Transient("smtp_4xx", definitelyNotAccepted: true),
             SmtpCommandException { ErrorCode: SmtpErrorCode.RecipientNotAccepted } => SendOutcome.Permanent("recipient_rejected"),
-            SmtpCommandException command when command.ErrorCode == SmtpErrorCode.MessageNotAccepted || (int)command.StatusCode is >= 500 and < 600 => // also a refused DATA
-                SendOutcome.Permanent("message_rejected"),
+            SmtpCommandException { ErrorCode: SmtpErrorCode.MessageNotAccepted } => SendOutcome.Permanent("message_rejected"),
+            SmtpCommandException command when (int)command.StatusCode is >= 500 and < 600 => SendOutcome.Interrupted(SendOutcome.Permanent("message_rejected")), // a refused DATA
             _ => SendOutcome.Transient("submission_interrupted", definitelyNotAccepted: !recipientAccepted),
         },
     };

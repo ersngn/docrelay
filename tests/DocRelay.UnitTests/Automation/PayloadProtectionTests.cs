@@ -121,16 +121,27 @@ public sealed class PayloadProtectionTests : IDisposable
         Assert.Single(KeyFiles(keys));
     }
 
+    /// <summary>ADR-015 A8.5: a key that has ended or was revoked does not count, on either side, also when an older one is left: the framework would fall back to that one, ended or not.</summary>
     [Theory]
-    [InlineData(-91, -1, false)] // expired after its ninety days
-    [InlineData(-1, 30, true)]   // revoked
-    public void An_expired_or_revoked_key_is_not_usable(int activated, int expires, bool revoked)
+    [InlineData("ended")]
+    [InlineData("revoked")]
+    [InlineData("ended, ended")]
+    [InlineData("ended, revoked")]
+    public void A_ring_without_a_current_key_is_not_usable(string ring)
     {
         var keys = _ring.Directory_("keys");
-        NotificationRing.AddKey(keys, TimeSpan.FromDays(activated), TimeSpan.FromDays(expires), revoked);
+        var (days, step) = (-91 * ring.Split(',').Length, 90);
+        foreach (var key in ring.Split(", "))
+        {
+            NotificationRing.AddKey(keys, TimeSpan.FromDays(days), TimeSpan.FromDays(key == "revoked" ? 30 : days + step), key == "revoked");
+            days += step;
+        }
 
         Assert.Null(_ring.Producer(keys, "false").TryProtect(_binding, _content));
         Assert.Equal(NotificationKeyDirectory.Unusable, _ring.Reader(keys).NotReadyReason());
+
+        Assert.NotNull(_ring.Producer(keys).TryProtect(_binding, _content)); // the designated instance creates a current one
+        Assert.Null(_ring.Reader(keys).NotReadyReason());
     }
 
     /// <summary>The API's host stamps a new key with its own clock. A Worker whose clock is a little behind can use the key at once: a comparison with its own clock would keep the email
@@ -189,17 +200,17 @@ public sealed class PayloadProtectionTests : IDisposable
         Assert.Empty(_ring.Log.Events);
     }
 
-    /// <summary>The ring's only key ends while the reader holds it. For a moment the framework then fails for every payload and afterwards goes on from memory. A failure of the ring says
-    /// nothing about the payload, which must not be thrown away as invalid.</summary>
+    /// <summary>The ring's only key ends while both sides hold it. For a moment the framework then fails for every payload, and afterwards goes on from memory. A failure of the ring says nothing
+    /// about the payload, which must not be thrown away as invalid. Nothing new is encrypted with the ended key, and the designated instance creates the next one at its next invitation.</summary>
     [Fact]
-    public async Task A_key_that_ends_while_the_reader_holds_it_does_not_make_its_payload_invalid()
+    public async Task A_key_that_ends_while_it_is_in_use_loses_no_payload_and_protects_no_new_one()
     {
         var keys = _ring.Directory_("keys");
         var ends = TimeSpan.FromSeconds(3);
         NotificationRing.AddKey(keys, TimeSpan.FromDays(-90), ends);
         var ended = DateTimeOffset.UtcNow + ends;
-        var stored = NotificationRing.Stored(_ring.Producer(keys, "false").TryProtect(_binding, _content)!, _content, _binding);
-        var reader = _ring.Reader(keys);
+        var (reader, other, designated) = (_ring.Reader(keys), _ring.Producer(keys, "false"), _ring.Producer(keys));
+        var stored = NotificationRing.Stored(other.TryProtect(_binding, _content)!, _content, _binding);
         var seen = new HashSet<PayloadReadingStatus>();
         while (DateTimeOffset.UtcNow < ended.AddSeconds(1)) // the framework reads the real clock
         {
@@ -208,16 +219,55 @@ public sealed class PayloadProtectionTests : IDisposable
         }
 
         Assert.DoesNotContain(PayloadReadingStatus.Invalid, seen);
-        Assert.Empty(_ring.Log.Events);
+        Assert.Null(other.TryProtect(_binding, _content));
         _ring.Clock.Advance(TimeSpan.FromMinutes(1));
         Assert.Equal(NotificationKeyDirectory.Unusable, reader.NotReadyReason());
 
-        NotificationRing.AddKey(keys, TimeSpan.Zero, TimeSpan.FromDays(90)); // the designated instance creates the next one
-        Assert.Equal(PayloadReadingStatus.Read, reader.Read(stored).Status);
+        Assert.NotNull(designated.TryProtect(_binding, _content));
+        Assert.Equal(2, KeyFiles(keys).Length);
+        Assert.Equal(PayloadReadingStatus.Read, reader.Read(stored).Status); // the old key stays needed, and is still there
+        Assert.NotNull(other.TryProtect(_binding, _content));
     }
 
-    /// <summary>F12: the framework keeps its keys in memory for a day. When the directory, or the key in it, is gone, the next invitation is refused all the same: nobody else could read it,
-    /// and the framework would later create the directory again with a ring that the Worker does not share.</summary>
+    /// <summary>The framework keeps its keys in memory for a day, and the API must not: a payload made with a key that has been revoked meanwhile could be read by nobody. A running API looks at the
+    /// directory again after a minute, like the Worker.</summary>
+    [Fact]
+    public void A_running_producer_leaves_a_revoked_key_within_a_minute()
+    {
+        var keys = _ring.Directory_("keys");
+        var producer = _ring.Producer(keys, "false");
+        NotificationRing.AddKey(keys, TimeSpan.FromDays(-2), TimeSpan.FromDays(30));
+        Assert.NotNull(producer.TryProtect(_binding, _content));
+        NotificationRing.RevokeKeys(keys);
+        _ring.Clock.Advance(TimeSpan.FromMinutes(1));
+        Assert.Null(producer.TryProtect(_binding, _content));
+
+        NotificationRing.AddKey(keys, TimeSpan.FromDays(-1), TimeSpan.FromDays(30));
+
+        var payload = producer.TryProtect(_binding, _content)!;
+        Assert.Equal(PayloadReadingStatus.Read, _ring.Reader(keys).Read(NotificationRing.Stored(payload, _content, _binding)).Status);
+    }
+
+    /// <summary>The same for a file that is damaged while the API runs: the Worker's lane is closed by then, and the caller is told.</summary>
+    [Fact]
+    public void A_running_producer_notices_a_damaged_ring_within_a_minute()
+    {
+        var keys = _ring.Directory_("keys");
+        var producer = _ring.Producer(keys);
+        Assert.NotNull(producer.TryProtect(_binding, _content));
+        File.WriteAllText(Path.Combine(keys, "key-damaged.xml"), "");
+        Assert.NotNull(producer.TryProtect(_binding, _content)); // the key in use is still good
+        _ring.Clock.Advance(TimeSpan.FromMinutes(1));
+
+        Assert.Null(producer.TryProtect(_binding, _content));
+
+        File.Delete(Path.Combine(keys, "key-damaged.xml"));
+        Assert.NotNull(producer.TryProtect(_binding, _content));
+        Assert.Single(KeyFiles(keys));
+    }
+
+    /// <summary>F12: when the directory, or the key in it, is gone, the next invitations are refused, on the designated instance too: nobody else could read them, and a new key would start a ring
+    /// that the Worker does not share. When the files are back, it goes on without a restart.</summary>
     [Theory]
     [InlineData(true, NotificationKeyDirectory.Missing)]
     [InlineData(false, NotificationKeyDirectory.Unusable)]
@@ -226,17 +276,31 @@ public sealed class PayloadProtectionTests : IDisposable
         var keys = _ring.Directory_("keys");
         var producer = _ring.Producer(keys);
         Assert.NotNull(producer.TryProtect(_binding, _content));
-        Directory.Delete(keys, recursive: true);
+        var volume = _ring.Path_("volume");
+        Directory.Move(keys, volume);
         if (!directoryToo)
         {
             Directory.CreateDirectory(keys); // an unmounted volume leaves an empty directory
         }
 
-        Assert.Null(producer.TryProtect(_binding, _content));
+        for (var call = 1; call <= 3; call++)
+        {
+            Assert.Null(producer.TryProtect(_binding, _content));
+            _ring.Clock.Advance(TimeSpan.FromMinutes(1));
+        }
 
         Assert.Equal($"Invitation emails cannot be queued: {reason}", Assert.Single(_ring.Log.Events).Text);
         Assert.Equal(!directoryToo, Directory.Exists(keys));
         Assert.Empty(directoryToo ? [] : KeyFiles(keys));
+
+        if (!directoryToo)
+        {
+            Directory.Delete(keys);
+        }
+
+        Directory.Move(volume, keys);
+        Assert.NotNull(producer.TryProtect(_binding, _content));
+        Assert.Single(KeyFiles(keys));
     }
 
     /// <summary>T33: the Worker's reader never creates a key, although its own configuration asks for it here.</summary>
