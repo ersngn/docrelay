@@ -34,7 +34,7 @@ workspace-bootstrap design required by ADR-013. It covers:
 - validated amendment tracking in `docs/backlog/amendment_progress.json`;
 - amendments A1 to A13 at the end of the ADR. The latest, **Amendment A13** (2026-12-23, N01): an email sender says what was definitely
   not accepted, and suppression, bounce webhooks and sender identity move from N01 to N03 and V05. Its implementation extension (A13.4) and three
-  mandatory gates before any real invitation email (A13.5) are the owner's decisions on PR #110.
+  mandatory gates before production or any real recipient (A13.5) are the owner's decisions on PR #110.
 
 ADR-016 (**Accepted** by the owner 2026-11-29, revision 3) defines the global
 `messaging.dispatch_queue` and the dedicated `docrelay_scheduler` role. It covers:

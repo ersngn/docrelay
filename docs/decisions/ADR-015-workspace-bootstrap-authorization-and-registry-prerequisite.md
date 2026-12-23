@@ -2015,18 +2015,19 @@ webhook belong to N03, per-workspace sender identity to V05. An immediate 5xx fo
 covers exactly these two points:
 - After the final 250 the SMTP adapter waits at most 5 seconds for the answer to QUIT, whatever `Email:Smtp:TimeoutSeconds` is. The outcome is
   already accepted by then. This applies to Identity's relay too.
-- Two definite answers have always been reported as interruptions: 530 (authentication required) to any command, and a 5xx to DATA. They stay
-  that for Identity's relay, whose behaviour does not change. The exact answer is passed on beside the outcome (`SendOutcome.Answer`), and tenant
-  notifications use it: `auth_failed` with the server unavailable, and `message_rejected`, permanent.
+- Two definite answers have always been reported as interruptions: 530 (authentication required) to a command of the submission, and a 5xx to
+  DATA. They stay that for Identity's relay. The exact answer is passed on beside the outcome (`SendOutcome.Answer`), and tenant notifications use it:
+  `auth_failed` with the server unavailable, and `message_rejected`, permanent. Both carry the mark of A13.1, because the server refused the message.
 
-The scope of the shared sender does not grow beyond that, and Identity's relay keeps its outcomes and its behaviour. A change to either needs its own decision.
+The scope of the shared sender does not grow beyond that. The outcomes of Identity's relay do not change, and the QUIT limit is the only part that reaches it. Any
+further change to either needs its own decision.
 
 **A13.5 Mandatory gates (owner, 2026-12-23).** Before production or any real recipient of an invitation email:
 1. durable recovery and verification of failed secret-expiry jobs;
 2. monitoring and alerting for retained expired ciphertext;
-3. procedures for the rotation, availability and revocation of the notification keys (A8.5). Revoking a key does not act at once: the API and the Worker each go on with
-   the ring in memory for up to a minute (N01 evidence §14.11).
+3. key rotation, key availability and revocation procedures (A8.5).
 
+Revoking a key of the notification ring does not act at once: the API and the Worker each go on with the ring in memory for up to a minute (N01 evidence §14.11).
 Live invitation email stays unauthorized.
 
 **Tests:** `EmailSenderContractTests` assert the mark on every outcome; a future adapter must pass them (§8).
