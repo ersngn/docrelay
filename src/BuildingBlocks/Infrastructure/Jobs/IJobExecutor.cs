@@ -8,7 +8,8 @@ namespace DocRelay.BuildingBlocks.Infrastructure.Jobs;
 /// database, and reports anything but a definite answer as <see cref="ExternalStepResult.Unknown"/>. An exception counts as unknown.
 /// <para>The token carries the type's time limit. A call that has not returned after the limit and
 /// <see cref="JobRuntimeOptions.ExecutionGrace"/> is recorded as unknown while it still runs, and the lane goes on: a later call, for
-/// another job, can then overlap with it, so whatever executors share must be safe for concurrent use.</para>
+/// another job, can then overlap with it. Disposing the executor's scope never delays the result either, so it can run beside the
+/// recording and the next call. Whatever executors share must therefore be safe for concurrent use.</para>
 /// </summary>
 public interface IJobExecutor
 {

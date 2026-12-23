@@ -224,19 +224,27 @@ public sealed class ExternalStepTests(PostgresFixture fixture) : IAsyncLifetime
 
         Assert.Equal("sent [1:sent]", await _k.ItemAsync(item));
         Assert.Equal("succeeded/- pointer succeeded after 1", await _k.JobAsync(job));
+        await UntilAsync(() => _k.Logs.Of(46003).Any()); // disposal runs beside the recording; its exception text must not be logged
         _k.AssertNothingLeaked();
     }
 
     [Fact]
     public async Task T11_a_result_is_neither_changed_nor_delayed_by_a_scope_that_never_finishes_disposing()
     {
-        var (item, _) = await _k.ScheduleAsync();
+        await using var k = await ExternalJobKit.CreateAsync(db, options: new JobRuntimeOptions { ExecutionGrace = TimeSpan.FromMilliseconds(300) });
         var never = new TaskCompletionSource();
-        _k.Probe.OnExecutorDispose = () => never.Task;
+        k.Probe.OnExecutorDispose = () => never.Task;
+        var accepted = await k.ScheduleAsync();
+        Assert.Equal(JobStepOutcome.Succeeded, (await k.RunEmailAsync().WaitAsync(TimeSpan.FromSeconds(15), Ct))!.Outcome);
+        Assert.Equal("sent [1:sent]", await k.ItemAsync(accepted.Item));
+        await UntilAsync(() => k.Logs.Of(46011).Any()); // the stuck scope is not silent
 
-        Assert.Equal(JobStepOutcome.Succeeded, (await _k.RunEmailAsync().WaitAsync(TimeSpan.FromSeconds(15), Ct))!.Outcome);
-
-        Assert.Equal("sent [1:sent]", await _k.ItemAsync(item));
+        // The same for a call that failed: its answer does not wait for the disposal either, so it is not reported as overdue.
+        k.Probe.Provider = static _ => throw new InvalidOperationException("the connection broke");
+        var failed = await k.ScheduleAsync();
+        Assert.Equal(JobStepOutcome.Dead, (await k.RunEmailAsync().WaitAsync(TimeSpan.FromSeconds(15), Ct))!.Outcome);
+        Assert.Equal("unknown [1:unknown]", await k.ItemAsync(failed.Item));
+        Assert.Empty(k.Logs.Of(46007));
         never.SetResult();
     }
 

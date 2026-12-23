@@ -117,7 +117,14 @@ public sealed class JobLaneHostTests(PostgresFixture fixture) : IAsyncLifetime
 
             _k.Probe.GateClosed = null;
             await UntilJobAsync(email.Job, "succeeded");
-            Assert.Single(logs.Of(46102));
+            var deadline = DateTime.UtcNow.AddSeconds(15); // the loop writes the event after the cycle that ran the job has returned
+            while (!logs.Of(46102).Any())
+            {
+                Assert.True(DateTime.UtcNow < deadline, "the opened lane was never logged");
+                await Task.Delay(20, Ct);
+            }
+
+            Assert.Single(logs.Of(46101));
         }
         finally
         {

@@ -516,8 +516,9 @@ The existing rules keep catching `TO PUBLIC` reachability and PUBLIC grants (W00
   - An executor that cannot be created never called the provider: a definite result, and the lane pauses. An executor that
     ignores its time limit is no longer waited for after `JobRuntimeOptions.ExecutionGrace` (30 s); its outcome is unknown.
     **Residual:** that abandoned call is still the only one for its job, but it may still reach the provider, it can overlap
-    with a later job's call, and it keeps its decrypted input in memory until it ends. Event 46007 (Error) without a later 46008
-    for the same job means: restart the Worker.
+    with a later job's call, and it keeps its decrypted input in memory until it ends. The same holds for the memory and
+    connections of an executor whose disposal does not end after its result. Event 46007 (Error) without a later 46008 for the
+    same job, and event 46011 (Error), mean: restart the Worker.
   - A type with an external step cannot be declared for the `default` lane, and its lane needs exactly one gate.
   - Migration `20261223101643_MessagingJobLanes`. Its rollback refuses while a pointer outside the `default` lane is open.
 - **Deployment:** stop the old Worker before the new API and Worker start. An older Worker ignores the lane; from the first
