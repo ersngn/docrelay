@@ -152,6 +152,13 @@ public sealed partial class JobOrchestrator(IServiceScopeFactory scopes, Dispatc
             throw;
         }
 
+        if (outcome is { IsSuccess: true, Value.DeadJobType: { } type } && jobTypes.DatabaseHandlerOf(type) is not null)
+        {
+            // A dead email is an ordinary outcome that its module records; a module's database-only job has nobody else to tell (N01: an
+            // expiry that did not happen leaves an encrypted payload behind).
+            LogDatabaseJobDead(_logger, pointer.JobId, type, code);
+        }
+
         if (!outcome.IsSuccess || !await CompleteQueueAsync(pointer, outcome.Value.Status, cancellationToken).ConfigureAwait(false))
         {
             return Report(pointer, JobStepOutcome.Abandoned);
@@ -517,6 +524,9 @@ public sealed partial class JobOrchestrator(IServiceScopeFactory scopes, Dispatc
 
     [LoggerMessage(EventId = 46010, Level = LogLevel.Error, Message = "Job {JobId}: the executor of attempt {Attempt} could not be created ({ErrorType}); the provider was not called")]
     private static partial void LogExecutorNotCreated(ILogger logger, Guid jobId, int attempt, string errorType);
+
+    [LoggerMessage(EventId = 46012, Level = LogLevel.Error, Message = "Job {JobId} of type {JobType} ended dead ({Code}); its effect did not happen and is not tried again")]
+    private static partial void LogDatabaseJobDead(ILogger logger, Guid jobId, string jobType, string code);
 
     [LoggerMessage(EventId = 46011, Level = LogLevel.Error, Message = "Job {JobId}: attempt {Attempt} has its result, but the executor's scope does not end; it keeps its input and connections until the Worker restarts")]
     private static partial void LogScopeStuck(ILogger logger, Guid jobId, int attempt);

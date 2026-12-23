@@ -1,0 +1,2 @@
+GRANT SELECT, INSERT ("id", "workspace_id", "collection_id", "kind", "delivery_address", "locale", "status", "dedup_key", "protected_payload", "payload_expires_at", "last_error_code"), UPDATE ("status", "protected_payload", "last_error_code", "sent_at") ON TABLE "automation"."notifications" TO "docrelay_app";
+GRANT SELECT, INSERT ("id", "workspace_id", "notification_id", "attempt_no", "provider", "provider_message_id", "status", "error_code", "finished_at"), UPDATE ("status", "error_code", "finished_at") ON TABLE "automation"."delivery_attempts" TO "docrelay_app";

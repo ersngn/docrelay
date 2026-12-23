@@ -126,6 +126,9 @@ public sealed record CompleteJobOutcome(CompleteJobResult Result, JobStatus Stat
 {
     /// <summary>The effective result the module recorded (job types with an external step only); it can differ from the one passed in.</summary>
     public ExternalStepResult? Recorded { get; init; }
+
+    /// <summary>The type of a job that this command finalized as dead; null otherwise.</summary>
+    public string? DeadJobType { get; init; }
 }
 
 /// <summary>

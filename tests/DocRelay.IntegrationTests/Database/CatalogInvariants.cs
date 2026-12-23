@@ -839,6 +839,21 @@ internal static class CatalogInvariants
                 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
                 WHERE n.nspname = $1
                 """)));
+        // N01 (design §4.3; T19, S11): the notifications and delivery attempts, their canonical policies and exact column grants; no trigger, no function.
+        violations.AddRange(await StructureViolationsAsync(connection, transaction, AutomationCatalogExpectation.Schema,
+            AutomationCatalogExpectation.Columns, AutomationCatalogExpectation.Constraints, AutomationCatalogExpectation.Indexes));
+        violations.AddRange(await AccessViolationsAsync(connection, transaction, AutomationCatalogExpectation.Schema,
+            AutomationCatalogExpectation.Policies, AutomationCatalogExpectation.TableGrants, AutomationCatalogExpectation.ColumnGrants));
+        violations.AddRange(Diff(AutomationCatalogExpectation.Schema, "trigger", AutomationCatalogExpectation.Triggers,
+            await ReadStringsAsync(connection, transaction, AutomationCatalogExpectation.Schema, """
+                SELECT c.relname || '|' || pg_get_triggerdef(g.oid) || '|' || g.tgenabled::text
+                FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = $1 AND NOT g.tgisinternal
+                """)));
+        violations.AddRange(Diff(AutomationCatalogExpectation.Schema, "function", AutomationCatalogExpectation.Functions,
+            await ReadStringsAsync(connection, transaction, AutomationCatalogExpectation.Schema, """
+                SELECT p.proname || '|' || p.prosecdef::text FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1
+                """)));
         violations.AddRange(await StructureViolationsAsync(connection, transaction, WorkspaceCatalogExpectation.Schema,
             WorkspaceCatalogExpectation.Columns, WorkspaceCatalogExpectation.Constraints, WorkspaceCatalogExpectation.Indexes));
         violations.AddRange(await AccessViolationsAsync(connection, transaction, WorkspaceCatalogExpectation.Schema,

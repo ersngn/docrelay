@@ -55,7 +55,7 @@ public sealed class JobLaneHostTests(PostgresFixture fixture) : IAsyncLifetime
         builder.Services.AddSingleton(_k.Probe);
         builder.Services.AddModuleJobType(ProbeJobs.Send).AddModuleJobType(ProbeJobs.Note);
         builder.Services.AddExternalJob<ProbeSendHandler, ProbeExecutor>(ProbeJobs.Send).AddDatabaseJob<ProbeNoteHandler>(ProbeJobs.Note);
-        builder.Services.AddJobLaneGate<ProbeGate>(JobLane.Email);
+        builder.Services.ReplaceEmailGate<ProbeGate>();
         if (reached is not null)
         {
             var lanes = builder.Services.Single(static d => d.ServiceType == typeof(IHostedService) && d.ImplementationType?.Name == "JobLaneService");

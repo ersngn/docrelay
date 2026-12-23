@@ -1,19 +1,25 @@
+using DocRelay.Automation.Infrastructure;
 using DocRelay.BuildingBlocks.Application.Pagination;
 using DocRelay.BuildingBlocks.Infrastructure.Cqrs;
 using DocRelay.BuildingBlocks.Infrastructure.Jobs;
 using DocRelay.BuildingBlocks.Infrastructure.Modules;
 using DocRelay.BuildingBlocks.Infrastructure.Persistence;
+using DocRelay.Identity.Infrastructure.Outbound;
 using DocRelay.Identity.Infrastructure.Outbound.Delivery;
 
 namespace DocRelay.Worker;
 
 /// <summary>
 /// Composition root for the background host: module composition, the CQRS pipeline, the messaging building
-/// block, the job runtime (F04, ADR-016) and the Identity email relay (I01-T04). It is the only host that registers the
-/// System worker actor.
+/// block, the job runtime (F04, ADR-016), the Identity email relay (I01-T04) and the delivery of invitation emails (N01). It is the only host that
+/// registers the System worker actor.
 /// </summary>
 public static class WorkerHost
 {
+    /// <summary>The API's session ring. The Worker does not use it and cannot reference the Endpoints building block; it only refuses to take it for the
+    /// notification ring when the setting is present here too.</summary>
+    private const string ApiKeyDirectorySetting = "Api:DataProtection:KeyDirectory";
+
     public static IReadOnlyList<IModule> Modules { get; } =
     [
         new Identity.Infrastructure.IdentityModule(),
@@ -59,6 +65,10 @@ public static class WorkerHost
         // connection, the relay settings and the API's key ring are all present and valid.
         builder.Services.AddIdentityEmailRelay(builder.Configuration, builder.Environment.EnvironmentName);
         builder.Services.AddHostedService<IdentityEmailRelayService>();
+        // Invitation emails (N01): the send and expiry jobs and the gate of the email lane, closed until the switch, SMTP, the recipient origin and the
+        // notification key ring are all in order.
+        builder.Services.AddInvitationDelivery(builder.Configuration, builder.Environment.EnvironmentName,
+            builder.Configuration[$"{OutboundProtectionOptions.SectionName}:{nameof(OutboundProtectionOptions.KeyDirectory)}"], builder.Configuration[ApiKeyDirectorySetting]);
 
         return builder;
     }

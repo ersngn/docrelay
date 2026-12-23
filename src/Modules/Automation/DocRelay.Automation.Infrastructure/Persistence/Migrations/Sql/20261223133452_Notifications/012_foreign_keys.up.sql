@@ -1,0 +1,3 @@
+ALTER TABLE "automation"."notifications" ADD CONSTRAINT "fk_automation_notifications_workspace" FOREIGN KEY ("workspace_id") REFERENCES "workspace"."workspaces" ("id") ON DELETE RESTRICT;
+ALTER TABLE "automation"."delivery_attempts" ADD CONSTRAINT "fk_automation_delivery_attempts_workspace" FOREIGN KEY ("workspace_id") REFERENCES "workspace"."workspaces" ("id") ON DELETE RESTRICT;
+ALTER TABLE "automation"."delivery_attempts" ADD CONSTRAINT "fk_automation_delivery_attempts_notification_id" FOREIGN KEY ("workspace_id", "notification_id") REFERENCES "automation"."notifications" ("workspace_id", "id") ON DELETE RESTRICT;

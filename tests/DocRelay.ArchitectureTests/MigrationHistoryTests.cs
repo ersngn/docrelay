@@ -59,6 +59,8 @@ public sealed class MigrationHistoryTests
         ["DocRelay.Billing.Infrastructure.Persistence.Migrations.BillingTrialsAndUsage"] = "ad22bf9ddc51400014796de55f34759942abe746dc2567a8946e1abe849979ef",
         // N01 (design §4.6, ADR-016 Amendment A2): the dispatch queue lane, its CHECK, index and column grants (frozen scripts, up and down).
         ["DocRelay.BuildingBlocks.Infrastructure.Messaging.Migrations.MessagingJobLanes"] = "8d01b3e70d4dafdca7348d5a4d911fb22f296ed7824e8f4aec5fea7042388b2b",
+        // N01 (design §4.3): the notifications and their delivery attempts, with the frozen RLS, grant and foreign-key scripts.
+        ["DocRelay.Automation.Infrastructure.Persistence.Migrations.Notifications"] = "4cf886247fc3e74de50f2be39ee9496de20d89120a31a071b3d6fc44ae83a00a",
     };
 
     private static readonly List<Type> Migrations = IlCalls.DocRelayAssemblies().SelectMany(static a => a.GetTypes())
@@ -99,6 +101,7 @@ public sealed class MigrationHistoryTests
             "20261220074059_BillingTrialsAndUsage",
             "20261220190642_IdentityMfa", "20261221134312_AuditEvents", "20261221134432_MessagingCatchUpAccess",
             "20261223101643_MessagingJobLanes",
+            "20261223133452_Notifications",
         ], ids);
     }
 

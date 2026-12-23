@@ -1,6 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <!-- Data Protection for the notification payloads comes from the shared framework; no NuGet package is added (N01 design §4.4). -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../DocRelay.Automation.Application/DocRelay.Automation.Application.csproj" />
     <ProjectReference Include="../../../BuildingBlocks/Infrastructure/DocRelay.BuildingBlocks.Infrastructure.csproj" />
   </ItemGroup>
@@ -10,6 +15,13 @@
          OS-independent, Automation/Migrations/{migration id}/{script}. -->
     <EmbeddedResource Include="Persistence/Migrations/Sql/20261128213524_InitialSchema/*.sql"
                       LogicalName="Automation/Migrations/20261128213524_InitialSchema/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Persistence/Migrations/Sql/20261223133452_Notifications/*.sql"
+                      LogicalName="Automation/Migrations/20261223133452_Notifications/%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="DocRelay.IntegrationTests" />
+    <InternalsVisibleTo Include="DocRelay.UnitTests" />
   </ItemGroup>
 
 </Project>

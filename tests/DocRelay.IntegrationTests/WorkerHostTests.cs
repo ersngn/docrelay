@@ -1,3 +1,4 @@
+using DocRelay.Automation.Infrastructure.Delivery;
 using DocRelay.BuildingBlocks.Application.Jobs;
 using DocRelay.BuildingBlocks.Infrastructure.Jobs;
 using DocRelay.Worker;
@@ -25,7 +26,7 @@ public sealed class WorkerHostTests
     }
 
     /// <summary>T24 (N01 design §10, ADR-016 §8 Amendment A2): a declared job type without a handler stops the start, before any loop
-    /// runs; complete registrations start, also while their lane's gate is closed.</summary>
+    /// runs; complete registrations start, also while the email lane's own gate is closed (its switch is off by default).</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -36,7 +37,7 @@ public sealed class WorkerHostTests
         builder.Services.AddModuleJobType(Messaging.ProbeJobs.Note);
         if (complete)
         {
-            builder.Services.AddDatabaseJob<UnusedJob>(Messaging.ProbeJobs.Note).AddJobLaneGate<ClosedGate>(JobLane.Email);
+            builder.Services.AddDatabaseJob<UnusedJob>(Messaging.ProbeJobs.Note);
         }
 
         using var host = builder.Build();
@@ -45,6 +46,8 @@ public sealed class WorkerHostTests
         if (complete)
         {
             Assert.Null(error);
+            Assert.Equal([JobLane.Email], host.Services.GetRequiredService<JobTypeRegistry>().GatedLanes);
+            Assert.Equal("Automation:EmailDelivery:Enabled (off)", host.Services.GetRequiredService<InvitationEmailGate>().ClosedReason());
             await host.StopAsync(TestContext.Current.CancellationToken);
         }
         else
@@ -57,11 +60,6 @@ public sealed class WorkerHostTests
     {
         public Task<BuildingBlocks.Application.Results.Result<bool>> ApplyAsync(BuildingBlocks.Infrastructure.Messaging.JobRow job, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
-    }
-
-    private sealed class ClosedGate : IJobLaneGate
-    {
-        public string? ClosedReason() => "Probe:Enabled";
     }
 
     [Fact]
