@@ -18,6 +18,10 @@ internal static class ProbeJobs
     public static readonly ModuleJobType SendOnce = new("probe.send_once", JobLane.Email, ExternalOutcomePolicy.DeadLetterOnAmbiguous,
         maxAttempts: 1, retryBase: TimeSpan.Zero, retryCap: TimeSpan.Zero, executionBudget: TimeSpan.FromSeconds(20));
 
+    /// <summary>A provider call of at most a quarter of a second.</summary>
+    public static readonly ModuleJobType SendBriefly = new("probe.send_briefly", JobLane.Email, ExternalOutcomePolicy.DeadLetterOnAmbiguous,
+        maxAttempts: 8, retryBase: TimeSpan.Zero, retryCap: TimeSpan.Zero, executionBudget: TimeSpan.FromMilliseconds(250));
+
     /// <summary>A module's database-only job in the default lane.</summary>
     public static readonly ModuleJobType Note = new("probe.note", JobLane.Default, ExternalOutcomePolicy.None);
 }
@@ -51,6 +55,8 @@ internal sealed class ExternalProbe
 
     public bool ThrowOnExecutorDispose { get; set; }
 
+    public bool ThrowOnExecutorCreate { get; set; }
+
     public string? GateClosed { get; set; }
 
     public async Task<ExternalStepResult> CallAsync(ProbeInput input, CancellationToken cancellationToken)
@@ -77,8 +83,19 @@ internal sealed class ProbeGate(ExternalProbe probe) : IJobLaneGate
     public string? ClosedReason() => probe.GateClosed;
 }
 
-internal sealed class ProbeExecutor(ExternalProbe probe) : IJobExecutor, IDisposable
+internal sealed class ProbeExecutor : IJobExecutor, IDisposable
 {
+    private readonly ExternalProbe probe;
+
+    public ProbeExecutor(ExternalProbe probe)
+    {
+        this.probe = probe;
+        if (probe.ThrowOnExecutorCreate)
+        {
+            throw new InvalidOperationException($"no trust anchor for {ExternalProbe.Secret}");
+        }
+    }
+
     public Task<ExternalStepResult> ExecuteAsync(ExternalStepInput input, CancellationToken cancellationToken) => probe.CallAsync((ProbeInput)input, cancellationToken);
 
     public void Dispose()
@@ -156,12 +173,8 @@ internal sealed class ProbeSendHandler(ProbeDbContext probe, ExternalProbe scrip
 }
 
 /// <summary>The database-only job: one child row per run.</summary>
-internal sealed class ProbeNoteHandler(ProbeDbContext probe) : IJobTypeHandler
+internal sealed class ProbeNoteHandler(ProbeDbContext probe) : IDatabaseJobHandler
 {
-    public string JobType => ProbeJobs.Note.Name;
-
-    public ExternalOutcomePolicy ExternalOutcomePolicy => ExternalOutcomePolicy.None;
-
     public Task<Result<bool>> ApplyAsync(JobRow job, CancellationToken cancellationToken) =>
         probe.ExecuteInTenantTransactionAsync<Result<bool>>(async ct =>
         {

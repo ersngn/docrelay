@@ -227,7 +227,108 @@ public sealed class ExternalStepTests(PostgresFixture fixture) : IAsyncLifetime
         _k.AssertNothingLeaked();
     }
 
+    [Fact]
+    public async Task T11_an_executor_that_cannot_be_created_never_called_the_provider_and_the_attempt_is_retried()
+    {
+        var (item, job) = await _k.ScheduleAsync();
+        _k.Probe.ThrowOnExecutorCreate = true;
+
+        var step = await _k.RunEmailAsync();
+
+        Assert.Equal((JobStepOutcome.Retried, true), (step!.Outcome, step.ProviderResult!.ProviderUnavailable)); // the lane pauses
+        Assert.Equal(("queued [1:failed]", 0), (await _k.ItemAsync(item), _k.Probe.Calls));
+        Assert.Equal("failed/handler_failed pointer queued after 1", await _k.JobAsync(job));
+        _k.AssertNothingLeaked();
+    }
+
+    /// <summary>The step's own time limit: a call that honours it, and one that ignores it. Neither holds the lane, and both are unknown.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task T27_a_call_beyond_its_time_limit_is_unknown_and_does_not_hold_the_lane(bool honoursItsToken)
+    {
+        await using var k = await ExternalJobKit.CreateAsync(db, options: new JobRuntimeOptions { ExecutionGrace = TimeSpan.FromMilliseconds(300) });
+        var (item, job) = await k.ScheduleAsync(ProbeJobs.SendBriefly);
+        var release = new TaskCompletionSource<ExternalStepResult>();
+        k.Probe.Provider = ct => honoursItsToken ? release.Task.WaitAsync(ct) : release.Task;
+
+        var step = await k.RunEmailAsync().WaitAsync(TimeSpan.FromSeconds(20), Ct);
+
+        Assert.Equal((JobStepOutcome.Dead, ExternalStepResultKind.Unknown), (step!.Outcome, step.ProviderResult!.Kind));
+        Assert.Equal("unknown [1:unknown]", await k.ItemAsync(item));
+        Assert.Equal("dead/outcome_unknown pointer dead after 1", await k.JobAsync(job));
+        Assert.Equal(honoursItsToken ? 0 : 1, k.Logs.Of(46007).Count(e => e.Level == LogLevel.Error));
+
+        release.SetResult(ExternalStepResult.Accepted); // far too late
+        if (!honoursItsToken)
+        {
+            await UntilAsync(() => k.Logs.Of(46008).Any());
+        }
+
+        Assert.Equal("unknown [1:unknown]", await k.ItemAsync(item));
+        Assert.Equal(1, k.Probe.Calls);
+    }
+
     // ---------- T12: recording ----------
+
+    /// <summary>Owner clarification and INV-1, enforced by the runtime itself: whatever a module's recording returns, a possibly
+    /// accepted step never goes back to the queue.</summary>
+    [Theory]
+    [InlineData(ExternalStepResultKind.Unknown)]
+    [InlineData(ExternalStepResultKind.Accepted)]
+    public async Task A_recording_that_would_requeue_a_possibly_accepted_step_is_refused_and_nothing_is_sent_again(ExternalStepResultKind kind)
+    {
+        var (item, job) = await _k.ScheduleAsync();
+        _k.Probe.Provider = _ => Task.FromResult(kind == ExternalStepResultKind.Accepted ? ExternalStepResult.Accepted : ExternalStepResult.Unknown);
+        _k.Probe.RecordAs = ExternalStepResult.NotAccepted("wrong_module_code");
+
+        Assert.Equal(JobStepOutcome.Abandoned, (await _k.RunEmailAsync())!.Outcome);
+        Assert.Equal("sending [1:sending]", await _k.ItemAsync(item)); // rolled back: the marker stays open
+        Assert.Equal("running/- pointer running after 1", await _k.JobAsync(job));
+
+        _k.Probe.RecordAs = null;
+        await _k.ExpireLeasesAsync();
+        Assert.Equal(JobStepOutcome.Dead, (await _k.RunEmailAsync())!.Outcome);
+        Assert.Equal("unknown [1:unknown]", await _k.ItemAsync(item));
+        Assert.Equal(1, _k.Probe.Calls);
+    }
+
+    /// <summary>The recording committed, only the queue update failed: the queue update alone is repeated, so the requested delay holds.</summary>
+    [Fact]
+    public async Task T12_a_failed_queue_update_after_the_recording_is_repeated_alone_and_keeps_the_delay()
+    {
+        var options = new JobRuntimeOptions();
+        await using var k = await ExternalJobKit.CreateAsync(db, options: options);
+        options.RecordingRetryDelays = new HookedDelays(2, () => k.H.AdminExecAsync("GRANT UPDATE (available_at) ON messaging.dispatch_queue TO docrelay_scheduler").GetAwaiter().GetResult());
+        var (item, job) = await k.ScheduleAsync();
+        k.Probe.EndWith = ExternalStepResult.NotAccepted("key_unavailable", minimumRetryDelay: TimeSpan.FromHours(2));
+        k.Probe.OnRecord = _ => k.H.AdminExecAsync("REVOKE UPDATE (available_at) ON messaging.dispatch_queue FROM docrelay_scheduler").GetAwaiter().GetResult();
+
+        Assert.Equal(JobStepOutcome.Retried, (await k.RunEmailAsync())!.Outcome);
+
+        Assert.Equal(("queued", 1), (await k.ItemAsync(item), k.Probe.Records));
+        Assert.Equal(1L, await k.H.AdminScalarAsync(
+            "SELECT count(*) FROM messaging.dispatch_queue WHERE job_id = $1 AND status = 'queued' AND available_at > now() + interval '119 minutes'", job));
+    }
+
+    /// <summary>The waits between recording tries; reading one runs the hook, exactly between two tries.</summary>
+    private sealed class HookedDelays(int count, Action onRead) : IReadOnlyList<TimeSpan>
+    {
+        public int Count => count;
+
+        public TimeSpan this[int index]
+        {
+            get
+            {
+                onRead();
+                return TimeSpan.Zero;
+            }
+        }
+
+        public IEnumerator<TimeSpan> GetEnumerator() => Enumerable.Repeat(TimeSpan.Zero, count).GetEnumerator();
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
 
     [Fact]
     public async Task T12_a_recording_that_fails_is_repeated_without_repeating_the_step()
@@ -315,7 +416,7 @@ public sealed class ExternalStepTests(PostgresFixture fixture) : IAsyncLifetime
     // ---------- T5 and T6, runtime part: a late result ----------
 
     [Fact]
-    public async Task T6_a_late_result_after_finalization_of_the_last_attempt_is_dropped_and_logged()
+    public async Task T6_a_late_result_after_finalization_of_the_last_attempt_is_dropped()
     {
         var (item, job) = await _k.ScheduleAsync(ProbeJobs.SendOnce);
         var release = new TaskCompletionSource();
@@ -333,8 +434,9 @@ public sealed class ExternalStepTests(PostgresFixture fixture) : IAsyncLifetime
         Assert.Equal("dead/outcome_unknown pointer dead after 1", await _k.JobAsync(job));
 
         release.SetResult();
-        await sending;
+        Assert.Equal(JobStepOutcome.Abandoned, (await sending)!.Outcome);
 
+        AssertDroppedAcceptance();
         Assert.Equal("unknown [1:unknown]", await _k.ItemAsync(item));
         Assert.Equal("dead/outcome_unknown pointer dead after 1", await _k.JobAsync(job));
         Assert.Equal(1, _k.Probe.Calls);
@@ -354,14 +456,23 @@ public sealed class ExternalStepTests(PostgresFixture fixture) : IAsyncLifetime
         var sending = _k.RunEmailAsync();
         await _k.UntilAsync("SELECT count(*) FROM tenancy_probe.children WHERE parent_id = $1", "the marker", item);
         await _k.ExpireLeasesAsync();
-        Assert.Equal(JobStepOutcome.Dead, (await _k.RunEmailAsync())!.Outcome); // the second claim finds the open marker
+        // The second claim finds the open marker. Bounded: a runtime that sent again would wait for the same release.
+        Assert.Equal(JobStepOutcome.Dead, (await _k.RunEmailAsync().WaitAsync(TimeSpan.FromSeconds(15), Ct))!.Outcome);
         Assert.Equal("unknown [1:unknown]", await _k.ItemAsync(item));
 
         release.SetResult();
         Assert.Equal(JobStepOutcome.Abandoned, (await sending)!.Outcome);
+        AssertDroppedAcceptance();
         Assert.Equal("unknown [1:unknown]", await _k.ItemAsync(item));
         Assert.Equal("dead/outcome_unknown pointer dead after 2", await _k.JobAsync(job));
         Assert.Equal(1, _k.Probe.Calls);
+    }
+
+    /// <summary>With the lease gone the recording is refused at authorization: the acceptance that could not be recorded is an Error event.</summary>
+    private void AssertDroppedAcceptance()
+    {
+        var dropped = Assert.Single(_k.Logs.Of(46004));
+        Assert.Equal(("Accepted", LogLevel.Error), (dropped.Fields["Result"], dropped.Level));
     }
 
     // ---------- T14 (ADR-016 Q27) ----------
@@ -506,6 +617,28 @@ public sealed class ExternalStepTests(PostgresFixture fixture) : IAsyncLifetime
         }
     }
 
+    // ---------- the lease under Prepare's lock ----------
+
+    [Fact]
+    public async Task A_lease_lost_while_the_marker_is_written_rolls_it_back_and_the_provider_is_not_called()
+    {
+        var leases = new ScriptedLeases();
+        await using var k = await ExternalJobKit.CreateAsync(db, leases: leases);
+        var (item, job) = await k.ScheduleAsync();
+        // Start: authorizer, then under the lock. Prepare: authorizer, then under the lock, after the marker was written.
+        leases.LoseOnCall.Add(leases.Calls + 4);
+        var markers = 0;
+        k.Probe.AfterMarker = () => markers++;
+
+        Assert.Equal(JobStepOutcome.Abandoned, (await k.RunEmailAsync())!.Outcome);
+
+        Assert.Equal((1, 0, 0), (markers, k.Probe.Calls, k.Probe.Records));
+        Assert.Equal("queued", await k.ItemAsync(item));
+        await k.ExpireLeasesAsync();
+        Assert.Equal(JobStepOutcome.Succeeded, (await k.RunEmailAsync())!.Outcome); // a definite state, not an unknown one
+        Assert.Equal("succeeded/- pointer succeeded after 2", await k.JobAsync(job));
+    }
+
     // ---------- T34: authorization ----------
 
     [Fact]
@@ -616,6 +749,20 @@ public sealed class ExternalStepTests(PostgresFixture fixture) : IAsyncLifetime
 
         Assert.Equal("dead/scope_mismatch pointer dead after 1", await _k.JobAsync(job));
         Assert.Equal(("failed", 0), (await _k.ItemAsync(item), _k.Probe.Calls));
+    }
+
+    /// <summary>The module closed its row earlier for its own reason (as the expiry job will): the exhausted job carries that reason.</summary>
+    [Fact]
+    public async Task An_exhausted_job_takes_the_definite_reason_the_module_already_stored()
+    {
+        var (_, job) = await _k.ScheduleAsync(ProbeJobs.SendOnce);
+        await _k.ClaimEmailAsync();
+        await _k.ExpireLeasesAsync();
+        _k.Probe.RecordAs = ExternalStepResult.Refused("expired", JobErrorCodes.Expired);
+
+        Assert.Equal(1, (await _k.H.Orchestrator.RunOnceAsync(Ct)).DeadLettered);
+
+        Assert.Equal("dead/expired pointer dead after 1", await _k.JobAsync(job));
     }
 
     [Fact]

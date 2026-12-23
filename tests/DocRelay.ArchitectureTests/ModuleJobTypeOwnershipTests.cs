@@ -53,15 +53,18 @@ public sealed class ModuleJobTypeOwnershipTests
 
     private static string Module(string assembly) => string.Join('.', assembly.Split('.').Take(2));
 
-    /// <summary>The negative controls: every way to expose a declaration is found, and an internal one is not reported.</summary>
+    /// <summary>The negative controls: a declaration handed out directly, inside another type (list, delegate) or through an out
+    /// parameter is found, and an internal one is not reported.</summary>
     [Fact]
     public void An_exposed_declaration_is_reported()
     {
-        Assert.Equal(["Exposed.Field", "Exposed.Method", "Exposed.Property"], ExposedDeclarations(typeof(Exposed)).Order(StringComparer.Ordinal));
+        Assert.Equal(["Exposed.Factory", "Exposed.Field", "Exposed.Many", "Exposed.Method", "Exposed.Property", "Exposed.TryGet"],
+            ExposedDeclarations(typeof(Exposed)).Order(StringComparer.Ordinal));
         Assert.Empty(ExposedDeclarations(typeof(Hidden)));
     }
 
-    /// <summary>Public or protected fields, properties and method results of a visible type that hand out a declaration.</summary>
+    /// <summary>Public or protected fields, properties, method results and out or ref parameters of a visible type that hand out a
+    /// declaration, also as a type argument or array element.</summary>
     private static IEnumerable<string> ExposedDeclarations(Type type)
     {
         if (!type.IsVisible)
@@ -69,23 +72,37 @@ public sealed class ModuleJobTypeOwnershipTests
             return [];
         }
 
-        var fields = type.GetFields(All).Where(static f => f.FieldType == typeof(ModuleJobType) && (f.IsPublic || f.IsFamily || f.IsFamilyOrAssembly)).Select(static f => f.Name);
-        var properties = type.GetProperties(All).Where(static p => p.PropertyType == typeof(ModuleJobType) && p.GetMethod is { } g && (g.IsPublic || g.IsFamily || g.IsFamilyOrAssembly))
-            .Select(static p => p.Name);
-        var methods = type.GetMethods(All).Where(static m => m.ReturnType == typeof(ModuleJobType) && !m.IsSpecialName && (m.IsPublic || m.IsFamily || m.IsFamilyOrAssembly))
-            .Select(static m => m.Name);
+        var fields = type.GetFields(All).Where(static f => Carries(f.FieldType) && (f.IsPublic || f.IsFamily || f.IsFamilyOrAssembly)).Select(static f => f.Name);
+        var properties = type.GetProperties(All).Where(static p => Carries(p.PropertyType) && p.GetMethod is { } g && Accessible(g)).Select(static p => p.Name);
+        var methods = type.GetMethods(All).Where(static m => !m.IsSpecialName && Accessible(m)
+            && (Carries(m.ReturnType) || m.GetParameters().Any(static p => p.ParameterType.IsByRef && Carries(p.ParameterType)))).Select(static m => m.Name);
         return fields.Concat(properties).Concat(methods).Select(name => $"{type.Name}.{name}");
     }
+
+    private static bool Accessible(MethodBase method) => method.IsPublic || method.IsFamily || method.IsFamilyOrAssembly;
+
+    private static bool Carries(Type type) => type == typeof(ModuleJobType)
+        || (type.HasElementType && Carries(type.GetElementType()!)) || type.GetGenericArguments().Any(Carries);
 }
 
-/// <summary>Fixture: a declaration visible outside its assembly, three times.</summary>
+/// <summary>Fixture: a declaration visible outside its assembly in every form the test knows.</summary>
 public static class Exposed
 {
     public static readonly ModuleJobType Field = new("fixture.exposed", JobLane.Default, ExternalOutcomePolicy.None);
 
     public static ModuleJobType Property => Field;
 
+    public static IReadOnlyList<ModuleJobType> Many => [Field];
+
     public static ModuleJobType Method() => Field;
+
+    public static Func<ModuleJobType> Factory() => Method;
+
+    public static bool TryGet(out ModuleJobType type)
+    {
+        type = Field;
+        return true;
+    }
 }
 
 /// <summary>Fixture: the approved form.</summary>

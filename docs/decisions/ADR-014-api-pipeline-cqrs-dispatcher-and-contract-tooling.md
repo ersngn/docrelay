@@ -320,6 +320,7 @@ Registered centrally in `AddDocRelayCqrs()`; modules cannot add or reorder behav
 - **The orchestrator never opens a tenant transaction.** The non-transactional `JobOrchestrator` (Worker
   host) runs **separate** short commands, each in a **new DI scope** through the full pipeline:
   - `StartJobCommand`;
+  - `PrepareExternalStepCommand`, only for a job type with an external step (ADR-016 Amendment A2, N01);
   - `CompleteJobCommand`;
   - `FinalizeDeadJobCommand`.
 - **Each command** has its own unit of work and its own single `WorkspaceScope.Enter()` by

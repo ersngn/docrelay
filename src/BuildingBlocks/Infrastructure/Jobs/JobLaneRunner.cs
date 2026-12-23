@@ -11,7 +11,8 @@ namespace DocRelay.BuildingBlocks.Infrastructure.Jobs;
 /// definite answer: a provider that takes requests and then hangs would otherwise use up the whole backlog. After such a pause one job
 /// is tried; if it ends the same way, the lane pauses again.</item>
 /// </list>
-/// Any definite answer resets both. A result without a provider call (an old marker, an expired job) does not count, and one job counts
+/// Any definite answer ends a run of uncertain results, and also resets the pause unless it is one that every request would get (a
+/// rejected login): that one pauses the lane as well. A result without a provider call (an old marker, an expired job) does not count, and one job counts
 /// once, so a single bad job never pauses the lane. The state is per process and is lost on restart. Used by one loop only.
 /// </summary>
 public sealed class JobLaneRunner
@@ -83,8 +84,10 @@ public sealed class JobLaneRunner
         {
             _uncertain.Clear();
             _probing = false;
-            _nextPause = _options.Pause;
-            return;
+            if (!result.ProviderUnavailable)
+            {
+                _nextPause = _options.Pause;
+            }
         }
 
         if (result.Kind == ExternalStepResultKind.Unknown)

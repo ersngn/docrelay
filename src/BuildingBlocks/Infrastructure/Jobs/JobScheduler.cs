@@ -37,7 +37,7 @@ internal sealed class JobScheduler(MessagingDbContext messaging, TenantUnitOfWor
         {
             messaging.Jobs.Add(Outbox.NewJob(jobId, workspaceId, type.Name, resourceId, $"{type.Name}:{resourceId:N}", "{}", now));
             await messaging.SaveChangesAsync(ct).ConfigureAwait(false);
-            await Outbox.EnqueuePointerAsync(messaging, workspaceId, jobId, type.MaxAttempts, availableAt ?? now, ct, type.Lane).ConfigureAwait(false);
+            await Outbox.EnqueuePointerAsync(messaging, workspaceId, jobId, type.MaxAttempts, (availableAt ?? now).ToUniversalTime(), ct, type.Lane).ConfigureAwait(false);
         }, cancellationToken).ConfigureAwait(false);
         return jobId;
     }

@@ -77,6 +77,10 @@ public sealed class JobRuntimeOptions
     /// repeated, never the step.</summary>
     public IReadOnlyList<TimeSpan> RecordingRetryDelays { get; set; } = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3)];
 
+    /// <summary>How long after its time limit a provider call may still return its result (closing its connection, for example); then
+    /// the runtime stops waiting for it and its outcome is unknown (Amendment A2).</summary>
+    public TimeSpan ExecutionGrace { get; set; } = TimeSpan.FromSeconds(30);
+
     /// <summary>A lease must have at least this much time left to verify (ADR-016 §4.4; default lease / 3).</summary>
     public TimeSpan LeaseMargin => TimeSpan.FromTicks(Lease.Ticks / 3);
 }

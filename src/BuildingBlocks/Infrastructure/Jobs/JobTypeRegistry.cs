@@ -97,4 +97,8 @@ public sealed class JobTypeRegistry
     /// <summary>The handler and executor of a type with an external step; null for any other type.</summary>
     internal ModuleJobHandlerRegistration? ExternalHandlerOf(string jobType) =>
         Find(jobType) is { HasExternalStep: true } type ? _handlers.SingleOrDefault(h => ReferenceEquals(h.Type, type)) : null;
+
+    /// <summary>The handler of a module's database-only type; null for any other type.</summary>
+    internal ModuleJobHandlerRegistration? DatabaseHandlerOf(string jobType) =>
+        Find(jobType) is { HasExternalStep: false } type ? _handlers.SingleOrDefault(h => ReferenceEquals(h.Type, type)) : null;
 }

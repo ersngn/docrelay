@@ -52,9 +52,10 @@ internal sealed class ExternalJobKit : IAsyncDisposable
         {
             services.AddLogging(b => b.SetMinimumLevel(LogLevel.Trace).AddProvider(logs));
             services.AddSingleton(probe);
-            services.AddModuleJobType(ProbeJobs.Send).AddModuleJobType(ProbeJobs.SendOnce).AddModuleJobType(ProbeJobs.Note);
+            services.AddModuleJobType(ProbeJobs.Send).AddModuleJobType(ProbeJobs.SendOnce).AddModuleJobType(ProbeJobs.SendBriefly).AddModuleJobType(ProbeJobs.Note);
             services.AddExternalJob<ProbeSendHandler, ProbeExecutor>(ProbeJobs.Send);
             services.AddExternalJob<ProbeSendHandler, ProbeExecutor>(ProbeJobs.SendOnce);
+            services.AddExternalJob<ProbeSendHandler, ProbeExecutor>(ProbeJobs.SendBriefly);
             services.AddDatabaseJob<ProbeNoteHandler>(ProbeJobs.Note);
             services.AddJobLaneGate<ProbeGate>(JobLane.Email);
         });

@@ -106,12 +106,8 @@ public sealed class JobTypeRegistryTests
         public Task<ExternalStepResult> ExecuteAsync(ExternalStepInput input, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 
-    private sealed class NoteHandler : IJobTypeHandler
+    private sealed class NoteHandler : IDatabaseJobHandler
     {
-        public string JobType => "probe.note";
-
-        public ExternalOutcomePolicy ExternalOutcomePolicy => ExternalOutcomePolicy.None;
-
         public Task<Result<bool>> ApplyAsync(JobRow job, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 

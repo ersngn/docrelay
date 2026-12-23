@@ -189,7 +189,9 @@ and `IWorkspaceMembershipGuard` in Workspaces; `IRequirementFieldCodec` in Templ
    `IRequestAuthorizer<>`, `IRequestValidator<>`, `IOutbox`, `IIntegrationEventHandler<>`, `IntegrationEventRegistry`,
    `ConsumerRegistration`, `IJobTypeHandler`, `CompleteJobHandler`, `StartJobHandler`, `FinalizeDeadJobHandler`,
    `OutboxPublishJob`, `EventDeliveryJob`, `JobOrchestrator`, `IModule`, `IEndpointModule`, `IMembershipLookupCoalescer`,
-   `MembershipLookupCoalescer`, `IAdmissionGateObserver`. A BuildingBlocks type added later that dispatches, registers
+   `MembershipLookupCoalescer`, `IAdmissionGateObserver`; added with Amendment A1 (N01): `IExternalJobHandler`,
+   `IDatabaseJobHandler`, `IJobExecutor`, `IJobLaneGate`, `PrepareExternalStepHandler`, `JobLaneRunner`, `JobTypeRegistry`,
+   `ModuleJobServiceCollectionExtensions`. A BuildingBlocks type added later that dispatches, registers
    handlers or takes a callback is added to this list in the same PR (review convention, §5).
 3. **Service location:** `IServiceProvider`, `IServiceScopeFactory`, `ActivatorUtilities`, `IServiceProvider.GetService`.
 4. **Invoking members (MemberRefs, not types):** `MethodBase.Invoke`, `ConstructorInfo.Invoke`, `Type.InvokeMember`,
@@ -416,4 +418,6 @@ gaps → genuine-override check, namespace-qualified synthesized types, nested `
   - each declaration is `internal` to its module (compiler);
   - an architecture test: every `ModuleJobType` is declared, registered and used in one module only.
   The scheduler itself does not know its caller. ADR019-T01 takes the architecture test over.
+- **The job runtime's other new types** dispatch, register handlers or are called back, so they join §2.5.4's prohibited list, as
+  §2.5.3 (2) requires in the same PR.
 - **Tests:** `ModuleJobTypeOwnershipTests`, `JobSchedulerTests` (T35), `JobTypeRegistryTests`.

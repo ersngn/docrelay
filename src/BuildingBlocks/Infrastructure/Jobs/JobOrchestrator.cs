@@ -271,49 +271,97 @@ public sealed partial class JobOrchestrator(IServiceScopeFactory scopes, Dispatc
         }
     }
 
-    /// <summary>One provider call, outside every transaction. Its result is captured before its scope is disposed; an exception, or no
-    /// result, is <see cref="ExternalStepResult.Unknown"/>.</summary>
+    /// <summary>
+    /// One provider call, outside every transaction, under the type's own time limit. An executor that ignores the limit does not hold the
+    /// lane: after <see cref="JobRuntimeOptions.ExecutionGrace"/> the runtime stops waiting and the outcome is
+    /// <see cref="ExternalStepResult.Unknown"/>. The call itself cannot be taken back; it is still the only one.
+    /// </summary>
     private async Task<ExternalStepResult> CallProviderAsync(ClaimedPointer pointer, ModuleJobHandlerRegistration external, ExternalStepInput input)
     {
-        ExternalStepResult? result = null;
+        var limit = external.Type.ExecutionBudget!.Value; // set for every type with an external step
+        var call = Task.Run(() => ExecuteOnceAsync(pointer, external, input, limit), CancellationToken.None);
         try
         {
-            using var budget = new CancellationTokenSource(external.Type.ExecutionBudget!.Value, clock); // set for every external type
+            return await call.WaitAsync(limit + options.ExecutionGrace, clock).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            LogExecutorOverdue(_logger, pointer.JobId, pointer.Attempt);
+            _ = ObserveLateAsync(pointer, call);
+            return ExternalStepResult.Unknown;
+        }
+    }
+
+    /// <summary>Never throws. The result is captured before the executor's scope is disposed. An executor that cannot be created never
+    /// called the provider, a definite result that every job would get now; any later exception, or no result, is unknown.</summary>
+    private async Task<ExternalStepResult> ExecuteOnceAsync(ClaimedPointer pointer, ModuleJobHandlerRegistration external, ExternalStepInput input, TimeSpan limit)
+    {
+        ExternalStepResult? result = null;
+        var called = false;
+        try
+        {
+            using var budget = new CancellationTokenSource(limit, clock);
             var scope = scopes.CreateAsyncScope();
             await using (scope.ConfigureAwait(false))
             {
-                result = await ((IJobExecutor)scope.ServiceProvider.GetRequiredService(external.ExecutorType!)).ExecuteAsync(input, budget.Token).ConfigureAwait(false);
+                var executor = (IJobExecutor)scope.ServiceProvider.GetRequiredService(external.ExecutorType!); // checked at start-up
+                called = true;
+                result = await executor.ExecuteAsync(input, budget.Token).ConfigureAwait(false);
             }
         }
-#pragma warning disable CA1031 // whatever failed, the provider may have accepted the request; only the type is logged
+#pragma warning disable CA1031 // only the exception type is logged; the result says what is known
         catch (Exception error)
 #pragma warning restore CA1031
         {
             var errorType = error.GetType().Name;
             LogExecutorFailed(_logger, pointer.JobId, pointer.Attempt, errorType);
+            if (!called)
+            {
+                return ExternalStepResult.NotAccepted(JobErrorCodes.HandlerFailed, providerUnavailable: true);
+            }
         }
 
         return result ?? ExternalStepResult.Unknown;
     }
 
+    private async Task ObserveLateAsync(ClaimedPointer pointer, Task<ExternalStepResult> call)
+    {
+        var late = await call.ConfigureAwait(false);
+        LogLateResult(_logger, pointer.JobId, pointer.Attempt, late.Kind);
+    }
+
     /// <summary>
     /// Records the result, up to <see cref="JobRuntimeOptions.RecordingRetryDelays"/> more times: <b>only the recording</b>, never the step.
-    /// A repeat after a commit whose answer was lost finds the job final or superseded. The effective result decides the queue action.
+    /// A repeat after a commit whose answer was lost finds the job final or superseded. Once the recording is confirmed, only the queue
+    /// update is repeated. The effective result decides the queue action.
     /// </summary>
     private async Task<JobStepReport> RecordAsync(ClaimedPointer pointer, string jobType, ExternalStepResult result, ExternalStepResult? provided)
     {
+        CompleteJobOutcome? recorded = null;
         for (var attempt = 0; ; attempt++)
         {
             string failure;
             try
             {
-                var completion = await SendAsync(CompleteJobCommand.Record(pointer, result), CancellationToken.None).ConfigureAwait(false);
-                if (completion.IsSuccess)
+                if (recorded is null)
                 {
-                    return await FollowAsync(pointer, jobType, result, provided, completion.Value).ConfigureAwait(false);
+                    var completion = await SendAsync(CompleteJobCommand.Record(pointer, result), CancellationToken.None).ConfigureAwait(false);
+                    if (completion.IsSuccess)
+                    {
+                        recorded = completion.Value;
+                        if (result.Kind == ExternalStepResultKind.Accepted && recorded.Status != JobStatus.Succeeded)
+                        {
+                            LogAcceptedDropped(_logger, pointer.JobId, pointer.Attempt, recorded.Result, recorded.Status);
+                        }
+                    }
                 }
 
-                failure = completion.Error.Code;
+                if (recorded is not null)
+                {
+                    return new JobStepReport(pointer.JobId, await FollowAsync(pointer, jobType, recorded).ConfigureAwait(false), provided);
+                }
+
+                failure = ErrorCodes.StateConflict; // the lease is not held (any more)
             }
 #pragma warning disable CA1031 // the database can fail for a moment; the result must not be lost, and the step is never repeated
             catch (Exception error)
@@ -324,7 +372,15 @@ public sealed partial class JobOrchestrator(IServiceScopeFactory scopes, Dispatc
 
             if (attempt >= options.RecordingRetryDelays.Count)
             {
-                LogRecordingFailed(_logger, pointer.JobId, pointer.Attempt, result.Kind, failure);
+                if (recorded is null)
+                {
+                    LogRecordingFailed(_logger, pointer.JobId, pointer.Attempt, result.Kind, failure);
+                }
+                else
+                {
+                    LogQueueUpdateFailed(_logger, pointer.JobId, pointer.Attempt, recorded.Status, failure);
+                }
+
                 return new JobStepReport(pointer.JobId, JobStepOutcome.Abandoned, provided);
             }
 
@@ -332,34 +388,29 @@ public sealed partial class JobOrchestrator(IServiceScopeFactory scopes, Dispatc
         }
     }
 
-    private async Task<JobStepReport> FollowAsync(ClaimedPointer pointer, string jobType, ExternalStepResult result, ExternalStepResult? provided, CompleteJobOutcome recorded)
+    /// <summary>The queue action that the recorded state requires.</summary>
+    private async Task<JobStepOutcome> FollowAsync(ClaimedPointer pointer, string jobType, CompleteJobOutcome recorded)
     {
-        if (result.Kind == ExternalStepResultKind.Accepted && recorded.Status != JobStatus.Succeeded)
-        {
-            LogAcceptedDropped(_logger, pointer.JobId, pointer.Attempt, recorded.Result, recorded.Status);
-        }
-
-        var outcome = JobStepOutcome.Abandoned;
         if (recorded.Result is CompleteJobResult.Completed && recorded is { Status: JobStatus.Failed, Recorded: { } effective })
         {
             var delay = RetryDelay(jobType, pointer.Attempt);
-            if (await queue.RetryAsync(pointer, delay > effective.MinimumRetryDelay ? delay : effective.MinimumRetryDelay, CancellationToken.None).ConfigureAwait(false))
-            {
-                outcome = JobStepOutcome.Retried;
-            }
-        }
-        else if (recorded.Result is CompleteJobResult.Completed or CompleteJobResult.AlreadyTerminal
-            && await CompleteQueueAsync(pointer, recorded.Status, CancellationToken.None).ConfigureAwait(false))
-        {
-            outcome = (recorded.Result, recorded.Status) switch
-            {
-                (CompleteJobResult.AlreadyTerminal, _) => JobStepOutcome.Reconciled,
-                (_, JobStatus.Succeeded) => JobStepOutcome.Succeeded,
-                _ => JobStepOutcome.Dead,
-            };
+            return await queue.RetryAsync(pointer, delay > effective.MinimumRetryDelay ? delay : effective.MinimumRetryDelay, CancellationToken.None).ConfigureAwait(false)
+                ? JobStepOutcome.Retried
+                : JobStepOutcome.Abandoned;
         }
 
-        return new JobStepReport(pointer.JobId, outcome, provided);
+        if (recorded.Result is not (CompleteJobResult.Completed or CompleteJobResult.AlreadyTerminal)
+            || !await CompleteQueueAsync(pointer, recorded.Status, CancellationToken.None).ConfigureAwait(false))
+        {
+            return JobStepOutcome.Abandoned;
+        }
+
+        return (recorded.Result, recorded.Status) switch
+        {
+            (CompleteJobResult.AlreadyTerminal, _) => JobStepOutcome.Reconciled,
+            (_, JobStatus.Succeeded) => JobStepOutcome.Succeeded,
+            _ => JobStepOutcome.Dead,
+        };
     }
 
     private async Task<JobStepReport> ReconcileAsync(ClaimedPointer pointer, JobStatus status, CancellationToken cancellationToken) =>
@@ -409,6 +460,15 @@ public sealed partial class JobOrchestrator(IServiceScopeFactory scopes, Dispatc
 
     [LoggerMessage(EventId = 46005, Level = LogLevel.Warning, Message = "Job {JobId}: the provider accepted attempt {Attempt}, but the job is {Result} ({Status}); the late result was dropped and nothing is sent again")]
     private static partial void LogAcceptedDropped(ILogger logger, Guid jobId, int attempt, CompleteJobResult result, JobStatus status);
+
+    [LoggerMessage(EventId = 46007, Level = LogLevel.Error, Message = "Job {JobId}: the provider call of attempt {Attempt} ignored its time limit; it is no longer waited for, its outcome is unknown and it is not repeated")]
+    private static partial void LogExecutorOverdue(ILogger logger, Guid jobId, int attempt);
+
+    [LoggerMessage(EventId = 46008, Level = LogLevel.Warning, Message = "Job {JobId}: the overdue provider call of attempt {Attempt} ended ({Result}); its late result changes nothing")]
+    private static partial void LogLateResult(ILogger logger, Guid jobId, int attempt, ExternalStepResultKind result);
+
+    [LoggerMessage(EventId = 46009, Level = LogLevel.Warning, Message = "Job {JobId}: attempt {Attempt} is recorded ({Status}), but its queue entry could not be updated ({Failure}); it is reconciled after its lease")]
+    private static partial void LogQueueUpdateFailed(ILogger logger, Guid jobId, int attempt, JobStatus status, string failure);
 
     [LoggerMessage(EventId = 46006, Level = LogLevel.Warning, Message = "Job {JobId}: a lease renewal failed ({ErrorType}); it is tried again at the next interval")]
     private static partial void LogRenewalFailed(ILogger logger, Guid jobId, string errorType);

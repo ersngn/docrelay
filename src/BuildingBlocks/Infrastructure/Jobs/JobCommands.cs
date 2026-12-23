@@ -7,6 +7,7 @@ using DocRelay.BuildingBlocks.Application.Tenancy;
 using DocRelay.BuildingBlocks.Infrastructure.Messaging;
 using DocRelay.BuildingBlocks.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace DocRelay.BuildingBlocks.Infrastructure.Jobs;
 
@@ -64,7 +65,8 @@ public sealed class WorkerJobAuthorizer(ILeaseVerifier leases)
     }
 }
 
-/// <summary>A job type's DB-only completion effect, run inside <c>CompleteJob</c>'s unit of work.</summary>
+/// <summary>A DB-only completion effect of the messaging runtime's own job types (<see cref="MessagingJobTypes"/>), run inside
+/// <c>CompleteJob</c>'s unit of work. A module job implements <see cref="IDatabaseJobHandler"/> or <see cref="IExternalJobHandler"/>.</summary>
 public interface IJobTypeHandler
 {
     string JobType { get; }
@@ -211,6 +213,13 @@ public sealed class CompleteJobHandler(MessagingDbContext messaging, ILeaseVerif
         if (external is not null)
         {
             var recorded = await external.RecordAsync(ExternalJobs.ContextOf(command.Pointer, job, scope), command.External, cancellationToken).ConfigureAwait(false);
+            if (recorded.Kind == ExternalStepResultKind.NotAccepted && command.External!.Kind is ExternalStepResultKind.Accepted or ExternalStepResultKind.Unknown)
+            {
+                // The declared policy (DeadLetterOnAmbiguous), enforced here and not only by the module: a possibly accepted step never
+                // goes back to the queue. Rolled back, so its marker stays open and a later claim records the outcome as unknown.
+                throw new InvalidOperationException("A possibly accepted external step cannot be recorded as not accepted.");
+            }
+
             var (status, code) = ExternalJobs.JobStateOf(recorded, command.Pointer.IsLastAttempt);
             return new Effect(status, code, recorded);
         }
@@ -220,11 +229,22 @@ public sealed class CompleteJobHandler(MessagingDbContext messaging, ILeaseVerif
             return new Effect(JobStatus.Failed, RedactedCode(command.ErrorCode), null);
         }
 
-        var handler = jobTypes.SingleOrDefault(t => string.Equals(t.JobType, job.JobType, StringComparison.Ordinal))
-            ?? throw new InvalidOperationException("No handler is registered for this job type.");
         var row = await messaging.Jobs.AsNoTracking().SingleAsync(j => j.Id == command.Pointer.JobId, cancellationToken).ConfigureAwait(false);
-        var effect = await handler.ApplyAsync(row, cancellationToken).ConfigureAwait(false);
+        var effect = await RunAsync(row, cancellationToken).ConfigureAwait(false);
         return effect.IsSuccess ? new Effect(JobStatus.Succeeded, null, null) : effect.Error;
+    }
+
+    /// <summary>A module's database-only job by its registration; a job of the messaging runtime by its name.</summary>
+    private Task<Result<bool>> RunAsync(JobRow row, CancellationToken cancellationToken)
+    {
+        if (registry.DatabaseHandlerOf(row.JobType) is { } registration)
+        {
+            return ((IDatabaseJobHandler)services.GetRequiredService(registration.HandlerType)).ApplyAsync(row, cancellationToken);
+        }
+
+        var handler = jobTypes.SingleOrDefault(t => string.Equals(t.JobType, row.JobType, StringComparison.Ordinal))
+            ?? throw new InvalidOperationException("No handler is registered for this job type.");
+        return handler.ApplyAsync(row, cancellationToken);
     }
 
     internal static string RedactedCode(string? code) =>
@@ -267,9 +287,9 @@ public sealed class FinalizeDeadJobHandler(MessagingDbContext messaging, ILeaseV
             {
                 var context = ExternalJobs.ContextOf(pointer, job, scope) with { IsLastAttempt = true, FinalizationCode = code };
                 var closed = await external.RecordAsync(context, result: null, ct).ConfigureAwait(false);
-                if (closed.Kind == ExternalStepResultKind.Unknown && code == JobErrorCodes.AttemptsExhausted)
+                if (code == JobErrorCodes.AttemptsExhausted && closed.Kind is ExternalStepResultKind.Unknown or ExternalStepResultKind.Refused)
                 {
-                    code = JobErrorCodes.OutcomeUnknown;
+                    code = CompleteJobHandler.RedactedCode(closed.JobErrorCode); // an open marker, or the reason the module had already stored
                 }
             }
 

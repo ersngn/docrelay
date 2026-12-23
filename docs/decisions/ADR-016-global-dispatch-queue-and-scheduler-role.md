@@ -509,7 +509,12 @@ The existing rules keep catching `TO PUBLIC` reachability and PUBLIC grants (W00
 - **Implementation** (`DocRelay.BuildingBlocks.Infrastructure.Jobs`):
   - `ModuleJobType` declares a type; `IJobScheduler` inserts its job; `IExternalJobHandler` owns the module rows;
     `IJobExecutor` makes the one provider call; `JobLaneRunner` applies gate and backpressure; `JobTypeRegistry` holds the
-    start-up check, which the Worker runs before any loop (`JobRuntimeCheckService`).
+    start-up check, which the Worker runs before any loop (`JobRuntimeCheckService`). A module's database-only job implements
+    `IDatabaseJobHandler` and is bound to its declaration by registration, not by a name of its own.
+  - The runtime itself refuses a recording that would turn an accepted or unknown step into a retry: it is rolled back, the
+    marker stays open and a later claim records the outcome as unknown.
+  - An executor that cannot be created never called the provider: a definite result, and the lane pauses. An executor that
+    ignores its time limit is no longer waited for after `JobRuntimeOptions.ExecutionGrace` (30 s); its outcome is unknown.
   - A type with an external step cannot be declared for the `default` lane, and its lane needs exactly one gate.
   - Migration `20261223101643_MessagingJobLanes`. Its rollback refuses while a pointer outside the `default` lane is open.
 - **Deployment:** stop the old Worker before the new API and Worker start. An older Worker ignores the lane; from the first

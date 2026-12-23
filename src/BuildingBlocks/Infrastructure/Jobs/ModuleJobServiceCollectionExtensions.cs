@@ -31,11 +31,11 @@ public static class ModuleJobServiceCollectionExtensions
 
     /// <summary>Worker only: the handler of a declared database-only type.</summary>
     public static IServiceCollection AddDatabaseJob<THandler>(this IServiceCollection services, ModuleJobType type)
-        where THandler : class, IJobTypeHandler
+        where THandler : class, IDatabaseJobHandler
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(type);
-        services.AddScoped<IJobTypeHandler, THandler>();
+        services.AddScoped<THandler>();
         services.AddSingleton(new ModuleJobHandlerRegistration(type, typeof(THandler), ExecutorType: null));
         return services;
     }

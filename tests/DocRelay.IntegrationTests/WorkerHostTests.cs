@@ -53,12 +53,8 @@ public sealed class WorkerHostTests
         }
     }
 
-    private sealed class UnusedJob : IJobTypeHandler
+    private sealed class UnusedJob : IDatabaseJobHandler
     {
-        public string JobType => Messaging.ProbeJobs.Note.Name;
-
-        public ExternalOutcomePolicy ExternalOutcomePolicy => ExternalOutcomePolicy.None;
-
         public Task<BuildingBlocks.Application.Results.Result<bool>> ApplyAsync(BuildingBlocks.Infrastructure.Messaging.JobRow job, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
     }

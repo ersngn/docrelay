@@ -35,7 +35,8 @@ public sealed partial record ExternalStepResult
     /// <summary>The code of a job that ends dead with this result (one of <see cref="JobErrorCodes.All"/>); null when it does not decide one.</summary>
     public string? JobErrorCode { get; }
 
-    /// <summary>The provider gave a definite answer in this step (it is reachable and answering).</summary>
+    /// <summary>The provider gave a definite answer in this step (it is reachable and answering). Can be set together with
+    /// <see cref="ProviderUnavailable"/>, for example for a rejected login; the lane then pauses.</summary>
     public bool ProviderAnswered { get; private init; }
 
     /// <summary>Every request would fail right now (connection, TLS, authentication): the lane pauses.</summary>

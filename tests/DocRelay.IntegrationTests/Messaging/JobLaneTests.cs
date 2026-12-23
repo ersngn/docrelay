@@ -136,6 +136,31 @@ public sealed class JobLaneTests(PostgresFixture fixture) : IAsyncLifetime
         Assert.Equal(_clock.GetUtcNow().AddSeconds(30), (await runner.RunCycleAsync(Ct)).PausedUntil); // an answer reset the pause
     }
 
+    /// <summary>A rejected login is a definite answer and at the same time a failure of every request: it pauses the lane, the pauses
+    /// still double, and it ends a run of uncertain results.</summary>
+    [Fact]
+    public async Task T17_an_answer_that_makes_the_provider_unavailable_pauses_the_lane_too()
+    {
+        await ScheduleManyAsync(6);
+        var rejected = ExternalStepResult.NotAccepted("auth_failed", providerAnswered: true, providerUnavailable: true);
+        _k.Probe.Provider = _ => Task.FromResult(rejected);
+        var runner = Runner();
+
+        foreach (var seconds in new[] { 30, 60, 120 })
+        {
+            var report = await runner.RunCycleAsync(Ct);
+            Assert.Equal((1, _clock.GetUtcNow().AddSeconds(seconds)), (report.Claimed, report.PausedUntil ?? default));
+            _clock.Advance(TimeSpan.FromSeconds(seconds));
+        }
+
+        var results = new Queue<ExternalStepResult>([ExternalStepResult.Unknown, ExternalStepResult.Unknown, rejected, ExternalStepResult.Unknown, ExternalStepResult.Unknown]);
+        _k.Probe.Provider = _ => Task.FromResult(results.TryDequeue(out var next) ? next : ExternalStepResult.Accepted);
+        Assert.Equal(3, (await runner.RunCycleAsync(Ct)).Claimed); // paused by the rejection, not by the count
+        _clock.Advance(TimeSpan.FromMinutes(15));
+        await runner.RunCycleAsync(Ct);
+        Assert.Empty(results); // two more uncertain results after it did not pause the lane
+    }
+
     [Fact]
     public async Task T17_a_provider_that_hangs_costs_three_jobs_then_one_per_pause()
     {
@@ -222,6 +247,28 @@ public sealed class JobLaneTests(PostgresFixture fixture) : IAsyncLifetime
         await ExpiredRunningAsync(expiredDefault, attempts: 8);
         await ExpiredRunningAsync(expiredEmail, attempts: 8);
         Assert.Equal(new HashSet<Guid> { expiredDefault, expiredEmail }, (await _k.H.Queue.ClaimExhaustedAsync(Ct)).Select(p => p.JobId).ToHashSet());
+    }
+
+    /// <summary>ADR-016 Q24 with lanes: exhausted email pointers never starve an eligible default job, and all of them are finalized
+    /// although the email lane is closed.</summary>
+    [Fact]
+    public async Task Q24_exhausted_email_jobs_do_not_starve_the_default_lane_and_are_finalized_without_the_provider()
+    {
+        _k.Probe.GateClosed = "Probe:Enabled";
+        foreach (var job in await ScheduleManyAsync(25))
+        {
+            await ExpiredRunningAsync(job, attempts: 8);
+        }
+
+        var note = (await _k.ScheduleAsync(ProbeJobs.Note)).Job;
+
+        var first = await _k.H.Orchestrator.RunOnceAsync(Ct);
+
+        Assert.Equal((10, 1), (first.DeadLettered, first.Succeeded)); // one bounded batch, and the eligible job in the same cycle
+        Assert.Equal("succeeded/- pointer succeeded after 1", await _k.JobAsync(note));
+        await _k.H.DrainAsync();
+        Assert.Equal(25L, await _k.H.AdminScalarAsync("SELECT count(*) FROM messaging.jobs WHERE job_type = 'probe.send' AND status = 'dead' AND last_error_code = 'attempts_exhausted'"));
+        Assert.Equal(0, _k.Probe.Calls);
     }
 
     private Task ExpiredRunningAsync(Guid job, int attempts) => _k.H.AdminExecAsync("""
