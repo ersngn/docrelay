@@ -379,7 +379,7 @@ public sealed partial class JobOrchestrator(IServiceScopeFactory scopes, Dispatc
     /// update is repeated. The effective result decides the queue action.
     /// <para>A result with a minimum retry delay first holds the pointer for that delay and is recorded only then (N01-R1). So once it is
     /// recorded, nothing claims the job early and uses an attempt, whatever happens to the commit's answer, the queue update or this
-    /// process. If the hold cannot be made, nothing is recorded: the same as a Worker that ended before recording.</para>
+    /// process. If the hold cannot be confirmed, nothing is recorded: the same as a Worker that ended before recording.</para>
     /// </summary>
     private async Task<JobStepReport> RecordAsync(ClaimedPointer pointer, PointerLease lease, string jobType, ExternalStepResult result, ExternalStepResult? provided)
     {
@@ -414,7 +414,7 @@ public sealed partial class JobOrchestrator(IServiceScopeFactory scopes, Dispatc
 
                 if (recorded is not null)
                 {
-                    return new JobStepReport(pointer.JobId, await FollowAsync(pointer, jobType, recorded, result.MinimumRetryDelay).ConfigureAwait(false), provided);
+                    return new JobStepReport(pointer.JobId, await FollowAsync(pointer, jobType, recorded).ConfigureAwait(false), provided);
                 }
             }
 #pragma warning disable CA1031 // the database can fail for a moment; the result must not be lost, and the step is never repeated
@@ -443,12 +443,12 @@ public sealed partial class JobOrchestrator(IServiceScopeFactory scopes, Dispatc
     }
 
     /// <summary>The queue action that the recorded state requires.</summary>
-    private async Task<JobStepOutcome> FollowAsync(ClaimedPointer pointer, string jobType, CompleteJobOutcome recorded, TimeSpan minimumDelay)
+    private async Task<JobStepOutcome> FollowAsync(ClaimedPointer pointer, string jobType, CompleteJobOutcome recorded)
     {
-        if (recorded is { Result: CompleteJobResult.Completed, Status: JobStatus.Failed })
+        if (recorded.Result is CompleteJobResult.Completed && recorded is { Status: JobStatus.Failed, Recorded: { } effective })
         {
             var delay = RetryDelay(jobType, pointer.Attempt);
-            return await queue.RetryAsync(pointer, delay > minimumDelay ? delay : minimumDelay, CancellationToken.None).ConfigureAwait(false)
+            return await queue.RetryAsync(pointer, delay > effective.MinimumRetryDelay ? delay : effective.MinimumRetryDelay, CancellationToken.None).ConfigureAwait(false)
                 ? JobStepOutcome.Retried
                 : JobStepOutcome.Abandoned;
         }
@@ -527,7 +527,7 @@ public sealed partial class JobOrchestrator(IServiceScopeFactory scopes, Dispatc
     [LoggerMessage(EventId = 46008, Level = LogLevel.Warning, Message = "Job {JobId}: the overdue provider call of attempt {Attempt} ended ({Result}); its late result changes nothing")]
     private static partial void LogLateResult(ILogger logger, Guid jobId, int attempt, ExternalStepResultKind result);
 
-    [LoggerMessage(EventId = 46009, Level = LogLevel.Warning, Message = "Job {JobId}: attempt {Attempt} is recorded ({Status}), but its queue entry could not be updated ({Failure}); it is reconciled after its lease")]
+    [LoggerMessage(EventId = 46009, Level = LogLevel.Warning, Message = "Job {JobId}: attempt {Attempt} is recorded ({Status}), but its queue entry could not be updated ({Failure}); it is claimed again after its lease or minimum retry delay")]
     private static partial void LogQueueUpdateFailed(ILogger logger, Guid jobId, int attempt, JobStatus status, string failure);
 
     [LoggerMessage(EventId = 46006, Level = LogLevel.Warning, Message = "Job {JobId}: a lease renewal failed ({ErrorType}); it is tried again at the next interval")]

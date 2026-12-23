@@ -135,8 +135,9 @@ public sealed class DispatchQueueClient(SchedulerDataSource dataSource, JobRunti
 
     public Task<bool> RenewAsync(ClaimedPointer pointer, CancellationToken cancellationToken) => RenewAsync(pointer, options.Lease, cancellationToken);
 
-    /// <summary>ADR-016 §4.3 with a given length (N01-R1): the lease then ends <paramref name="length"/> from now, by the database's clock.</summary>
-    public Task<bool> RenewAsync(ClaimedPointer pointer, TimeSpan length, CancellationToken cancellationToken) =>
+    /// <summary>ADR-016 §4.3 with a given length (N01-R1): the lease then ends <paramref name="length"/> from now, by the database's clock.
+    /// Only <see cref="PointerLease"/> uses it, and never with less than the ordinary lease.</summary>
+    internal Task<bool> RenewAsync(ClaimedPointer pointer, TimeSpan length, CancellationToken cancellationToken) =>
         AffectsOneAsync("""
             UPDATE messaging.dispatch_queue SET lease_until = now() + $3
             WHERE id = $1 AND lease_token = $2 AND status = 'running'

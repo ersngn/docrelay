@@ -43,7 +43,8 @@ public sealed partial record ExternalStepResult
     public bool ProviderUnavailable { get; private init; }
 
     /// <summary>A lower bound for the delay before the next attempt; the backoff applies when it is longer. Once the result is recorded the
-    /// bound holds also after a crash or a failed queue update.</summary>
+    /// bound holds also after a crash or a failed queue update. It is a constant of the module, never a value a provider sent: it also
+    /// sets how long the job's queue entry is held.</summary>
     public TimeSpan MinimumRetryDelay { get; private init; }
 
     /// <summary>Only for a request that was <b>definitely</b> not accepted; anything less certain is <see cref="Unknown"/>.</summary>

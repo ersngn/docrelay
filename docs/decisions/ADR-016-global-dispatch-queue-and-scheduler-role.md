@@ -522,9 +522,16 @@ The existing rules keep catching `TO PUBLIC` reachability and PUBLIC grants (W00
   - **Minimum retry delay (§4.5; owner finding N01-R1):** before such a result is recorded, the runtime renews the pointer's lease
     for the whole delay, with the token-fenced renewal of §4.3 and a longer `$lease`. No statement, grant, policy or column
     changes. Once the result is recorded, no Worker claims the job early, also after a lost commit answer, failing queue updates
-    or the end of the Worker, and no attempt is used meanwhile. The heartbeat never shortens the hold. While it lasts, the pointer
-    reads `running` although nothing runs. If the hold cannot be made, nothing is recorded either; the job is then claimed after
-    its ordinary lease, which costs one attempt.
+    or the end of the Worker, and no attempt is used meanwhile. A recording cannot ask for a longer delay than its result.
+    - **In operation:** a held pointer reads `running` for up to the delay although nothing runs, also when the job is already
+      final and only its queue update was lost. A Worker restart does not shorten it, and it must not be expired by hand.
+    - **Limits:** the bound starts when the hold is confirmed. Before that, a Worker that ends, a scheduler connection that fails,
+      or a Prepare whose own commit fails or stays unanswered costs one early attempt each time it happens. With an open attempt
+      marker there is no early attempt but an unknown outcome, and nothing is sent again. A hold that was made but not confirmed
+      still holds.
+    - **Limit of the heartbeat:** no heartbeat of the process shortens the hold. One that the client gave up on before the hold, and
+      that the server runs only after it (at most 15 s later, its statement timeout), could put the ordinary lease back. That needs
+      several faults at once and costs one early attempt. Only a database-side `GREATEST` in §4.3's statement would exclude it.
   - A type with an external step cannot be declared for the `default` lane, and its lane needs exactly one gate.
   - Migration `20261223101643_MessagingJobLanes`. Its rollback refuses while a pointer outside the `default` lane is open.
 - **Deployment:** stop the old Worker before the new API and Worker start. An older Worker ignores the lane; from the first

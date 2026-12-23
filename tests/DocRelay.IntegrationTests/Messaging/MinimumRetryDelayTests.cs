@@ -102,8 +102,8 @@ public sealed class MinimumRetryDelayTests(PostgresFixture fixture) : IAsyncLife
         await AssertNextAttemptOnlyAfterTheDelayAsync(_k, item, job, "running/- pointer running");
     }
 
-    /// <summary>The order is the guarantee: a delay that cannot be held is not recorded either. This is the one early retry that remains,
-    /// a Worker or scheduler connection that fails before anything about the result is durable; it costs one attempt.</summary>
+    /// <summary>The order is the guarantee: a delay that cannot be held is not recorded either. A known limit: a Worker or scheduler
+    /// connection that fails before the hold is confirmed costs one early attempt each time (see also R1_h).</summary>
     [Fact]
     public async Task R1_d_a_delay_that_cannot_be_held_is_not_recorded_and_the_job_is_claimed_after_its_ordinary_lease()
     {
@@ -128,7 +128,7 @@ public sealed class MinimumRetryDelayTests(PostgresFixture fixture) : IAsyncLife
     [Fact]
     public async Task R1_e_a_heartbeat_during_the_recording_does_not_shorten_the_hold()
     {
-        await using var k = await ExternalJobKit.CreateAsync(db, options: new JobRuntimeOptions { Lease = TimeSpan.FromSeconds(1.5) });
+        await using var k = await ExternalJobKit.CreateAsync(db, options: new JobRuntimeOptions { Lease = TimeSpan.FromSeconds(3) });
         var (_, job) = await k.ScheduleAsync();
         k.Probe.EndWith = KeyMissing;
         const string leaseEpochMilliseconds = "SELECT (extract(epoch FROM lease_until) * 1000)::bigint FROM messaging.dispatch_queue WHERE job_id = $1";
@@ -150,16 +150,10 @@ public sealed class MinimumRetryDelayTests(PostgresFixture fixture) : IAsyncLife
         Assert.InRange(minutesLeft, 119, 121);
     }
 
-    /// <summary>The delay belongs to the result. A recording can neither drop it nor add one that was never held.</summary>
+    /// <summary>A recording cannot add a delay that was never held.</summary>
     [Fact]
-    public async Task R1_f_a_recording_can_neither_shorten_nor_extend_the_delay()
+    public async Task R1_f_a_recording_cannot_ask_for_a_longer_delay_than_its_result()
     {
-        var kept = await _k.ScheduleAsync();
-        _k.Probe.EndWith = KeyMissing;
-        _k.Probe.RecordAs = ExternalStepResult.NotAccepted("without_a_delay");
-        Assert.Equal(JobStepOutcome.Retried, (await _k.RunEmailAsync())!.Outcome);
-        Assert.Equal(1L, await _k.H.AdminScalarAsync("SELECT count(*) FROM messaging.dispatch_queue WHERE job_id = $1 AND available_at > now() + interval '119 minutes'", kept.Job));
-
         var added = await _k.ScheduleAsync();
         _k.Probe.EndWith = ExternalStepResult.NotAccepted("without_a_delay");
         _k.Probe.RecordAs = KeyMissing;
@@ -167,16 +161,93 @@ public sealed class MinimumRetryDelayTests(PostgresFixture fixture) : IAsyncLife
         Assert.Equal("running/- pointer running after 1", await _k.JobAsync(added.Job)); // refused and rolled back
     }
 
-    /// <summary>Without a next attempt there is nothing to delay: the job ends at once.</summary>
+    /// <summary>INV-1 under a hold: a provider call with a delayed result whose recording never commits leaves its marker open. The hold only
+    /// postpones the next claim, which finds the marker and sends nothing.</summary>
     [Fact]
-    public async Task The_last_attempt_ends_the_job_without_a_hold()
+    public async Task R1_g_a_held_job_with_an_open_marker_is_never_sent_again()
+    {
+        var (item, job) = await _k.ScheduleAsync();
+        _k.Probe.Provider = static _ => Task.FromResult(ExternalStepResult.NotAccepted("try_later", providerAnswered: true, minimumRetryDelay: TwoHours));
+        _k.Probe.OnRecord = static _ => throw new InvalidOperationException("the Worker ends here");
+        Assert.Equal(JobStepOutcome.Abandoned, (await _k.RunEmailAsync())!.Outcome);
+        Assert.Equal("sending [1:sending]", await _k.ItemAsync(item));
+        _k.Probe.OnRecord = null;
+
+        await _k.ElapseAsync(job, TimeSpan.FromMinutes(3));
+        Assert.Null(await _k.RunEmailAsync());
+        await _k.ElapseAsync(job, TimeSpan.FromMinutes(116));
+        Assert.Null(await _k.RunEmailAsync());
+        await _k.ElapseAsync(job, TimeSpan.FromMinutes(2));
+        Assert.Equal(JobStepOutcome.Dead, (await _k.RunEmailAsync())!.Outcome);
+
+        Assert.Equal("unknown [1:unknown]", await _k.ItemAsync(item));
+        Assert.Equal("dead/outcome_unknown pointer dead after 2", await _k.JobAsync(job));
+        Assert.Equal(1, _k.Probe.Calls);
+    }
+
+    /// <summary>A known limit (design F18): when Prepare's own answer is lost, the runtime does not know that a key was missing. It records an
+    /// ordinary failure, so this attempt is followed by the ordinary backoff.</summary>
+    [Fact]
+    public async Task R1_h_a_lost_answer_of_prepare_itself_is_an_ordinary_retry()
+    {
+        await using var relay = new TcpRelay(db.RuntimeConnectionString);
+        await using var k = await ExternalJobKit.CreateAsync(db, runtime: csb =>
+        {
+            csb.MaxPoolSize = 2;
+            relay.Route(csb);
+        });
+        var (_, job) = await k.ScheduleAsync();
+        k.Probe.EndWith = KeyMissing;
+        k.Probe.OnPrepare = relay.ResetAll;
+
+        Assert.Equal(JobStepOutcome.Retried, (await k.RunEmailAsync())!.Outcome);
+
+        Assert.Single(k.Logs.Of(46002));
+        Assert.Equal(1L, await k.H.AdminScalarAsync("SELECT count(*) FROM messaging.dispatch_queue WHERE job_id = $1 AND status = 'queued' AND available_at <= now()", job));
+    }
+
+    /// <summary>The hold is fenced like every renewal: a Worker whose lease was taken over holds nothing, records nothing and leaves the new
+    /// claim as it is.</summary>
+    [Fact]
+    public async Task R1_i_a_worker_that_lost_its_lease_cannot_hold_the_new_claim()
+    {
+        var (item, _) = await _k.ScheduleAsync();
+        var release = new TaskCompletionSource();
+        _k.Probe.Provider = async _ =>
+        {
+            await release.Task;
+            return ExternalStepResult.NotAccepted("try_later", providerAnswered: true, minimumRetryDelay: TwoHours);
+        };
+        var late = _k.RunEmailAsync();
+        await _k.UntilAsync("SELECT count(*) FROM tenancy_probe.children WHERE parent_id = $1", "the marker", item);
+        await _k.ExpireLeasesAsync();
+        var current = await _k.ClaimEmailAsync();
+
+        release.SetResult();
+        Assert.Equal(JobStepOutcome.Abandoned, (await late)!.Outcome);
+
+        Assert.Equal(0, _k.Probe.Records);
+        Assert.Equal("lease_lost", Assert.Single(_k.Logs.Of(46004)).Fields["Failure"]);
+        Assert.Equal(1L, await _k.H.AdminScalarAsync(
+            "SELECT count(*) FROM messaging.dispatch_queue WHERE id = $1 AND lease_token = $2 AND lease_until < now() + interval '3 minutes'", current.PointerId, current.LeaseToken));
+    }
+
+    /// <summary>Without a next attempt there is nothing to delay: the job ends at once, and when its queue update is lost the pointer is
+    /// reconciled after the ordinary lease, not after two hours.</summary>
+    [Fact]
+    public async Task The_last_attempt_is_never_held()
     {
         var (item, job) = await _k.ScheduleAsync(ProbeJobs.SendOnce);
         _k.Probe.EndWith = KeyMissing;
+        _k.H.Orchestrator.SkipQueueCompletion = static _ => true;
 
-        Assert.Equal(JobStepOutcome.Dead, (await _k.RunEmailAsync())!.Outcome);
-
+        Assert.Equal(JobStepOutcome.Abandoned, (await _k.RunEmailAsync())!.Outcome);
         Assert.Equal("failed", await _k.ItemAsync(item));
+        Assert.Equal("dead/attempts_exhausted pointer running after 1", await _k.JobAsync(job));
+
+        _k.H.Orchestrator.SkipQueueCompletion = null;
+        await _k.ElapseAsync(job, TimeSpan.FromMinutes(3));
+        Assert.Equal(1, (await _k.H.Orchestrator.RunOnceAsync(Ct)).Reconciled);
         Assert.Equal("dead/attempts_exhausted pointer dead after 1", await _k.JobAsync(job));
     }
 
