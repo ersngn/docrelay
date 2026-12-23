@@ -516,7 +516,8 @@ The existing rules keep catching `TO PUBLIC` reachability and PUBLIC grants (W00
     start-up check, which the Worker runs before any loop (`JobRuntimeCheckService`). A module's database-only job implements
     `IDatabaseJobHandler` and is bound to its declaration by registration, not by a name of its own. When such a job ends dead, the
     runtime writes event 46012 (Error; job id, type and code), because its module learns nothing of it (N01 PR 2, design §4.4). If the
-    answer of that finalization is lost, event 46001 stands in its place.
+    answer of that finalization is lost, event 46001 stands in its place. While the tenant database is unavailable the job cannot be finalized:
+    46001 is written at every try, and 46012 only once it succeeds (accepted for development only, N01 evidence §15.8).
   - The runtime itself refuses a recording that would turn an accepted or unknown step into a retry: it is rolled back, the
     marker stays open and a later claim records the outcome as unknown.
   - An executor that cannot be created never called the provider: a definite result, and the lane pauses. An executor that
