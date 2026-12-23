@@ -1,10 +1,10 @@
-// A stand-in application process for the process tests. Behaviour comes from the test's world file.
+// A stand-in application process for the process tests. Behaviour comes from the test's world.
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
+import { readWorld } from "./world-file.mjs";
 
 const [name, dir] = process.argv.slice(2);
-const world = () => JSON.parse(readFileSync(`${dir}/world.json`, "utf8"));
-const behaviour = world().apps?.[name] ?? {};
+const behaviour = readWorld(dir).apps?.[name] ?? {};
 appendFileSync(`${dir}/events.log`, `${name} ran ${process.pid}\n`);
 if (behaviour.print) console.log(behaviour.print);
 if (behaviour.grandchild) spawn(process.execPath, ["-e", behaviour.grandchild === "stubborn" ? "process.on('SIGTERM',()=>{});setInterval(()=>{},1e3)" : "setInterval(()=>{},1e3)"], { stdio: "ignore" });

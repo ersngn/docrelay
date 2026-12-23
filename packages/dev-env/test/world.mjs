@@ -9,7 +9,7 @@ import { groupMembers, processTable } from "../src/identity.mjs";
 import { run } from "../src/run.mjs";
 import { ownProcessIds } from "../src/runs.mjs";
 import { locations } from "../src/settings.mjs";
-import { replaceFile } from "../src/write.mjs";
+import { createWorldFolder, readWorld, writeWorld } from "./world-file.mjs";
 import { INSTANCE } from "./fake-engine.mjs";
 
 const ENGINE = fileURLToPath(new URL("./fake-engine.mjs", import.meta.url));
@@ -24,13 +24,14 @@ export async function until(check, what, limit = 20_000) {
 export function createWorld(t, initial = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "docrelay-world-")));
   chmodSync(dir, 0o700);
-  const set = (change) => replaceFile(join(dir, "world.json"), JSON.stringify({ ...JSON.parse(existsSync(join(dir, "world.json")) ? readFileSync(join(dir, "world.json"), "utf8") : "{}"), ...change }));
+  const set = (change) => writeWorld(dir, change);
+  createWorldFolder(dir);
   set(initial);
   writeFileSync(join(dir, "events.log"), "");
   const places = locations(dir, INSTANCE), started = [];
   const world = {
     dir, places, set,
-    read: () => JSON.parse(readFileSync(join(dir, "world.json"), "utf8")),
+    read: () => readWorld(dir),
     events: () => readFileSync(join(dir, "events.log"), "utf8").trim().split("\n").filter(Boolean),
     fullDisk: (full) => (full ? writeFileSync(join(dir, "disk-full"), String(full)) : rmSync(join(dir, "disk-full"), { force: true })),
     clear: () => writeFileSync(join(dir, "events.log"), ""),

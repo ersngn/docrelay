@@ -2,7 +2,8 @@
 // applications. The world is a file, so several processes share it like they share a real Docker.
 import { spawn } from "node:child_process";
 import { failWritesWhile } from "./full-disk.mjs";
-import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { editWorld, readWorld } from "./world-file.mjs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,8 +23,7 @@ export const LIMITS = { otherRun: 15_000, firstUp: 5, build: 10_000, sessions: 3
   stop: { edge: 2_000, web: 2_000, hosts: 2_000, orphans: 600 }, recovery: 1_500, signals: 300 };
 
 export function fakeContext(dir, { root = ROOT } = {}) {
-  const world = () => JSON.parse(readFileSync(join(dir, "world.json"), "utf8"));
-  const change = (edit) => { const w = world(); edit(w); const next = join(dir, `world.${process.pid}`); writeFileSync(next, JSON.stringify(w)); renameSync(next, join(dir, "world.json")); };
+  const world = () => readWorld(dir), change = (edit) => editWorld(dir, edit);
   const event = (text) => appendFileSync(join(dir, "events.log"), `${text}\n`);
   const barrier = async (name) => { if (!world().hold?.includes(name)) return; event(`held ${name}`); while (world().hold?.includes(name)) await new Promise((r) => setTimeout(r, 20)); };
   const fault = (name) => { const f = world().faults?.[name]; if (f) throw new Stop(typeof f === "string" ? f : `fault in ${name}`, "fix it"); };
@@ -55,7 +55,7 @@ export function fakeContext(dir, { root = ROOT } = {}) {
       up: async (_, __, { record } = {}) => {
         await step("up");
         if (world().slowUp) { // a Docker command that works on by itself and starts the containers late
-          const code = `setTimeout(()=>{const f=require('fs'),p=${JSON.stringify(join(dir, "world.json"))},w=JSON.parse(f.readFileSync(p));w.up=true;w.containers=w.volume;f.writeFileSync(p,JSON.stringify(w))},${world().slowUp})`;
+          const code = `setTimeout(async()=>{const m=await import(${JSON.stringify(new URL("./world-file.mjs", import.meta.url).href)}),d=${JSON.stringify(dir)};m.writeWorld(d,{up:true,containers:m.readWorld(d).volume})},${world().slowUp})`;
           const child = spawn(process.execPath, ["-e", code], { detached: true, stdio: "ignore" });
           record((await table()).get(child.pid));
           event("compose works");
