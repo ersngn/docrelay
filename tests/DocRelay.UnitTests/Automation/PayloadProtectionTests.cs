@@ -135,7 +135,7 @@ public sealed class PayloadProtectionTests : IDisposable
 
     /// <summary>T33: the Worker's reader never creates a key, although its own configuration asks for it here.</summary>
     [Fact]
-    public void The_reader_never_creates_a_key_and_notices_a_new_one_within_a_minute()
+    public void The_reader_never_creates_a_key_and_notices_a_new_one_within_seconds()
     {
         var keys = _ring.Directory_("keys");
         var reader = _ring.Reader(keys);
@@ -145,12 +145,14 @@ public sealed class PayloadProtectionTests : IDisposable
         Assert.Empty(KeyFiles(keys));
 
         Assert.NotNull(_ring.Producer(keys).TryProtect(_binding, _content));
-        Assert.Equal(NotificationKeyDirectory.Unusable, reader.NotReadyReason()); // looked at less than a minute ago
-        _ring.Clock.Advance(TimeSpan.FromMinutes(1));
+        Assert.Equal(NotificationKeyDirectory.Unusable, reader.NotReadyReason()); // looked at a moment ago
+        _ring.Clock.Advance(TimeSpan.FromSeconds(5));
         Assert.Null(reader.NotReadyReason());
 
         Directory.Delete(keys, recursive: true);
-        _ring.Clock.Advance(TimeSpan.FromMinutes(1));
+        _ring.Clock.Advance(TimeSpan.FromSeconds(59));
+        Assert.Null(reader.NotReadyReason()); // a ready ring is looked at once a minute
+        _ring.Clock.Advance(TimeSpan.FromSeconds(1));
         Assert.Equal(NotificationKeyDirectory.Missing, reader.NotReadyReason());
         Assert.False(Directory.Exists(keys));
     }

@@ -12,8 +12,8 @@ namespace DocRelay.Automation.Infrastructure.Protection;
 
 /// <summary>
 /// The Worker's side of the notification ring (N01 design §4.4): it reads the ring and never creates a key. It is ready when the directory holds a
-/// current key; that is checked again every minute, and at once when a payload names a key the ring does not hold. A ready ring can still be the wrong one:
-/// then its payloads are <see cref="PayloadReadingStatus.KeyUnavailable"/>.
+/// current key; that is checked again every minute, every few seconds while it is not ready, and at once when a payload names a key the ring does not hold. A
+/// ready ring can still be the wrong one: then its payloads are <see cref="PayloadReadingStatus.KeyUnavailable"/>.
 /// <para>After decryption the content must match its row. A payload that was moved to another row, or a row whose address, language or expiry was
 /// changed, is invalid and is never sent.</para>
 /// </summary>
@@ -23,7 +23,8 @@ internal sealed partial class InvitationPayloadReader(IOptions<NotificationProte
     private const uint PayloadMagic = 0x09F0C9F0; // the documented Data Protection payload header: this value, then the 16-byte key id
 
     private static readonly byte[] Probe = "readiness"u8.ToArray();
-    private static readonly TimeSpan CheckInterval = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan ReadyCheckInterval = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan NotReadyCheckInterval = TimeSpan.FromSeconds(5);
 
     private readonly Lock _gate = new();
     private KeyRing? _ring;
@@ -108,7 +109,7 @@ internal sealed partial class InvitationPayloadReader(IOptions<NotificationProte
             return null;
         }
 
-        if (again || _checkedAt is not { } last || clock.GetElapsedTime(last) >= CheckInterval)
+        if (again || _checkedAt is not { } last || clock.GetElapsedTime(last) >= (_ring is null ? NotReadyCheckInterval : ReadyCheckInterval))
         {
             _checkedAt = clock.GetTimestamp();
             var previous = _ring;
