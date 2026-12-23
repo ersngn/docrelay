@@ -315,6 +315,135 @@ public sealed class DispatchQueueSecurityTests(PostgresFixture fixture) : IAsync
         Assert.True(await _h.Queue.RenewAsync(reclaim, Ct));
     }
 
+    // ---------- Q13 as amended by ADR-016 Amendment A3 (N01-R1): a renewal never shortens a lease ----------
+
+    private static readonly TimeSpan TwoHours = TimeSpan.FromHours(2);
+
+    /// <summary>The pointer as stored, read by the administrator: exact lease end, token, attempts and status.</summary>
+    private async Task<(DateTime? LeaseUntil, Guid? Token, int Attempts, string Status)> StoredAsync(Guid pointer)
+    {
+        await using var admin = await OpenAsync(db.AdminConnectionString);
+        await using var command = new NpgsqlCommand("SELECT lease_until, lease_token, attempt_count, status FROM messaging.dispatch_queue WHERE id = $1", admin);
+        command.Parameters.Add(new NpgsqlParameter { Value = pointer });
+        await using var reader = await command.ExecuteReaderAsync(Ct);
+        await reader.ReadAsync(Ct);
+        return (reader.IsDBNull(0) ? null : reader.GetDateTime(0), reader.IsDBNull(1) ? null : reader.GetGuid(1), reader.GetInt32(2), reader.GetString(3));
+    }
+
+    private Task<long> LeaseSecondsLeftAsync(Guid pointer) =>
+        _h.AdminScalarAsync("SELECT extract(epoch FROM lease_until - now())::bigint FROM messaging.dispatch_queue WHERE id = $1", pointer);
+
+    private async Task<ClaimedPointer> ClaimJobAAsync() => (await _h.Queue.ClaimEligibleAsync(Ct)).Single(p => p.JobId == _jobA);
+
+    /// <summary>A heartbeat that the server runs only after a two-hour hold was confirmed: it succeeds, and changes nothing.</summary>
+    [Fact]
+    public async Task Q13_an_ordinary_renewal_cannot_shorten_a_confirmed_hold()
+    {
+        await AdminPointerAsync(_wa, _jobA);
+        var claim = await ClaimJobAAsync();
+        Assert.True(await _h.Queue.RenewAsync(claim, TwoHours, Ct));
+        var held = await StoredAsync(claim.PointerId);
+
+        Assert.True(await _h.Queue.RenewAsync(claim, Ct)); // one row is still affected: the lease is held, not lost
+
+        Assert.Equal(held, await StoredAsync(claim.PointerId));
+        Assert.InRange(await LeaseSecondsLeftAsync(claim.PointerId), 7100, 7200);
+    }
+
+    /// <summary>The same in a real race: the ordinary renewal is already waiting in the server for the row while the hold is still uncommitted,
+    /// and is computed from the row the hold left.</summary>
+    [Fact]
+    public async Task Q13_an_ordinary_renewal_that_waits_for_a_concurrent_hold_does_not_shorten_it()
+    {
+        await AdminPointerAsync(_wa, _jobA);
+        var claim = await ClaimJobAAsync();
+        await using var scheduler = await OpenAsync(db.SchedulerConnectionString);
+        await using var holding = await scheduler.BeginTransactionAsync(Ct);
+        await using (var hold = new NpgsqlCommand("UPDATE messaging.dispatch_queue SET lease_until = now() + interval '2 hours' WHERE id = $1 AND lease_token = $2 AND status = 'running'", scheduler, holding))
+        {
+            hold.Parameters.Add(new NpgsqlParameter { Value = claim.PointerId });
+            hold.Parameters.Add(new NpgsqlParameter { Value = claim.LeaseToken });
+            Assert.Equal(1, await hold.ExecuteNonQueryAsync(Ct));
+        }
+
+        var late = _h.Queue.RenewAsync(claim, Ct);
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (await _h.AdminScalarAsync("""
+                   SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND usename = 'docrelay_scheduler'
+                     AND wait_event_type = 'Lock' AND query ILIKE '%SET lease_until%'
+                   """) == 0)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "the renewal never waited for the hold");
+            await Task.Delay(20, Ct);
+        }
+
+        await holding.CommitAsync(Ct);
+
+        Assert.True(await late);
+        Assert.InRange(await LeaseSecondsLeftAsync(claim.PointerId), 7100, 7200);
+    }
+
+    /// <summary>Fencing is unchanged: a renewal of any length with a replaced token affects no row and leaves the newer claim as it is.</summary>
+    [Fact]
+    public async Task Q13_a_stale_token_can_neither_extend_nor_shorten_a_newer_claim()
+    {
+        await AdminPointerAsync(_wa, _jobA);
+        var stale = await ClaimJobAAsync();
+        await _h.ExpireLeasesAsync(_wa);
+        var current = await ClaimJobAAsync();
+        var stored = await StoredAsync(current.PointerId);
+        Assert.Equal((current.LeaseToken, 2), (stored.Token!.Value, stored.Attempts));
+
+        Assert.False(await _h.Queue.RenewAsync(stale, Ct));
+        Assert.False(await _h.Queue.RenewAsync(stale, TwoHours, Ct));
+        Assert.Equal(stored, await StoredAsync(current.PointerId));
+
+        Assert.True(await _h.Queue.RenewAsync(current, TwoHours, Ct)); // the control: the current token does change it
+        Assert.NotEqual(stored, await StoredAsync(current.PointerId));
+    }
+
+    /// <summary>An ordinary renewal still extends a running lease to its full length, and revives one that ran out and nobody took.</summary>
+    [Theory]
+    [InlineData("10 seconds")]
+    [InlineData("-10 seconds")]
+    public async Task Q13_an_ordinary_renewal_still_extends_a_shorter_lease(string left)
+    {
+        await AdminPointerAsync(_wa, _jobA);
+        var claim = await ClaimJobAAsync();
+        await _h.AdminExecAsync($"UPDATE messaging.dispatch_queue SET lease_until = now() + interval '{left}' WHERE id = $1", claim.PointerId);
+
+        Assert.True(await _h.Queue.RenewAsync(claim, Ct));
+
+        Assert.InRange(await LeaseSecondsLeftAsync(claim.PointerId), 110, 120); // the ordinary two minutes
+    }
+
+    /// <summary>Only a renewal keeps the longer lease. A retry or a completion ends a hold, and the next claim, eligible or exhausted, starts
+    /// with the ordinary lease; none of their statements changed.</summary>
+    [Fact]
+    public async Task Q13_a_hold_ends_with_retry_completion_and_the_next_claim()
+    {
+        var pointer = await AdminPointerAsync(_wa, _jobA);
+        var first = await ClaimJobAAsync();
+        Assert.True(await _h.Queue.RenewAsync(first, TwoHours, Ct));
+        Assert.True(await _h.Queue.RetryAsync(first, TimeSpan.Zero, Ct));
+        Assert.Equal((null, null, 1, "queued"), await StoredAsync(pointer));
+        Assert.False(await _h.Queue.RenewAsync(first, Ct)); // a late heartbeat after the retry affects nothing
+
+        var second = await ClaimJobAAsync();
+        Assert.Equal(2, second.Attempt);
+        Assert.InRange(await LeaseSecondsLeftAsync(pointer), 110, 120);
+        Assert.True(await _h.Queue.RenewAsync(second, TwoHours, Ct));
+
+        // The last attempt's hold runs out: the exhausted claim takes it over with the ordinary lease and completes it.
+        await _h.AdminExecAsync("UPDATE messaging.dispatch_queue SET attempt_count = max_attempts, lease_until = now() - interval '1 second' WHERE id = $1", pointer);
+        var exhausted = Assert.Single(await _h.Queue.ClaimExhaustedAsync(Ct), p => p.PointerId == pointer);
+        Assert.InRange(await LeaseSecondsLeftAsync(pointer), 110, 120);
+        Assert.False(await _h.Queue.RenewAsync(second, TwoHours, Ct));
+        Assert.True(await _h.Queue.RenewAsync(exhausted, TwoHours, Ct));
+        Assert.True(await _h.Queue.CompleteAsync(exhausted, JobStatus.Dead, Ct));
+        Assert.Equal((null, null, 8, "dead"), await StoredAsync(pointer));
+    }
+
     [Theory]
     [InlineData(JobStatus.Succeeded)]
     [InlineData(JobStatus.Dead)]

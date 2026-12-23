@@ -280,7 +280,8 @@ Registered centrally in `AddDocRelayCqrs()`; modules cannot add or reorder behav
   - **The one permitted call inside a unit of work** is `ILeaseVerifier`: a read-only, single-row query
     on the **scheduler** data source, inside `StartJobCommand`, `CompleteJobCommand` and
     `FinalizeDeadJobCommand`, while the job row lock is held (ADR-016 §4). It is bounded by
-    `statement_timeout`, and a failure rolls back the command.
+    `statement_timeout`, and a failure rolls back the command. **Amended (ADR-016 Amendment A2, owner-approved
+    2026-12-23, N01):** `PrepareExternalStepCommand` is the fourth command that may verify its lease this way.
 - **Rollback rules:** every exception and every failure `Result` rolls back the **whole** mutation:
   reservation, business effect, outbox / job / pointer rows and receipt. **A failing `CompleteAsync` throws,
   which rolls back the business effect.** There is no partial commit.
@@ -319,6 +320,7 @@ Registered centrally in `AddDocRelayCqrs()`; modules cannot add or reorder behav
 - **The orchestrator never opens a tenant transaction.** The non-transactional `JobOrchestrator` (Worker
   host) runs **separate** short commands, each in a **new DI scope** through the full pipeline:
   - `StartJobCommand`;
+  - `PrepareExternalStepCommand`, only for a job type with an external step (ADR-016 Amendment A2, N01);
   - `CompleteJobCommand`;
   - `FinalizeDeadJobCommand`.
 - **Each command** has its own unit of work and its own single `WorkspaceScope.Enter()` by

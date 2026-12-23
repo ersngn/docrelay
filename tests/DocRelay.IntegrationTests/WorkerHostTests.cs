@@ -1,3 +1,5 @@
+using DocRelay.BuildingBlocks.Application.Jobs;
+using DocRelay.BuildingBlocks.Infrastructure.Jobs;
 using DocRelay.Worker;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -20,6 +22,46 @@ public sealed class WorkerHostTests
         using var host = builder.Build();
         await host.StartAsync(TestContext.Current.CancellationToken);
         await host.StopAsync(TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>T24 (N01 design §10, ADR-016 §8 Amendment A2): a declared job type without a handler stops the start, before any loop
+    /// runs; complete registrations start, also while their lane's gate is closed.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_worker_refuses_to_start_with_an_incomplete_job_type(bool complete)
+    {
+        var builder = WorkerHost.CreateBuilder(DevelopmentArgs);
+        builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(5));
+        builder.Services.AddModuleJobType(Messaging.ProbeJobs.Note);
+        if (complete)
+        {
+            builder.Services.AddDatabaseJob<UnusedJob>(Messaging.ProbeJobs.Note).AddJobLaneGate<ClosedGate>(JobLane.Email);
+        }
+
+        using var host = builder.Build();
+        var error = await Record.ExceptionAsync(() => host.StartAsync(TestContext.Current.CancellationToken));
+
+        if (complete)
+        {
+            Assert.Null(error);
+            await host.StopAsync(TestContext.Current.CancellationToken);
+        }
+        else
+        {
+            Assert.Contains("probe.note: 0 handlers", Assert.IsType<InvalidOperationException>(error).Message, StringComparison.Ordinal);
+        }
+    }
+
+    private sealed class UnusedJob : IDatabaseJobHandler
+    {
+        public Task<BuildingBlocks.Application.Results.Result<bool>> ApplyAsync(BuildingBlocks.Infrastructure.Messaging.JobRow job, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+    }
+
+    private sealed class ClosedGate : IJobLaneGate
+    {
+        public string? ClosedReason() => "Probe:Enabled";
     }
 
     [Fact]

@@ -51,7 +51,14 @@ public static class JobErrorCodes
     public const string ScopeMismatch = "scope_mismatch";
     public const string OutcomeUnknown = "outcome_unknown";
 
-    public static IReadOnlyList<string> All { get; } = [AttemptsExhausted, HandlerFailed, PayloadInvalid, Timeout, ScopeMismatch, OutcomeUnknown];
+    /// <summary>The provider refused the request, definitely and finally (Amendment A2).</summary>
+    public const string ProviderRefused = "provider_refused";
+
+    /// <summary>The work was no longer allowed to run when it was claimed (Amendment A2).</summary>
+    public const string Expired = "expired";
+
+    public static IReadOnlyList<string> All { get; } =
+        [AttemptsExhausted, HandlerFailed, PayloadInvalid, Timeout, ScopeMismatch, OutcomeUnknown, ProviderRefused, Expired];
 }
 
 /// <summary>
@@ -71,7 +78,13 @@ public enum ExternalOutcomePolicy
 /// A scheduler claim, created only by the Worker host from a <c>dispatch_queue</c> claim result. The hint is a
 /// selector; <see cref="ILeaseVerifier"/> and the database binding make it authority (ADR-016 §5).
 /// </summary>
-public sealed record ClaimedPointer(Guid PointerId, Guid WorkspaceHintId, Guid JobId, Guid LeaseToken, int Attempt, int MaxAttempts);
+public sealed record ClaimedPointer(Guid PointerId, Guid WorkspaceHintId, Guid JobId, Guid LeaseToken, int Attempt, int MaxAttempts)
+{
+    /// <summary>The lane the pointer was enqueued in (Amendment A2).</summary>
+    public JobLane Lane { get; init; }
+
+    public bool IsLastAttempt => Attempt >= MaxAttempts;
+}
 
 /// <summary>Read-only lease check on the scheduler connection (ADR-016 §4.4); the only call allowed inside a unit of work.</summary>
 public interface ILeaseVerifier
@@ -109,15 +122,31 @@ public enum CompleteJobResult
     LeaseLost,
 }
 
-public sealed record CompleteJobOutcome(CompleteJobResult Result, JobStatus Status);
+public sealed record CompleteJobOutcome(CompleteJobResult Result, JobStatus Status)
+{
+    /// <summary>The effective result the module recorded (job types with an external step only); it can differ from the one passed in.</summary>
+    public ExternalStepResult? Recorded { get; init; }
+}
 
 /// <summary>
 /// Completes attempt <see cref="ClaimedPointer.Attempt"/>: job row lock, attempt fence, DB effect, lease
-/// re-verification under the lock, terminal state (ADR-016 §4.6).
+/// re-verification under the lock, terminal state (ADR-016 §4.6). For a job type with an external step it records
+/// <see cref="External"/> instead, and the effective result decides the job status, <c>dead</c> included (Amendment A2).
 /// </summary>
-public sealed record CompleteJobCommand(ClaimedPointer Pointer, JobCompletionKind Kind, string? ErrorCode = null) : ICommand<CompleteJobOutcome>;
+public sealed record CompleteJobCommand(ClaimedPointer Pointer, JobCompletionKind Kind, string? ErrorCode = null) : ICommand<CompleteJobOutcome>
+{
+    /// <summary>The result of the external step; required for, and only for, a job type with one.</summary>
+    public ExternalStepResult? External { get; init; }
 
-/// <summary>Fenced dead-letter finalization (ADR-016 §4.7).</summary>
+    /// <summary>Records the result of an external step.</summary>
+    public static CompleteJobCommand Record(ClaimedPointer pointer, ExternalStepResult result) =>
+        new(pointer, JobCompletionKind.Succeeded) { External = result };
+}
+
+/// <summary>
+/// Fenced dead-letter finalization (ADR-016 §4.7). For a job type with an external step it carries no result: it serves the exhausted
+/// claim and jobs that cannot run (Amendment A2).
+/// </summary>
 public sealed record FinalizeDeadJobCommand(ClaimedPointer Pointer, string ErrorCode) : ICommand<CompleteJobOutcome>;
 
 /// <summary>Safe job status model: no payload, no tokens, error code only.</summary>

@@ -12,6 +12,10 @@
 - **Date:** 2026-11-29
 - **Amendment A1 (consumer catch-up):** approved by the owner on 2026-12-21 with the U01 design (revision 2.2,
   `15a299c`); applied in U01-T01. See the section at the end of this ADR.
+- **Amendment A2 (external provider step and queue lanes):** approved by the owner on 2026-12-23 with the N01 design
+  (revision 4, `549b4ed`); applied in N01 PR 1. See its section at the end of this ADR. It amends §1–§8 where it says so.
+- **Amendment A3 (monotonic lease renewal):** authorized by the owner on 2026-12-23 in the review of N01 PR 1 (finding N01-R1). It
+  amends §4.3's statement only. See the last section.
 - **Owner:** product/engineering owner. A security review is required before the first production
   environment (ADR-013 deferred decisions).
 - **Story:** F04 — Outbox, inbox ve job runtime (F04-T01..T04)
@@ -66,7 +70,7 @@ and exact policies. This ADR defines them.
   the runtime data source.
 
 ### 2. `messaging.dispatch_queue`: shape and database-enforced invariants
-These are the columns from Database Design §08 (no payload, no PII):
+These are the columns from Database Design §08 (no payload, no PII). **Amendment A2** adds `lane`:
 
 | Column | Type / default | Notes |
 |---|---|---|
@@ -98,7 +102,7 @@ These are the columns from Database Design §08 (no payload, no PII):
   - A forged or cross-tenant `(hint, job)` pair cannot exist.
 - **Registry FK:** `FOREIGN KEY (workspace_hint_id) REFERENCES workspace.workspaces (id) ON DELETE RESTRICT`
   (Database Design §08).
-- **Indexes:** `(available_at, id) WHERE status = 'queued'` and `(lease_until, id) WHERE status = 'running'`.
+- **Indexes:** `(available_at, id) WHERE status = 'queued'` (**Amendment A2:** `(lane, available_at, id)`) and `(lease_until, id) WHERE status = 'running'`.
 
 ### 2a. Additive schema amendment: `messaging.jobs.attempt_fence` (revision 3)
 - **The bug fixed:** Database Design §08 defines `messaging.jobs.version bigint DEFAULT 1` as the
@@ -180,7 +184,7 @@ Then, under the lock:
 On the first claim, `attempt_fence` is 0 and N is 1, so the last row applies. That is the documented
 database default, and test Q28 checks it.
 
-1. **Eligible claim** (never returns exhausted rows):
+1. **Eligible claim** (never returns exhausted rows; **Amendment A2:** one lane per claim, in both branches):
    ```sql
    WITH candidates AS (
      SELECT id FROM messaging.dispatch_queue
@@ -217,9 +221,9 @@ database default, and test Q28 checks it.
      - the eligible claim never sees exhausted rows (the candidate predicate excludes them);
      - finalization is bounded per cycle and uses `SKIP LOCKED`;
      - finalization loads no payload, so it cannot itself be poisoned by payload content.
-3. **Renewal:** long jobs heartbeat every `lease / 3`:
+3. **Renewal:** long jobs heartbeat every `lease / 3` (**Amendment A3:** a renewal never shortens a lease; before: `now() + $lease`):
    ```sql
-   UPDATE … SET lease_until = now() + $lease
+   UPDATE … SET lease_until = GREATEST(lease_until, now() + $lease)
    WHERE id = $id AND lease_token = $token AND status = 'running';
    ```
    If that affects 0 rows, the lease was lost. The worker abandons the attempt and runs `CompleteJob` for
@@ -367,7 +371,7 @@ The existing rules keep catching `TO PUBLIC` reachability and PUBLIC grants (W00
 | Q10 | **Forged hint:** a pointer row edited by the administrator to another workspace's hint → composite FK violation. The authorizer path denies a pointer whose lease was re-read with a mismatching hint or job (`scope_mismatch`) |
 | Q11 | **Concurrent claims:** two scheduler connections get disjoint rows (`SKIP LOCKED`); attempt counts increment |
 | Q12 | **Lease expiry:** re-claim gets a new token; the stale completion affects 0 rows; the tenant-side stale completion with the old `version` affects 0 rows and rolls back its effect |
-| Q13 | **Renewal:** renewing with the right token extends the lease; a lost lease affects 0 rows and the worker aborts without committing |
+| Q13 | **Renewal:** renewing with the right token extends the lease and never shortens it (A3); a lost lease affects 0 rows and the worker aborts without committing |
 | Q14 | **Exhausted:** an expired `running` pointer with `attempt_count >= max_attempts` is returned **only** by the bounded exhausted claim, never by the eligible claim. Finalization sets the tenant job to `dead` with `attempts_exhausted`, then the pointer to `dead` |
 | Q15 | **Connection isolation:** the scheduler data source refuses runtime credentials and vice versa; a preset `app.workspace_id` is refused at open; the two data sources never share a backend (`pg_backend_pid` sets are disjoint) |
 | Q16 | **Catalog:** the §6 exception passes; negative fixtures (a `TO PUBLIC` queue policy, an extra scheduler grant, a missing composite FK, `ON DELETE CASCADE`) each fail |
@@ -476,3 +480,79 @@ The existing rules keep catching `TO PUBLIC` reachability and PUBLIC grants (W00
 - **Adoption:** U01 adopts it for (`audit.audit_requested`, `audit.recorder`). `RECON-01` decides on
   `billing.trial-provisioning`.
 
+## Amendment A2 — External provider step and lanes (owner-approved 2026-12-23, N01)
+
+- **Status:** approved with the N01 design (`docs/evidence/N01.md` revision 4 at `549b4ed`, §4.5–§4.7, Appendix A.1), for
+  development; applied in N01 PR 1. The runtime part has no module user until N01 PR 2.
+- **§1, §2, §3, §6.3 (queue shape and grants).** `messaging.dispatch_queue` gains `lane varchar(16) NOT NULL DEFAULT
+  'default' CHECK (lane IN ('default','email'))`, metadata only. The queued index becomes `(lane, available_at, id) WHERE
+  status = 'queued'`. `docrelay_app` INSERT and `docrelay_scheduler` SELECT gain `lane`. Policies are unchanged.
+- **§4.1.** The eligible claim takes one lane, in both branches of its predicate, and returns it.
+- **§4.2, §4.7.** The exhausted claim is unchanged and takes every lane. Finalization now also calls the job type's
+  `RecordAsync`, **without a result**. That code reads no payload, uses no key or provider and updates by id only, so the
+  no-starvation argument still holds. It closes any open attempt marker, also one of an earlier attempt, as unknown. For
+  a job type with an external step, `FinalizeDeadJob` is used only by the exhausted claim and for a job that cannot run; a
+  permanent failure of a started attempt is recorded by `CompleteJob` (§4.6). New codes: `provider_refused`, `expired`.
+- **§4.3.** After an external step has started, a lost lease does not stop it. The worker lets it end and tries to record;
+  the fence refuses a late record. A failed renewal is retried at the next interval.
+- **§4.5.** Attempts and backoff are declared per job type; the previous values stay the default. A result may ask for a longer
+  minimum delay.
+- **§4.6.** For a job type with an external step, `CompleteJob` records every result and sets the job status that the
+  recorded (effective) result requires: `succeeded`, `failed` (retry scheduled) or `dead`. It may be repeated with the same
+  result when its answer was lost. The step itself is never repeated.
+- **§5.** `PrepareExternalStepCommand(ClaimedPointer)` runs between `StartJob` and the external step, in its own tenant unit
+  of work, authorized by `WorkerJobAuthorizer`. It commits a durable attempt marker, or returns a result without a call,
+  which `CompleteJob` records. Its result is a sealed, redacted, in-memory input for the `IJobExecutor`, never stored or logged. It replaces "receives only
+  the descriptor": `StartJob`'s descriptor itself stays reference-only.
+- **§8.** The start-up check is implemented: an external job type needs a supported policy, one handler and one executor.
+  `DeadLetterOnAmbiguous` also applies when a later claim finds an open marker. The other policies are refused until
+  implemented. For SMTP the key `job:{jobId}` is carried as `Message-ID: <{jobId}@{domain}>`.
+- **§7.** Q3, Q14, Q16, Q24 and Q32 gain lane and external-type cases; Q27 runs with a real external step.
+- **Implementation** (`DocRelay.BuildingBlocks.Infrastructure.Jobs`):
+  - `ModuleJobType` declares a type; `IJobScheduler` inserts its job; `IExternalJobHandler` owns the module rows;
+    `IJobExecutor` makes the one provider call; `JobLaneRunner` applies gate and backpressure; `JobTypeRegistry` holds the
+    start-up check, which the Worker runs before any loop (`JobRuntimeCheckService`). A module's database-only job implements
+    `IDatabaseJobHandler` and is bound to its declaration by registration, not by a name of its own.
+  - The runtime itself refuses a recording that would turn an accepted or unknown step into a retry: it is rolled back, the
+    marker stays open and a later claim records the outcome as unknown.
+  - An executor that cannot be created never called the provider: a definite result, and the lane pauses. An executor that
+    ignores its time limit is no longer waited for after `JobRuntimeOptions.ExecutionGrace` (30 s); its outcome is unknown.
+    **Residual:** that abandoned call is still the only one for its job, but it may still reach the provider, it can overlap
+    with a later job's call, and it keeps its decrypted input in memory until it ends. The same holds for the memory and
+    connections of an executor whose disposal does not end after its result. Event 46007 (Error) without a later 46008 for the
+    same job, and event 46011 (Error), mean: restart the Worker.
+  - **Minimum retry delay (§4.5; owner finding N01-R1):** before such a result is recorded, the runtime renews the pointer's lease
+    for the whole delay, with the token-fenced renewal of §4.3 (as amended by A3) and a longer `$lease`. No grant, policy or
+    column changes. Once the result is recorded, no Worker claims the job early, also after a lost commit answer, failing queue updates
+    or the end of the Worker, and no attempt is used meanwhile. A recording cannot ask for a longer delay than its result.
+    - **In operation:** a held pointer reads `running` for up to the delay although nothing runs, also when the job is already
+      final and only its queue update was lost. A Worker restart does not shorten it, and it must not be expired by hand.
+    - **Limits (accepted by the owner for development only, 2026-12-23):** the bound starts when the hold is confirmed. Before that, a Worker that ends, a scheduler connection that fails,
+      or a Prepare whose own commit fails or stays unanswered costs one early attempt each time it happens. With an open attempt
+      marker there is no early attempt but an unknown outcome, and nothing is sent again. A hold that was made but not confirmed
+      still holds.
+  - A type with an external step cannot be declared for the `default` lane, and its lane needs exactly one gate.
+  - Migration `20261223101643_MessagingJobLanes`. Its rollback refuses while a pointer outside the `default` lane is open.
+- **Deployment:** stop the old Worker before the new API and Worker start. An older Worker ignores the lane; from the first
+  producer of `email` jobs on (K02), the Worker is forward-only.
+
+## Amendment A3 — Monotonic lease renewal (owner-authorized 2026-12-23, N01-R1)
+
+- **Status:** authorized by the owner in the review of N01 PR 1 at `2d06972`, for exactly this statement; applied in N01 PR 1.
+- **§4.3.** The renewal becomes `SET lease_until = GREATEST(lease_until, now() + $lease)`. The predicate (`id`, `lease_token`,
+  `status = 'running'`) and the meaning of the affected rows are unchanged: 1 row means the lease is held, 0 rows that it was lost.
+- **Why.** A renewal can hold a pointer longer than the ordinary lease (A2, minimum retry delay). A heartbeat that the server ran
+  only after that hold would have put the ordinary lease back and allowed an early retry. PostgreSQL now computes the later of
+  both ends from the current row, also when the renewal waited for a concurrent one.
+- **Unchanged:**
+  - fencing: a replaced token affects no row, whatever the length;
+  - an ordinary renewal still extends a running lease to `$lease` from now, and revives one that ran out and nobody claimed;
+  - claims (§4.1, §4.2), completion and retry (§4.5) set their own values: a retry or a completion ends a hold, and the next claim
+    starts with the ordinary lease;
+  - roles, grants, policies and the table.
+- **Consequence.** A confirmed lease can no longer be shortened by a renewal. It ends by retry, completion or time (the database's
+  clock). So a lease that is too long, for example after a clock step, is not corrected by the next heartbeat either. That can
+  delay one job, never run it twice.
+- **Not promised.** The minimum retry delay is not guaranteed before its hold is confirmed (A2, limits; accepted for development
+  only).
+- **Tests:** the Q13 cases in `DispatchQueueSecurityTests`, with a negative control that restores the old expression.

@@ -43,7 +43,10 @@ ADR-016 (**Accepted** by the owner 2026-11-29, revision 3) defines the global
 - worker authorization through the normal pipeline before a scope is entered;
 - the dedicated `messaging.jobs.attempt_fence` (monotonic, separate from `version`) and fenced
   `FinalizeDeadJob`;
-- the reviewed catalog exception, and 33 real-role PostgreSQL tests (Q1–Q33).
+- the reviewed catalog exception, and 33 real-role PostgreSQL tests (Q1–Q33);
+- **Amendment A1** (2026-12-21, U01): consumer catch-up. **Amendment A2** (2026-12-23, N01): the external provider step
+  (durable attempt marker, one provider call per marker, recording-only retries) and queue lanes. **Amendment A3**
+  (2026-12-23, N01-R1): a lease renewal never shortens a lease.
 
 ADR-014's **F04 amendment** (**Accepted** 2026-11-29, revision 3) adds `TransactionBehavior` (authorization → validation →
 transaction/unit of work → idempotency → handler) for scoped commands. It defines the transactional
@@ -68,7 +71,8 @@ module is checked for dispatch, messaging, job and callback types, service locat
 DbContexts do not override SaveChanges. A component is added or widened only through an
 owner-approved HIGH design with an independent architect review; no component is registered yet. The enforcement
 (ARCH-C1..C9) is the planned item ADR019-T01 (execution-plan revision 2); the exception is effective only once it is
-merged. It amends ADR-012 §2 and SAD §03.
+merged. It amends ADR-012 §2 and SAD §03. **Amendment A1** (2026-12-23, N01) lets a port implementation schedule its own
+module's job through the insert-only `IJobScheduler`; `IOutbox` stays prohibited there.
 
 ADR-022 (**Accepted** by the owner 2026-12-18, T03) records the publish-only template metadata precondition
 (`X-Template-If-Match`) required by owner decision OD-T03-1, its idempotency binding and the compatibility exception

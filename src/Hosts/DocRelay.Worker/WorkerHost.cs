@@ -46,7 +46,11 @@ public static class WorkerHost
         builder.Services.AddSingleton<ICursorProtector, NoCursorProtector>();
         builder.Services.AddDocRelayMessaging(builder.Configuration, durableIdempotency: false);
         builder.Services.AddDocRelayJobRuntime(builder.Configuration);
+        // Job types first (ADR-016 Amendment A2): an invalid declaration stops the start before any loop runs. Then the default lane's
+        // loop, and one loop for every other lane a module registered a gate for.
+        builder.Services.AddHostedService<JobRuntimeCheckService>();
         builder.Services.AddHostedService<JobOrchestratorService>();
+        builder.Services.AddHostedService<JobLaneService>();
         // Consumer catch-up (ADR-016 Amendment A1, U01 design §5.4 step 1): the reviewed subscriptions, the same pair the
         // MessagingCatchUpAccess scheduler policies hard-code (a startup check and a catalog test keep them in step), and the loop.
         builder.Services.AddConsumerCatchUp(Audit.Contracts.AuditRequested.Name, Audit.Application.AuditRecorder.Consumer);
