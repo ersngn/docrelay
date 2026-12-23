@@ -247,6 +247,46 @@ public sealed class EmailSenderContractTests(MailpitFixture mailpit) : IClassFix
         Assert.Contains("QUIT", server.Verbs);
     }
 
+    /// <summary>N01 PR 1 security review: the caller's token, which is the job runtime's limit for one provider call, ends a stall at every stage, also when the operation timeout
+    /// is far longer. With the bounded QUIT (A9) an executor returns well within its limit plus the runtime's 30 s.</summary>
+    [Theory]
+    [InlineData("Tls", "tls_failed", true, true)]
+    [InlineData("Greeting", "connection_failed", true, true)]
+    [InlineData("Auth", "auth_failed", true, true)]
+    [InlineData("MailFrom", "submission_interrupted", false, true)]
+    [InlineData("RcptTo", "submission_interrupted", false, true)]
+    [InlineData("Data", "submission_interrupted", false, false)]
+    [InlineData("AfterData", "submission_interrupted", false, false)]
+    public async Task A10_the_callers_limit_ends_a_stall_at_every_stage_whatever_the_timeout_is(string stage, string code, bool unavailable, bool definite)
+    {
+        using var ca = TestCertificateAuthority.Create();
+        var script = stage switch
+        {
+            "Tls" or "Greeting" => new SmtpScript { Greeting = SmtpReply.Stalls }, // "Tls": the client waits for the handshake
+            "Auth" => new SmtpScript { ImplicitTls = true, OfferAuth = true, Auth = SmtpReply.Stalls },
+            "MailFrom" => new SmtpScript { MailFrom = SmtpReply.Stalls },
+            "RcptTo" => new SmtpScript { RcptTo = SmtpReply.Stalls },
+            "Data" => new SmtpScript { Data = SmtpReply.Stalls },
+            _ => new SmtpScript { AfterData = SmtpReply.Stalls },
+        };
+        await using var server = ScriptedSmtpServer.Start(script, script.ImplicitTls ? ca.Server : null);
+        var options = stage is "Tls" or "Auth" ? Tls(server.Port, SmtpSecurity.SslOnConnect, ca.RootPemPath) : Plain(server.Port);
+        options.TimeoutSeconds = 60;
+        if (stage == "Auth")
+        {
+            options.UserName = "relay-user";
+            options.Password = $"{SentinelPassword}"; // synthetic sentinel; the hygiene scanner treats a bare identifier as a literal
+        }
+
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var clock = Stopwatch.StartNew();
+
+        Assert.Equal(SendOutcome.Transient(code, unavailable, definite), await Sender(options).SendAsync(Message(), limit.Token));
+
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(20), $"took {clock.Elapsed}");
+        Assert.Equal(1, server.Connections);
+    }
+
     [Fact]
     public async Task A10_cancellation_before_connect_opens_no_connection_and_mid_data_is_interrupted()
     {

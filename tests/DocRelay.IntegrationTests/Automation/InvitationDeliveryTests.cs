@@ -272,8 +272,12 @@ public sealed class InvitationDeliveryTests(PostgresFixture fixture) : IAsyncLif
         Assert.Single(_k.Sender.Sent);
     }
 
-    [Fact]
-    public async Task T4_a_marker_whose_commit_answer_was_lost_is_closed_as_not_sent_and_the_next_attempt_sends_once()
+    /// <summary>T4, T36: the marker is committed, but its commit answer is lost. This process knows that it never called the sender, so the attempt ends with a definite code, on the last
+    /// attempt too; only the marker of another attempt would be uncertain (T2).</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(7)]
+    public async Task T4_a_marker_whose_commit_answer_was_lost_is_closed_as_not_sent(int attemptsBefore)
     {
         await using var relay = new TcpRelay(db.RuntimeConnectionString);
         await using var k = await InvitationKit.CreateAsync(db, runtime: csb =>
@@ -283,6 +287,7 @@ public sealed class InvitationDeliveryTests(PostgresFixture fixture) : IAsyncLif
         });
         await k.InstallCommitHoldAsync("INSERT", "delivery_attempts");
         var queued = await k.QueueAsync();
+        await k.H.AdminExecAsync("UPDATE messaging.dispatch_queue SET attempt_count = $2 WHERE job_id = $1", queued.SendJob, attemptsBefore);
 
         var running = await k.DuringCommitAsync(() => k.RunEmailAsync(), async _ =>
         {
@@ -293,9 +298,18 @@ public sealed class InvitationDeliveryTests(PostgresFixture fixture) : IAsyncLif
                 """, "the recording waiting for the lost commit");
             Assert.Empty(k.Sender.Sent);
         });
-        Assert.Equal(JobStepOutcome.Retried, (await running)!.Outcome);
+        var outcome = (await running)!.Outcome;
 
         Assert.Empty(k.Sender.Sent);
+        if (attemptsBefore > 0)
+        {
+            Assert.Equal(JobStepOutcome.Dead, outcome);
+            Assert.Equal("failed/handler_failed erased [8:failed/handler_failed]", await k.NotificationAsync(queued.Id));
+            Assert.Equal("dead/attempts_exhausted pointer dead after 8", await k.JobAsync(queued.SendJob));
+            return;
+        }
+
+        Assert.Equal(JobStepOutcome.Retried, outcome);
         Assert.Equal("queued/handler_failed payload [1:failed/handler_failed]", await k.NotificationAsync(queued.Id));
         await k.MakeDueAsync(queued.SendJob);
         Assert.Equal(JobStepOutcome.Succeeded, (await k.RunEmailAsync())!.Outcome);
@@ -455,6 +469,22 @@ public sealed class InvitationDeliveryTests(PostgresFixture fixture) : IAsyncLif
         Assert.Equal((Microsoft.Extensions.Logging.LogLevel.Error, "automation.expire_notification", "handler_failed"), (dead.Level, dead.Fields["JobType"], dead.Fields["Code"]));
         Assert.Equal("queued/- payload", await _k.NotificationAsync(victim.Id));
         Assert.Empty(_k.Sender.Sent);
+    }
+
+    /// <summary>T23: a send job whose pointer is in the default lane would pass by the email lane's gate. It is never sent; what may have been accepted before stays uncertain.</summary>
+    [Theory]
+    [InlineData(false, "failed/scope_mismatch erased")]
+    [InlineData(true, "failed/outcome_unknown erased [1:failed/outcome_unknown]")]
+    public async Task T23_a_send_job_in_the_default_lane_is_never_sent(bool sentBefore, string notification)
+    {
+        var queued = sentBefore ? await WithUnrecordedAcceptanceAsync(_k) : await _k.QueueAsync();
+        await _k.H.AdminExecAsync("UPDATE messaging.dispatch_queue SET lane = 'default' WHERE job_id = $1", queued.SendJob);
+
+        Assert.Equal(1, (await _k.RunDefaultAsync()).DeadLettered);
+
+        Assert.Equal(notification, await _k.NotificationAsync(queued.Id));
+        Assert.Equal($"dead/scope_mismatch pointer dead after {(sentBefore ? 2 : 1)}", await _k.JobAsync(queued.SendJob));
+        Assert.Equal(sentBefore ? 1 : 0, _k.Sender.Sent.Count);
     }
 
     /// <summary>T39, F13: a payload whose key the Worker's ring does not hold waits two hours or more, on the last attempt it ends; the lane goes on.</summary>

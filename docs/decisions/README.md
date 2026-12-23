@@ -31,7 +31,9 @@ workspace-bootstrap design required by ADR-013. It covers:
 - cross-module transaction ownership;
 - moving trial provisioning to B01, with a fail-closed entitlement port (ENT-00);
 - control-plane delivery of Identity email;
-- validated amendment tracking in `docs/backlog/amendment_progress.json`.
+- validated amendment tracking in `docs/backlog/amendment_progress.json`;
+- amendments A1 to A13 at the end of the ADR. The latest, **Amendment A13** (2026-12-23, N01): an email sender says what was definitely
+  not accepted, and suppression, bounce webhooks and sender identity move from N01 to N03 and V05.
 
 ADR-016 (**Accepted** by the owner 2026-11-29, revision 3) defines the global
 `messaging.dispatch_queue` and the dedicated `docrelay_scheduler` role. It covers:

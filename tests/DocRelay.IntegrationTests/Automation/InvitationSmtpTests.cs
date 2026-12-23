@@ -70,7 +70,8 @@ public sealed class InvitationSmtpTests(PostgresFixture fixture) : IAsyncLifetim
         var first = await k.QueueAsync();
         var second = await k.QueueAsync();
 
-        Assert.Equal((1, true), ((await k.Runner.RunCycleAsync(Ct)) is var paused ? paused.Claimed : 0, paused.PausedUntil is not null));
+        var cycle = await k.Runner.RunCycleAsync(Ct);
+        Assert.Equal((1, true), (cycle.Claimed, cycle.PausedUntil is not null));
         Assert.Equal(0, (await k.Runner.RunCycleAsync(Ct)).Claimed);
 
         Assert.Equal("queued/connection_failed payload [1:failed/connection_failed]", await k.NotificationAsync(first.Id));

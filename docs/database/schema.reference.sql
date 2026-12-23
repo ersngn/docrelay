@@ -733,12 +733,20 @@ CREATE TABLE automation.notifications (
   dedup_key varchar(180) NOT NULL,
   protected_payload bytea,
   payload_expires_at timestamptz,
+  last_error_code varchar(80),
   sent_at timestamptz,
-  created_at timestamptz NOT NULL DEFAULT now(),
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   PRIMARY KEY (id),
   UNIQUE (workspace_id,id),
+  CHECK (COALESCE(uuid_extract_version(id)::int, 0) = 7),
   CHECK (kind IN ('invitation', 'reminder', 'correction', 'completion', 'team_invite')),
   CHECK (status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'failed', 'suppressed', 'cancelled')),
+  CHECK (locale IN ('tr', 'en')),
+  CHECK ((status IN ('queued', 'sending')) = (protected_payload IS NOT NULL)),
+  CHECK (protected_payload IS NULL OR payload_expires_at IS NOT NULL),
+  CHECK (status NOT IN ('sent', 'delivered') OR (sent_at IS NOT NULL AND last_error_code IS NULL)),
+  CHECK (status NOT IN ('failed', 'bounced') OR last_error_code IS NOT NULL),
+  CHECK (last_error_code IS NULL OR (last_error_code COLLATE "C") ~ '^[a-z0-9_]{1,80}$'),
   UNIQUE(workspace_id,dedup_key)
 );
 
@@ -752,10 +760,15 @@ CREATE TABLE automation.delivery_attempts (
   status varchar(48) NOT NULL,
   error_code varchar(80),
   finished_at timestamptz,
-  created_at timestamptz NOT NULL DEFAULT now(),
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   PRIMARY KEY (id),
   UNIQUE (workspace_id,id),
+  CHECK (COALESCE(uuid_extract_version(id)::int, 0) = 7),
+  CHECK (attempt_no BETWEEN 1 AND 20),
   CHECK (status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'failed', 'suppressed', 'cancelled')),
+  CHECK ((status = 'sending') = (finished_at IS NULL)),
+  CHECK (status <> 'failed' OR error_code IS NOT NULL),
+  CHECK (error_code IS NULL OR (error_code COLLATE "C") ~ '^[a-z0-9_]{1,80}$'),
   UNIQUE(workspace_id,notification_id,attempt_no)
 );
 
@@ -1331,12 +1344,19 @@ ALTER TABLE automation.reminder_schedules FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_scope ON automation.reminder_schedules USING (workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid) WITH CHECK (workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid);
 ALTER TABLE automation.notifications ADD CONSTRAINT fk_automation_notifications_workspace FOREIGN KEY (workspace_id) REFERENCES workspace.workspaces(id) ON DELETE RESTRICT;
 CREATE INDEX ix_automation_notifications_1 ON automation.notifications (workspace_id,status,created_at);
+-- N01: docrelay_app only: SELECT, an 11-column INSERT (no sent_at, no created_at) and UPDATE (status, protected_payload,
+-- last_error_code, sent_at); no DELETE (migration 20261223133452_Notifications).
 ALTER TABLE automation.notifications ENABLE ROW LEVEL SECURITY;
 ALTER TABLE automation.notifications FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_scope ON automation.notifications USING (workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid) WITH CHECK (workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid);
 ALTER TABLE automation.delivery_attempts ADD CONSTRAINT fk_automation_delivery_attempts_workspace FOREIGN KEY (workspace_id) REFERENCES workspace.workspaces(id) ON DELETE RESTRICT;
 ALTER TABLE automation.delivery_attempts ADD CONSTRAINT fk_automation_delivery_attempts_notification_id FOREIGN KEY (workspace_id,notification_id) REFERENCES automation.notifications(workspace_id,id) ON DELETE RESTRICT;
+-- N01 (design N01 §4.3): at most one possibly accepted submission per notification.
+CREATE UNIQUE INDEX uq_delivery_attempts_possible_acceptance ON automation.delivery_attempts (workspace_id,notification_id) WHERE status <> 'failed' OR error_code = 'outcome_unknown';
+-- Not created yet: N03 adds it with the provider webhook (SMTP has no provider message id).
 CREATE INDEX ix_automation_delivery_attempts_1 ON automation.delivery_attempts (workspace_id,provider,provider_message_id);
+-- N01: docrelay_app only: SELECT, a 9-column INSERT (no created_at) and UPDATE (status, error_code, finished_at); no DELETE
+-- (migration 20261223133452_Notifications).
 ALTER TABLE automation.delivery_attempts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE automation.delivery_attempts FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_scope ON automation.delivery_attempts USING (workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid) WITH CHECK (workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid);

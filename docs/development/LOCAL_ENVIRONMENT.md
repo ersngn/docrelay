@@ -55,6 +55,8 @@ run and the Worker's own evidence.
 - **Commands take no options.** Exit codes: `pnpm dev` and `dev:stop` 0 success, 1 failure, 2 usage or internal error; `dev:status` 0 ready, 1 starting,
   stopping or degraded, 2 usage or internal error, 3 stopped.
 - **Changes:** Portal and Marketing reload by themselves. After a C# change, stop and start again; unchanged builds are reused.
+- **Invitation emails** (N01) use the same Mailpit. `pnpm dev` sets the key directory `notification-keys`, switches the Worker's email lane on and lets the links open the Portal.
+  No screen sends an invitation yet (K02), and the page behind the link does not exist yet (A02). An environment from before N01 gets the new directory at its next start.
 - **Registration** works with synthetic documents and Mailpit. `/{locale}/e2e-fixtures/error` is a page that fails on purpose. No user is created for you.
 - **Several checkouts** share this one environment; only one can run it at a time. A database that a newer branch migrated is refused by an older one.
 - **A manual environment** (below) keeps running beside it: other project, ports, volume, keys and user secrets. Open manual portals on `127.0.0.1`, not on
@@ -150,7 +152,7 @@ Local development with synthetic data only. None of this is acceptable for a sha
 - **On a computer with several users,** another user could listen on port 3444 during the short moment in which Next.js restarts its server, and would then
   receive what the edge forwards: the edge key, session cookies and submitted passwords. The checks above do not prevent this: such a program can imitate the expected answers.
   It would also receive the edge key without any browser activity, because the regular check sends the key to the port. The key stays valid until the environment stops.
-- **Mailpit has no login.** On a computer with several users, every local user can read the inbox on port 18470, including verification links. Use synthetic addresses only.
+- **Mailpit has no login.** On a computer with several users, every local user can read the inbox on port 18470, including verification and invitation links. Use synthetic addresses only.
 - **The database administrator's password** is visible to you through `docker inspect`, because the PostgreSQL image takes it as a variable.
 
 ## Doctor: check this computer (read-only)
@@ -369,6 +371,25 @@ scheduler connections (above). Register in the portal, then open the email in Ma
 - **Inspecting rows** (local administrator only): `SELECT status, attempt_count, last_error_code FROM
   identity.outbound_messages ORDER BY created_at DESC LIMIT 20;`. Never select or copy `payload`.
 
+### Invitation email (Worker email lane, N01, ADR-016 Amendment A2)
+`pnpm dev` sets all of this. A manual environment needs it only to work on invitations. Without it the API answers "unavailable" to whoever queues an
+invitation, the Worker's email lane stays closed (event 46101), and nothing else is affected.
+
+The invitation emails have **a key ring of their own**. Both hosts name the same existing, absolute directory. Exactly one API creates keys; the
+Worker never does. Both hosts refuse the directory of another ring:
+```sh
+mkdir -p ~/.docrelay/notification-keys
+for host in Api Worker; do
+  dotnet user-secrets --project src/Hosts/DocRelay.$host set Automation:NotificationProtection:KeyDirectory "$HOME/.docrelay/notification-keys"
+done
+dotnet user-secrets --project src/Hosts/DocRelay.Api set Automation:NotificationProtection:GenerateKeys true
+w Automation:EmailDelivery:Enabled true                       # w() and the Email:Smtp settings: see the section above
+w Automation:EmailDelivery:RecipientOrigin http://127.0.0.1:3000   # the portal you open in the browser
+```
+- `Enabled` is off by default and is the kill switch. `RecipientOrigin` follows the rules of `PortalOrigin` above.
+- A message whose submission outcome is unknown is **never** sent again. This differs from the verification email.
+- Events, statuses, the key ring's failure cases, stopping, restoring and restarting: `INVITATION_EMAIL_RUNBOOK.md`.
+
 ### Identity rate limits (I01-T03, ADR-015 Amendment A6)
 Register, VerifyEmail and ResendVerification count each client's requests twice: per API process (built-in limiter)
 and across all processes in `identity.request_quotas` (the same `Identity:RateLimits:{Operation}:PermitLimit` and
@@ -387,8 +408,8 @@ only for `localhost` and `127.0.0.1`; open the portal on one of those, not on a 
 
 **The API's own key ring** (session cookie and antiforgery tokens; separate from the outbound-email ring above). It must
 be an existing absolute directory outside the repository, and never the same directory as (or nested in or around)
-`Identity:OutboundProtection:KeyDirectory`: the two rings must not share key files (nothing checks this yet; it is a
-production gate). Without it the API fails closed:
+`Identity:OutboundProtection:KeyDirectory`: the two rings must not share key files (nothing checks this pair yet; it is a
+production gate. The ring of the invitation emails refuses both directories). Without it the API fails closed:
 - `GET /auth/csrf` and `POST /auth/session` answer 503;
 - registration, account completion and sign-in stop working.
 ```sh
