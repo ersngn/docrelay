@@ -175,6 +175,68 @@ internal static partial class IlCalls
         }
     }
 
+    /// <summary>Every member and type operand of the method body: method, field and type tokens (not only calls).</summary>
+    public static IEnumerable<MemberInfo> Operands(MethodBase method)
+    {
+        var il = method.GetMethodBody()?.GetILAsByteArray();
+        if (il is null)
+        {
+            yield break;
+        }
+
+        var typeArgs = method.DeclaringType is { IsGenericType: true } dt ? dt.GetGenericArguments() : null;
+        var methodArgs = method.IsGenericMethod ? method.GetGenericArguments() : null;
+        var i = 0;
+        while (i < il.Length)
+        {
+            OpCode op;
+            if (il[i] == 0xFE)
+            {
+                op = OpCodesByValue[unchecked((short)(0xFE00 | il[i + 1]))];
+                i += 2;
+            }
+            else
+            {
+                op = OpCodesByValue[il[i]];
+                i += 1;
+            }
+
+            switch (op.OperandType)
+            {
+                case OperandType.InlineMethod or OperandType.InlineField or OperandType.InlineType or OperandType.InlineTok:
+                    var member = method.Module.ResolveMember(BitConverter.ToInt32(il, i), typeArgs, methodArgs);
+                    if (member is not null)
+                    {
+                        yield return member;
+                        if (member is MethodBase { DeclaringType: { } declaring })
+                        {
+                            yield return declaring;
+                        }
+                    }
+
+                    i += 4;
+                    break;
+                case OperandType.InlineSwitch:
+                    i += 4 + (4 * BitConverter.ToInt32(il, i));
+                    break;
+                case OperandType.InlineNone:
+                    break;
+                case OperandType.ShortInlineBrTarget or OperandType.ShortInlineI or OperandType.ShortInlineVar:
+                    i += 1;
+                    break;
+                case OperandType.InlineVar:
+                    i += 2;
+                    break;
+                case OperandType.InlineI8 or OperandType.InlineR:
+                    i += 8;
+                    break;
+                default:
+                    i += 4;
+                    break;
+            }
+        }
+    }
+
     /// <summary>Maps compiler-generated state machines, closures and local functions back to their source member.</summary>
     private static (Type Type, string Owner) Owner(Type type, MethodBase method)
     {
