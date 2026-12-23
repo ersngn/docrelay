@@ -57,6 +57,8 @@ internal sealed class ExternalProbe
 
     public bool ThrowOnExecutorCreate { get; set; }
 
+    public Func<Task> OnExecutorDispose { get; set; } = static () => Task.CompletedTask;
+
     public string? GateClosed { get; set; }
 
     public async Task<ExternalStepResult> CallAsync(ProbeInput input, CancellationToken cancellationToken)
@@ -83,7 +85,7 @@ internal sealed class ProbeGate(ExternalProbe probe) : IJobLaneGate
     public string? ClosedReason() => probe.GateClosed;
 }
 
-internal sealed class ProbeExecutor : IJobExecutor, IDisposable
+internal sealed class ProbeExecutor : IJobExecutor, IAsyncDisposable
 {
     private readonly ExternalProbe probe;
 
@@ -98,8 +100,9 @@ internal sealed class ProbeExecutor : IJobExecutor, IDisposable
 
     public Task<ExternalStepResult> ExecuteAsync(ExternalStepInput input, CancellationToken cancellationToken) => probe.CallAsync((ProbeInput)input, cancellationToken);
 
-    public void Dispose()
+    public async ValueTask DisposeAsync()
     {
+        await probe.OnExecutorDispose();
         if (probe.ThrowOnExecutorDispose)
         {
             throw new InvalidOperationException($"dispose failed for {ExternalProbe.Secret}");

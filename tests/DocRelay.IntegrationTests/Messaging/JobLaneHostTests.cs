@@ -28,7 +28,23 @@ public sealed class JobLaneHostTests(PostgresFixture fixture) : IAsyncLifetime
 
     public ValueTask DisposeAsync() => TestCleanup.DisposeAllAsync(_k, db);
 
-    private IHost Worker(EventCapture logs)
+    /// <summary>Hosted services stop one after the other in reverse order: this one stops right before the lane loops.</summary>
+    private sealed class StopReached : IHostedService
+    {
+        private readonly TaskCompletionSource _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task Task => _reached.Task;
+
+        public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task StopAsync(CancellationToken cancellationToken)
+        {
+            _reached.TrySetResult();
+            return Task.CompletedTask;
+        }
+    }
+
+    private IHost Worker(EventCapture logs, StopReached? reached = null)
     {
         var builder = WorkerHost.CreateBuilder(["--environment", Environments.Development,
             $"--ConnectionStrings:{PersistenceServiceCollectionExtensions.RuntimeConnectionStringName}", db.RuntimeConnectionString,
@@ -40,6 +56,12 @@ public sealed class JobLaneHostTests(PostgresFixture fixture) : IAsyncLifetime
         builder.Services.AddModuleJobType(ProbeJobs.Send).AddModuleJobType(ProbeJobs.Note);
         builder.Services.AddExternalJob<ProbeSendHandler, ProbeExecutor>(ProbeJobs.Send).AddDatabaseJob<ProbeNoteHandler>(ProbeJobs.Note);
         builder.Services.AddJobLaneGate<ProbeGate>(JobLane.Email);
+        if (reached is not null)
+        {
+            var lanes = builder.Services.Single(static d => d.ServiceType == typeof(IHostedService) && d.ImplementationType?.Name == "JobLaneService");
+            builder.Services.Insert(builder.Services.IndexOf(lanes) + 1, ServiceDescriptor.Singleton<IHostedService>(reached));
+        }
+
         return builder.Build();
     }
 
@@ -113,12 +135,16 @@ public sealed class JobLaneHostTests(PostgresFixture fixture) : IAsyncLifetime
             await release.Task;
             return ExternalStepResult.Accepted;
         };
-        using var host = Worker(new EventCapture());
+        var reached = new StopReached();
+        using var host = Worker(new EventCapture(), reached);
         await host.StartAsync(Ct);
         var email = await _k.ScheduleAsync();
         await _k.UntilAsync("SELECT count(*) FROM tenancy_probe.children WHERE parent_id = $1", "the Worker claiming the email job", email.Item);
 
         var stop = host.StopAsync(Ct);
+        await reached.Task.WaitAsync(TimeSpan.FromSeconds(15), Ct); // the services registered after the lanes stopped: the lanes are next
+        await Task.Delay(TimeSpan.FromMilliseconds(300), Ct);
+        Assert.False(stop.IsCompleted, "the Worker stopped without waiting for the step in flight");
         release.SetResult();
         await stop;
 

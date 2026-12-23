@@ -274,29 +274,32 @@ public sealed partial class JobOrchestrator(IServiceScopeFactory scopes, Dispatc
     /// <summary>
     /// One provider call, outside every transaction, under the type's own time limit. An executor that ignores the limit does not hold the
     /// lane: after <see cref="JobRuntimeOptions.ExecutionGrace"/> the runtime stops waiting and the outcome is
-    /// <see cref="ExternalStepResult.Unknown"/>. The call itself cannot be taken back; it is still the only one.
+    /// <see cref="ExternalStepResult.Unknown"/>. The call itself cannot be taken back: it is still the only one for this job, it may still
+    /// reach the provider, and it keeps its input in memory until it ends.
     /// </summary>
     private async Task<ExternalStepResult> CallProviderAsync(ClaimedPointer pointer, ModuleJobHandlerRegistration external, ExternalStepInput input)
     {
         var limit = external.Type.ExecutionBudget!.Value; // set for every type with an external step
-        var call = Task.Run(() => ExecuteOnceAsync(pointer, external, input, limit), CancellationToken.None);
+        var answer = new TaskCompletionSource<ExternalStepResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = Task.Run(() => ExecuteOnceAsync(pointer, external, input, limit, answer), CancellationToken.None);
         try
         {
-            return await call.WaitAsync(limit + options.ExecutionGrace, clock).ConfigureAwait(false);
+            return await answer.Task.WaitAsync(limit + options.ExecutionGrace, clock).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
             LogExecutorOverdue(_logger, pointer.JobId, pointer.Attempt);
-            _ = ObserveLateAsync(pointer, call);
+            _ = ObserveLateAsync(pointer, answer.Task);
             return ExternalStepResult.Unknown;
         }
     }
 
-    /// <summary>Never throws. The result is captured before the executor's scope is disposed. An executor that cannot be created never
-    /// called the provider, a definite result that every job would get now; any later exception, or no result, is unknown.</summary>
-    private async Task<ExternalStepResult> ExecuteOnceAsync(ClaimedPointer pointer, ModuleJobHandlerRegistration external, ExternalStepInput input, TimeSpan limit)
+    /// <summary>Never throws, and always gives an answer. The result counts from the moment the executor returned it: disposing its scope
+    /// can neither change nor delay it. An executor that cannot be created never called the provider, a definite result that every job
+    /// would get now; any later exception, or no result, is unknown.</summary>
+    private async Task ExecuteOnceAsync(ClaimedPointer pointer, ModuleJobHandlerRegistration external, ExternalStepInput input, TimeSpan limit,
+        TaskCompletionSource<ExternalStepResult> answer)
     {
-        ExternalStepResult? result = null;
         var called = false;
         try
         {
@@ -306,7 +309,7 @@ public sealed partial class JobOrchestrator(IServiceScopeFactory scopes, Dispatc
             {
                 var executor = (IJobExecutor)scope.ServiceProvider.GetRequiredService(external.ExecutorType!); // checked at start-up
                 called = true;
-                result = await executor.ExecuteAsync(input, budget.Token).ConfigureAwait(false);
+                answer.TrySetResult(await executor.ExecuteAsync(input, budget.Token).ConfigureAwait(false) ?? ExternalStepResult.Unknown);
             }
         }
 #pragma warning disable CA1031 // only the exception type is logged; the result says what is known
@@ -314,19 +317,22 @@ public sealed partial class JobOrchestrator(IServiceScopeFactory scopes, Dispatc
 #pragma warning restore CA1031
         {
             var errorType = error.GetType().Name;
-            LogExecutorFailed(_logger, pointer.JobId, pointer.Attempt, errorType);
-            if (!called)
+            if (called)
             {
-                return ExternalStepResult.NotAccepted(JobErrorCodes.HandlerFailed, providerUnavailable: true);
+                LogExecutorFailed(_logger, pointer.JobId, pointer.Attempt, errorType);
+                answer.TrySetResult(ExternalStepResult.Unknown); // changes nothing when the executor had already returned
+            }
+            else
+            {
+                LogExecutorNotCreated(_logger, pointer.JobId, pointer.Attempt, errorType);
+                answer.TrySetResult(ExternalStepResult.NotAccepted(JobErrorCodes.HandlerFailed, providerUnavailable: true));
             }
         }
-
-        return result ?? ExternalStepResult.Unknown;
     }
 
-    private async Task ObserveLateAsync(ClaimedPointer pointer, Task<ExternalStepResult> call)
+    private async Task ObserveLateAsync(ClaimedPointer pointer, Task<ExternalStepResult> answer)
     {
-        var late = await call.ConfigureAwait(false);
+        var late = await answer.ConfigureAwait(false);
         LogLateResult(_logger, pointer.JobId, pointer.Attempt, late.Kind);
     }
 
@@ -340,7 +346,7 @@ public sealed partial class JobOrchestrator(IServiceScopeFactory scopes, Dispatc
         CompleteJobOutcome? recorded = null;
         for (var attempt = 0; ; attempt++)
         {
-            string failure;
+            var failure = "";
             try
             {
                 if (recorded is null)
@@ -354,14 +360,16 @@ public sealed partial class JobOrchestrator(IServiceScopeFactory scopes, Dispatc
                             LogAcceptedDropped(_logger, pointer.JobId, pointer.Attempt, recorded.Result, recorded.Status);
                         }
                     }
+                    else
+                    {
+                        failure = completion.Error.Code; // for example the lease is not held any more
+                    }
                 }
 
                 if (recorded is not null)
                 {
                     return new JobStepReport(pointer.JobId, await FollowAsync(pointer, jobType, recorded).ConfigureAwait(false), provided);
                 }
-
-                failure = ErrorCodes.StateConflict; // the lease is not held (any more)
             }
 #pragma warning disable CA1031 // the database can fail for a moment; the result must not be lost, and the step is never repeated
             catch (Exception error)
@@ -460,6 +468,9 @@ public sealed partial class JobOrchestrator(IServiceScopeFactory scopes, Dispatc
 
     [LoggerMessage(EventId = 46005, Level = LogLevel.Warning, Message = "Job {JobId}: the provider accepted attempt {Attempt}, but the job is {Result} ({Status}); the late result was dropped and nothing is sent again")]
     private static partial void LogAcceptedDropped(ILogger logger, Guid jobId, int attempt, CompleteJobResult result, JobStatus status);
+
+    [LoggerMessage(EventId = 46010, Level = LogLevel.Error, Message = "Job {JobId}: the executor of attempt {Attempt} could not be created ({ErrorType}); the provider was not called and the attempt is retried")]
+    private static partial void LogExecutorNotCreated(ILogger logger, Guid jobId, int attempt, string errorType);
 
     [LoggerMessage(EventId = 46007, Level = LogLevel.Error, Message = "Job {JobId}: the provider call of attempt {Attempt} ignored its time limit; it is no longer waited for, its outcome is unknown and it is not repeated")]
     private static partial void LogExecutorOverdue(ILogger logger, Guid jobId, int attempt);

@@ -30,7 +30,7 @@ public sealed class JobSchedulerTests(PostgresFixture fixture) : IAsyncLifetime
     public async Task A_job_carries_its_declared_type_lane_attempts_and_key_and_nothing_else()
     {
         var item = Guid.CreateVersion7();
-        var at = new DateTimeOffset(2030, 1, 2, 3, 4, 5, TimeSpan.Zero);
+        var at = new DateTimeOffset(2030, 1, 2, 3, 4, 5, TimeSpan.FromHours(3)); // any offset names the same instant
         var job = await _k.InWorkspaceAsync(async (services, ct) =>
             TransactionOutcome.Commit(await services.GetRequiredService<IJobScheduler>().ScheduleAsync(ProbeJobs.SendOnce, item, at, ct)));
 
@@ -39,7 +39,7 @@ public sealed class JobSchedulerTests(PostgresFixture fixture) : IAsyncLifetime
             WHERE j.id = $1 AND j.workspace_id = $2 AND j.job_type = 'probe.send_once' AND j.resource_id = $3 AND j.payload = '{}'::jsonb
               AND j.idempotency_key = 'probe.send_once:' || replace($3::text, '-', '') AND j.status = 'queued'
               AND q.lane = 'email' AND q.max_attempts = 1 AND q.attempt_count = 0 AND q.available_at = $4
-            """, job, _k.Workspace, item, at));
+            """, job, _k.Workspace, item, at.ToUniversalTime()));
     }
 
     [Fact]

@@ -228,6 +228,19 @@ public sealed class ExternalStepTests(PostgresFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task T11_a_result_is_neither_changed_nor_delayed_by_a_scope_that_never_finishes_disposing()
+    {
+        var (item, _) = await _k.ScheduleAsync();
+        var never = new TaskCompletionSource();
+        _k.Probe.OnExecutorDispose = () => never.Task;
+
+        Assert.Equal(JobStepOutcome.Succeeded, (await _k.RunEmailAsync().WaitAsync(TimeSpan.FromSeconds(15), Ct))!.Outcome);
+
+        Assert.Equal("sent [1:sent]", await _k.ItemAsync(item));
+        never.SetResult();
+    }
+
+    [Fact]
     public async Task T11_an_executor_that_cannot_be_created_never_called_the_provider_and_the_attempt_is_retried()
     {
         var (item, job) = await _k.ScheduleAsync();
@@ -236,6 +249,8 @@ public sealed class ExternalStepTests(PostgresFixture fixture) : IAsyncLifetime
         var step = await _k.RunEmailAsync();
 
         Assert.Equal((JobStepOutcome.Retried, true), (step!.Outcome, step.ProviderResult!.ProviderUnavailable)); // the lane pauses
+        Assert.Single(_k.Logs.Of(46010));
+        Assert.Empty(_k.Logs.Of(46003)); // no call was made, so nothing is said about its outcome
         Assert.Equal(("queued [1:failed]", 0), (await _k.ItemAsync(item), _k.Probe.Calls));
         Assert.Equal("failed/handler_failed pointer queued after 1", await _k.JobAsync(job));
         _k.AssertNothingLeaked();
@@ -247,7 +262,8 @@ public sealed class ExternalStepTests(PostgresFixture fixture) : IAsyncLifetime
     [InlineData(false)]
     public async Task T27_a_call_beyond_its_time_limit_is_unknown_and_does_not_hold_the_lane(bool honoursItsToken)
     {
-        await using var k = await ExternalJobKit.CreateAsync(db, options: new JobRuntimeOptions { ExecutionGrace = TimeSpan.FromMilliseconds(300) });
+        // A long grace for the call that ends by its own limit, so a slow machine cannot make it look overdue; a short one for the other.
+        await using var k = await ExternalJobKit.CreateAsync(db, options: new JobRuntimeOptions { ExecutionGrace = honoursItsToken ? TimeSpan.FromSeconds(15) : TimeSpan.FromMilliseconds(300) });
         var (item, job) = await k.ScheduleAsync(ProbeJobs.SendBriefly);
         var release = new TaskCompletionSource<ExternalStepResult>();
         k.Probe.Provider = ct => honoursItsToken ? release.Task.WaitAsync(ct) : release.Task;
@@ -472,7 +488,7 @@ public sealed class ExternalStepTests(PostgresFixture fixture) : IAsyncLifetime
     private void AssertDroppedAcceptance()
     {
         var dropped = Assert.Single(_k.Logs.Of(46004));
-        Assert.Equal(("Accepted", LogLevel.Error), (dropped.Fields["Result"], dropped.Level));
+        Assert.Equal(("Accepted", BuildingBlocks.Application.Results.ErrorCodes.NotFound, LogLevel.Error), (dropped.Fields["Result"], dropped.Fields["Failure"], dropped.Level));
     }
 
     // ---------- T14 (ADR-016 Q27) ----------
