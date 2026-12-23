@@ -123,8 +123,16 @@ internal sealed class ExternalJobKit : IAsyncDisposable
 
     public Task ExpireLeasesAsync() => H.ExpireLeasesAsync(Workspace);
 
-    /// <summary>Holds every COMMIT that wrote an attempt marker (<paramref name="operation"/> INSERT or UPDATE) on an advisory lock.</summary>
-    public async Task InstallCommitHoldAsync(string operation)
+    /// <summary>
+    /// Lets time pass for one pointer: its lease and its due time move back by <paramref name="by"/>, so what is left of either stays
+    /// exactly what the runtime wrote, minus the time that passed. (<see cref="ExpireLeasesAsync"/> ends a lease whatever its length.)
+    /// </summary>
+    public Task ElapseAsync(Guid job, TimeSpan by) =>
+        H.AdminExecAsync("UPDATE messaging.dispatch_queue SET lease_until = lease_until - $2, available_at = available_at - $2 WHERE job_id = $1", job, by);
+
+    /// <summary>Holds every COMMIT that wrote an attempt marker (<paramref name="operation"/> INSERT or UPDATE), or a row of another
+    /// probe <paramref name="table"/>, on an advisory lock.</summary>
+    public async Task InstallCommitHoldAsync(string operation, string table = "children")
     {
         await H.AdminExecAsync($"""
             CREATE FUNCTION tenancy_probe.marker_hook() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -135,7 +143,7 @@ internal sealed class ExternalJobKit : IAsyncDisposable
             END $$;
             """);
         await H.AdminExecAsync($"""
-            CREATE CONSTRAINT TRIGGER marker_hook AFTER {operation} ON tenancy_probe.children
+            CREATE CONSTRAINT TRIGGER marker_hook AFTER {operation} ON tenancy_probe.{table}
               DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION tenancy_probe.marker_hook();
             """);
     }

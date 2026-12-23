@@ -50,6 +50,9 @@ internal sealed class ExternalProbe
 
     public Action? AfterMarker { get; set; }
 
+    /// <summary>Runs at the start of every preparation.</summary>
+    public Action? OnPrepare { get; set; }
+
     /// <summary>Runs in every recording, before its writes; the argument is the number of the recording.</summary>
     public Action<int>? OnRecord { get; set; }
 
@@ -119,6 +122,7 @@ internal sealed class ProbeSendHandler(ProbeDbContext probe, ExternalProbe scrip
     public Task<ExternalStepPreparation> PrepareAsync(ExternalJobContext job, CancellationToken cancellationToken) =>
         probe.ExecuteInTenantTransactionAsync(async ct =>
         {
+            script.OnPrepare?.Invoke();
             if (!await probe.Parents.AnyAsync(p => p.Id == job.ResourceId, ct))
             {
                 return ExternalStepPreparation.CannotRun;

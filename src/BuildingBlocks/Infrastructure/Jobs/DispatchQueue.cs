@@ -133,11 +133,14 @@ public sealed class DispatchQueueClient(SchedulerDataSource dataSource, JobRunti
             {Returning}
             """, options.FinalizeBatch, lane: null, cancellationToken);
 
-    public Task<bool> RenewAsync(ClaimedPointer pointer, CancellationToken cancellationToken) =>
+    public Task<bool> RenewAsync(ClaimedPointer pointer, CancellationToken cancellationToken) => RenewAsync(pointer, options.Lease, cancellationToken);
+
+    /// <summary>ADR-016 §4.3 with a given length (N01-R1): the lease then ends <paramref name="length"/> from now, by the database's clock.</summary>
+    public Task<bool> RenewAsync(ClaimedPointer pointer, TimeSpan length, CancellationToken cancellationToken) =>
         AffectsOneAsync("""
             UPDATE messaging.dispatch_queue SET lease_until = now() + $3
             WHERE id = $1 AND lease_token = $2 AND status = 'running'
-            """, pointer, options.Lease, cancellationToken);
+            """, pointer, length, cancellationToken);
 
     public Task<bool> CompleteAsync(ClaimedPointer pointer, JobStatus terminal, CancellationToken cancellationToken)
     {

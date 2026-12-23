@@ -519,6 +519,12 @@ The existing rules keep catching `TO PUBLIC` reachability and PUBLIC grants (W00
     with a later job's call, and it keeps its decrypted input in memory until it ends. The same holds for the memory and
     connections of an executor whose disposal does not end after its result. Event 46007 (Error) without a later 46008 for the
     same job, and event 46011 (Error), mean: restart the Worker.
+  - **Minimum retry delay (§4.5; owner finding N01-R1):** before such a result is recorded, the runtime renews the pointer's lease
+    for the whole delay, with the token-fenced renewal of §4.3 and a longer `$lease`. No statement, grant, policy or column
+    changes. Once the result is recorded, no Worker claims the job early, also after a lost commit answer, failing queue updates
+    or the end of the Worker, and no attempt is used meanwhile. The heartbeat never shortens the hold. While it lasts, the pointer
+    reads `running` although nothing runs. If the hold cannot be made, nothing is recorded either; the job is then claimed after
+    its ordinary lease, which costs one attempt.
   - A type with an external step cannot be declared for the `default` lane, and its lane needs exactly one gate.
   - Migration `20261223101643_MessagingJobLanes`. Its rollback refuses while a pointer outside the `default` lane is open.
 - **Deployment:** stop the old Worker before the new API and Worker start. An older Worker ignores the lane; from the first

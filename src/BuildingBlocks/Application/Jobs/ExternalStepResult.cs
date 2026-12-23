@@ -42,7 +42,8 @@ public sealed partial record ExternalStepResult
     /// <summary>Every request would fail right now (connection, TLS, authentication): the lane pauses.</summary>
     public bool ProviderUnavailable { get; private init; }
 
-    /// <summary>A lower bound for the delay before the next attempt; the backoff applies when it is longer.</summary>
+    /// <summary>A lower bound for the delay before the next attempt; the backoff applies when it is longer. Once the result is recorded the
+    /// bound holds also after a crash or a failed queue update.</summary>
     public TimeSpan MinimumRetryDelay { get; private init; }
 
     /// <summary>Only for a request that was <b>definitely</b> not accepted; anything less certain is <see cref="Unknown"/>.</summary>

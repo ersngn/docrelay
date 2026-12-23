@@ -220,6 +220,12 @@ public sealed class CompleteJobHandler(MessagingDbContext messaging, ILeaseVerif
                 throw new InvalidOperationException("A possibly accepted external step cannot be recorded as not accepted.");
             }
 
+            if (recorded.MinimumRetryDelay > command.External!.MinimumRetryDelay)
+            {
+                // The delay is held before the recording (N01-R1); a longer one asked for only now would not survive a crash.
+                throw new InvalidOperationException("A recording cannot ask for a longer retry delay than the result it records.");
+            }
+
             var (status, code) = ExternalJobs.JobStateOf(recorded, command.Pointer.IsLastAttempt);
             return new Effect(status, code, recorded);
         }

@@ -48,7 +48,7 @@ public sealed partial class JobOrchestrator(IServiceScopeFactory scopes, Dispatc
         var exhausted = await queue.ClaimExhaustedAsync(cancellationToken).ConfigureAwait(false);
         foreach (var pointer in exhausted)
         {
-            outcomes.Add((await GuardAsync(pointer, () => FinalizeAsync(pointer, JobErrorCodes.AttemptsExhausted, cancellationToken), cancellationToken)
+            outcomes.Add((await GuardAsync(pointer, _ => FinalizeAsync(pointer, JobErrorCodes.AttemptsExhausted, cancellationToken), cancellationToken)
                 .ConfigureAwait(false)).Outcome);
         }
 
@@ -76,7 +76,7 @@ public sealed partial class JobOrchestrator(IServiceScopeFactory scopes, Dispatc
         var next = await queue.ClaimEligibleAsync(1, lane, cancellationToken).ConfigureAwait(false);
         return next.Count == 0
             ? null
-            : await GuardAsync(next[0], () => ExecuteAsync(next[0], cancellationToken), cancellationToken).ConfigureAwait(false);
+            : await GuardAsync(next[0], lease => ExecuteAsync(next[0], lease, cancellationToken), cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -84,13 +84,14 @@ public sealed partial class JobOrchestrator(IServiceScopeFactory scopes, Dispatc
     /// the host's stop token: an external step that has started is finished and recorded under a live lease (Amendment A2). It ends with
     /// the work and never replaces the work's result.
     /// </summary>
-    private async Task<JobStepReport> GuardAsync(ClaimedPointer pointer, Func<Task<JobStepReport>> work, CancellationToken cancellationToken)
+    private async Task<JobStepReport> GuardAsync(ClaimedPointer pointer, Func<PointerLease, Task<JobStepReport>> work, CancellationToken cancellationToken)
     {
+        using var lease = new PointerLease(queue, pointer, options.Lease);
         using var heartbeatStop = new CancellationTokenSource();
-        var heartbeat = HeartbeatAsync(pointer, heartbeatStop.Token);
+        var heartbeat = HeartbeatAsync(pointer, lease, heartbeatStop.Token);
         try
         {
-            return await work().ConfigureAwait(false);
+            return await work(lease).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -110,7 +111,7 @@ public sealed partial class JobOrchestrator(IServiceScopeFactory scopes, Dispatc
     }
 
     /// <summary>Renews until it is stopped or the lease is lost. A renewal that fails is tried again at the next interval; it never throws.</summary>
-    private async Task HeartbeatAsync(ClaimedPointer pointer, CancellationToken stop)
+    private async Task HeartbeatAsync(ClaimedPointer pointer, PointerLease lease, CancellationToken stop)
     {
         var interval = TimeSpan.FromTicks(Math.Max(options.Lease.Ticks / 3, TimeSpan.FromMilliseconds(100).Ticks));
         while (true)
@@ -118,7 +119,7 @@ public sealed partial class JobOrchestrator(IServiceScopeFactory scopes, Dispatc
             try
             {
                 await Task.Delay(interval, stop).ConfigureAwait(false);
-                if (!await queue.RenewAsync(pointer, stop).ConfigureAwait(false))
+                if (!await lease.RenewAsync(stop).ConfigureAwait(false))
                 {
                     return; // lease lost: the fenced recording will refuse a late result
                 }
@@ -159,7 +160,7 @@ public sealed partial class JobOrchestrator(IServiceScopeFactory scopes, Dispatc
         return Report(pointer, outcome.Value.Result == CompleteJobResult.AlreadyTerminal ? JobStepOutcome.Reconciled : JobStepOutcome.Dead);
     }
 
-    private async Task<JobStepReport> ExecuteAsync(ClaimedPointer pointer, CancellationToken cancellationToken)
+    private async Task<JobStepReport> ExecuteAsync(ClaimedPointer pointer, PointerLease lease, CancellationToken cancellationToken)
     {
         var start = await SendAsync(new StartJobCommand(pointer), cancellationToken).ConfigureAwait(false);
         if (!start.IsSuccess)
@@ -184,7 +185,7 @@ public sealed partial class JobOrchestrator(IServiceScopeFactory scopes, Dispatc
 
         if (jobTypes.ExternalHandlerOf(jobType) is { } external)
         {
-            return await ExecuteExternalAsync(pointer, external, cancellationToken).ConfigureAwait(false);
+            return await ExecuteExternalAsync(pointer, lease, external, cancellationToken).ConfigureAwait(false);
         }
 
         // DB-only job types complete with their effect in CompleteJob's own unit of work.
@@ -233,7 +234,7 @@ public sealed partial class JobOrchestrator(IServiceScopeFactory scopes, Dispatc
     /// The external step (Amendment A2; design N01 §4.5). The host's stop token is honoured only here, before Prepare: once a marker
     /// may be committed, the provider is called and the result is recorded, each under its own time limit.
     /// </summary>
-    private async Task<JobStepReport> ExecuteExternalAsync(ClaimedPointer pointer, ModuleJobHandlerRegistration external, CancellationToken cancellationToken)
+    private async Task<JobStepReport> ExecuteExternalAsync(ClaimedPointer pointer, PointerLease lease, ModuleJobHandlerRegistration external, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         Result<PrepareExternalStepOutcome> prepared;
@@ -247,7 +248,7 @@ public sealed partial class JobOrchestrator(IServiceScopeFactory scopes, Dispatc
         {
             var errorType = error.GetType().Name;
             LogPrepareFailed(_logger, pointer.JobId, pointer.Attempt, errorType);
-            return await RecordAsync(pointer, external.Type.Name, ExternalStepResult.NotAccepted(JobErrorCodes.HandlerFailed), provided: null).ConfigureAwait(false);
+            return await RecordAsync(pointer, lease, external.Type.Name, ExternalStepResult.NotAccepted(JobErrorCodes.HandlerFailed), provided: null).ConfigureAwait(false);
         }
 
         if (!prepared.IsSuccess)
@@ -259,9 +260,9 @@ public sealed partial class JobOrchestrator(IServiceScopeFactory scopes, Dispatc
         {
             case { Status: PrepareExternalStepStatus.Ready, Input: { } input }:
                 var provided = await CallProviderAsync(pointer, external, input).ConfigureAwait(false);
-                return await RecordAsync(pointer, external.Type.Name, provided, provided).ConfigureAwait(false);
+                return await RecordAsync(pointer, lease, external.Type.Name, provided, provided).ConfigureAwait(false);
             case { Status: PrepareExternalStepStatus.Ended, Result: { } ended }:
-                return await RecordAsync(pointer, external.Type.Name, ended, provided: null).ConfigureAwait(false);
+                return await RecordAsync(pointer, lease, external.Type.Name, ended, provided: null).ConfigureAwait(false);
             case { Status: PrepareExternalStepStatus.CannotRun }:
                 return await FinalizeAsync(pointer, JobErrorCodes.ScopeMismatch, CancellationToken.None).ConfigureAwait(false);
             case { Status: PrepareExternalStepStatus.AlreadyTerminal, JobStatus: var status }:
@@ -376,16 +377,25 @@ public sealed partial class JobOrchestrator(IServiceScopeFactory scopes, Dispatc
     /// Records the result, up to <see cref="JobRuntimeOptions.RecordingRetryDelays"/> more times: <b>only the recording</b>, never the step.
     /// A repeat after a commit whose answer was lost finds the job final or superseded. Once the recording is confirmed, only the queue
     /// update is repeated. The effective result decides the queue action.
+    /// <para>A result with a minimum retry delay first holds the pointer for that delay and is recorded only then (N01-R1). So once it is
+    /// recorded, nothing claims the job early and uses an attempt, whatever happens to the commit's answer, the queue update or this
+    /// process. If the hold cannot be made, nothing is recorded: the same as a Worker that ended before recording.</para>
     /// </summary>
-    private async Task<JobStepReport> RecordAsync(ClaimedPointer pointer, string jobType, ExternalStepResult result, ExternalStepResult? provided)
+    private async Task<JobStepReport> RecordAsync(ClaimedPointer pointer, PointerLease lease, string jobType, ExternalStepResult result, ExternalStepResult? provided)
     {
         CompleteJobOutcome? recorded = null;
+        var held = result.MinimumRetryDelay == TimeSpan.Zero || pointer.IsLastAttempt; // nothing to hold: no delay, or no next attempt
         for (var attempt = 0; ; attempt++)
         {
             var failure = "";
             try
             {
-                if (recorded is null)
+                held = held || await lease.HoldAsync(result.MinimumRetryDelay, CancellationToken.None).ConfigureAwait(false);
+                if (!held)
+                {
+                    failure = "lease_lost";
+                }
+                else if (recorded is null)
                 {
                     var completion = await SendAsync(CompleteJobCommand.Record(pointer, result), CancellationToken.None).ConfigureAwait(false);
                     if (completion.IsSuccess)
@@ -404,7 +414,7 @@ public sealed partial class JobOrchestrator(IServiceScopeFactory scopes, Dispatc
 
                 if (recorded is not null)
                 {
-                    return new JobStepReport(pointer.JobId, await FollowAsync(pointer, jobType, recorded).ConfigureAwait(false), provided);
+                    return new JobStepReport(pointer.JobId, await FollowAsync(pointer, jobType, recorded, result.MinimumRetryDelay).ConfigureAwait(false), provided);
                 }
             }
 #pragma warning disable CA1031 // the database can fail for a moment; the result must not be lost, and the step is never repeated
@@ -433,12 +443,12 @@ public sealed partial class JobOrchestrator(IServiceScopeFactory scopes, Dispatc
     }
 
     /// <summary>The queue action that the recorded state requires.</summary>
-    private async Task<JobStepOutcome> FollowAsync(ClaimedPointer pointer, string jobType, CompleteJobOutcome recorded)
+    private async Task<JobStepOutcome> FollowAsync(ClaimedPointer pointer, string jobType, CompleteJobOutcome recorded, TimeSpan minimumDelay)
     {
-        if (recorded.Result is CompleteJobResult.Completed && recorded is { Status: JobStatus.Failed, Recorded: { } effective })
+        if (recorded is { Result: CompleteJobResult.Completed, Status: JobStatus.Failed })
         {
             var delay = RetryDelay(jobType, pointer.Attempt);
-            return await queue.RetryAsync(pointer, delay > effective.MinimumRetryDelay ? delay : effective.MinimumRetryDelay, CancellationToken.None).ConfigureAwait(false)
+            return await queue.RetryAsync(pointer, delay > minimumDelay ? delay : minimumDelay, CancellationToken.None).ConfigureAwait(false)
                 ? JobStepOutcome.Retried
                 : JobStepOutcome.Abandoned;
         }
@@ -499,7 +509,7 @@ public sealed partial class JobOrchestrator(IServiceScopeFactory scopes, Dispatc
     [LoggerMessage(EventId = 46003, Level = LogLevel.Warning, Message = "Job {JobId}: the provider call of attempt {Attempt} failed unexpectedly ({ErrorType}); its outcome is unknown unless it had already answered")]
     private static partial void LogExecutorFailed(ILogger logger, Guid jobId, int attempt, string errorType);
 
-    [LoggerMessage(EventId = 46004, Level = LogLevel.Error, Message = "Job {JobId}: the result of attempt {Attempt} ({Result}) could not be recorded ({Failure}); the step is not repeated and its outcome becomes unknown")]
+    [LoggerMessage(EventId = 46004, Level = LogLevel.Error, Message = "Job {JobId}: the result of attempt {Attempt} ({Result}) could not be recorded ({Failure}); the step is not repeated, and an open attempt marker makes its outcome unknown")]
     private static partial void LogRecordingFailed(ILogger logger, Guid jobId, int attempt, ExternalStepResultKind result, string failure);
 
     [LoggerMessage(EventId = 46005, Level = LogLevel.Warning, Message = "Job {JobId}: the provider accepted attempt {Attempt}, but the job is {Result} ({Status}); the late result was dropped and nothing is sent again")]
