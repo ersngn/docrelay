@@ -134,6 +134,20 @@ public sealed class PayloadProtectionTests : IDisposable
     }
 
     /// <summary>T33: the Worker's reader never creates a key, although its own configuration asks for it here.</summary>
+    /// <summary>The API's host stamps a new key with its own clock. A Worker whose clock is a little behind can use the key at once: a comparison with its own clock would keep the email
+    /// lane closed for no reason.</summary>
+    [Fact]
+    public void A_new_key_is_usable_although_the_workers_clock_is_behind()
+    {
+        var keys = _ring.Directory_("keys");
+        var payload = _ring.Producer(keys).TryProtect(_binding, _content)!;
+        _ring.Clock.Advance(TimeSpan.FromSeconds(-30));
+        var reader = _ring.Reader(keys);
+
+        Assert.Null(reader.NotReadyReason());
+        Assert.Equal(PayloadReadingStatus.Read, reader.Read(NotificationRing.Stored(payload, _content, _binding)).Status);
+    }
+
     [Fact]
     public void The_reader_never_creates_a_key_and_notices_a_new_one_within_seconds()
     {
