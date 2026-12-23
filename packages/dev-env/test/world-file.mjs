@@ -28,7 +28,7 @@ export function writeWorld(dir, change) {
   }
 }
 
-/** Edits a copy and writes only the fields that the edit really changed. Two writers of the SAME field still race: give each field one writer. */
+/** Edits a copy and writes only the fields that the edit really changed. Writers of the SAME field still race: no test may depend on such an overlap. */
 export function editWorld(dir, edit) {
   const before = readWorld(dir), after = structuredClone(before);
   edit(after);
