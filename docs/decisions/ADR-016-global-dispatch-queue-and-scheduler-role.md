@@ -530,8 +530,8 @@ The existing rules keep catching `TO PUBLIC` reachability and PUBLIC grants (W00
       marker there is no early attempt but an unknown outcome, and nothing is sent again. A hold that was made but not confirmed
       still holds.
     - **Limit of the heartbeat:** no heartbeat of the process shortens the hold. One that the client gave up on before the hold, and
-      that the server runs only after it (at most 15 s later, its statement timeout), could put the ordinary lease back. That needs
-      several faults at once and costs one early attempt. Only a database-side `GREATEST` in §4.3's statement would exclude it.
+      that the server runs only after it, could put the ordinary lease back. That needs several faults at once and costs one early
+      attempt. Only a database-side `GREATEST` in §4.3's statement would exclude it.
   - A type with an external step cannot be declared for the `default` lane, and its lane needs exactly one gate.
   - Migration `20261223101643_MessagingJobLanes`. Its rollback refuses while a pointer outside the `default` lane is open.
 - **Deployment:** stop the old Worker before the new API and Worker start. An older Worker ignores the lane; from the first
