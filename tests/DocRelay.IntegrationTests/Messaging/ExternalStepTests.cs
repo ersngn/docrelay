@@ -335,25 +335,6 @@ public sealed class ExternalStepTests(PostgresFixture fixture) : IAsyncLifetime
             "SELECT count(*) FROM messaging.dispatch_queue WHERE job_id = $1 AND status = 'queued' AND available_at > now() + interval '119 minutes'", job));
     }
 
-    /// <summary>The waits between recording tries; reading one runs the hook, exactly between two tries.</summary>
-    private sealed class HookedDelays(int count, Action onRead) : IReadOnlyList<TimeSpan>
-    {
-        public int Count => count;
-
-        public TimeSpan this[int index]
-        {
-            get
-            {
-                onRead();
-                return TimeSpan.Zero;
-            }
-        }
-
-        public IEnumerator<TimeSpan> GetEnumerator() => Enumerable.Repeat(TimeSpan.Zero, count).GetEnumerator();
-
-        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
-    }
-
     [Fact]
     public async Task T12_a_recording_that_fails_is_repeated_without_repeating_the_step()
     {
