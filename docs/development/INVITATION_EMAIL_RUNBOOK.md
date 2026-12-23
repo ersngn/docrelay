@@ -1,7 +1,8 @@
 # Runbook: invitation email delivery
 
 **Status:** for the invitation emails of N01 (Automation module), with synthetic recipients in development. This document approves
-nothing. Production sending stays disabled until the owner closes the open gates (`docs/evidence/N01.md` §7).
+nothing. Production sending stays disabled until the owner closes the open gates (`docs/evidence/N01.md` §15.5). For keys and failed
+expiry jobs, §14.11 there lists what is tested and what was only observed once or calculated.
 
 Verification emails are a separate channel with their own key ring and events, and **without a switch of their own**: see "Verification
 email" in `LOCAL_ENVIRONMENT.md`. Both channels use the same `Email:Smtp` settings; without `Email:Smtp:Host` neither sends anything.
@@ -81,7 +82,7 @@ change.
 | The same later: a damaged or unreadable file | **One** such file is enough, for example an empty or cut-off copy, or missing permissions. No other event names it | Look at the files (`key-….xml`) and their permissions. Restore the damaged file from the backup, or move it away if it is no key of this ring |
 | The same later: every key has ended | Keys live 90 days. The API instance that may create keys has not queued an invitation in the last days of the newest one | The next invitation queued through that instance creates a key. Until then the other instances refuse invitations (47001). The Worker then opens the lane and sends what waits; keep the old key files for that |
 | The same later: the key files are gone | For example an unmounted volume. A running API that has used the ring refuses invitations (47001) and creates no new key | Bring the files back. **Do not restart the API before that:** after a restart, the instance that may create keys starts a new ring in the empty directory, and a Worker with the old files cannot read it |
-| The same later: the keys were revoked | | A new key is needed: the next invitation queued through the instance that may create keys creates it. Never remove a revocation file. Messages encrypted with a revoked key end as `payload_invalid`, also those of the first minute after the revocation |
+| The same later: the keys were revoked | | A new key is needed: the next invitation queued through the instance that may create keys creates it. Never remove a revocation file. **A revocation does not act at once:** the API and the Worker each go on with the ring in memory for up to a minute. Until then the API still encrypts with the revoked key, and the Worker still reads and sends messages of that key. After that, such messages end as `payload_invalid`. A tested procedure does not exist yet (§8) |
 | 46101 or 47001 with `(missing or not an existing absolute path)` | The setting is missing or wrong, or the directory does not exist | Correct the setting or the directory. It is never created for you |
 | 46101 or 47001 with `(also configured for another key ring)` | The directory is the one of the API's session keys or of the verification emails | Use a directory of its own |
 | Notifications stay `queued` with `key_unavailable`, and the lane is open | The Worker reads **another usable** ring than the API writes to | Point both hosts at the same directory and restart the Worker. The messages go out at their next attempt, up to two hours later. If this is not corrected within about 14 hours, they end as `failed` |
@@ -191,6 +192,8 @@ WHERE j.job_type LIKE 'automation.%' ORDER BY j.created_at DESC LIMIT 20;
 
 ## 8. Not available yet
 
+- **Required by the owner before any real recipient:** a way to repeat a dead expiry job and to verify the erasure; monitoring and an alarm for content that has
+  expired and is still stored; tested procedures for the rotation, loss and revocation of the keys.
 - Alarms and metrics (NFR-08); an operator view and a way to resolve `outcome_unknown` (H05).
 - A sending limit and a stop for one workspace (K02); fairness between workspaces in the lane (D-09): one business whose recipients' server
   hangs can keep the lane paused for everybody.
