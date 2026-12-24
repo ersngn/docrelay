@@ -42,29 +42,10 @@ public sealed class InvitationPortArchitectureTests(ProductionCode production)
 
     private TypeModel Compiled(string name) => production.Solution.TypesOf("Automation").Single(t => t.Name == name);
 
-    private static bool InAutomation(Type type) => type.Assembly.GetName().Name!.StartsWith("DocRelay.Automation.", StringComparison.Ordinal);
-
     // ---------- T26: the closure of the port implementation ----------
 
     [Fact]
     public void T26_the_port_implementation_reaches_nothing_that_could_call_back_or_locate_a_service()
-    {
-        var port = Automation("InvitationNotifications");
-        var closure = PortClosure.Of(port, InAutomation).Select(static t => t.Name).ToHashSet(StringComparer.Ordinal);
-
-        // The closure is the real one: the encryption, the store and the context are in it; the Worker's side is not.
-        Assert.Superset(new HashSet<string>(StringComparer.Ordinal) { "InvitationNotifications", "InvitationPayloadProtector", "NotificationQueueStore", "AutomationDbContext", "NotificationJobs", "InvitationRules" }, closure);
-        foreach (var other in new[] { "InvitationPayloadReader", "NotificationDeliveryStore", "InvitationEmailExecutor", "InvitationSendJob", "InvitationPreparation" })
-        {
-            Assert.DoesNotContain(other, closure);
-        }
-
-        Assert.Empty(PortClosure.Violations(port, InAutomation));
-        Assert.Empty(PortClosure.Violations(Automation("UnavailableInvitationNotifications"), InAutomation));
-    }
-
-    [Fact]
-    public void T26_the_port_implementation_reaches_nothing_that_could_call_back_or_locate_a_service_by_the_new_rule()
     {
         var closure = PortRules.Closure(production.Solution, Compiled("InvitationNotifications")).Select(static t => t.Name).ToHashSet(StringComparer.Ordinal);
 
@@ -107,7 +88,7 @@ public sealed class InvitationPortArchitectureTests(ProductionCode production)
     [InlineData(typeof(UsesAnOpenClass), "LocatesInAnOverride locates services (IServiceProvider)")]
     [InlineData(typeof(UsesAnOpenClass), "LocatesInAnInterceptor locates services (IServiceProvider)")] // no type names it; EF runs it around every statement
     [InlineData(typeof(UsesAnOpenClass), "LocatesInAnOptionsCheck locates services (IServiceProvider)")]
-    // The seven shapes that the reviews of ADR019-T01 added (its design §4.7). Each of them was once missed by a reader that decided from names.
+    // The seven shapes that the reviews of ADR019-T01 added (its design §4.7).
     [InlineData(typeof(HoldsATimerCallback), "HoldsATimerCallback.Held is a static holder of TimerCallback")]
     [InlineData(typeof(HoldsAnEventHandler), "HoldsAnEventHandler.Held is a static holder of EventHandler`1")]
     [InlineData(typeof(HoldsAConverter), "HoldsAConverter.Held is a static holder of Converter`2")]
@@ -117,8 +98,6 @@ public sealed class InvitationPortArchitectureTests(ProductionCode production)
     [InlineData(typeof(UsesANestedType), "HoldsAroundANestedType.Held is a static holder of Action")]
     public void T26_a_forbidden_way_out_is_reported(Type fixture, string expected)
     {
-        Assert.Contains(PortClosure.Violations(fixture, static t => t.Assembly == typeof(LocatesAService).Assembly && t.Namespace == typeof(LocatesAService).Namespace),
-            v => v.Contains(expected, StringComparison.Ordinal));
         var solution = production.SolutionWithTests;
         Assert.Contains(PortRules.Violations(solution, solution.Catalog.Read(TypeId.Of(fixture))!, Limits, static t => t.FullName.StartsWith(typeof(InvitationPortArchitectureTests).FullName + "+", StringComparison.Ordinal)),
             v => v.Contains(expected, StringComparison.Ordinal));
@@ -155,7 +134,6 @@ public sealed class InvitationPortArchitectureTests(ProductionCode production)
         Assert.Equal(["DocRelay.Worker"], Callers("AddInvitationDelivery"));
 
         // Registered by type: no factory of the module's API side ever sees the service provider (§2.5.2).
-        Assert.DoesNotContain(PortClosure.Violations(Automation("InvitationNotificationsServiceCollectionExtensions"), InAutomation), static v => v.Contains("locates services", StringComparison.Ordinal));
         Assert.DoesNotContain(PortRules.Closure(production.Solution, Compiled("InvitationNotificationsServiceCollectionExtensions")).SelectMany(static t => t.Mentions), static m => PortRules.IsN01Locator(m.Type));
         Assert.Empty(IlCalls.Unresolved);
     }
