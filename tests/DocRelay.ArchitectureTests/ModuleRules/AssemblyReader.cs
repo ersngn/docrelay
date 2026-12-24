@@ -24,6 +24,7 @@ internal sealed class AssemblyReader : ISignatureTypeProvider<TypeUse, object?>
     private readonly PEReader _image;
     private readonly MetadataReader _metadata;
     private readonly AssemblyModel _assembly;
+    private readonly Dictionary<EntityHandle, TypeUse> _types = [];
     private int _attributes;
     private Dictionary<string, TypeDefinitionHandle>? _byName;
     private Dictionary<string, string>? _moved;
@@ -368,10 +369,10 @@ internal sealed class AssemblyReader : ISignatureTypeProvider<TypeUse, object?>
                 return null;
             case HandleKind.MethodDefinition:
                 var method = _metadata.GetMethodDefinition((MethodDefinitionHandle)handle);
-                return Method(TypeUse.Definition(IdOf(method.GetDeclaringType())), method.Name, method.DecodeSignature(this, null));
+                return Method(TypeOf(method.GetDeclaringType()), method.Name, method.DecodeSignature(this, null));
             case HandleKind.FieldDefinition:
                 var field = _metadata.GetFieldDefinition((FieldDefinitionHandle)handle);
-                return Field(TypeUse.Definition(IdOf(field.GetDeclaringType())), field.Name, field.DecodeSignature(this, null));
+                return Field(TypeOf(field.GetDeclaringType()), field.Name, field.DecodeSignature(this, null));
             case HandleKind.MemberReference:
                 var reference = _metadata.GetMemberReference((MemberReferenceHandle)handle);
                 return reference.GetKind() == MemberReferenceKind.Method
@@ -419,13 +420,13 @@ internal sealed class AssemblyReader : ISignatureTypeProvider<TypeUse, object?>
 
     private static void Mention(List<Mention> mentions, TypeUse type, string form, int offset = -1, string? member = null)
     {
-        var outermost = true;
+        string? inside = null;
         foreach (var id in type.Definitions())
         {
-            mentions.Add(outermost
+            mentions.Add(inside is null
                 ? new Mention(id, type.Core.Shape == TypeShape.FunctionPointer ? "function pointer" : form, type.NamesDefinition ? member : null, offset)
-                : new Mention(id, $"{form}, inside a type", null, offset));
-            outermost = false;
+                : new Mention(id, inside, null, offset));
+            inside ??= string.Intern($"{form}, inside a type"); // a handful of forms, named a hundred thousand times
         }
     }
 
@@ -453,7 +454,8 @@ internal sealed class AssemblyReader : ISignatureTypeProvider<TypeUse, object?>
 
     private static bool IsGlobal(TypeDefinitionHandle handle) => MetadataTokens.GetRowNumber(handle) == 1;
 
-    private TypeUse TypeOf(EntityHandle handle) => handle.Kind switch
+    /// <summary>A type is named in many places; its name is built once.</summary>
+    private TypeUse TypeOf(EntityHandle handle) => _types.TryGetValue(handle, out var known) ? known : _types[handle] = handle.Kind switch
     {
         HandleKind.TypeDefinition => TypeUse.Definition(IdOf((TypeDefinitionHandle)handle)),
         HandleKind.TypeReference => TypeUse.Definition(IdOf((TypeReferenceHandle)handle)),
@@ -560,9 +562,9 @@ internal sealed class AssemblyReader : ISignatureTypeProvider<TypeUse, object?>
 
     public TypeUse GetPrimitiveType(PrimitiveTypeCode typeCode) => new(TypeShape.Primitive, new TypeId("System.Runtime", $"System.{typeCode}"), "", []);
 
-    public TypeUse GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind) => TypeUse.Definition(IdOf(handle));
+    public TypeUse GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind) => TypeOf(handle);
 
-    public TypeUse GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind) => TypeUse.Definition(IdOf(handle));
+    public TypeUse GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind) => TypeOf(handle);
 
     public TypeUse GetTypeFromSpecification(MetadataReader reader, object? genericContext, TypeSpecificationHandle handle, byte rawTypeKind) =>
         reader.GetTypeSpecification(handle).DecodeSignature(this, genericContext);
