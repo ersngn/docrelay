@@ -79,7 +79,10 @@ public sealed class ContractsRulesTests(ModuleCycleFixture fixture, ProductionCo
         Assert.Equal(0, fixture.With().Assemblies.Single(static a => a.Name == ModuleCycleFixture.BetaContracts).GlobalMembers);
     }
 
-    /// <summary>The correct part has a real one of the compiler (the list of <c>AlphaKind.All</c>), which passes. A type with such a name and another shape does not.</summary>
+    /// <summary>
+    /// The correct part has a real one of the compiler (the list of <c>AlphaKind.All</c>), which passes. A type with such a name and another shape
+    /// does not.
+    /// </summary>
     [Theory]
     [InlineData(true, true, false, null, true)] // the shape of the compiler
     [InlineData(false, true, false, null, false)] // no mark of the compiler

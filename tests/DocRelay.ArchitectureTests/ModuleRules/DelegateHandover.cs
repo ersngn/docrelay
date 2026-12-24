@@ -3,8 +3,8 @@ using System.Reflection.Emit;
 namespace DocRelay.ArchitectureTests.ModuleRules;
 
 /// <summary>
-/// Follows a new delegate on the evaluation stack to the one call that takes it (Amendment A2.4 (e)). That call must be a member of the closed list of executors. So the delegate is not kept, not used a second time
-/// and not lent; the compiler's own cache of a delegate is no such place.
+/// Follows a new delegate on the evaluation stack to the one call that takes it (Amendment A2.4 (e)). That call must be a member of the closed list
+/// of executors. So the delegate is not kept, not used a second time and not lent; the compiler's own cache of a delegate is no such place.
 /// </summary>
 internal static class DelegateHandover
 {
@@ -83,7 +83,8 @@ internal static class DelegateHandover
             }
             else
             {
-                // A branch, or an instruction without a fixed effect, cannot be followed. Any other one that takes the delegate does not hand it to an executor.
+                // A branch, or an instruction without a fixed effect, cannot be followed. Any other one that takes the delegate does not hand it to
+                // an executor.
                 var (pops, pushes) = MethodFlow.StackEffect(i.Code);
                 if (i.Code.FlowControl != FlowControl.Next || pops < 0)
                 {

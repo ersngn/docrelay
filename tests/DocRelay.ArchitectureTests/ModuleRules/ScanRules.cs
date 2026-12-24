@@ -1,6 +1,8 @@
 namespace DocRelay.ArchitectureTests.ModuleRules;
 
-/// <summary>ARCH-C8: the rules see every production assembly, and nothing unknown lies beside them. Without that a rule could pass because it saw nothing.</summary>
+/// <summary>
+/// ARCH-C8: the rules see every production assembly, and nothing unknown lies beside them. Without that a rule could pass because it saw nothing.
+/// </summary>
 internal static class ScanRules
 {
     /// <param name="read">The names of the assemblies that were read.</param>

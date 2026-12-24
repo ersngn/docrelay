@@ -142,7 +142,10 @@ namespace DocRelay.Tests.ModuleCycles.Beta.Contracts.Cases
 
     namespace EverythingThatIsAllowed
     {
-        /// <summary>Correct: an exception class as a parameter, arrays, tasks, value types, an own state that is computed, and a class that overrides what <c>object</c> declares.</summary>
+        /// <summary>
+        /// Correct: an exception class as a parameter, arrays, tasks, value types, an own state that is computed, and a class that overrides what
+        /// <c>object</c> declares.
+        /// </summary>
         public interface IGood
         {
             Task<ImmutableArray<Row>> ListAsync(Row[] rows, ImmutableArray<int> ids, InvalidOperationException reason, CancellationToken cancellationToken);

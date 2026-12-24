@@ -11,7 +11,9 @@ namespace DocRelay.ArchitectureTests.ModuleRules;
 /// <summary>A re-check of the closed list. One that is not about the membership names the only handler methods it is approved for.</summary>
 internal sealed record FinalRecheck(string Member, IReadOnlyList<string>? OnlyFor = null);
 
-/// <summary>The interfaces that the lock-order check knows, and the closed lists (Amendment A2.4). A new row is a reviewed change, like one of the allow-list.</summary>
+/// <summary>
+/// The interfaces that the lock-order check knows, and the closed lists (Amendment A2.4). A new row is a reviewed change, like one of the allow-list.
+/// </summary>
 internal sealed record LockOrderSettings
 {
     /// <summary>Handlers of commands: a port call needs a re-check first.</summary>
@@ -31,8 +33,8 @@ internal sealed record LockOrderSettings
     public required IReadOnlyList<FinalRecheck> Rechecks { get; init; }
 
     /// <summary>
-    /// The closed lists for the modules of this repository. Every re-check here refuses to run without an active unit of work, and only its owner implements it. <c>LockMembershipAsync</c> is an internal port of Workspaces, so only
-    /// its handlers can use it.
+    /// The closed lists for the modules of this repository. Every re-check here refuses to run without an active unit of work, and only its owner
+    /// implements it. <c>LockMembershipAsync</c> is an internal port of Workspaces, so only its handlers can use it.
     /// </summary>
     public static LockOrderSettings Production { get; } = new()
     {

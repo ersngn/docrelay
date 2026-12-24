@@ -30,7 +30,10 @@ internal enum TypeShape
     FunctionPointer,
 }
 
-/// <summary>A type as a signature writes it. <see cref="Text"/> is the position of a type parameter or the rank of an array. Two of them are compared by their text.</summary>
+/// <summary>
+/// A type as a signature writes it. <see cref="Text"/> is the position of a type parameter or the rank of an array. Two of them are compared by their
+/// text.
+/// </summary>
 internal sealed record TypeUse(TypeShape Shape, TypeId Id, string Text, ImmutableArray<TypeUse> Parts)
 {
     public static TypeUse Definition(TypeId id) => new(TypeShape.Definition, id, "", []);

@@ -3,8 +3,10 @@ using DocRelay.ArchitectureTests.ModuleRules;
 namespace DocRelay.ArchitectureTests;
 
 /// <summary>
-/// ARCH-C6, the lock order inside a component (ADR-019 §2.6, Amendment A2.4; matrix rows M25, M27 to M34, M47 and M48). Each case of the fixtures is faulty for one reason, or correct although it looks like a faulty one.
-/// <para>These tests show that the check finds what it claims to find. They do not prove that an operation is authorized, or that no deadlock can occur (design §7).</para>
+/// ARCH-C6, the lock order inside a component (ADR-019 §2.6, Amendment A2.4; matrix rows M25, M27 to M34, M47 and M48). Each case of the fixtures is
+/// faulty for one reason, or correct although it looks like a faulty one.
+/// <para>These tests show that the check finds what it claims to find. They do not prove that an operation is authorized, or that no deadlock can
+/// occur (design §7).</para>
 /// </summary>
 public sealed class LockOrderTests(ModuleCycleFixture fixture, ProductionCode production)
 {
@@ -197,7 +199,10 @@ public sealed class LockOrderTests(ModuleCycleFixture fixture, ProductionCode pr
     [Fact]
     public void M33_a_direct_await_whose_answer_is_read_passes() => AssertPasses("AnswerRead", ("CheckAsync", [ModuleCycleFixture.Recheck]));
 
-    /// <summary>A known limit (design §7): the check sees that an answer is read, not what for. Reviewers and the registering story look at that (Amendment A2.7).</summary>
+    /// <summary>
+    /// A known limit (design §7): the check sees that an answer is read, not what for. Reviewers and the registering story look at that (Amendment
+    /// A2.7).
+    /// </summary>
     [Theory]
     [InlineData("AnswerOnlyLogged")]
     [InlineData("AnswerOnlyCollected")]
@@ -287,10 +292,12 @@ public sealed class LockOrderTests(ModuleCycleFixture fixture, ProductionCode pr
     public void M25_a_replay_and_an_overload_need_rows_of_their_own()
     {
         var replay = fixture.With("ReplayCallsThePort");
-        AssertOnly("Handler.ReplayAsync(", Check(replay, [new(Key(replay, "ReplayCallsThePort.Handler.HandleAsync"), [ModuleCycleFixture.Recheck])], [], []));
+        var withoutRow = Assert.Single(Check(replay, [new(Key(replay, "ReplayCallsThePort.Handler.HandleAsync"), [ModuleCycleFixture.Recheck])], [], []));
+        Assert.StartsWith($"{Key(replay, "ReplayCallsThePort.Handler.ReplayAsync")}: is a command handler method without an approved re-check", withoutRow, StringComparison.Ordinal);
 
         var overload = fixture.With("OverloadOfTheHandlerMethod");
-        AssertOnly($"HandleAsync({ModuleCycleFixture.AlphaApplication}.Accept,", Check(overload, [new(Key(overload, "OverloadOfTheHandlerMethod.Handler.HandleAsync", "Reserve"), [ModuleCycleFixture.Recheck])], [], []));
+        withoutRow = Assert.Single(Check(overload, [new(Key(overload, "OverloadOfTheHandlerMethod.Handler.HandleAsync", "Reserve"), [ModuleCycleFixture.Recheck])], [], []));
+        Assert.StartsWith($"{Key(overload, "OverloadOfTheHandlerMethod.Handler.HandleAsync", "Accept")}: is a command handler method without an approved re-check", withoutRow, StringComparison.Ordinal);
     }
 
     // ---------- M47: exceptions ----------
@@ -398,7 +405,8 @@ public sealed class LockOrderTests(ModuleCycleFixture fixture, ProductionCode pr
             calls += report.PortCalls;
         }
 
-        // Two places, the second with the two query handlers that enter it. Nothing changes for Templates while it is in no component; the story that registers it moves both calls into handler classes (design T7).
+        // Two places, the second with the two query handlers that enter it. Nothing changes for Templates while it is in no component; the story that
+        // registers it moves both calls into handler classes (design T7).
         const string templates = "DocRelay.Templates.Application.Templates.";
         Assert.Collection(violations.Order(StringComparer.Ordinal),
             static v => Assert.Matches($"^{templates}LoadTemplateVersionHandler.* enters {templates}TemplateAuthorizer.MayWriteAsync", v),
@@ -409,8 +417,9 @@ public sealed class LockOrderTests(ModuleCycleFixture fixture, ProductionCode pr
     }
 
     /// <summary>
-    /// (b) The order only, with the modules' own stores, writers and outbox in the place of foreign ports: every real command handler that re-checks passes. The writers are no handler classes, so the place rule is left out here. Lock calls of the
-    /// stores are left out, because ADR-023 decision 5 puts the registry lock before the membership lock.
+    /// (b) The order only, with the modules' own stores, writers and outbox in the place of foreign ports: every real command handler that re-checks
+    /// passes. The writers are no handler classes, so the place rule is left out here. Lock calls of the stores are left out, because ADR-023
+    /// decision 5 puts the registry lock before the membership lock.
     /// </summary>
     [Fact]
     public void M27_every_real_command_handler_re_checks_before_it_writes()
@@ -484,7 +493,10 @@ public sealed class LockOrderTests(ModuleCycleFixture fixture, ProductionCode pr
             ModuleCycleFixture.Settings(mayLockTheInvitation)).Violations;
     }
 
-    /// <summary>Approves for each command handler method of a case the own re-check methods and the membership re-checks that its class names, or the usual one if it names none.</summary>
+    /// <summary>
+    /// Approves for each command handler method of a case the own re-check methods and the membership re-checks that its class names, or the usual
+    /// one if it names none.
+    /// </summary>
     private static List<CommandHandlerRow> ApprovedRows(CompiledSolution solution, IReadOnlyList<OwnRecheckRow> own)
     {
         var known = ModuleCycleFixture.Entry.Methods;

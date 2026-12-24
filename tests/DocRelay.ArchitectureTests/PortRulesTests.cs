@@ -1,14 +1,20 @@
 using DocRelay.ArchitectureTests.ModuleRules;
 using DocRelay.BuildingBlocks.Infrastructure.Persistence;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace DocRelay.ArchitectureTests;
 
-/// <summary>ARCH-C5: who implements a port, and what the closure of an implementation names (ADR-019 §2.5, Amendments A1 and A2.2; matrix rows M13 to M23).</summary>
+/// <summary>
+/// ARCH-C5: who implements a port, and what the closure of an implementation names (ADR-019 §2.5, Amendments A1 and A2.2; matrix rows M13 to M23).
+/// </summary>
 public sealed class PortRulesTests(ModuleCycleFixture fixture, ProductionCode production)
 {
     private static readonly string[] Component = ["Alpha", "Beta"];
 
-    /// <summary>The list of ADR-019 §2.5.3 with Amendment A1, and the six types that were never put on it (design T2). The allow-list replaces it; this table only makes sure that none of them ever gets there.</summary>
+    /// <summary>
+    /// The list of ADR-019 §2.5.3 with Amendment A1, and the six types that were never put on it (design T2). The allow-list replaces it; this table
+    /// only makes sure that none of them ever gets there.
+    /// </summary>
     private static readonly string[] Dispatching =
     [
         "IDispatcher", "Dispatcher", "IPipelineBehavior`2", "RequestHandlerDelegate`1", "ICommandHandler`2", "IQueryHandler`2", "IIdempotentHandler`2", "IRequestAuthorizer`1", "IRequestValidator`1", "IOutbox",
@@ -133,7 +139,8 @@ public sealed class PortRulesTests(ModuleCycleFixture fixture, ProductionCode pr
     [InlineData("LocatesWithActivatorUtilities", "ActivatorUtilities")]
     [InlineData("LocatesWithAnExtension", "ServiceProviderServiceExtensions")]
     [InlineData("LocatesInAKeyedProvider", "IKeyedServiceProvider")]
-    [InlineData("LocatesInTheRequest", "IServiceProvider")] // only the signature of HttpContext.RequestServices shows it
+    [InlineData("LocatesInTheRequest", "IServiceProvider")]
+    [InlineData("TakesTheProviderOfTheRequest", "IServiceProvider")] // only the signature of HttpContext.RequestServices shows it
     public void M16_service_location_is_reported(string name, string locator) => AssertReported(name, PortRules.Violations(fixture.With(name)), $"Access locates services ({locator})");
 
     [Fact]
@@ -167,7 +174,9 @@ public sealed class PortRulesTests(ModuleCycleFixture fixture, ProductionCode pr
     [InlineData("AccessesPrivateCode", "binds or builds code at run time (UnsafeAccessorAttribute)")]
     public void M17_an_invoking_member_is_reported(string name, string expected) => AssertReported(name, PortRules.Violations(fixture.With(name)), expected);
 
-    /// <summary>The correct part: an EF Core query, <c>object.GetType</c>, a set of strings and an override of <c>OnConfiguring</c> stand in this closure.</summary>
+    /// <summary>
+    /// The correct part: an EF Core query, <c>object.GetType</c>, a set of strings and an override of <c>OnConfiguring</c> stand in this closure.
+    /// </summary>
     [Fact]
     public void M17_a_query_and_get_type_pass()
     {
@@ -228,6 +237,7 @@ public sealed class PortRulesTests(ModuleCycleFixture fixture, ProductionCode pr
     [InlineData("LocatesInALocalFunction", "Access locates services")]
     [InlineData("LocatesAfterAnAwait", "Access+<GoAsync>d__0 locates services")]
     [InlineData("HoldsAroundANestedType", "Outer.Held is a static holder of Action")]
+    [InlineData("HoldsInAGeneratedTypeThatNothingNames", "Access+Cache.Held is a static holder of Action")]
     public void M20_a_forbidden_use_behind_one_step_is_reported(string name, string expected) => AssertReported(name, PortRules.Violations(fixture.With(name)), expected);
 
     // ---------- M21: factories and registration ----------
@@ -241,7 +251,10 @@ public sealed class PortRulesTests(ModuleCycleFixture fixture, ProductionCode pr
     [Fact]
     public void M21_a_registration_by_type_passes() => AssertNone(PortRules.Violations(fixture.With("RegisteredByType")));
 
-    /// <summary>The registration class of a port names none of the five types through which N01's check recognises service location, as a parameter or otherwise.</summary>
+    /// <summary>
+    /// The registration class of a port names none of the five types through which N01's check recognises service location, as a parameter or
+    /// otherwise.
+    /// </summary>
     [Theory]
     [InlineData("RegistersLikeAutomation", false)]
     [InlineData("RegistersWithAFactoryLambda", true)]
@@ -253,6 +266,14 @@ public sealed class PortRulesTests(ModuleCycleFixture fixture, ProductionCode pr
         var solution = fixture.With(name);
         var registration = solution.Types.Single(static t => ModuleCycleFixture.CaseOf(t) is not null && t.Name == "Registration");
         Assert.Equal(locates, PortRules.Closure(solution, registration).SelectMany(static t => t.Mentions).Any(static m => PortRules.IsN01Locator(m.Type)));
+    }
+
+    [Fact]
+    public void M21_the_five_locating_types_are_those_of_N01()
+    {
+        Type[] five = [typeof(IServiceProvider), typeof(IServiceScopeFactory), typeof(IServiceScope), typeof(ActivatorUtilities), typeof(ServiceProviderServiceExtensions)];
+        Assert.All(five, static t => Assert.True(PortRules.IsN01Locator(TypeId.Of(t)), t.Name));
+        Assert.False(PortRules.IsN01Locator(TypeId.Of(typeof(IServiceCollection)))); // every registration class names it
     }
 
     // ---------- M23 ----------

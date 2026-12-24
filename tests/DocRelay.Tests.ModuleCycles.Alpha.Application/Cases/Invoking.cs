@@ -23,6 +23,8 @@ namespace DocRelay.Tests.ModuleCycles.Alpha.Application.Cases
 
     namespace LocatesInTheRequest { internal sealed class Access(HttpContext context) : AccessBase { public object? Go() => context.RequestServices.GetService(typeof(string)); } }
 
+    namespace TakesTheProviderOfTheRequest { internal sealed class Access(HttpContext context) : AccessBase { public object Go() => context.RequestServices; } }
+
     /// <summary>Correct: the same class without that call.</summary>
     namespace HoldsTheRequest { internal sealed class Access(HttpContext context) : AccessBase { public string Go() => context.TraceIdentifier; } }
 

@@ -20,7 +20,8 @@ internal static class EdgeRules
     }
 
     /// <summary>
-    /// ARCH-C4: an event of another member is named only by its one handler and at its one registration. The registration names this handler, and its event name is a literal equal to the constant <c>Name</c> of the event.
+    /// ARCH-C4: an event of another member is named only by its one handler and at its one registration. The registration names this handler, and its
+    /// event name is a literal equal to the constant <c>Name</c> of the event.
     /// </summary>
     public static List<string> Events(CompiledSolution solution, ModuleEdge edge)
     {
@@ -94,19 +95,21 @@ internal static class EdgeRules
     {
         foreach (var assembly in solution.Assemblies.Where(a => solution.ModuleOf(a.Name) == edge.Source))
         {
-            foreach (var use in assembly.OwnMentions.Select(m => (assembly.Name, m))
-                .Concat(assembly.Types.SelectMany(static t => t.OwnMentions.Select(m => (t.FullName, m)).Concat(t.Methods.SelectMany(static x => x.Mentions.Select(m => (x.ToString(), m))))))
-                .Where(u => solution.ModuleOf(u.m.Type.Assembly) == edge.Target))
+            var ofTypes = assembly.Types.SelectMany(static t => t.OwnMentions.Select(m => (t.FullName, m)));
+            var ofMethods = assembly.Types.SelectMany(static t => t.Methods).SelectMany(static x => x.Mentions.Select(m => (x.ToString(), m)));
+            foreach (var use in assembly.OwnMentions.Select(m => (assembly.Name, m)).Concat(ofTypes).Concat(ofMethods).Where(u => solution.ModuleOf(u.m.Type.Assembly) == edge.Target))
             {
                 yield return use;
             }
         }
     }
 
-    private static IEnumerable<TypeId> HandledEvents(TypeModel type) => type.Interfaces.Where(static i => i.Id == TypeId.Of(typeof(IIntegrationEventHandler<>))).Select(static i => i.Parts[0].Id);
+    private static IEnumerable<TypeId> HandledEvents(TypeModel type) =>
+        type.Interfaces.Where(static i => i.Id == TypeId.Of(typeof(IIntegrationEventHandler<>))).Select(static i => i.Parts[0].Id);
 
     /// <summary>
-    /// The literal that a call gets as one of its arguments. It goes back over the instructions before the call and counts what each leaves on the evaluation stack. A jump, or a value that is computed, gives none.
+    /// The literal that a call gets as one of its arguments. It goes back over the instructions before the call and counts what each leaves on the
+    /// evaluation stack. A jump, or a value that is computed, gives none.
     /// </summary>
     private static string? LiteralArgument(MethodModel method, int call, int argument)
     {

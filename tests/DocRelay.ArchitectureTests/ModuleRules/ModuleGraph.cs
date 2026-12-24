@@ -16,7 +16,8 @@ internal sealed record ModuleEdges(IReadOnlySet<Edge> InProjects, IReadOnlySet<E
     public static ModuleEdges Of(CompiledSolution solution)
     {
         var projects = solution.Projects.ToDictionary(static p => p.Name, StringComparer.Ordinal);
-        var reachable = projects.Keys.ToDictionary(static p => p, p => Graph.Reachable(p, n => projects.TryGetValue(n, out var project) ? project.ProjectReferences : []), StringComparer.Ordinal);
+        IReadOnlyCollection<string> ReferencesOf(string name) => projects.TryGetValue(name, out var project) ? project.ProjectReferences : [];
+        var reachable = projects.Keys.ToDictionary(static p => p, p => Graph.Reachable(p, ReferencesOf), StringComparer.Ordinal);
         var inProjects = from project in reachable from target in project.Value select Between(solution, project.Key, target);
         var references = (from assembly in solution.Assemblies from target in assembly.References select (assembly.Name, Target: target)).ToList();
         var withTypes = from assembly in solution.Assemblies
@@ -60,7 +61,8 @@ internal static class Graph
     public static List<string[]> Components(IReadOnlyCollection<Edge> edges)
     {
         var targets = edges.ToLookup(static e => e.Source, static e => e.Target, StringComparer.Ordinal);
-        var reachable = edges.SelectMany(static e => new[] { e.Source, e.Target }).Distinct(StringComparer.Ordinal).ToDictionary(static n => n, n => Reachable(n, s => targets[s]), StringComparer.Ordinal);
+        var reachable = edges.SelectMany(static e => new[] { e.Source, e.Target }).Distinct(StringComparer.Ordinal)
+            .ToDictionary(static n => n, n => Reachable(n, s => targets[s]), StringComparer.Ordinal);
         return [.. reachable.Where(static n => n.Value.Contains(n.Key))
             .Select(n => n.Value.Where(other => reachable[other].Contains(n.Key)).Order(StringComparer.Ordinal).ToArray())
             .DistinctBy(static c => string.Join('|', c)).OrderBy(static c => c[0], StringComparer.Ordinal)];
@@ -80,7 +82,8 @@ internal static class ModuleGraphRules
     public static IEnumerable<string> Cycles(string graph, IReadOnlyCollection<Edge> edges) => Graph.Components(edges).Select(c => $"{graph} cycle: {string.Join(", ", c)}");
 
     /// <summary>
-    /// ARCH-C2: every cycle of modules equals one registry entry, and every entry equals one cycle. Inside a cycle the project files and the compiled code agree, and each edge names a type. The registry may be empty.
+    /// ARCH-C2: every cycle of modules equals one registry entry, and every entry equals one cycle. Inside a cycle the project files and the compiled
+    /// code agree, and each edge names a type. The registry may be empty.
     /// </summary>
     public static List<string> Violations(ModuleEdges edges, IReadOnlyList<ModuleCycle> registry)
     {

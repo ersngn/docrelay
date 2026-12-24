@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Microsoft.EntityFrameworkCore.Design;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -280,6 +281,18 @@ namespace DocRelay.Tests.ModuleCycles.Alpha.Application.Cases
         internal sealed class Access : AccessBase
         {
             public object Go() => new Outer.Inner();
+        }
+    }
+
+    namespace HoldsInAGeneratedTypeThatNothingNames
+    {
+        internal sealed class Access : AccessBase
+        {
+            [CompilerGenerated]
+            private static class Cache
+            {
+                internal static Action? Held;
+            }
         }
     }
 

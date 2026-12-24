@@ -3,7 +3,8 @@ using System.Reflection;
 namespace DocRelay.ArchitectureTests.ModuleRules;
 
 /// <summary>
-/// One handler class for <see cref="LockOrder"/>: its handler methods, the code that only they can enter, and what each method reaches. It never leaves the class; what it cannot find is reported.
+/// One handler class for <see cref="LockOrder"/>: its handler methods, the code that only they can enter, and what each method reaches. It never
+/// leaves the class; what it cannot find is reported.
 /// </summary>
 internal sealed class HandlerClass
 {
@@ -19,7 +20,8 @@ internal sealed class HandlerClass
     {
         (_rule, _type, _code) = (rule, type, code);
         _startOf = code.Where(IsStateMachine).ToDictionary(static m => m, m => StartOf(m, code) ?? m);
-        _methods = code.Select(SourceMethod).Distinct().Where(static m => !IsStateMachine(m)).GroupBy(static m => m.Key, StringComparer.Ordinal).ToDictionary(static g => g.Key, static g => g.First(), StringComparer.Ordinal);
+        _methods = code.Select(SourceMethod).Where(static m => !IsStateMachine(m)).DistinctBy(static m => m.Key, StringComparer.Ordinal)
+            .ToDictionary(static m => m.Key, StringComparer.Ordinal);
         FindHandlerMethods();
         ReportWhatIsMissing();
         FollowUse();
@@ -29,11 +31,16 @@ internal sealed class HandlerClass
     public static bool IsStateMachine(MethodModel method) => method.Name == "MoveNext" && method.Type.IsMadeByCompiler;
 
     public static bool IsIterator(MethodModel method) => IsStateMachine(method)
-        && method.Type.Interfaces.Any(static i => i.Id.FullName.StartsWith("System.Collections.", StringComparison.Ordinal) && i.Id.FullName.Contains("Enumerator", StringComparison.Ordinal));
+        && method.Type.Interfaces.Select(static i => i.Id.FullName)
+            .Any(static n => n.StartsWith("System.Collections.", StringComparison.Ordinal) && n.Contains("Enumerator", StringComparison.Ordinal));
 
     /// <summary>The method that starts a state machine: it hands it to a builder (Release) or creates it (Debug, iterators).</summary>
-    public static MethodModel? StartOf(MethodModel stateMachine, IEnumerable<MethodModel> code) => code.FirstOrDefault(m => m.Type != stateMachine.Type && m.Type.Source == stateMachine.Type.Source
-        && m.Body.Any(i => i.Member is { } named && ((named.Name == "Start" && named.TypeArguments.Any(a => a.Id == stateMachine.Type.Id)) || (i.Name == "newobj" && named.DeclaringType.Id == stateMachine.Type.Id))));
+    public static MethodModel? StartOf(MethodModel stateMachine, IEnumerable<MethodModel> code)
+    {
+        var type = stateMachine.Type;
+        return code.FirstOrDefault(m => m.Type != type && m.Type.Source == type.Source && m.Body.Any(i => i.Member is { } named
+            && ((named.Name == "Start" && named.TypeArguments.Any(a => a.Id == type.Id)) || (i.Name == "newobj" && named.DeclaringType.Id == type.Id))));
+    }
 
     /// <summary>Only the class itself can call it: private, or a local function or lambda, whose name no source code can write.</summary>
     public static bool IsPrivate(MethodModel method) =>
@@ -48,7 +55,8 @@ internal sealed class HandlerClass
     public bool Names(string method) => _code.Any(m => m.Body.Any(i => i.NamesMethod && i.Member!.Key == method));
 
     /// <summary>
-    /// For each method of the class the port members that some path reaches before a re-check was passed and its answer read. <paramref name="recheck"/> gets the method in the source and the call.
+    /// For each method of the class the port members that some path reaches before a re-check was passed and its answer read.
+    /// <paramref name="recheck"/> gets the method in the source and the call.
     /// </summary>
     public Dictionary<MethodModel, HashSet<string>> Reach(Func<MethodModel, Instruction, bool> recheck)
     {
@@ -99,7 +107,8 @@ internal sealed class HandlerClass
                 {
                     _rule.Report(SourceMethod(body).Key, $"names {i.Member!.Key} without calling it");
                 }
-                else if (i.Name is "ldftn" or "ldvirtftn" or "ldtoken" && Named(i) is { } target && reached.ContainsKey(target) && !(i.Name == "ldftn" && DelegateHandover.GoesToExecutor(body, n, _rule)))
+                else if (i.Name is "ldftn" or "ldvirtftn" or "ldtoken" && Named(i) is { } target && reached.ContainsKey(target)
+                    && !(i.Name == "ldftn" && DelegateHandover.GoesToExecutor(body, n, _rule)))
                 {
                     _rule.Report(SourceMethod(body).Key, $"makes a delegate from {target.Key}, which reaches a port, and does not hand it directly to an executor");
                 }
@@ -136,8 +145,10 @@ internal sealed class HandlerClass
             var declared = _rule.Types.Read(implemented.Id) ?? throw new UnreadableCodeException($"{implemented} was not read");
             foreach (var member in declared.Methods.Where(static m => !m.IsStatic))
             {
+                var declaredParameters = string.Join(",", member.Signature.ParameterTypes);
                 var parameters = string.Join(",", member.Signature.ParameterTypes.Select(p => WithArguments(p, implemented)));
-                var method = _type.Explicit.Where(e => e.Name == member.Name && e.Interface.ToString() == implemented.ToString() && e.Parameters == string.Join(",", member.Signature.ParameterTypes)).Select(static e => e.Body).FirstOrDefault()
+                var method = _type.Explicit
+                        .FirstOrDefault(e => e.Name == member.Name && e.Interface.ToString() == implemented.ToString() && e.Parameters == declaredParameters)?.Body
                     ?? _type.Methods.FirstOrDefault(m => !m.IsStatic && m.Name == member.Name && m.Access == MethodAttributes.Public
                         && m.Signature.GenericParameterCount == member.Signature.GenericParameterCount && string.Join(",", m.Signature.ParameterTypes) == parameters);
                 if (method is null)

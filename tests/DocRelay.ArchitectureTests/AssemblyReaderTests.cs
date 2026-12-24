@@ -6,7 +6,10 @@ using DocRelay.ArchitectureTests.ModuleRules;
 
 namespace DocRelay.ArchitectureTests;
 
-/// <summary>The reader behind the rules (ADR-019 §3, design §4.2; matrix rows M39 to M41): it fails closed, tells equally named types apart, and depends on no order.</summary>
+/// <summary>
+/// The reader behind the rules (ADR-019 §3, design §4.2; matrix rows M39 to M41): it fails closed, tells equally named types apart, and depends on no
+/// order.
+/// </summary>
 public sealed class AssemblyReaderTests(ModuleCycleFixture fixture, ProductionCode production)
 {
     private const string Handler = ModuleCycleFixture.BetaApplication + ".Quota";

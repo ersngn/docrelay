@@ -18,12 +18,14 @@ internal enum TypeKind
 }
 
 /// <summary>
-/// The types of the frameworks and packages, read from the assembly that defines them, type forwards included. What cannot be found is an error. Its answers never change, so several solutions may share one.
+/// The types of the frameworks and packages, read from the assembly that defines them, type forwards included. What cannot be found is an error. Its
+/// answers never change, so several solutions may share one.
 /// </summary>
 /// <param name="assemblies">The paths of the framework and package assemblies.</param>
 internal sealed class PlatformTypes(IEnumerable<string> assemblies)
 {
-    private readonly Dictionary<string, string> _paths = assemblies.GroupBy(static p => Path.GetFileNameWithoutExtension(p)!, StringComparer.Ordinal).ToDictionary(static g => g.Key, static g => g.First(), StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _paths = assemblies.DistinctBy(static p => Path.GetFileNameWithoutExtension(p), StringComparer.Ordinal)
+        .ToDictionary(static p => Path.GetFileNameWithoutExtension(p)!, StringComparer.Ordinal);
     private readonly Dictionary<string, AssemblyReader> _open = new(StringComparer.Ordinal);
     private readonly Dictionary<TypeId, (TypeKind Kind, ImmutableArray<TypeId> Parents)> _found = [];
     private readonly Lock _gate = new();
@@ -71,7 +73,8 @@ internal sealed class PlatformTypes(IEnumerable<string> assemblies)
 }
 
 /// <summary>
-/// Answers what a type is and what it derives from: DocRelay types from the assemblies that were read, all others from <see cref="PlatformTypes"/>. Nothing is decided from a name (design §4.2).
+/// Answers what a type is and what it derives from: DocRelay types from the assemblies that were read, all others from <see cref="PlatformTypes"/>.
+/// Nothing is decided from a name (design §4.2).
 /// </summary>
 internal sealed class TypeCatalog
 {
@@ -86,10 +89,10 @@ internal sealed class TypeCatalog
         _platform = platform;
         foreach (var assembly in assemblies)
         {
-            var unread = assembly.ForeignTypes.Where(t => IsDocRelay(t.Assembly) && !_read.ContainsKey(t)).Order(Comparer<TypeId>.Create(static (a, b) => string.CompareOrdinal(a.FullName, b.FullName))).ToList();
+            var unread = assembly.ForeignTypes.Where(t => IsDocRelay(t.Assembly) && !_read.ContainsKey(t)).Select(static t => $"{t} of {t.Assembly}").ToList();
             if (unread.Count > 0)
             {
-                throw new UnreadableCodeException($"{assembly} names {string.Join(", ", unread.Select(static t => $"{t} of {t.Assembly}"))}, which was not read");
+                throw new UnreadableCodeException($"{assembly} names {string.Join(", ", unread.Order(StringComparer.Ordinal))}, which was not read");
             }
         }
     }

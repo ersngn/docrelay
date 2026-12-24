@@ -4,7 +4,8 @@ using System.Text.RegularExpressions;
 namespace DocRelay.ArchitectureTests.ModuleRules;
 
 /// <summary>
-/// ARCH-C6, the shape of the registry (ADR-019 §2.2, §2.3, §2.6): what an entry has to say, and that everything it names exists. <see cref="Violations"/> is the whole check of a registry against a solution.
+/// ARCH-C6, the shape of the registry (ADR-019 §2.2, §2.3, §2.6): what an entry has to say, and that everything it names exists.
+/// <see cref="Violations"/> is the whole check of a registry against a solution.
 /// </summary>
 internal static partial class RegistryRules
 {
@@ -34,7 +35,8 @@ internal static partial class RegistryRules
 
     public static List<string> Shape(CompiledSolution solution, IReadOnlyList<ModuleCycle> registry, Func<string, AssemblyModel?> testAssembly) =>
     [
-        .. registry.SelectMany(static e => e.Members.Distinct(StringComparer.Ordinal)).GroupBy(static m => m, StringComparer.Ordinal).Where(static g => g.Count() > 1).Select(static g => $"{g.Key} is a member of more than one registry entry"),
+        .. registry.SelectMany(static e => e.Members.Distinct(StringComparer.Ordinal)).CountBy(static m => m, StringComparer.Ordinal).Where(static c => c.Value > 1)
+            .Select(static c => $"{c.Key} is a member of more than one registry entry"),
         .. registry.SelectMany(entry => Shape(solution, entry, testAssembly).Select(why => $"registry entry {entry}: {why}")),
     ];
 
@@ -50,7 +52,8 @@ internal static partial class RegistryRules
             yield return $"{member} is no module";
         }
 
-        if (!DesignPath().IsMatch(entry.Approval.Design) || !CommitId().IsMatch(entry.Approval.Commit) || entry.Approval.Date == default || string.IsNullOrWhiteSpace(entry.Approval.OwnerApproval))
+        if (!DesignPath().IsMatch(entry.Approval.Design) || !CommitId().IsMatch(entry.Approval.Commit) || entry.Approval.Date == default
+            || string.IsNullOrWhiteSpace(entry.Approval.OwnerApproval))
         {
             yield return "needs the approving design under docs/, its commit, the date and the owner's approval";
         }
@@ -113,7 +116,8 @@ internal static partial class RegistryRules
         }
 
         bool IsRoot(TypeModel t) => allowed.Kind == AllowedKind.Port ? t.IsInterface : IsEvent(t);
-        return IsRoot(type) || edge.Types.Where(t => t.Kind == allowed.Kind).Select(t => contracts.GetValueOrDefault(t.FullName)).OfType<TypeModel>().Where(IsRoot).Any(root => Surface(solution, root).Contains(type)) ? null
+        var roots = edge.Types.Where(t => t.Kind == allowed.Kind).Select(t => contracts.GetValueOrDefault(t.FullName)).OfType<TypeModel>().Where(IsRoot);
+        return IsRoot(type) || roots.Any(root => Surface(solution, root).Contains(type)) ? null
             : allowed.Kind == AllowedKind.Port ? "it is neither an interface nor in the public surface of an allowed one"
             : "it is neither a sealed record with the constants Name and SchemaVersion nor in the public surface of an allowed one";
     }
@@ -121,7 +125,9 @@ internal static partial class RegistryRules
     private static bool IsEvent(TypeModel type) => type.IsSealed && type.Methods.Any(static m => m.Name == "<Clone>$") && EdgeRules.NameOf(type) is { Length: > 0 }
         && type.Fields.Any(static f => f is { Name: "SchemaVersion", IsLiteral: true, Constant: int });
 
-    /// <summary>Every type of the same Contracts that the public members of a type name, over any number of steps. A closed hierarchy brings its subtypes.</summary>
+    /// <summary>
+    /// Every type of the same Contracts that the public members of a type name, over any number of steps. A closed hierarchy brings its subtypes.
+    /// </summary>
     private static HashSet<TypeModel> Surface(CompiledSolution solution, TypeModel root)
     {
         var surface = new HashSet<TypeModel>();
@@ -180,7 +186,10 @@ internal static partial class RegistryRules
 
     // ---------- methods ----------
 
-    /// <summary>Every method carries its signature, every row stands there once, and every exception has a reason. Whether a row fits the code is checked with the lock order.</summary>
+    /// <summary>
+    /// Every method carries its signature, every row stands there once, and every exception has a reason. Whether a row fits the code is checked with
+    /// the lock order.
+    /// </summary>
     private static IEnumerable<string> OfMethods(ModuleCycle entry)
     {
         var rows = entry.Methods;
@@ -190,8 +199,8 @@ internal static partial class RegistryRules
             yield return $"{(method.Length == 0 ? "a method without a name" : method)} is written without its signature";
         }
 
-        foreach (var twice in rows.CommandHandlers.Select(static r => r.Method).Concat(rows.OwnRechecks.Select(static r => r.Method)).Concat(rows.JobExceptions.Select(static r => $"{r.Method} for {r.PortMember}"))
-            .GroupBy(static m => m, StringComparer.Ordinal).Where(static g => g.Count() > 1))
+        foreach (var twice in rows.CommandHandlers.Select(static r => r.Method).Concat(rows.OwnRechecks.Select(static r => r.Method))
+            .Concat(rows.JobExceptions.Select(static r => $"{r.Method} for {r.PortMember}")).CountBy(static m => m, StringComparer.Ordinal).Where(static c => c.Value > 1))
         {
             yield return $"{twice.Key} is listed more than once";
         }

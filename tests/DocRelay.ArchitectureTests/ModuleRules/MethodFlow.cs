@@ -35,8 +35,8 @@ internal sealed class MethodFlow
     public HashSet<Instruction> Reached(Func<Instruction, bool> target) => ReachedBefore(static _ => false, target, static _ => false);
 
     /// <summary>
-    /// Every target that some path reaches before it has passed a re-check and read its answer. <paramref name="port"/> tells which targets are port calls themselves: such a call
-    /// does not read the answer "before the port call", even if the answer is its argument.
+    /// Every target that some path reaches before it has passed a re-check and read its answer. <paramref name="port"/> tells which targets are port
+    /// calls themselves: such a call does not read the answer "before the port call", even if the answer is its argument.
     /// </summary>
     public HashSet<Instruction> ReachedBefore(Func<Instruction, bool> recheck, Func<Instruction, bool> target, Func<Instruction, bool> port)
     {
@@ -114,9 +114,13 @@ internal sealed class MethodFlow
         }
 
         // The compiler's helper for a switch expression without a match does not return.
-        return i.Member is { } helper && helper.Owner.StartsWith("<PrivateImplementationDetails>", StringComparison.Ordinal) && helper.Name.StartsWith("Throw", StringComparison.Ordinal) ? []
-            : FallsThrough(i) ? i.Targets.Select(t => _indexes[t]).Append(n + 1)
-            : i.Targets.Select(t => _indexes[t]);
+        if (i.Member is { } helper && helper.Owner.StartsWith("<PrivateImplementationDetails>", StringComparison.Ordinal) && helper.Name.StartsWith("Throw", StringComparison.Ordinal))
+        {
+            return [];
+        }
+
+        var targets = i.Targets.Select(t => _indexes[t]);
+        return FallsThrough(i) ? targets.Append(n + 1) : targets;
     }
 
     /// <summary>Any instruction in a protected block can throw, a re-check included. So its handlers and filters are paths.</summary>
@@ -134,8 +138,8 @@ internal sealed class MethodFlow
     }
 
     /// <summary>
-    /// Where a jump on the state of an async method goes at the start, when the state is -1 (Amendment A2.4 (d)). The jumps to resume points belong to states that only an earlier
-    /// suspension on the same path can have set. A jump that cannot be evaluated counts as both ways.
+    /// Where a jump on the state of an async method goes at the start, when the state is -1 (Amendment A2.4 (d)). The jumps to resume points belong
+    /// to states that only an earlier suspension on the same path can have set. A jump that cannot be evaluated counts as both ways.
     /// </summary>
     private int? DecideForInitialState(int n)
     {
@@ -193,8 +197,8 @@ internal sealed class MethodFlow
     // ---------- the answer of a re-check ----------
 
     /// <summary>
-    /// The targets that are reached while no answer has been read. The answer lies on the evaluation stack at <paramref name="start"/>. It may be kept in local variables; reading any one that still
-    /// holds it is enough.
+    /// The targets that are reached while no answer has been read. The answer lies on the evaluation stack at <paramref name="start"/>. It may be
+    /// kept in local variables; reading any one that still holds it is enough.
     /// </summary>
     private HashSet<Instruction> ReachedUnread(int start, Func<Instruction, bool> recheck, Func<Instruction, bool> target, Func<Instruction, bool> port)
     {
@@ -291,10 +295,12 @@ internal sealed class MethodFlow
     }
 
     /// <summary>
-    /// Follows an answer from the evaluation stack in a straight line until an instruction reads it, or until it is gone. A branch, a comparison and a call read it. A copy to a local variable does
-    /// not. Put into a field of the source code, a property, a new object, an array or a reference, it is lost. <paramref name="passed"/> gets every instruction that the walk passes while the answer is still unread.
+    /// Follows an answer from the evaluation stack in a straight line until an instruction reads it, or until it is gone. A branch, a comparison and
+    /// a call read it. A copy to a local variable does not. Put into a field of the source code, a property, a new object, an array or a reference,
+    /// it is lost. <paramref name="passed"/> gets every instruction that the walk passes while the answer is still unread.
     /// </summary>
-    private (Instruction? Reader, int Next, ImmutableSortedSet<string> Places) Settle(int start, ImmutableSortedSet<string> places, Action<Instruction, ImmutableSortedSet<string>> passed)
+    private (Instruction? Reader, int Next, ImmutableSortedSet<string> Places) Settle(
+        int start, ImmutableSortedSet<string> places, Action<Instruction, ImmutableSortedSet<string>> passed)
     {
         var stack = new Stack<bool>([true]); // whether each value is the answer
         bool Pop() => stack.TryPop(out var answer) && answer;

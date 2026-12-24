@@ -28,7 +28,9 @@ namespace DocRelay.Tests.ModuleCycles.Alpha.Application.Cases
 
     namespace HoldsOnlyWhatIsAllowed
     {
-        /// <summary>Correct: an immutable set of simple values, the callbacks of generated logging, and the compiler's caches of lambdas and method groups.</summary>
+        /// <summary>
+        /// Correct: an immutable set of simple values, the callbacks of generated logging, and the compiler's caches of lambdas and method groups.
+        /// </summary>
         internal sealed partial class Access(ILogger<Access> logger) : AccessBase
         {
             private static readonly IReadOnlySet<string> Names = new HashSet<string> { "a", "b" };

@@ -120,7 +120,10 @@ namespace DocRelay.Tests.ModuleCycles.Alpha.Application.Cases
 
     namespace OwnRechecks
     {
-        /// <summary>Correct: the forms of ContactWriter.GuardAsync, a private one, a task that is returned, also as a ValueTask, and one that leads to another.</summary>
+        /// <summary>
+        /// Correct: the forms of ContactWriter.GuardAsync, a private one, a task that is returned, also as a ValueTask, and one that leads to
+        /// another.
+        /// </summary>
         internal sealed class Writer(IMembership membership)
         {
             public async Task<Error?> GuardAsync(CancellationToken ct) => await membership.RecheckAsync(ct).ConfigureAwait(false) switch

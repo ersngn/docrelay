@@ -388,7 +388,7 @@ internal sealed class AssemblyReader : ISignatureTypeProvider<TypeUse, object?>
                 var generic = ReadOperand(mentions, specification.Method, code, offset)!;
                 return new MemberUse(generic.DeclaringType, generic.Name, generic.Signature, arguments);
             case HandleKind.StandaloneSignature:
-                MentionSignature(_metadata.GetStandaloneSignature((StandaloneSignatureHandle)handle).DecodeMethodSignature(this, null), "function pointer");
+                MentionSignature(_metadata.GetStandaloneSignature((StandaloneSignatureHandle)handle).DecodeMethodSignature(this, null), "call of a function pointer");
                 return null;
             default:
                 throw new BadImageFormatException($"unexpected operand {handle.Kind} at {offset:X4}");

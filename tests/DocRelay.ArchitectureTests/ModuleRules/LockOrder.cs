@@ -11,20 +11,27 @@ internal sealed record LockOrderScope(IReadOnlyList<TypeModel> Members, IReadOnl
 /// <param name="CommandMethods">Every command handler method that reaches a port.</param>
 /// <param name="JobCalls">Every job handler method with each port member it reaches.</param>
 /// <param name="PortCalls">How many instructions of the members name a port: a control against a check that sees nothing.</param>
-internal sealed record LockOrderReport(IReadOnlyList<string> Violations, IReadOnlyList<string> CommandMethods, IReadOnlyList<(string Method, string PortMember)> JobCalls, int PortCalls);
+internal sealed record LockOrderReport(
+    IReadOnlyList<string> Violations, IReadOnlyList<string> CommandMethods, IReadOnlyList<(string Method, string PortMember)> JobCalls, int PortCalls);
 
 /// <summary>
-/// The lock order inside a component (ARCH-C6, ADR-019 §2.6, Amendment A2.4). It refuses instead of follows: an instruction that names a member of another member's port stands only in a handler class, in
-/// code that nothing else can enter. There, every path of a command handler method passes a re-check approved for this method, and reads its answer, before the port call.
-/// <para>What it cannot see stands in §7 of the design note. It sees that an answer is read, not that it is respected, and it proves neither authorization nor the absence of deadlocks.</para>
+/// The lock order inside a component (ARCH-C6, ADR-019 §2.6, Amendment A2.4). It refuses instead of follows: an instruction that names a member of
+/// another member's port stands only in a handler class, in code that nothing else can enter. There, every path of a command handler method passes a
+/// re-check approved for this method, and reads its answer, before the port call.
+/// <para>What it cannot see stands in §7 of the design note. It sees that an answer is read, not that it is respected, and it proves neither
+/// authorization nor the absence of deadlocks.</para>
 /// </summary>
 internal sealed class LockOrder
 {
-    /// <summary>Members of <c>Type</c> and <c>System.Reflection</c> that give a type, its name, or a member that a token names. Every other one could find or run code by name.</summary>
+    /// <summary>
+    /// Members of <c>Type</c> and <c>System.Reflection</c> that give a type, its name, or a member that a token names. Every other one could find or
+    /// run code by name.
+    /// </summary>
     private static readonly HashSet<string> HarmlessReflection = new(StringComparer.Ordinal)
     {
-        "System.Type.GetTypeFromHandle", "System.Type.op_Equality", "System.Type.op_Inequality", "System.Type.get_Assembly", "System.Type.get_FullName", "System.Reflection.MemberInfo.get_Name",
-        "System.Reflection.MethodBase.GetMethodFromHandle", "System.Reflection.FieldInfo.GetFieldFromHandle", "System.Reflection.Assembly.GetManifestResourceStream",
+        "System.Type.GetTypeFromHandle", "System.Type.op_Equality", "System.Type.op_Inequality", "System.Type.get_Assembly", "System.Type.get_FullName",
+        "System.Reflection.MemberInfo.get_Name", "System.Reflection.MethodBase.GetMethodFromHandle", "System.Reflection.FieldInfo.GetFieldFromHandle",
+        "System.Reflection.Assembly.GetManifestResourceStream",
     };
 
     private readonly TypeCatalog _types;
@@ -210,7 +217,8 @@ internal sealed class LockOrder
     // ---------- 3. re-checks ----------
 
     /// <summary>
-    /// An own re-check method: one body that cannot be overridden, an answer as its result, and each normal end after the answer of a re-check it is listed with. One may lead to another, without a circle.
+    /// An own re-check method: one body that cannot be overridden, an answer as its result, and each normal end after the answer of a re-check it is
+    /// listed with. One may lead to another, without a circle.
     /// </summary>
     private bool Verify(string own, IReadOnlyList<string> askedBy)
     {
@@ -269,7 +277,10 @@ internal sealed class LockOrder
     /// <summary>The body that does the work: the state machine of an async method, otherwise the method itself.</summary>
     private MethodModel BodyOf(MethodModel method) => _code.FirstOrDefault(m => HandlerClass.IsStateMachine(m) && HandlerClass.StartOf(m, _code) == method) ?? method;
 
-    /// <summary>The rule trusts executors and re-checks by their interface, so only their owners implement them: BuildingBlocks, and the module that declares the re-check.</summary>
+    /// <summary>
+    /// The rule trusts executors and re-checks by their interface, so only their owners implement them: BuildingBlocks, and the module that declares
+    /// the re-check.
+    /// </summary>
     private void CheckTrustedInterfaces()
     {
         var executors = _settings.Executors.Select(static e => e.Type).ToHashSet();
@@ -346,10 +357,12 @@ internal sealed class LockOrder
             "System.Runtime.CompilerServices.Unsafe" => !method.Type.Name.StartsWith("<PrivateImplementationDetails>", StringComparison.Ordinal),
             "System.Delegate" => name is "DynamicInvoke" or "CreateDelegate" or "get_Method",
             "System.Linq.Expressions.LambdaExpression" or "System.Linq.Expressions.Expression`1" => name == "Compile",
-            "System.Linq.Expressions.Expression" => name is "Call" or "Property" or "Field" or "PropertyOrField" && i.Member.Signature!.Value.ParameterTypes.Any(static p => p.Id.FullName == "System.String"),
+            "System.Linq.Expressions.Expression" => name is "Call" or "Property" or "Field" or "PropertyOrField"
+                && i.Member.Signature!.Value.ParameterTypes.Any(static p => p.Id.FullName == "System.String"),
             "System.Runtime.InteropServices.Marshal" => name.Contains("FunctionPointer", StringComparison.Ordinal),
             _ => (type.StartsWith("System.Reflection.", StringComparison.Ordinal) && !HarmlessReflection.Contains($"{type}.{name}"))
-                || type.StartsWith("Microsoft.VisualBasic.", StringComparison.Ordinal) || type.StartsWith("Microsoft.CSharp.RuntimeBinder.", StringComparison.Ordinal)
+                || type.StartsWith("Microsoft.VisualBasic.", StringComparison.Ordinal)
+                || type.StartsWith("Microsoft.CSharp.RuntimeBinder.", StringComparison.Ordinal)
                 || type.StartsWith("System.Runtime.CompilerServices.CallSite", StringComparison.Ordinal),
         };
         return unnamed ? $"{type}.{name}" : null;

@@ -15,7 +15,8 @@ namespace DocRelay.ArchitectureTests.ModuleRules;
 internal sealed record PortLimits
 {
     /// <summary>
-    /// The BuildingBlocks and SharedKernel types of ADR-019 §2.5.3 (2) with Amendment A1. Everything else of them is refused, a new type included. A new row is a reviewed change of the ADR's enforcement.
+    /// The BuildingBlocks and SharedKernel types of ADR-019 §2.5.3 (2) with Amendment A1. Everything else of them is refused, a new type included. A
+    /// new row is a reviewed change of the ADR's enforcement.
     /// </summary>
     public static IReadOnlySet<TypeId> AllowList { get; } = new[]
     {
@@ -34,13 +35,15 @@ internal sealed record PortLimits
     /// <summary>Rule (1): the other members of the component. Their interfaces are refused.</summary>
     public IReadOnlyCollection<string> OtherMembers { get; init; } = [];
 
-    /// <summary>N01's design for Automation's port: no type of another module at all, and no static field of an interface type, not even an immutable set.</summary>
+    /// <summary>
+    /// N01's design for Automation's port: no type of another module at all, and no static field of an interface type, not even an immutable set.
+    /// </summary>
     public bool IsClosedToModules { get; init; }
 }
 
 /// <summary>
-/// ARCH-C5: who may implement a port, and what the closure of an implementation may name (ADR-019 §2.5, Amendments A1 and A2.2). One closure rule holds for every implementation of an interface that a module declares in its
-/// Contracts, whether another module uses it or not.
+/// ARCH-C5: who may implement a port, and what the closure of an implementation may name (ADR-019 §2.5, Amendments A1 and A2.2). One closure rule
+/// holds for every implementation of an interface that a module declares in its Contracts, whether another module uses it or not.
 /// </summary>
 internal static partial class PortRules
 {
@@ -61,10 +64,14 @@ internal static partial class PortRules
     public static IEnumerable<TypeModel> Implementations(CompiledSolution solution)
     {
         var ports = solution.Ports.Select(static p => p.Id).ToHashSet();
-        return solution.Types.Where(t => !t.IsInterface && solution.ModuleOf(t) is { } module && solution.Catalog.Ancestors(t).Any(a => ports.Contains(a) && solution.ModuleOf(a.Assembly) == module));
+        return solution.Types.Where(t => !t.IsInterface && solution.ModuleOf(t) is { } module
+            && solution.Catalog.Ancestors(t).Any(a => ports.Contains(a) && solution.ModuleOf(a.Assembly) == module));
     }
 
-    /// <summary>§2.5.1: no type outside a module implements an interface of its Contracts or derives from a type of them. That would hide a call from the module graph.</summary>
+    /// <summary>
+    /// §2.5.1: no type outside a module implements an interface of its Contracts or derives from a type of them. That would hide a call from the
+    /// module graph.
+    /// </summary>
     public static IEnumerable<string> ForeignImplementations(CompiledSolution solution) =>
         from type in solution.Types
         from ancestor in solution.Catalog.Ancestors(type)
@@ -80,8 +87,9 @@ internal static partial class PortRules
         select $"{type} overrides {method.Name}({string.Join(", ", method.Signature.ParameterTypes)})";
 
     /// <summary>
-    /// §2.5.2: the types that a port implementation can lead to without leaving its module. That is every own type named in any form, the types around and inside it that belong to it, every own implementation of a DocRelay
-    /// abstraction that is named, and what EF Core or the options system runs around the data access without being named.
+    /// §2.5.2: the types that a port implementation can lead to without leaving its module. That is every own type named in any form, the types
+    /// around and inside it that belong to it, every own implementation of a DocRelay abstraction that is named, and what EF Core or the options
+    /// system runs around the data access without being named.
     /// </summary>
     public static HashSet<TypeModel> Closure(CompiledSolution solution, TypeModel root, Func<TypeModel, bool>? isOwn = null)
     {
@@ -144,7 +152,10 @@ internal static partial class PortRules
     public static bool IsN01Locator(TypeId type) => type.FullName is Provider or "Microsoft.Extensions.DependencyInjection.IServiceScopeFactory" or "Microsoft.Extensions.DependencyInjection.IServiceScope"
         or "Microsoft.Extensions.DependencyInjection.ActivatorUtilities" or "Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions";
 
-    /// <summary>Any method outside the closure, hosts included, that takes a service provider and names a type of the closure: it builds that type with whatever it wants.</summary>
+    /// <summary>
+    /// Any method outside the closure, hosts included, that takes a service provider and names a type of the closure: it builds that type with
+    /// whatever it wants.
+    /// </summary>
     private static IEnumerable<string> Factories(CompiledSolution solution, HashSet<TypeModel> closure) =>
         from type in solution.Types
         where !closure.Contains(type)
@@ -187,7 +198,8 @@ internal static partial class PortRules
         return limits.Allowed.Contains(named.Id) ? null : $"references {type}"; // (2)
     }
 
-    private static bool BuildsCode(string type) => type.StartsWith("System.Reflection.Emit.", StringComparison.Ordinal) || type.StartsWith("Microsoft.CSharp.RuntimeBinder.", StringComparison.Ordinal)
+    private static bool BuildsCode(string type) => type.StartsWith("System.Reflection.Emit.", StringComparison.Ordinal)
+        || type.StartsWith("Microsoft.CSharp.RuntimeBinder.", StringComparison.Ordinal)
         || type.StartsWith("System.Runtime.CompilerServices.CallSite", StringComparison.Ordinal)
         || type is "System.Reflection.MethodInvoker" or "System.Reflection.ConstructorInvoker" or "System.Runtime.CompilerServices.UnsafeAccessorAttribute";
 
@@ -209,17 +221,22 @@ internal static partial class PortRules
         _ => false,
     };
 
-    /// <summary>§2.5.3 (5): a static field that can hold code of somebody else. The compiler's caches of delegates, generated logging and immutable sets of simple values cannot.</summary>
+    /// <summary>
+    /// §2.5.3 (5): a static field that can hold code of somebody else. The compiler's caches of delegates, generated logging and immutable sets of
+    /// simple values cannot.
+    /// </summary>
     private static bool HoldsForeignCode(TypeCatalog catalog, TypeModel type, FieldModel field, PortLimits limits) => catalog.KindOf(field.Type) switch
     {
         TypeKind.Object => true,
         TypeKind.Delegate => !IsCompilerCache(type, field) && !(field.IsReadOnly && field.GeneratedBy.Contains("Microsoft.Extensions.Logging.Generators")),
-        TypeKind.Interface => limits.IsClosedToModules || !(field.IsReadOnly && field.Type.Core is { Id.FullName: "System.Collections.Generic.IReadOnlySet`1" or "System.Collections.Generic.IReadOnlyList`1"
-            or "System.Collections.Generic.IReadOnlyCollection`1" or "System.Collections.Generic.IReadOnlyDictionary`2" } set && set.Parts.All(p => IsSimple(catalog, p))),
+        TypeKind.Interface => limits.IsClosedToModules || !(field.IsReadOnly && field.Type.Core.Id.FullName is "System.Collections.Generic.IReadOnlySet`1"
+            or "System.Collections.Generic.IReadOnlyList`1" or "System.Collections.Generic.IReadOnlyCollection`1" or "System.Collections.Generic.IReadOnlyDictionary`2"
+            && field.Type.Core.Parts.All(p => IsSimple(catalog, p))),
         _ => false,
     };
 
-    private static bool IsSimple(TypeCatalog catalog, TypeUse type) => (type.Shape == TypeShape.Primitive && type.Id.FullName != "System.Object") || catalog.KindOf(type) == TypeKind.Enum;
+    private static bool IsSimple(TypeCatalog catalog, TypeUse type) =>
+        (type.Shape == TypeShape.Primitive && type.Id.FullName != "System.Object") || catalog.KindOf(type) == TypeKind.Enum;
 
     private static bool IsCompilerCache(TypeModel type, FieldModel field) => type.DeclaringType is not null && type.IsMarkedGenerated
         && ((type.Name == "<>c" && field.Name.StartsWith("<>9__", StringComparison.Ordinal)) || (type.Name == "<>O" && NumberedCache().IsMatch(field.Name)));

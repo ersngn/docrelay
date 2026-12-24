@@ -3,8 +3,9 @@ using System.Reflection;
 namespace DocRelay.ArchitectureTests.ModuleRules;
 
 /// <summary>
-/// ARCH-C7: a Contracts assembly holds no behaviour that could forward a call, and nobody outside can derive from its types (ADR-019 §2.4, Amendment A2.3). It runs on every compiled Contracts assembly, on every type in it,
-/// nested, non-public and generated ones included. The numbers are those of §2.4.
+/// ARCH-C7: a Contracts assembly holds no behaviour that could forward a call, and nobody outside can derive from its types (ADR-019 §2.4, Amendment
+/// A2.3). It runs on every compiled Contracts assembly, on every type in it, nested, non-public and generated ones included. The numbers are those of
+/// §2.4.
 /// </summary>
 internal static class ContractsRules
 {
@@ -22,7 +23,8 @@ internal static class ContractsRules
         "System.Runtime.CompilerServices.IsReadOnlyAttribute",
     };
 
-    public static List<string> Violations(CompiledSolution solution) => [.. solution.Assemblies.Where(a => solution.IsContracts(a.Name)).SelectMany(a => Violations(solution, a)).Order(StringComparer.Ordinal)];
+    public static List<string> Violations(CompiledSolution solution) =>
+        [.. solution.Assemblies.Where(a => solution.IsContracts(a.Name)).SelectMany(a => Violations(solution, a)).Order(StringComparer.Ordinal)];
 
     public static IEnumerable<string> Violations(CompiledSolution solution, AssemblyModel contracts)
     {
@@ -39,7 +41,9 @@ internal static class ContractsRules
 
         foreach (var type in contracts.Types)
         {
-            foreach (var violation in IsSynthesizedName(type) ? HasSynthesizedShape(solution, type) ? [] : ["has the name of a compiler type, but another shape (7)"] : OfType(solution, type))
+            foreach (var violation in !IsSynthesizedName(type) ? OfType(solution, type)
+                : HasSynthesizedShape(solution, type) ? []
+                : ["has the name of a compiler type, but another shape (7)"])
             {
                 yield return $"{type}: {violation}";
             }
@@ -133,13 +137,14 @@ internal static class ContractsRules
     }
 
     /// <summary>Rules (2) and (4), for the type itself, every element type and every type argument.</summary>
-    private static IEnumerable<string> Prohibited(CompiledSolution solution, TypeUse type) => type.Definitions().Select(solution.Catalog.KindOf).Distinct().Select(static kind => kind switch
-    {
-        TypeKind.Object => "or contains object (2)",
-        TypeKind.Delegate => "or contains a delegate (2)",
-        TypeKind.Interface => Interface,
-        _ => null,
-    }).OfType<string>();
+    private static IEnumerable<string> Prohibited(CompiledSolution solution, TypeUse type) =>
+        type.Definitions().Select(solution.Catalog.KindOf).Distinct().Select(static kind => kind switch
+        {
+            TypeKind.Object => "or contains object (2)",
+            TypeKind.Delegate => "or contains a delegate (2)",
+            TypeKind.Interface => Interface,
+            _ => null,
+        }).OfType<string>();
 
     /// <summary>A primitive, a string, an enum, the sealed type itself, or a read-only list of a sealed type of the same Contracts.</summary>
     private static bool IsConstantLike(CompiledSolution solution, TypeModel type, TypeUse value) =>

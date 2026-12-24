@@ -24,7 +24,8 @@ public sealed class ModuleGraphTests(ModuleCycleFixture fixture, ProductionCode 
     }
 
     /// <summary>
-    /// ARCH-C2 to ARCH-C6 for the registry as it is. A story that registers a cycle adds its entry, and this test then holds the code to every row of it. That is a check of the structure: it does not prove the duties of Amendment A2.7.
+    /// ARCH-C2 to ARCH-C6 for the registry as it is. A story that registers a cycle adds its entry, and this test then holds the code to every row of
+    /// it. That is a check of the structure: it does not prove the duties of Amendment A2.7.
     /// </summary>
     [Fact]
     public void C2_to_C6_the_production_code_and_the_registry_agree() =>
@@ -153,7 +154,10 @@ public sealed class ModuleGraphTests(ModuleCycleFixture fixture, ProductionCode 
         Assert.Equal(["registry entry {Alpha, Beta}: edge Beta -> Alpha names no type"], ModuleGraphRules.Violations(ModuleEdges.Of(solution), [ModuleCycleFixture.Entry]));
     }
 
-    /// <summary>M6: Billing.Infrastructure reaches the Contracts of Workspaces only through Billing.Application. That is a path, so an edge inside a component may have it.</summary>
+    /// <summary>
+    /// M6: Billing.Infrastructure reaches the Contracts of Workspaces only through Billing.Application. That is a path, so an edge inside a component
+    /// may have it.
+    /// </summary>
     [Fact]
     public void M6_a_reference_over_another_project_counts()
     {

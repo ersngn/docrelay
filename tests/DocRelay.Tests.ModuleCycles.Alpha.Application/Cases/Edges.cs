@@ -97,7 +97,9 @@ namespace DocRelay.Tests.ModuleCycles.Alpha.Application.Cases
         }
     }
 
-    namespace InAFunctionPointer { internal static unsafe class Use { public static void Go(void* work) => ((delegate*<Extra?, void>)work)(null); } }
+    namespace AsAFunctionPointer { internal unsafe struct Use { internal delegate*<Extra?, void> Work; } }
+
+    namespace InACallOfAFunctionPointer { internal static unsafe class Use { public static void Go(void* work) => ((delegate*<Extra?, void>)work)(null); } }
 
     namespace InTheSignatureOfAMember { internal static class Use { public static void Go() => Extra.Make(); } }
 

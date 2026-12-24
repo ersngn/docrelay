@@ -30,7 +30,10 @@ internal sealed class CompiledSolution
     /// <summary>The interfaces that modules declare in their Contracts.</summary>
     public IEnumerable<TypeModel> Ports => Types.Where(t => t.IsInterface && IsContracts(t.Assembly.Name));
 
-    /// <summary>Reads one DLL for each project under <c>src</c> from the output of the running tests, so that each run checks the configuration it was built in (ARCH-C8).</summary>
+    /// <summary>
+    /// Reads one DLL for each project under <c>src</c> from the output of the running tests, so that each run checks the configuration it was built
+    /// in (ARCH-C8).
+    /// </summary>
     public static CompiledSolution ReadProduction()
     {
         var projects = ProjectGraph.LoadSourceProjects(ProjectGraph.FindRepositoryRoot());
@@ -45,7 +48,9 @@ internal sealed class CompiledSolution
 
     public IEnumerable<TypeModel> TypesOf(string module) => Types.Where(t => ModuleOf(t) == module);
 
-    /// <summary>The scope of the lock-order check for modules that are members of one component: the interfaces in the Contracts of another member are ports.</summary>
+    /// <summary>
+    /// The scope of the lock-order check for modules that are members of one component: the interfaces in the Contracts of another member are ports.
+    /// </summary>
     public LockOrderScope LockOrderScope(IReadOnlyCollection<string> members) => new(
         [.. Types.Where(t => ModuleOf(t) is { } module && members.Contains(module))],
         [.. Types.Where(t => ModuleOf(t) is null)],

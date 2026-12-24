@@ -42,7 +42,8 @@ public sealed class EdgeRulesTests(ModuleCycleFixture fixture, ProductionCode pr
     [InlineData("AsAConstraint", "IExtra", "constraint")]
     [InlineData("AsAConstraintOfAMethod", "IExtra", "constraint")]
     [InlineData("InACatch", "ExtraException", "catch")]
-    [InlineData("InAFunctionPointer", "Extra", "function pointer")]
+    [InlineData("AsAFunctionPointer", "Extra", "function pointer")]
+    [InlineData("InACallOfAFunctionPointer", "Extra", "call of a function pointer")]
     [InlineData("InTheSignatureOfAMember", "Extra", "signature of a member")]
     [InlineData("AsTheOwnerOfAField", "ExtraStruct", "ldfld")]
     public void M9_an_unlisted_type_is_reported_in_every_form(string name, string type, string form)

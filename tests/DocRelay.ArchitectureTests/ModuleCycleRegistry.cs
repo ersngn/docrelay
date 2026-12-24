@@ -4,9 +4,10 @@ namespace DocRelay.ArchitectureTests;
 
 /// <summary>
 /// The registered module cycles (ADR-019 §2.2). <b>It is empty: no module cycle is allowed.</b>
-/// <para>An entry is added or widened only by an owner-approved HIGH story design with an independent architect review that cites ADR-019. The entry, its approval and the code that needs it stand in one pull request. That story also
-/// proves the duties of Amendment A2.7 per handler on PostgreSQL. No test here can prove them: a re-check for the same workspace, for the caller and in the same transaction, a denial that has no effect, and lock orders that do not
-/// deadlock.</para>
+/// <para>An entry is added or widened only by an owner-approved HIGH story design with an independent architect review that cites ADR-019. The entry,
+/// its approval and the code that needs it stand in one pull request. That story also proves the duties of Amendment A2.7 per handler on PostgreSQL.
+/// No test here can prove them: a re-check for the same workspace, for the caller and in the same transaction, a denial that has no effect, and lock
+/// orders that do not deadlock.</para>
 /// </summary>
 internal static class ModuleCycleRegistry
 {
@@ -14,8 +15,8 @@ internal static class ModuleCycleRegistry
 }
 
 /// <summary>
-/// One registered cycle. It is exact in both directions: a member, edge, type, handler method, re-check method or exception that the code does not have fails like one that is missing. Methods are written with their signatures, as
-/// <see cref="MethodModel.Key"/> does.
+/// One registered cycle. It is exact in both directions: a member, edge, type, handler method, re-check method or exception that the code does not
+/// have fails like one that is missing. Methods are written with their signatures, as <see cref="MethodModel.Key"/> does.
 /// </summary>
 internal sealed record ModuleCycle
 {
@@ -57,7 +58,10 @@ internal sealed record CycleApproval(string Design, string Commit, DateOnly Date
 /// <summary>A test method with its full name, and the test project that compiles it.</summary>
 internal sealed record InterleavingTest(string Project, string Method);
 
-/// <summary>A command handler method that reaches another member's port, and the re-checks approved for this very method. Every method is written as <see cref="MethodModel.Key"/>.</summary>
+/// <summary>
+/// A command handler method that reaches another member's port, and the re-checks approved for this very method. Every method is written as
+/// <see cref="MethodModel.Key"/>.
+/// </summary>
 internal sealed record CommandHandlerRow(string Method, IReadOnlyList<string> Rechecks);
 
 /// <summary>An own method that stands for a re-check, and the re-checks it leads to.</summary>

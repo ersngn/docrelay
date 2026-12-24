@@ -5,8 +5,9 @@ using DocRelay.ArchitectureTests.ModuleRules;
 namespace DocRelay.ArchitectureTests;
 
 /// <summary>
-/// The made-up modules Alpha and Beta (design §4.8). They use each other's Contracts, so they form a real compiled module cycle, for which <see cref="Entry"/> is the exact registry entry. A case is one namespace under <c>Cases</c>.
-/// A rule runs on the correct part plus one case and has to name that case and nothing else, so no case can answer for another one.
+/// The made-up modules Alpha and Beta (design §4.8). They use each other's Contracts, so they form a real compiled module cycle, for which
+/// <see cref="Entry"/> is the exact registry entry. A case is one namespace under <c>Cases</c>. A rule runs on the correct part plus one case and has
+/// to name that case and nothing else, so no case can answer for another one.
 /// </summary>
 public sealed class ModuleCycleFixture
 {

@@ -3,15 +3,19 @@ using System.Collections.Immutable;
 namespace DocRelay.ArchitectureTests.ModuleRules;
 
 /// <summary>
-/// The two shapes in which a re-check counts (Amendment A2.4 (b)): the method returns its task, or awaits it directly. "Directly" is the exact sequence that the compiler writes for <c>await</c>, which
-/// differs between Release and Debug. Everything else, such as a blocking wait, a later <c>await</c>, <c>WhenAll</c> or <c>WaitAsync</c>, does not count.
+/// The two shapes in which a re-check counts (Amendment A2.4 (b)): the method returns its task, or awaits it directly. "Directly" is the exact
+/// sequence that the compiler writes for <c>await</c>, which differs between Release and Debug. Everything else, such as a blocking wait, a later
+/// <c>await</c>, <c>WhenAll</c> or <c>WaitAsync</c>, does not count.
 /// </summary>
 internal static class AwaitShape
 {
     private const string Tasks = "System.Threading.Tasks.";
     private const string Compiler = "System.Runtime.CompilerServices.";
 
-    /// <summary>A re-check that is passed. <paramref name="Answer"/> is where its answer lies on the evaluation stack; without one the method returns the task itself.</summary>
+    /// <summary>
+    /// A re-check that is passed. <paramref name="Answer"/> is where its answer lies on the evaluation stack; without one the method returns the task
+    /// itself.
+    /// </summary>
     public readonly record struct Passage(int? Answer);
 
     /// <summary>A task with a result: only that can answer.</summary>
@@ -107,7 +111,8 @@ internal static class AwaitShape
         var wait = Enumerable.Range(from, to - from).Where(n => body[n].Name != "nop").ToList();
         var handed = wait.Where(n => body[n].Member?.Name is "AwaitUnsafeOnCompleted" or "AwaitOnCompleted" && IsFrameworkBuilder(body[n])).ToList();
         var written = wait.Where(n => MethodFlow.Local(body[n], "stloc") == awaiter).ToList();
-        if (handed is not [var hand] || written is not [var restore] || body[restore - 1] is not { Name: "ldfld", Member.Name: { } kept } || !kept.StartsWith("<>u__", StringComparison.Ordinal))
+        if (handed is not [var hand] || written is not [var restore]
+            || body[restore - 1] is not { Name: "ldfld", Member.Name: { } kept } || !kept.StartsWith("<>u__", StringComparison.Ordinal))
         {
             return false;
         }
