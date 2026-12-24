@@ -110,6 +110,10 @@
     <Project Path="tests/DocRelay.Spikes.StorageScanner/DocRelay.Spikes.StorageScanner.csproj" />
     <Project Path="tests/DocRelay.Spikes.StorageRemote/DocRelay.Spikes.StorageRemote.csproj" />
     <Project Path="tests/DocRelay.Templates.MemoryCharacterization/DocRelay.Templates.MemoryCharacterization.csproj" />
+    <Project Path="tests/DocRelay.Tests.ModuleCycles.Alpha.Application/DocRelay.Tests.ModuleCycles.Alpha.Application.csproj" />
+    <Project Path="tests/DocRelay.Tests.ModuleCycles.Alpha.Contracts/DocRelay.Tests.ModuleCycles.Alpha.Contracts.csproj" />
+    <Project Path="tests/DocRelay.Tests.ModuleCycles.Beta.Application/DocRelay.Tests.ModuleCycles.Beta.Application.csproj" />
+    <Project Path="tests/DocRelay.Tests.ModuleCycles.Beta.Contracts/DocRelay.Tests.ModuleCycles.Beta.Contracts.csproj" />
     <Project Path="tests/DocRelay.Tests.RequirementConsumer.Application/DocRelay.Tests.RequirementConsumer.Application.csproj" />
     <Project Path="tests/DocRelay.Tests.RequirementConsumer.Endpoints/DocRelay.Tests.RequirementConsumer.Endpoints.csproj" />
     <Project Path="tests/DocRelay.Tests.RequirementConsumer.Infrastructure/DocRelay.Tests.RequirementConsumer.Infrastructure.csproj" />

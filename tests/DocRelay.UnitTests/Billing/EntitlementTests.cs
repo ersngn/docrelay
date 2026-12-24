@@ -59,6 +59,12 @@ public sealed class EntitlementTests
     {
         Assert.Equal(9, EntitlementDimension.All.Count);
         Assert.DoesNotContain(null, EntitlementDimension.All);
+        Assert.Equal(
+            [
+                EntitlementDimension.InviteMember, EntitlementDimension.AcceptInvitation, EntitlementDimension.CreateCollectionDraft, EntitlementDimension.SendCollection, EntitlementDimension.ReopenCollection,
+                EntitlementDimension.CreateBatch, EntitlementDimension.RetryBatchItems, EntitlementDimension.InitializeUpload, EntitlementDimension.CreateCheckout,
+            ],
+            EntitlementDimension.All); // the order and the instances themselves, at every call (ADR019-T01 M44)
         Assert.Equal(9, EntitlementDimension.All.Select(static d => d.OperationName).Distinct(StringComparer.Ordinal).Count());
         Assert.Empty(typeof(EntitlementDimension).GetConstructors()); // no public constructor: no unknown dimension
         Assert.Equal("InviteMember", EntitlementDimension.InviteMember.ToString());

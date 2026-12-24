@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    ADR019-T01 fixtures (design §4.8), TEST-ONLY: the Contracts of the made-up module Alpha. Alpha and Beta use each other's Contracts, so they form a real compiled module cycle. The architecture tests read
+    the assemblies by path and run each rule on the correct part plus one case; a case is one namespace under "Cases". src/ never references them, and no production scan takes them ("Tests" in the name).
+  -->
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <IsTestProject>false</IsTestProject>
+    <!-- The cases are faulty on purpose: no analyzers, and no warnings about code that is never run. -->
+    <AnalysisMode>None</AnalysisMode>
+    <NoWarn>$(NoWarn);CS0067;CS0162;CS0169;CS0219;CS0414;CS0649;CS1998;CS4014;CS8618;CS8892;CS9113;CS9124</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Remove="Xunit" />
+  </ItemGroup>
+
+</Project>
