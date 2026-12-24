@@ -6,9 +6,9 @@ namespace DocRelay.ArchitectureTests;
 public sealed class ContractsRulesTests(ModuleCycleFixture fixture, ProductionCode production)
 {
     [Fact]
-    public void C7_the_twelve_contracts_obey_the_contracts_rule()
+    public void C7_the_contracts_of_every_module_obey_the_contracts_rule()
     {
-        Assert.Equal(12, production.Solution.Assemblies.Count(a => production.Solution.IsContracts(a.Name)));
+        Assert.Equal(DependencyRules.Modules.Count, production.Solution.Assemblies.Count(a => production.Solution.IsContracts(a.Name)));
         AssertNone(ContractsRules.Violations(production.Solution));
     }
 

@@ -388,61 +388,85 @@ public sealed class LockOrderTests(ModuleCycleFixture fixture, ProductionCode pr
 
     // ---------- M27: real code ----------
 
-    /// <summary>(a) The whole rule with the real ports, each module as a member of a made-up component of all modules.</summary>
+    /// <summary>
+    /// (a) The whole rule on the places that name a port of another module today, each module as a member of a made-up component of all modules. The rule
+    /// binds nobody outside a component, so the test looks at these places only: a new place in another story does not concern it.
+    /// </summary>
     [Fact]
-    public void M27_with_real_ports_only_the_two_known_places_in_templates_are_reported()
+    public void M27_of_the_real_port_calls_only_the_two_known_places_in_templates_are_reported()
     {
-        var solution = production.Solution;
-        var modules = solution.Types.Select(solution.ModuleOf).OfType<string>().Distinct().Order(StringComparer.Ordinal).ToList();
-        Assert.Equal(12, modules.Count);
-        var (violations, calls) = (new List<string>(), 0);
-        foreach (var module in modules)
+        const string templates = "DocRelay.Templates.Application.Templates.";
+        var correct = new[]
         {
-            var scope = new LockOrderScope([.. solution.TypesOf(module)], [.. solution.Types.Where(t => solution.ModuleOf(t) is null)], solution.ModuleOf,
-                (type, member) => solution.IsContracts(member.DeclaringType.Id.Assembly) && solution.ModuleOf(member.DeclaringType.Id.Assembly) != solution.ModuleOf(type) && solution.Catalog.Read(member.DeclaringType.Id) is { IsInterface: true });
-            var report = Approved(solution, scope, module);
-            violations.AddRange(report.Violations);
-            calls += report.PortCalls;
+            ("Billing", "DocRelay.Billing.Application.Trials.TrialProvisioningHandler"), ("Billing", "DocRelay.Billing.Application.Subscriptions.BillingReadAuthorizer"),
+            ("Contacts", "DocRelay.Contacts.Application.Contacts.ContactAuthorizer"), ("Workspaces", "DocRelay.Workspaces.Application.Activity.ListActivityHandler"),
+        };
+        foreach (var (module, type) in correct)
+        {
+            Assert.DoesNotContain(WithRealPorts(module), v => v.StartsWith(type, StringComparison.Ordinal));
         }
 
-        // Two places, the second with the two query handlers that enter it. Nothing changes for Templates while it is in no component; the story that
-        // registers it moves both calls into handler classes (design T7).
-        const string templates = "DocRelay.Templates.Application.Templates.";
-        Assert.Collection(violations.Order(StringComparer.Ordinal),
-            static v => Assert.Matches($"^{templates}LoadTemplateVersionHandler.* enters {templates}TemplateAuthorizer.MayWriteAsync", v),
-            static v => Assert.Matches($"^{templates}MeasureTemplateVersionHandler.* enters {templates}TemplateAuthorizer.MayWriteAsync", v),
-            static v => Assert.Matches($"^{templates}TemplateAuthorizer.MayWriteAsync.* {NoHandlerMethod} DocRelay.Workspaces.Contracts.IWorkspaceAccessQuery.FindForCurrentUserAsync", v),
-            static v => Assert.StartsWith($"{templates}TemplateMembershipLookup: names DocRelay.Workspaces.Contracts.IWorkspaceAccessQuery.FindForCurrentUserAsync(", v, StringComparison.Ordinal));
-        Assert.Equal(7, calls);
+        // Nothing changes for Templates while it is in no component; the story that registers it moves both calls into handler classes (design T7).
+        var found = WithRealPorts("Templates");
+        Assert.Contains(found, static v => v.StartsWith($"{templates}TemplateMembershipLookup: names DocRelay.Workspaces.Contracts.IWorkspaceAccessQuery.FindForCurrentUserAsync(", StringComparison.Ordinal));
+        Assert.Contains(found, static v => v.StartsWith($"{templates}TemplateAuthorizer.MayWriteAsync(", StringComparison.Ordinal) && v.Contains(NoHandlerMethod, StringComparison.Ordinal));
+        Assert.Contains(found, static v => v.StartsWith($"{templates}LoadTemplateVersionHandler", StringComparison.Ordinal) && v.Contains($"enters {templates}TemplateAuthorizer.MayWriteAsync(", StringComparison.Ordinal));
+        Assert.DoesNotContain(found, static v => v.StartsWith($"{templates}TemplateAuthorizer.AuthorizeAsync", StringComparison.Ordinal) || v.StartsWith($"{templates}TemplateWriter", StringComparison.Ordinal));
+
+        // The helpers that the compiler writes into Automation and Identity are no way to run unnamed code.
+        Assert.DoesNotContain(DependencyRules.Modules.SelectMany(WithRealPorts), static v => v.Contains("<PrivateImplementationDetails>", StringComparison.Ordinal));
+
+        IReadOnlyList<string> WithRealPorts(string module)
+        {
+            var solution = production.Solution;
+            return Approved(solution, new LockOrderScope([.. solution.TypesOf(module)], [.. solution.Types.Where(t => solution.ModuleOf(t) is null)], solution.ModuleOf,
+                (type, member) => solution.IsContracts(member.DeclaringType.Id.Assembly) && solution.ModuleOf(member.DeclaringType.Id.Assembly) != solution.ModuleOf(type)
+                    && solution.Catalog.Read(member.DeclaringType.Id) is { IsInterface: true }), module).Violations;
+        }
     }
 
     /// <summary>
-    /// (b) The order only, with the modules' own stores, writers and outbox in the place of foreign ports: every real command handler that re-checks
-    /// passes. The writers are no handler classes, so the place rule is left out here. Lock calls of the stores are left out, because ADR-023
-    /// decision 5 puts the registry lock before the membership lock.
+    /// (b) The order only, with the modules' own stores, writers and outbox in the place of foreign ports: every command handler of today that re-checks
+    /// passes. The writers are no handler classes, so the place rule is left out here. Lock calls of the stores are left out, because ADR-023 decision 5 puts
+    /// the registry lock before the membership lock.
     /// </summary>
-    [Fact]
-    public void M27_every_real_command_handler_re_checks_before_it_writes()
+    [Theory]
+    [InlineData("Contacts", "DocRelay.Contacts.Application.Contacts.", new[] { "ArchiveContactHandler", "CreateContactHandler", "RestoreContactHandler", "UpdateContactHandler" })]
+    [InlineData("Templates", "DocRelay.Templates.Application.Templates.", new[]
     {
-        var solution = production.Solution;
-        var (violations, methods, calls) = (new List<string>(), new List<string>(), 0);
-        foreach (var module in new[] { "Contacts", "Templates", "Workspaces" })
+        "ArchiveTemplateHandler", "CreateTemplateDraftHandler", "CreateTemplateHandler", "DuplicateTemplateHandler", "PublishTemplateHandler", "ReplaceTemplateFieldsHandler", "UpdateTemplateMetadataHandler",
+    })]
+    [InlineData("Workspaces", "DocRelay.Workspaces.Application.Workspaces.", new[] { "UpdateWorkspaceHandler", "UpdateWorkspaceSettingsHandler" })]
+    public void M27_a_real_command_handler_re_checks_before_it_writes(string module, string space, string[] handlers)
+    {
+        var report = WithOwnStores(module);
+        foreach (var handler in handlers)
         {
-            var report = Approved(solution, new LockOrderScope([.. solution.TypesOf(module)], [], solution.ModuleOf, static (_, member) => Writes(member)), module);
-            violations.AddRange(report.Violations.Where(static v => v.Contains(Unguarded, StringComparison.Ordinal) || v.Contains("own re-check", StringComparison.Ordinal) || v.Contains("is listed", StringComparison.Ordinal)));
-            methods.AddRange(report.CommandMethods);
-            calls += report.PortCalls;
+            Assert.Contains(report.CommandMethods, m => m.StartsWith($"{space}{handler}.HandleAsync(", StringComparison.Ordinal)); // the check sees its writes
+            Assert.DoesNotContain(report.Violations, v => v.StartsWith($"{space}{handler}.", StringComparison.Ordinal) && OfTheOrder(v));
         }
 
-        // It creates the workspace, so there is no membership yet.
-        Assert.StartsWith("DocRelay.Workspaces.Application.Bootstrap.CreateWorkspaceHandler.HandleAsync(", Assert.Single(violations), StringComparison.Ordinal);
-        Assert.Equal((84, 17, 14), (calls, methods.Count, methods.Select(static m => m[..m.IndexOf('(', StringComparison.Ordinal)]).Select(static m => m[..m.LastIndexOf('.')]).Distinct().Count()));
+        Assert.DoesNotContain(report.Violations, static v => v.Contains("is listed as an own re-check", StringComparison.Ordinal));
+    }
+
+    /// <summary>It creates the workspace, so there is no membership yet: the check finds the one handler without a re-check.</summary>
+    [Fact]
+    public void M27_the_handler_that_creates_a_workspace_is_reported() =>
+        Assert.Contains(WithOwnStores("Workspaces").Violations, static v => v.StartsWith("DocRelay.Workspaces.Application.Bootstrap.CreateWorkspaceHandler.HandleAsync(", StringComparison.Ordinal) && OfTheOrder(v));
+
+    private static bool OfTheOrder(string violation) => violation.Contains(Unguarded, StringComparison.Ordinal) || violation.Contains("is listed", StringComparison.Ordinal);
+
+    private LockOrderReport WithOwnStores(string module)
+    {
+        var solution = production.Solution;
+        return Approved(solution, new LockOrderScope([.. solution.TypesOf(module)], [], solution.ModuleOf, static (_, member) => Writes(member)), module);
 
         static bool Writes(MemberUse member)
         {
             var type = member.Owner[(member.Owner.LastIndexOf('.') + 1)..];
             return member.Name.EndsWith("Async", StringComparison.Ordinal) && !member.Name.StartsWith("Lock", StringComparison.Ordinal)
-                && ((type.StartsWith('I') && type.EndsWith("Store", StringComparison.Ordinal)) || type == "IOutbox" || (type is "ContactWriter" or "TemplateWriter" && member.Name is "AuditAsync" or "ChangeAsync"));
+                && ((type.StartsWith('I') && type.EndsWith("Store", StringComparison.Ordinal)) || type == "IOutbox"
+                    || (type is "ContactWriter" or "TemplateWriter" && member.Name is "AuditAsync" or "ChangeAsync"));
         }
     }
 

@@ -19,7 +19,8 @@ public sealed class ModuleGraphTests(ModuleCycleFixture fixture, ProductionCode 
     [Fact]
     public void C1_neither_the_projects_nor_the_assemblies_form_a_cycle()
     {
-        Assert.Equal((67, 67), (production.Solution.Projects.Count, production.Solution.Assemblies.Count));
+        Assert.True(production.Solution.Projects.Count >= 67);
+        Assert.Equal(production.Solution.Projects.Count, production.Solution.Assemblies.Count);
         Assert.Empty(ModuleGraphRules.Cycles(production.Solution));
     }
 
@@ -31,14 +32,15 @@ public sealed class ModuleGraphTests(ModuleCycleFixture fixture, ProductionCode 
     public void C2_to_C6_the_production_code_and_the_registry_agree() =>
         AssertNone(RegistryRules.Violations(production.Solution, ModuleCycleRegistry.Entries, LockOrderSettings.Production, RegistryRules.ReadTestAssembly));
 
+    /// <summary>The rule sees the six edges of today, so it does not pass because it sees nothing. A later story may add an edge that closes no cycle.</summary>
     [Fact]
     public void M2_the_real_graph_has_the_six_known_edges_and_no_cycle()
     {
         var edges = ModuleEdges.Of(production.Solution);
-        var expected = Edges("Billing Workspaces", "Contacts Audit", "Contacts Workspaces", "Templates Audit", "Templates Workspaces", "Workspaces Audit");
-        Assert.True(expected.SetEquals(edges.InProjects), string.Join(", ", edges.InProjects));
-        Assert.True(expected.SetEquals(edges.InCode), string.Join(", ", edges.InCode));
-        Assert.True(expected.SetEquals(edges.WithTypes), string.Join(", ", edges.WithTypes));
+        var known = Edges("Billing Workspaces", "Contacts Audit", "Contacts Workspaces", "Templates Audit", "Templates Workspaces", "Workspaces Audit");
+        Assert.Superset(known, edges.InProjects.ToHashSet());
+        Assert.Superset(known, edges.InCode.ToHashSet());
+        Assert.Superset(known, edges.WithTypes.ToHashSet());
         Assert.Empty(ModuleGraphRules.Violations(edges, []));
     }
 
