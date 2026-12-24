@@ -1,4 +1,4 @@
-using System.Text.RegularExpressions;
+using System.Buffers;
 using DocRelay.Billing.Contracts;
 using DocRelay.Billing.Infrastructure.Entitlements;
 using DocRelay.Billing.Infrastructure.Persistence;
@@ -22,7 +22,7 @@ namespace DocRelay.Billing.Infrastructure.Quotas;
 /// after a later one is refused before it locks anything (LK-4), so no two commands can wait on each other's accounts
 /// (LK-1). It answers from Billing data only (ADR-019 §2.5.6).
 /// </summary>
-public sealed partial class UsageReservations(BillingDbContext db, ITenantUnitOfWork unitOfWork, IWorkspaceScope scope) : IUsageReservations
+public sealed class UsageReservations(BillingDbContext db, ITenantUnitOfWork unitOfWork, IWorkspaceScope scope) : IUsageReservations
 {
     public const int MaxOperationKeyLength = 176;
     public const long MaxQuantity = 1_000_000_000_000_000L;
@@ -37,9 +37,8 @@ public sealed partial class UsageReservations(BillingDbContext db, ITenantUnitOf
     // The latest dimension this port locked, and the transaction it locked it in (a scope may run several transactions).
     private (Guid Transaction, int Rank)? _lockedUpTo;
 
-    // \z, not $: in .NET "$" also matches before a final line feed (code review M-1, security review L-1).
-    [GeneratedRegex(@"\A[A-Za-z0-9:._-]{1,176}\z", RegexOptions.CultureInvariant)]
-    private static partial Regex OperationKeyShape();
+    // No regular expression: its generated helper reads AppContext data, which a port implementation must not (ADR-019 §2.5.3 (4)).
+    private static readonly SearchValues<char> OperationKeyCharacters = SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789:._-");
 
     public static string Wire(QuotaDimension dimension) => dimension switch
     {
@@ -267,7 +266,7 @@ public sealed partial class UsageReservations(BillingDbContext db, ITenantUnitOf
     private static void ValidateKey(string operationKey)
     {
         ArgumentNullException.ThrowIfNull(operationKey);
-        if (!OperationKeyShape().IsMatch(operationKey))
+        if (operationKey.Length is 0 or > MaxOperationKeyLength || operationKey.AsSpan().ContainsAnyExcept(OperationKeyCharacters))
         {
             throw new ArgumentException("The operation key must match ^[A-Za-z0-9:._-]{1,176}$.", nameof(operationKey));
         }

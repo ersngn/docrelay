@@ -131,7 +131,7 @@ public sealed class ListActivityHandler(IActivityQuery activity, ICursorProtecto
         var rows = await activity.ListAsync(filter, after, query.Page.Limit + 1, cancellationToken).ConfigureAwait(false);
         var items = rows.Take(query.Page.Limit).Select(static r => new ActivityItem(
             r.Id, r.ActorType, r.ActorId, r.Action, r.ResourceType, r.ResourceId, r.OccurredAt, r.Outcome, r.ReasonCode, r.CorrelationId)).ToList();
-        var next = rows.Count > query.Page.Limit
+        var next = rows.Length > query.Page.Limit
             ? cursors.Protect(binding, new KeysetPosition(items[^1].OccurredAt, items[^1].Id))
             : null;
         return new Page<ActivityItem>(items, next);

@@ -25,7 +25,6 @@ public sealed class EntitlementDimension
 
     public string OperationName { get; }
 
-    // The instances are declared before All: static initializers run in textual order (ARCH-E4 would catch a null).
     public static EntitlementDimension InviteMember { get; } = new("InviteMember");
 
     public static EntitlementDimension AcceptInvitation { get; } = new("AcceptInvitation");
@@ -44,7 +43,8 @@ public sealed class EntitlementDimension
 
     public static EntitlementDimension CreateCheckout { get; } = new("CreateCheckout");
 
-    public static IReadOnlyList<EntitlementDimension> All { get; } =
+    /// <summary>Every dimension. Computed, so that no static field holds a list (ADR-019 §2.5.3 (5)).</summary>
+    public static IReadOnlyList<EntitlementDimension> All =>
     [
         InviteMember, AcceptInvitation, CreateCollectionDraft, SendCollection, ReopenCollection,
         CreateBatch, RetryBatchItems, InitializeUpload, CreateCheckout,
