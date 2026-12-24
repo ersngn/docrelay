@@ -5,7 +5,8 @@ namespace DocRelay.ArchitectureTests.ModuleRules;
 /// <summary>
 /// ARCH-C7: a Contracts assembly holds no behaviour that could forward a call, and nobody outside can derive from its types (ADR-019 §2.4, Amendment
 /// A2.3). It runs on every compiled Contracts assembly, on every type in it, nested, non-public and generated ones included. The numbers are those of
-/// §2.4.
+/// §2.4. What the rule cannot judge is refused: a type parameter can stand for a delegate or an interface, and a call of a member that an interface
+/// inherits from outside would name no port.
 /// </summary>
 internal static class ContractsRules
 {
@@ -14,6 +15,7 @@ internal static class ContractsRules
     private const string Details = "<PrivateImplementationDetails>";
     private const string SingleElementList = "<>z__ReadOnlySingleElementList`1";
     private const string Interface = "or contains an interface (4)";
+    private const string AnyType = "which can stand for a delegate or an interface (2, 4)";
 
     /// <summary>What the compiler itself may add, by exact name.</summary>
     private static readonly HashSet<string> Synthesized = new(StringComparer.Ordinal)
@@ -91,6 +93,16 @@ internal static class ContractsRules
             yield return "declares an event (2)";
         }
 
+        if (type.FullName.Contains('`'))
+        {
+            yield return $"has a type parameter, {AnyType}";
+        }
+
+        foreach (var inherited in type.Interfaces.Where(i => type.IsInterface && i.Id.Assembly != type.Assembly.Name))
+        {
+            yield return $"inherits from {inherited}, whose members no check sees as members of a port (§2.6)";
+        }
+
         foreach (var field in type.Fields.Where(static f => !f.IsStatic))
         {
             foreach (var kind in Prohibited(solution, field.Type))
@@ -119,6 +131,11 @@ internal static class ContractsRules
         if (type.IsInterface && !method.IsAbstract)
         {
             yield return $"interface method {method.Name} has a body (3)";
+        }
+
+        if (method.Signature.GenericParameterCount > 0)
+        {
+            yield return $"method {method.Name} has a type parameter, {AnyType}";
         }
 
         foreach (var parameter in method.Signature.ParameterTypes)

@@ -128,6 +128,12 @@ namespace DocRelay.Tests.ModuleCycles.Alpha.Application.Cases
         }
     }
 
+    namespace ReadsAPropertyByName { internal static class Helper { public static Expression Run(Expression target) => Expression.Property(target, "Quota"); } }
+
+    namespace ReadsAFieldByName { internal static class Helper { public static Expression Run(Expression target) => Expression.Field(target, "Quota"); } }
+
+    namespace ReadsAMemberByName { internal static class Helper { public static Expression Run(Expression target) => Expression.PropertyOrField(target, "Quota"); } }
+
     namespace CallsByNameOfVisualBasic
     {
         internal static class Helper
@@ -169,6 +175,8 @@ namespace DocRelay.Tests.ModuleCycles.Alpha.Application.Cases
         }
     }
 
+    namespace TakesTheMethodOfADelegate { internal static class Helper { public static MethodInfo Run(Delegate work) => work.Method; } }
+
     namespace MakesADelegateFromAPointer
     {
         internal static class Helper
@@ -203,5 +211,17 @@ namespace DocRelay.Tests.ModuleCycles.Alpha.Application.Cases
 
             public ValueTask<bool> RecheckNowAsync(CancellationToken cancellationToken) => new(true);
         }
+    }
+
+    namespace ImplementsTheRecheckThroughABase
+    {
+        internal abstract class Base : IMembership
+        {
+            public Task<bool> RecheckAsync(CancellationToken cancellationToken) => Task.FromResult(true);
+
+            public ValueTask<bool> RecheckNowAsync(CancellationToken cancellationToken) => new(true);
+        }
+
+        internal sealed class AlwaysAllowed : Base;
     }
 }

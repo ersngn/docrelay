@@ -31,6 +31,19 @@ namespace DocRelay.Tests.ModuleCycles.Beta.Contracts.Cases
         public sealed class ExtraAttribute : Attribute;
     }
 
+    namespace SecondEvent
+    {
+        public sealed record BetaClosed(Guid Id, ClosedBy By)
+        {
+            public const string Name = "beta.closed";
+
+            public const int SchemaVersion = 1;
+        }
+
+        /// <summary>In the public surface of this event only.</summary>
+        public sealed record ClosedBy(Guid UserId);
+    }
+
     namespace KindsOfTypes
     {
         /// <summary>Matrix row M11: what is a port, an event, or neither.</summary>
@@ -139,6 +152,12 @@ namespace DocRelay.Tests.ModuleCycles.Beta.Contracts.Cases
     namespace OpenRecord { public record Bad(int Value); }
 
     namespace OpenSubtype { public abstract record Good; public record Bad : Good; }
+
+    namespace GenericMethod { public interface IBad { Task RunAsync<T>(T values) where T : IEnumerable<int>; } }
+
+    namespace GenericType { public sealed record Bad<T>(T Value); }
+
+    namespace InheritsAnInterface { public interface IBad : IAsyncDisposable; }
 
     namespace EverythingThatIsAllowed
     {

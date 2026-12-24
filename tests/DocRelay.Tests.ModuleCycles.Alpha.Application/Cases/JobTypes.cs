@@ -23,6 +23,15 @@ namespace DocRelay.Tests.ModuleCycles.Alpha.Application.Cases
         }
     }
 
+    namespace JobTypeUsed
+    {
+        /// <summary>Correct here. The test puts the same use into Beta.</summary>
+        internal static class Jobs
+        {
+            public static string Name() => AlphaJobs.Release.Name;
+        }
+    }
+
     namespace JobTypeOfAnotherModule
     {
         internal static class Jobs

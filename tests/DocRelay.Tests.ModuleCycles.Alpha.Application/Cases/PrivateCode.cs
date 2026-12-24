@@ -331,4 +331,23 @@ namespace DocRelay.Tests.ModuleCycles.Alpha.Application.Cases
             private async Later GoAsync(CancellationToken ct) => await quota.ReleaseAsync(1, ct);
         }
     }
+
+    namespace AsyncVoidRunsLater
+    {
+        internal sealed class Handler(IMembership membership, IQuota quota) : ICommandHandler<Reserve, bool>
+        {
+            public async Task<Result<bool>> HandleAsync(Reserve command, CancellationToken ct)
+            {
+                if (!await membership.RecheckAsync(ct))
+                {
+                    return Error.Forbidden;
+                }
+
+                Go(ct); // nobody can wait for it, so its port call may run after the transaction
+                return true;
+            }
+
+            private async void Go(CancellationToken ct) => await quota.ReleaseAsync(1, ct);
+        }
+    }
 }

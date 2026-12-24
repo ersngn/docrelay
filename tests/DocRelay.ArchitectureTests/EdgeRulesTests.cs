@@ -37,6 +37,7 @@ public sealed class EdgeRulesTests(ModuleCycleFixture fixture, ProductionCode pr
     [InlineData("InAGenericMethod", "Extra", "generic method")]
     [InlineData("AsAnAttribute", "ExtraAttribute", "attribute")]
     [InlineData("AsAnAttributeOfAParameter", "ExtraAttribute", "attribute")]
+    [InlineData("AsATypeArgumentOfAnAttribute", "Extra", "attribute, inside a type")]
     [InlineData("AsABaseType", "ExtraBase", "base type")]
     [InlineData("AsAnInterface", "IExtra", "interface")]
     [InlineData("AsAConstraint", "IExtra", "constraint")]
@@ -141,6 +142,25 @@ public sealed class EdgeRulesTests(ModuleCycleFixture fixture, ProductionCode pr
         var violations = EdgeRules.Events(fixture.With(name), AlphaToBeta);
         Assert.Contains(violations, v => v.Contains(expected, StringComparison.Ordinal));
         Assert.All(violations, v => Assert.Contains($".Cases.{name}.", v, StringComparison.Ordinal));
+    }
+
+    /// <summary>With two events on one edge, the handler of the one may not name the other.</summary>
+    [Theory]
+    [InlineData("HandlerNamesAnotherEvent", "ClosedHandler.HandleAsync names DocRelay.Tests.ModuleCycles.Beta.Contracts.BetaOpened (newobj), which only its handler and its registration may")]
+    [InlineData("TwoEventsWithTheirHandlers", null)]
+    public void M12_the_handler_of_one_event_names_no_other(string name, string? expected)
+    {
+        var second = new[] { "BetaClosed", "ClosedBy" }.Select(static t => new AllowedType($"{ModuleCycleFixture.BetaContracts}.Cases.SecondEvent.{t}", AllowedKind.Event));
+        var violations = EdgeRules.Events(fixture.With(name, "SecondEvent"), AlphaToBeta with { Types = [.. AlphaToBeta.Types, .. second] });
+        if (expected is null)
+        {
+            Assert.Empty(violations);
+        }
+        else
+        {
+            Assert.Contains(violations, v => v.Contains(expected, StringComparison.Ordinal));
+            Assert.All(violations, v => Assert.Contains($".Cases.{name}.ClosedHandler", v, StringComparison.Ordinal));
+        }
     }
 
     [Theory]

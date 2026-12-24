@@ -73,8 +73,8 @@ internal sealed class HandlerClass
                     continue;
                 }
 
-                var flow = new MethodFlow(body);
-                IReadOnlyCollection<Instruction> unguarded = flow.ReachedBefore(i => recheck(method, i), i => Leads(i).Count > 0, i => _rule.IsPort(body, i));
+                var flow = new MethodFlow(body, _code);
+                IReadOnlyCollection<Instruction> unguarded = flow.ReachedBefore(i => recheck(method, i), i => Leads(i).Count > 0, i => Leads(i).Count > 0);
                 if (IsIterator(body) || flow.Reached(i => Leads(i).Count > 0).Count != all.Count)
                 {
                     unguarded = all; // it cannot be followed completely, so nothing in it counts as guarded
@@ -85,8 +85,9 @@ internal sealed class HandlerClass
                     changed |= (reached.TryGetValue(method, out var known) ? known : reached[method] = new HashSet<string>(StringComparer.Ordinal)).Add(port);
                 }
 
+                // A re-check that is approved here is no port call, also one that is one for every other method.
                 IReadOnlyCollection<string> Leads(Instruction i) =>
-                    _rule.IsPort(body, i) ? [i.Member!.Key]
+                    _rule.IsPort(body, i) && !recheck(method, i) ? [i.Member!.Key]
                     : Named(i) is { } own && own != method && reached.TryGetValue(own, out var ports) ? ports
                     : [];
             }
@@ -116,7 +117,7 @@ internal sealed class HandlerClass
         }
     }
 
-    /// <summary>Code that reaches a port runs when it is called: no iterator, and no async method whose builder is not the framework's.</summary>
+    /// <summary>Code that reaches a port runs when it is called, and its caller can wait for it: no iterator, no <c>async void</c>, and no own builder.</summary>
     public void CheckRunsWhenCalled(Dictionary<MethodModel, HashSet<string>> reached)
     {
         foreach (var body in _code.Where(m => IsStateMachine(m) && reached.ContainsKey(SourceMethod(m))))
@@ -128,7 +129,7 @@ internal sealed class HandlerClass
             }
             else if (!method.Body.Any(static i => i.Member?.Name == "Start" && AwaitShape.IsFrameworkBuilder(i)))
             {
-                _rule.Report(method.Key, "reaches a port in a state machine that the framework's own builders do not start");
+                _rule.Report(method.Key, "reaches a port in an async method that gives no task of the framework");
             }
         }
     }

@@ -241,6 +241,27 @@ namespace DocRelay.Tests.ModuleCycles.Alpha.Application.Cases
         }
     }
 
+    namespace AnswerOverwrittenByALocalFunction
+    {
+        internal sealed class Handler(IMembership membership, IQuota quota) : ICommandHandler<Reserve, bool>
+        {
+            public async Task<Result<bool>> HandleAsync(Reserve command, CancellationToken ct)
+            {
+                var allowed = await membership.RecheckAsync(ct);
+                Loosen();
+                if (!allowed)
+                {
+                    return Error.Forbidden;
+                }
+
+                await quota.ReserveAsync(1, ct);
+                return true;
+
+                void Loosen() => allowed |= command.Quantity > 0;
+            }
+        }
+    }
+
     namespace AnswerOverwrittenInFinally
     {
         internal sealed class Handler(IMembership membership, IQuota quota) : ICommandHandler<Reserve, bool>
@@ -292,6 +313,24 @@ namespace DocRelay.Tests.ModuleCycles.Alpha.Application.Cases
             {
                 _allowed = await membership.RecheckAsync(ct);
                 if (!_allowed)
+                {
+                    return Error.Forbidden;
+                }
+
+                await quota.ReserveAsync(1, ct);
+                return true;
+            }
+        }
+    }
+
+    namespace AnswerPutIntoAParameterOfTheClass
+    {
+        internal sealed class Handler(IMembership membership, IQuota quota, bool allowed) : ICommandHandler<Reserve, bool>
+        {
+            public async Task<Result<bool>> HandleAsync(Reserve command, CancellationToken ct)
+            {
+                allowed = await membership.RecheckAsync(ct); // a field of the class, although it looks like a parameter
+                if (!allowed)
                 {
                     return Error.Forbidden;
                 }
@@ -388,6 +427,20 @@ namespace DocRelay.Tests.ModuleCycles.Alpha.Application.Cases
             public async Task<Result<bool>> HandleAsync(Reserve command, CancellationToken ct) => Both(await membership.RecheckAsync(ct), quota.ReleaseAsync(1, ct));
 
             private static bool Both(bool allowed, Task released) => allowed && released.IsCompleted;
+        }
+    }
+
+    namespace AnswerHandedToOwnCode
+    {
+        internal sealed class Handler(IMembership membership, IQuota quota) : ICommandHandler<Reserve, bool>
+        {
+            public async Task<Result<bool>> HandleAsync(Reserve command, CancellationToken ct) => await GoAsync(await membership.RecheckAsync(ct), ct);
+
+            private async Task<Result<bool>> GoAsync(bool allowed, CancellationToken ct)
+            {
+                await quota.ReserveAsync(1, ct); // nobody has looked at the answer yet
+                return allowed ? true : Error.Forbidden;
+            }
         }
     }
 

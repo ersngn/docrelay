@@ -21,10 +21,13 @@ internal static class AwaitShape
     /// <summary>A task with a result: only that can answer.</summary>
     public static bool Answers(TypeUse returned) => returned is { Shape: TypeShape.Constructed, Id.FullName: Tasks + "Task`1" or Tasks + "ValueTask`1" };
 
-    /// <summary>The framework's own builders of async methods. They start the state machine at once.</summary>
+    /// <summary>
+    /// The framework's own builders of async methods that give a task. They start the state machine at once. The one of <c>async void</c> gives none, so
+    /// nobody can wait for such a method.
+    /// </summary>
     public static bool IsFrameworkBuilder(Instruction i) => i.Member?.Owner is Compiler + "AsyncTaskMethodBuilder" or Compiler + "AsyncTaskMethodBuilder`1"
         or Compiler + "AsyncValueTaskMethodBuilder" or Compiler + "AsyncValueTaskMethodBuilder`1" or Compiler + "PoolingAsyncValueTaskMethodBuilder"
-        or Compiler + "PoolingAsyncValueTaskMethodBuilder`1" or Compiler + "AsyncVoidMethodBuilder";
+        or Compiler + "PoolingAsyncValueTaskMethodBuilder`1";
 
     /// <summary>What follows the call at <paramref name="call"/>, or null if it is no re-check or stands in another shape.</summary>
     public static Passage? After(MethodModel method, int call, Func<Instruction, bool> recheck, Dictionary<int, int> indexes)

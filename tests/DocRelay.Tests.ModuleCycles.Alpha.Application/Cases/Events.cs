@@ -28,6 +28,42 @@ namespace DocRelay.Tests.ModuleCycles.Alpha.Application.Cases
         }
     }
 
+    // The next ones have a second event of Beta, with a handler and a registration of its own.
+
+    namespace HandlerNamesAnotherEvent
+    {
+        internal sealed class ClosedHandler(BetaOpenedHandler opened) : IIntegrationEventHandler<Beta.Contracts.Cases.SecondEvent.BetaClosed>
+        {
+            public Task<Result<bool>> HandleAsync(IntegrationEventContext context, Beta.Contracts.Cases.SecondEvent.BetaClosed payload, CancellationToken cancellationToken) =>
+                opened.HandleAsync(context, new BetaOpened(payload.Id, QuotaLevel.Free), cancellationToken);
+        }
+
+        internal static class Registration
+        {
+            public static void Add(IServiceCollection services) =>
+                services.AddIntegrationEventHandler<Beta.Contracts.Cases.SecondEvent.BetaClosed, ClosedHandler>(Beta.Contracts.Cases.SecondEvent.BetaClosed.Name, "alpha");
+        }
+    }
+
+    namespace TwoEventsWithTheirHandlers
+    {
+        /// <summary>Correct: each handler names its own event, and what belongs to that event.</summary>
+        internal sealed class ClosedHandler : IIntegrationEventHandler<Beta.Contracts.Cases.SecondEvent.BetaClosed>
+        {
+            public Task<Result<bool>> HandleAsync(IntegrationEventContext context, Beta.Contracts.Cases.SecondEvent.BetaClosed payload, CancellationToken cancellationToken)
+            {
+                Beta.Contracts.Cases.SecondEvent.ClosedBy by = payload.By;
+                return Task.FromResult<Result<bool>>(by.UserId != Guid.Empty);
+            }
+        }
+
+        internal static class Registration
+        {
+            public static void Add(IServiceCollection services) =>
+                services.AddIntegrationEventHandler<Beta.Contracts.Cases.SecondEvent.BetaClosed, ClosedHandler>(Beta.Contracts.Cases.SecondEvent.BetaClosed.Name, "alpha");
+        }
+    }
+
     // The next ones stand in for the correct registration: the test takes that one out.
 
     namespace RegistersAnotherHandler

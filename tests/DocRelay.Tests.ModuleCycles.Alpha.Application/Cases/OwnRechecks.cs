@@ -118,6 +118,52 @@ namespace DocRelay.Tests.ModuleCycles.Alpha.Application.Cases
         }
     }
 
+    namespace RestrictedRecheckFirstBehindAnOwnOne
+    {
+        internal sealed class Writer(IInvitation invitation)
+        {
+            public async Task<bool> GuardAsync(CancellationToken ct) => await invitation.LockAsync(ct);
+        }
+
+        internal sealed class AcceptHandler(Writer writer, IQuota quota) : ICommandHandler<Accept, bool>
+        {
+            public async Task<Result<bool>> HandleAsync(Accept command, CancellationToken ct) => await writer.GuardAsync(ct) && (await quota.ReserveAsync(1, ct)).Used > 0;
+        }
+
+        /// <summary>Takes the lock that is not approved for it through the own method, and only then re-checks the membership.</summary>
+        internal sealed class ReserveHandler(Writer writer, IMembership membership, IQuota quota) : ICommandHandler<Reserve, bool>
+        {
+            public async Task<Result<bool>> HandleAsync(Reserve command, CancellationToken ct)
+            {
+                if (!await writer.GuardAsync(ct))
+                {
+                    return Error.NotFound;
+                }
+
+                return await membership.RecheckAsync(ct) && (await quota.ReserveAsync(1, ct)).Used > 0;
+            }
+        }
+    }
+
+    namespace OwnRecheckGivesTheLockAway
+    {
+        internal sealed class Writer(IInvitation invitation)
+        {
+            public Func<CancellationToken, Task<bool>>? Lock { get; private set; }
+
+            public async Task<bool> GuardAsync(CancellationToken ct)
+            {
+                Lock = invitation.LockAsync; // anybody can call it
+                return await invitation.LockAsync(ct);
+            }
+        }
+
+        internal sealed class AcceptHandler(Writer writer, IQuota quota) : ICommandHandler<Accept, bool>
+        {
+            public async Task<Result<bool>> HandleAsync(Accept command, CancellationToken ct) => await writer.GuardAsync(ct) && (await quota.ReserveAsync(1, ct)).Used > 0;
+        }
+    }
+
     namespace OwnRechecks
     {
         /// <summary>

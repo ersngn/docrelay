@@ -4,7 +4,7 @@ namespace DocRelay.ArchitectureTests.ModuleRules;
 /// <param name="Members">The types of the component's modules.</param>
 /// <param name="Outside">The types of the hosts and of BuildingBlocks.</param>
 /// <param name="ModuleOf">The module that a type belongs to; null for the others.</param>
-/// <param name="IsPort">Whether code of a type names a member of another member's port. Re-checks of the closed list never count.</param>
+/// <param name="IsPort">Whether code of a type names a member of another member's port. The rule itself decides which re-checks are none.</param>
 internal sealed record LockOrderScope(IReadOnlyList<TypeModel> Members, IReadOnlyList<TypeModel> Outside, Func<TypeModel, string?> ModuleOf, Func<TypeModel, MemberUse, bool> IsPort);
 
 /// <param name="Violations">Sorted; empty means that the rule holds.</param>
@@ -42,6 +42,8 @@ internal sealed class LockOrder
     private readonly SortedSet<string> _violations = new(StringComparer.Ordinal);
     private readonly Dictionary<string, FinalRecheck> _finals;
     private readonly Dictionary<string, OwnRecheckRow> _ownRechecks;
+    private readonly Dictionary<MethodModel, OwnRecheckRow> _ownBodies = [];
+    private readonly HashSet<string> _leadToRestricted = new(StringComparer.Ordinal);
     private readonly Dictionary<string, HashSet<string>> _verified = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TypeModel> _reaching = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<CommandHandlerRow>> _openRows;
@@ -57,6 +59,15 @@ internal sealed class LockOrder
         _ownRechecks = rows.OwnRechecks.GroupBy(static r => r.Method, StringComparer.Ordinal).ToDictionary(static g => g.Key, static g => g.First(), StringComparer.Ordinal);
         _openRows = rows.CommandHandlers.GroupBy(static r => r.Method, StringComparer.Ordinal).ToDictionary(static g => g.Key, static g => g.ToList(), StringComparer.Ordinal);
         _openExceptions = [.. rows.JobExceptions];
+        foreach (var method in _code.Where(m => _ownRechecks.ContainsKey(m.Key)))
+        {
+            _ownBodies[BodyOf(method)] = _ownRechecks[method.Key];
+        }
+
+        while (_ownBodies.FirstOrDefault(o => !_leadToRestricted.Contains(o.Value.Method) && o.Key.Body.Any(i => i.NamesMethod && IsRestricted(o.Key, i))).Value is { } leading)
+        {
+            _leadToRestricted.Add(leading.Method);
+        }
     }
 
     public static LockOrderReport Check(TypeCatalog types, LockOrderScope scope, LockOrderRows rows, LockOrderSettings settings) => new LockOrder(types, scope, rows, settings).Run();
@@ -88,6 +99,12 @@ internal sealed class LockOrder
         foreach (var row in _openExceptions)
         {
             Report(row.Method, $"has an exception for {row.PortMember} that nothing uses");
+        }
+
+        var named = _rows.CommandHandlers.SelectMany(static r => r.Rechecks).Concat(_rows.OwnRechecks.SelectMany(static r => r.LeadsTo.Where(l => l != r.Method))).ToHashSet(StringComparer.Ordinal);
+        foreach (var row in _rows.OwnRechecks.Where(r => !named.Contains(r.Method)))
+        {
+            Report(row.Method, "is listed as an own re-check that no row uses");
         }
 
         foreach (var row in _rows.JobExceptions.Where(static r => string.IsNullOrWhiteSpace(r.Reason)))
@@ -267,9 +284,14 @@ internal sealed class LockOrder
         }
 
         var body = BodyOf(method);
+        if (leadsTo.FirstOrDefault(r => !body.Body.Any(i => i.NamesMethod && i.Member!.Key == r)) is { } idle)
+        {
+            return $"never calls {idle}";
+        }
+
         bool IsEnd(Instruction i) => body == method ? i.Name == "ret" : i.Member?.Name == "SetResult" && AwaitShape.IsFrameworkBuilder(i);
         return HandlerClass.IsIterator(body) || !body.Body.Any(IsEnd)
-            || new MethodFlow(body).ReachedBefore(i => leadsTo.Contains(i.Member!.Key), IsEnd, static _ => false).Count > 0
+            || new MethodFlow(body, _code.Where(m => m.Type.Source == method.Type.Source)).ReachedBefore(i => leadsTo.Contains(i.Member!.Key), IsEnd, static _ => false).Count > 0
                 ? "can end without the answer of a re-check"
                 : null;
     }
@@ -374,7 +396,18 @@ internal sealed class LockOrder
 
     public TypeCatalog Types => _types;
 
-    public bool IsPort(MethodModel method, Instruction i) => i.NamesMethod && _scope.IsPort(method.Type, i.Member!) && !_finals.ContainsKey(i.Member!.Key);
+    /// <summary>
+    /// Whether an instruction names a member of another member's port. A re-check of the closed list is none. One that is approved for single methods only is
+    /// none for them alone (invariant I-7): <see cref="HandlerClass.Reach"/> leaves it out where a row approves it, and the own method that is listed with it
+    /// may call it. Everywhere else it is a port call like any other, and so is a call of such an own method.
+    /// </summary>
+    public bool IsPort(MethodModel body, Instruction i) => i.NamesMethod && (IsRestricted(body, i)
+        ? !(i.Name is "call" or "callvirt" && _ownBodies.TryGetValue(body, out var own) && own.LeadsTo.Contains(i.Member!.Key))
+        : _scope.IsPort(body.Type, i.Member!) && !_finals.ContainsKey(i.Member!.Key));
+
+    /// <summary>A re-check of another member that is approved for single methods only, or an own method that leads to one.</summary>
+    private bool IsRestricted(MethodModel body, Instruction i) => _leadToRestricted.Contains(i.Member!.Key)
+        || (_finals.TryGetValue(i.Member.Key, out var final) && final.OnlyFor is not null && _scope.IsPort(body.Type, i.Member));
 
     public void Report(string where, string what) => _violations.Add($"{where}: {what}");
 

@@ -55,12 +55,15 @@ internal sealed record AllowedType(string FullName, AllowedKind Kind);
 /// <summary>Where the owner approved the cycle. That it is genuine is a review matter (ADR-019 §5).</summary>
 internal sealed record CycleApproval(string Design, string Commit, DateOnly Date, string OwnerApproval);
 
-/// <summary>A test method with its full name, and the test project that compiles it.</summary>
+/// <summary>
+/// A test method with its full name, and the test project that compiles it. The check sees that it exists. The reviewer of a new row looks whether it is
+/// skipped or explicit, because then the CI run that is meant to prove it (ADR-019 §2.6) never runs it.
+/// </summary>
 internal sealed record InterleavingTest(string Project, string Method);
 
 /// <summary>
-/// A command handler method that reaches another member's port, and the re-checks approved for this very method. Every method is written as
-/// <see cref="MethodModel.Key"/>.
+/// A command handler method that reaches another member's port, and the re-checks approved for this very method. A re-check that is approved for single
+/// methods only is such a port call as well. Every method is written as <see cref="MethodModel.Key"/>.
 /// </summary>
 internal sealed record CommandHandlerRow(string Method, IReadOnlyList<string> Rechecks);
 

@@ -157,10 +157,8 @@ internal static partial class PortRules
     /// whatever it wants.
     /// </summary>
     private static IEnumerable<string> Factories(CompiledSolution solution, HashSet<TypeModel> closure) =>
-        from type in solution.Types
-        where !closure.Contains(type)
-        from method in type.Methods
-        where method.Signature.ParameterTypes.Any(static p => p.Core.Id.FullName == Provider)
+        from method in solution.MethodsThatTakeAProvider
+        where !closure.Contains(method.Type)
         from named in method.Mentions.Select(m => solution.Catalog.Read(m.Type)).OfType<TypeModel>().Where(closure.Contains).Distinct()
         select $"{method} is a factory: it takes a service provider and names {named}";
 

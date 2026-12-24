@@ -7,6 +7,7 @@ internal sealed class CompiledSolution
 {
     private readonly Func<string, ProjectClassification> _classify;
     private readonly ConcurrentDictionary<string, ProjectClassification> _classified = new(StringComparer.Ordinal);
+    private readonly Lazy<IReadOnlyList<MethodModel>> _takingAProvider;
 
     /// <param name="assemblies">The assemblies that were read.</param>
     /// <param name="projects">Their projects.</param>
@@ -17,6 +18,7 @@ internal sealed class CompiledSolution
         (Assemblies, Projects, _classify) = (assemblies, projects, classify ?? DependencyRules.Classify);
         Catalog = new TypeCatalog(assemblies, platform);
         Types = [.. assemblies.SelectMany(static a => a.Types)];
+        _takingAProvider = new(() => [.. Types.SelectMany(static t => t.Methods).Where(m => m.Signature.ParameterTypes.Any(p => Catalog.Is(p, "System.IServiceProvider")))]);
     }
 
     public IReadOnlyList<AssemblyModel> Assemblies { get; }
@@ -29,6 +31,9 @@ internal sealed class CompiledSolution
 
     /// <summary>The interfaces that modules declare in their Contracts.</summary>
     public IEnumerable<TypeModel> Ports => Types.Where(t => t.IsInterface && IsContracts(t.Assembly.Name));
+
+    /// <summary>The methods and lambdas that take a service provider of any kind.</summary>
+    public IReadOnlyList<MethodModel> MethodsThatTakeAProvider => _takingAProvider.Value;
 
     /// <summary>
     /// Reads one DLL for each project under <c>src</c> from the output of the running tests, so that each run checks the configuration it was built

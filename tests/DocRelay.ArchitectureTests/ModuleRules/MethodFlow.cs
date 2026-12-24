@@ -14,9 +14,11 @@ internal sealed class MethodFlow
     private readonly List<Instruction> _body;
     private readonly Dictionary<int, int> _indexes;
     private readonly int? _stateLocal;
-    private readonly HashSet<string> _writtenInFinally;
+    private readonly HashSet<string> _unsure;
 
-    public MethodFlow(MethodModel method)
+    /// <param name="method">The method to walk through.</param>
+    /// <param name="ofClass">All code of its class: a lambda or local function can write a variable that it shares with this method.</param>
+    public MethodFlow(MethodModel method, IEnumerable<MethodModel> ofClass)
     {
         _method = method;
         _body = method.Body;
@@ -26,19 +28,20 @@ internal sealed class MethodFlow
         var load = method.Name == "MoveNext" ? _body.FindIndex(static i => i.Name == "ldfld" && i.Member!.Name == "<>1__state") : -1;
         _stateLocal = load >= 0 ? Local(_body[load + 1], "stloc") : null;
 
-        // A finally block runs on every way out, so an answer in a variable that it writes is never sure.
-        _writtenInFinally = [.. method.Regions.Where(static r => r.Kind == ExceptionRegionKind.Finally)
-            .SelectMany(r => _body.Where(r.Handles)).Select(static i => PlaceWritten(i) ?? PlaceLent(i)).OfType<string>()];
+        // An answer is never sure in a variable that a finally block writes, because it runs on every way out, or that other code of the class writes.
+        var inFinally = method.Regions.Where(static r => r.Kind == ExceptionRegionKind.Finally).SelectMany(r => _body.Where(r.Handles)).Select(static i => PlaceWritten(i) ?? PlaceLent(i));
+        var elsewhere = ofClass.Where(m => m != method).SelectMany(static m => m.Body).Select(static i => SharedPlace(i, "stfld") ?? SharedPlace(i, "ldflda"));
+        _unsure = [.. inFinally.Concat(elsewhere).OfType<string>()];
     }
 
     /// <summary>Every target that the walk reaches at all.</summary>
     public HashSet<Instruction> Reached(Func<Instruction, bool> target) => ReachedBefore(static _ => false, target, static _ => false);
 
     /// <summary>
-    /// Every target that some path reaches before it has passed a re-check and read its answer. <paramref name="port"/> tells which targets are port
-    /// calls themselves: such a call does not read the answer "before the port call", even if the answer is its argument.
+    /// Every target that some path reaches before it has passed a re-check and read its answer. <paramref name="leadsToPort"/> tells which targets are port
+    /// calls, or calls of own code that reaches one: they do not read the answer "before the port call", even if the answer is their argument.
     /// </summary>
-    public HashSet<Instruction> ReachedBefore(Func<Instruction, bool> recheck, Func<Instruction, bool> target, Func<Instruction, bool> port)
+    public HashSet<Instruction> ReachedBefore(Func<Instruction, bool> recheck, Func<Instruction, bool> target, Func<Instruction, bool> leadsToPort)
     {
         var found = new HashSet<Instruction>();
         var seen = new HashSet<int>();
@@ -62,7 +65,7 @@ internal sealed class MethodFlow
             }
             else if (passed.Answer is { } answer)
             {
-                found.UnionWith(ReachedUnread(answer, recheck, target, port));
+                found.UnionWith(ReachedUnread(answer, recheck, target, leadsToPort));
             }
         }
 
@@ -200,7 +203,7 @@ internal sealed class MethodFlow
     /// The targets that are reached while no answer has been read. The answer lies on the evaluation stack at <paramref name="start"/>. It may be
     /// kept in local variables; reading any one that still holds it is enough.
     /// </summary>
-    private HashSet<Instruction> ReachedUnread(int start, Func<Instruction, bool> recheck, Func<Instruction, bool> target, Func<Instruction, bool> port)
+    private HashSet<Instruction> ReachedUnread(int start, Func<Instruction, bool> recheck, Func<Instruction, bool> target, Func<Instruction, bool> leadsToPort)
     {
         var found = new HashSet<Instruction>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -285,9 +288,9 @@ internal sealed class MethodFlow
             var (reader, next, now) = Settle(from, places, Visit);
             if (reader is null)
             {
-                pending.Push((next, now.Except(_writtenInFinally)));
+                pending.Push((next, now.Except(_unsure)));
             }
-            else if (port(reader))
+            else if (leadsToPort(reader))
             {
                 found.Add(reader);
             }
@@ -401,7 +404,7 @@ internal sealed class MethodFlow
             PlaceWritten(write) is { } place ? answer ? places.Add(place) : places.Remove(place) : places;
     }
 
-    // ---------- places: local variables, also those that the compiler keeps in a state machine or a closure ----------
+    // ---------- places: local variables, also those that the compiler keeps in a state machine or a closure, but no field of a type in the source ----------
 
     private static string? PlaceWritten(Instruction i) => Place(i, "stloc", "stfld");
 
@@ -410,9 +413,10 @@ internal sealed class MethodFlow
     private static string? PlaceLent(Instruction i) => Place(i, "ldloca", "ldflda");
 
     private static string? Place(Instruction i, string local, string field) =>
-        Local(i, local) is { } index ? $"local {index}"
-        : i.Name == field && (i.Member!.Name.StartsWith('<') || i.Member.Owner.Contains("+<", StringComparison.Ordinal)) ? $"field {i.Member.Owner}.{i.Member.Name}"
-        : null;
+        Local(i, local) is { } index ? $"local {index}" : SharedPlace(i, field);
+
+    private static string? SharedPlace(Instruction i, string access) =>
+        i.Name == access && i.Member!.Owner.Contains("+<", StringComparison.Ordinal) ? $"field {i.Member.Owner}.{i.Member.Name}" : null;
 
     // ---------- instructions ----------
 

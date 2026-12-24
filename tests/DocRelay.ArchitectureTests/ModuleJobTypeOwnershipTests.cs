@@ -67,6 +67,33 @@ public sealed class ModuleJobTypeOwnershipTests(ModuleCycleFixture fixture, Prod
     public void Another_place_that_makes_a_job_type_is_found(string name, string place) =>
         Assert.Equal([$"{ModuleCycleFixture.AlphaApplication}.AlphaJobs.Release", $"{ModuleCycleFixture.AlphaApplication}.Cases.{name}.{place}"], MakersOfJobTypes(fixture.With(name)));
 
+    /// <summary>
+    /// The same comparison as in <see cref="Each_declaration_is_used_by_its_own_module_only"/>, on the compiled model, so that it can have a faulty case (M38):
+    /// a method of Beta that names the declaration of Alpha.
+    /// </summary>
+    [Fact]
+    public void A_declaration_that_another_module_uses_is_found()
+    {
+        Assert.Empty(UsersInAnotherModule(production.Solution));
+        Assert.Empty(UsersInAnotherModule(fixture.With("JobTypeUsed")));
+
+        var changed = fixture.Changed(static assemblies =>
+        {
+            var use = assemblies.SelectMany(static a => a.Types).Single(static t => ModuleCycleFixture.CaseOf(t) == "JobTypeUsed").Methods.SelectMany(static m => m.Body).Single(static i => i.Name == "ldsfld");
+            assemblies.Single(static a => a.Name == ModuleCycleFixture.BetaApplication).Types.Single(static t => t.Name == "Quota").Methods.Single(static m => m.Name == "ReserveAsync").Body.Add(use);
+        }, "JobTypeUsed");
+        Assert.Equal([$"{ModuleCycleFixture.BetaApplication}.Quota.ReserveAsync names {ModuleCycleFixture.AlphaApplication}.AlphaJobs.Release"], UsersInAnotherModule(changed));
+    }
+
+    private static List<string> UsersInAnotherModule(CompiledSolution solution) =>
+    [
+        .. from method in solution.Types.SelectMany(static t => t.Methods)
+           from field in method.Body.Select(static i => i.Member).OfType<MemberUse>().Where(static m => m.Signature is null)
+           where solution.Catalog.Read(field.DeclaringType.Id) is { } holder && solution.ModuleOf(holder) != solution.ModuleOf(method.Type)
+               && holder.Fields.Any(f => f.Name == field.Name && f.Type.Id == TypeId.Of(typeof(ModuleJobType)))
+           select $"{method} names {field.Key}",
+    ];
+
     /// <summary>The static field that a class initializer fills, or the method if it is anything else.</summary>
     private static List<string> MakersOfJobTypes(CompiledSolution solution) =>
     [

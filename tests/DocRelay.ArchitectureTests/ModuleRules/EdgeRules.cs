@@ -21,7 +21,8 @@ internal static class EdgeRules
 
     /// <summary>
     /// ARCH-C4: an event of another member is named only by its one handler and at its one registration. The registration names this handler, and its
-    /// event name is a literal equal to the constant <c>Name</c> of the event.
+    /// event name is a literal equal to the constant <c>Name</c> of the event. The handler of one event may not name another one. A type of the public
+    /// surface follows the events that it belongs to.
     /// </summary>
     public static List<string> Events(CompiledSolution solution, ModuleEdge edge)
     {
@@ -42,13 +43,15 @@ internal static class EdgeRules
                 found.Add($"{edge.Source} registers {@event} {registrations.Count} times{List(registrations.Select(static r => r.Method.ToString()))}; it needs exactly one");
             }
 
+            var places = solution.TypesOf(edge.Source).Where(t => handlers.Contains(t.Source)).SelectMany(static t => t.Mentions).ToList();
             foreach (var registration in registrations)
             {
                 found.UnionWith(Violations(registration, @event, handlers));
-                allowed.UnionWith(registration.Method.Mentions.Where(m => m.Offset == registration.Offset));
+                places.AddRange(registration.Method.Mentions.Where(m => m.Offset == registration.Offset));
             }
 
-            allowed.UnionWith(solution.TypesOf(edge.Source).Where(t => handlers.Contains(t.Source)).SelectMany(static t => t.Mentions));
+            var surface = RegistryRules.Surface(solution, @event).Select(static t => t.Id).ToHashSet();
+            allowed.UnionWith(places.Where(p => surface.Contains(p.Type)));
         }
 
         found.UnionWith(Uses(solution, edge).Where(u => ofEvents.Contains(u.Mention.Type.FullName) && !allowed.Contains(u.Mention))

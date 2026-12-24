@@ -330,6 +330,26 @@ namespace DocRelay.Tests.ModuleCycles.Alpha.Application.Cases
         }
     }
 
+    namespace MadeWithAKeyedProvider
+    {
+        internal sealed class Access : AccessBase;
+
+        internal static class Registration
+        {
+            public static IAlphaAccess Make(IKeyedServiceProvider services) => new Access();
+        }
+    }
+
+    namespace MadeWithTheProviderClass
+    {
+        internal sealed class Access : AccessBase;
+
+        internal static class Registration
+        {
+            public static IAlphaAccess Make(ServiceProvider services) => new Access();
+        }
+    }
+
     namespace RegisteredByType
     {
         /// <summary>Correct.</summary>

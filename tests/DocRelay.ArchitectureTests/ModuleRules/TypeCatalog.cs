@@ -111,6 +111,10 @@ internal sealed class TypeCatalog
 
     public bool Derives(TypeModel type, string fromFrameworkType) => Derives(type, new TypeId("", fromFrameworkType));
 
+    /// <summary>Whether a type is a framework type, implements it or derives from it.</summary>
+    public bool Is(TypeUse type, string frameworkType) =>
+        type.Core is { NamesDefinition: true } named && (Same(named.Id, new TypeId("", frameworkType)) || Derives(named.Id, new TypeId("", frameworkType)));
+
     /// <summary>Every type that a type implements or derives from, over any number of steps.</summary>
     public IEnumerable<TypeId> Ancestors(TypeModel type)
     {

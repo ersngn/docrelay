@@ -21,7 +21,15 @@ internal static partial class RegistryRules
         .. registry.SelectMany(entry => entry.Edges).SelectMany(edge => EdgeRules.Types(solution, edge).Concat(EdgeRules.Events(solution, edge))),
         .. registry.Count == 0 ? PortRules.Violations(solution) : registry.SelectMany(entry => PortRules.Violations(solution, entry.Members)).Distinct(),
         .. registry.SelectMany(entry => LockOrder.Check(solution.Catalog, solution.LockOrderScope(entry.Members), entry.Methods, settings).Violations),
+        .. from recheck in settings.Rechecks
+           from method in recheck.OnlyFor ?? []
+           where !registry.Any(entry => entry.Methods.CommandHandlers.Any(row => row.Method == method && LeadsTo(entry.Methods, row.Rechecks, recheck.Member)))
+           select $"{recheck.Member} is approved for {method}, but no registry entry lists the two together",
     ];
+
+    /// <summary>Whether some re-check is the wanted one, or an own method that leads to it over any number of steps.</summary>
+    private static bool LeadsTo(LockOrderRows rows, IReadOnlyList<string> rechecks, string wanted) =>
+        Graph.Reachable("", from => from.Length == 0 ? rechecks : rows.OwnRechecks.Where(r => r.Method == from).SelectMany(static r => r.LeadsTo)).Contains(wanted);
 
     /// <summary>The configuration of the running tests, Release or Debug.</summary>
     public static string Configuration { get; } = typeof(RegistryRules).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration;
@@ -128,7 +136,7 @@ internal static partial class RegistryRules
     /// <summary>
     /// Every type of the same Contracts that the public members of a type name, over any number of steps. A closed hierarchy brings its subtypes.
     /// </summary>
-    private static HashSet<TypeModel> Surface(CompiledSolution solution, TypeModel root)
+    public static HashSet<TypeModel> Surface(CompiledSolution solution, TypeModel root)
     {
         var surface = new HashSet<TypeModel>();
         var pending = new Queue<TypeModel>([root]);

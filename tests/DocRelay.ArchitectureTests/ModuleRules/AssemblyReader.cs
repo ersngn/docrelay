@@ -223,11 +223,11 @@ internal sealed class AssemblyReader : ISignatureTypeProvider<TypeUse, object?>
     private List<string> ReadAttributes(CustomAttributeHandleCollection handles, List<Mention> mentions)
     {
         var names = new List<string>();
-        foreach (var type in handles.Select(h => AttributeType(_metadata.GetCustomAttribute(h))))
+        foreach (var type in handles.Select(h => AttributeUse(_metadata.GetCustomAttribute(h))))
         {
             _attributes++;
-            names.Add(type.FullName);
-            mentions.Add(new Mention(type, "attribute"));
+            names.Add(type.Id.FullName);
+            Mention(mentions, type, "attribute");
         }
 
         return names;
@@ -247,9 +247,12 @@ internal sealed class AssemblyReader : ISignatureTypeProvider<TypeUse, object?>
         }
     }
 
-    private TypeId AttributeType(CustomAttribute attribute) => attribute.Constructor.Kind == HandleKind.MemberReference
-        ? TypeOf(_metadata.GetMemberReference((MemberReferenceHandle)attribute.Constructor).Parent).Id
-        : IdOf(_metadata.GetMethodDefinition((MethodDefinitionHandle)attribute.Constructor).GetDeclaringType());
+    /// <summary>The type of an attribute, with its type arguments if it is generic.</summary>
+    private TypeUse AttributeUse(CustomAttribute attribute) => attribute.Constructor.Kind == HandleKind.MemberReference
+        ? TypeOf(_metadata.GetMemberReference((MemberReferenceHandle)attribute.Constructor).Parent)
+        : TypeOf(_metadata.GetMethodDefinition((MethodDefinitionHandle)attribute.Constructor).GetDeclaringType());
+
+    private TypeId AttributeType(CustomAttribute attribute) => AttributeUse(attribute).Id;
 
     private string FirstText(CustomAttribute attribute)
     {

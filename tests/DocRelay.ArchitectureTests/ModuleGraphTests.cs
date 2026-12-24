@@ -238,6 +238,26 @@ public sealed class ModuleGraphTests(ModuleCycleFixture fixture, ProductionCode 
         ModuleCycle With(CommandHandlerRow[] commands, OwnRecheckRow[] own, JobExceptionRow[] jobs) => entry with { Methods = new(commands, own, jobs) };
     }
 
+    /// <summary>
+    /// M25: an approval on the closed list is exact as well. With the row that uses it, the whole check passes for a cycle with a re-check of that kind.
+    /// </summary>
+    [Fact]
+    public void M25_an_approval_of_a_re_check_that_no_entry_uses_is_reported()
+    {
+        var solution = fixture.With("TwoHandlers");
+        var handlers = solution.Types.Where(static t => ModuleCycleFixture.CaseOf(t) is not null).SelectMany(static t => t.Methods).Where(static m => m.Name == "HandleAsync").Select(static m => m.Key).ToList();
+        var (accept, reserve) = (handlers.Single(static k => k.Contains("AcceptHandler", StringComparison.Ordinal)), handlers.Single(static k => k.Contains("ReserveHandler", StringComparison.Ordinal)));
+        var (entry, methods) = (ModuleCycleFixture.Entry, ModuleCycleFixture.Entry.Methods);
+        var exact = entry with
+        {
+            Edges = [entry.Edges[0] with { Types = [.. entry.Edges[0].Types, new($"{ModuleCycleFixture.BetaContracts}.IInvitation", AllowedKind.Port)] }, entry.Edges[1]],
+            Methods = methods with { CommandHandlers = [.. methods.CommandHandlers, new(accept, [ModuleCycleFixture.LockInvitation]), new(reserve, [ModuleCycleFixture.Recheck])] },
+        };
+        AssertNone(RegistryRules.Violations(solution, [exact], ModuleCycleFixture.Settings(accept), RegistryRules.ReadTestAssembly));
+        Assert.Equal([$"{ModuleCycleFixture.LockInvitation} is approved for {reserve}, but no registry entry lists the two together"],
+            RegistryRules.Violations(solution, [exact], ModuleCycleFixture.Settings(accept, reserve), RegistryRules.ReadTestAssembly));
+    }
+
     // ---------- M26: interleaving tests ----------
 
     [Fact]

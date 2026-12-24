@@ -246,6 +246,8 @@ public sealed class PortRulesTests(ModuleCycleFixture fixture, ProductionCode pr
     [InlineData("MadeByAFactoryLambda")]
     [InlineData("MadeByAFactoryMethod")]
     [InlineData("MadeByActivatorUtilities")]
+    [InlineData("MadeWithAKeyedProvider")]
+    [InlineData("MadeWithTheProviderClass")]
     public void M21_a_factory_is_reported(string name) => AssertReported(name, PortRules.Violations(fixture.With(name)), $"is a factory: it takes a service provider and names {ModuleCycleFixture.AlphaApplication}.Cases.{name}.Access");
 
     [Fact]

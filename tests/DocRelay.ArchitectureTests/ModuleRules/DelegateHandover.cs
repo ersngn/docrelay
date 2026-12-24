@@ -19,7 +19,7 @@ internal static class DelegateHandover
             return false;
         }
 
-        var flow = new MethodFlow(method);
+        var flow = new MethodFlow(method, []);
         var stack = new Stack<bool>([true]); // whether each value is the delegate; what lay there before it is none
         var locals = new Dictionary<int, bool>();
         bool Pop() => stack.TryPop(out var isDelegate) && isDelegate;

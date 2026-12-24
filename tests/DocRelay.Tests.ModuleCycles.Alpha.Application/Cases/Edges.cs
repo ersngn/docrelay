@@ -71,6 +71,8 @@ namespace DocRelay.Tests.ModuleCycles.Alpha.Application.Cases
 
     namespace AsAnAttributeOfAParameter { internal interface IUse { void Go([Extra] int value); } }
 
+    namespace AsATypeArgumentOfAnAttribute { [AttributeUsage(AttributeTargets.All)] internal sealed class MarkerAttribute<T> : Attribute; [Marker<Extra>] internal static class Use; }
+
     namespace AsABaseType { internal sealed class Use : ExtraBase; }
 
     namespace AsAnInterface { internal sealed class Use : IExtra; }

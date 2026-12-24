@@ -1,4 +1,5 @@
 using DocRelay.ArchitectureTests.ModuleRules;
+using DocRelay.BuildingBlocks.Application.Cqrs;
 
 namespace DocRelay.ArchitectureTests;
 
@@ -69,14 +70,15 @@ public sealed class LockOrderTests(ModuleCycleFixture fixture, ProductionCode pr
     public void M29_a_port_call_outside_a_handler_method_is_reported(string name, string expected) => AssertReported(name, expected, "IQuota.ReleaseAsync");
 
     [Fact]
-    public void M29_a_port_call_in_a_host_is_reported()
+    public void M29_a_port_call_in_a_host_is_reported() => Assert.Contains("where no port may be called", Assert.Single(InAHost("InAStaticHelper")), StringComparison.Ordinal);
+
+    /// <summary>The report when the types of a case stand in a host.</summary>
+    private IReadOnlyList<string> InAHost(string name)
     {
-        var solution = fixture.With("InAStaticHelper");
+        var solution = fixture.With(name);
         var scope = solution.LockOrderScope(["Alpha", "Beta"]);
         var ofHost = scope.Members.Where(static t => ModuleCycleFixture.CaseOf(t) is not null).ToList();
-        var report = LockOrder.Check(solution.Catalog, scope with { Members = [.. scope.Members.Except(ofHost)], Outside = [.. scope.Outside, .. ofHost] }, ModuleCycleFixture.Entry.Methods, ModuleCycleFixture.Settings());
-
-        Assert.Contains("where no port may be called", Assert.Single(report.Violations), StringComparison.Ordinal);
+        return LockOrder.Check(solution.Catalog, scope with { Members = [.. scope.Members.Except(ofHost)], Outside = [.. scope.Outside, .. ofHost] }, ModuleCycleFixture.Entry.Methods, ModuleCycleFixture.Settings()).Violations;
     }
 
     // ---------- M30: handler classes and side entries ----------
@@ -102,17 +104,29 @@ public sealed class LockOrderTests(ModuleCycleFixture fixture, ProductionCode pr
     [InlineData("FindsAMemberByName", UnnamedCode + " (System.Type.GetProperty)")]
     [InlineData("ActivatesAType", UnnamedCode + " (System.Activator.CreateInstance)")]
     [InlineData("UsesDynamic", UnnamedCode + " (Microsoft.CSharp.RuntimeBinder.Binder.InvokeMember)")]
+    [InlineData("UsesDynamic", UnnamedCode + " (System.Runtime.CompilerServices.CallSite`1.Create)")]
     [InlineData("CompilesAnExpression", UnnamedCode + " (System.Linq.Expressions.Expression`1.Compile)")]
+    [InlineData("CompilesALambda", UnnamedCode + " (System.Linq.Expressions.LambdaExpression.Compile)")]
     [InlineData("BuildsAnExpressionByName", UnnamedCode + " (System.Linq.Expressions.Expression.Call)")]
+    [InlineData("ReadsAPropertyByName", UnnamedCode + " (System.Linq.Expressions.Expression.Property)")]
+    [InlineData("ReadsAFieldByName", UnnamedCode + " (System.Linq.Expressions.Expression.Field)")]
+    [InlineData("ReadsAMemberByName", UnnamedCode + " (System.Linq.Expressions.Expression.PropertyOrField)")]
     [InlineData("CallsByNameOfVisualBasic", UnnamedCode + " (Microsoft.VisualBasic.Interaction.CallByName)")]
     [InlineData("CallsAFunctionPointer", UnnamedCode + " (a function pointer)")]
     [InlineData("AccessesUnsafely", UnnamedCode + " ([UnsafeAccessor])")]
     [InlineData("CastsUnsafely", UnnamedCode + " (System.Runtime.CompilerServices.Unsafe.As)")]
     [InlineData("InvokesADelegateLate", UnnamedCode + " (System.Delegate.DynamicInvoke)")]
+    [InlineData("CreatesADelegate", UnnamedCode + " (System.Delegate.CreateDelegate)")]
+    [InlineData("TakesTheMethodOfADelegate", UnnamedCode + " (System.Delegate.get_Method)")]
+    [InlineData("TakesAFunctionPointer", UnnamedCode + " (System.RuntimeMethodHandle.GetFunctionPointer)")]
     [InlineData("MakesADelegateFromAPointer", UnnamedCode + " (System.Runtime.InteropServices.Marshal.GetDelegateForFunctionPointer)")]
     [InlineData("ImplementsAnExecutor", "implements DocRelay.BuildingBlocks.Application.Transactions.ITenantUnitOfWork, which only its owner may")]
     [InlineData("ImplementsTheRecheck", "IMembership, which only its owner may")]
+    [InlineData("ImplementsTheRecheckThroughABase", "AlwaysAllowed: implements DocRelay.Tests.ModuleCycles.Beta.Contracts.IMembership, which only its owner may")]
     public void M30_a_side_entry_is_reported(string name, string expected) => AssertReported(name, expected);
+
+    [Fact]
+    public void M30_a_host_that_implements_an_executor_is_reported() => Assert.Contains("ITenantUnitOfWork, which only its owner may", Assert.Single(InAHost("ImplementsAnExecutor")), StringComparison.Ordinal);
 
     [Theory]
     [InlineData("HandlerMethodIsExplicitAndCorrect")]
@@ -135,7 +149,8 @@ public sealed class LockOrderTests(ModuleCycleFixture fixture, ProductionCode pr
     [InlineData("PrivateCodeNobodyUses", "reaches a port, but no handler method uses it")]
     [InlineData("IteratorRunsLater", "reaches a port in an iterator, which runs later")]
     [InlineData("AsyncIteratorRunsLater", "reaches a port in an iterator, which runs later")]
-    [InlineData("OwnBuilderRunsLater", "in a state machine that the framework's own builders do not start")]
+    [InlineData("OwnBuilderRunsLater", "in an async method that gives no task of the framework")]
+    [InlineData("AsyncVoidRunsLater", "in an async method that gives no task of the framework")]
     public void M31_private_code_before_the_re_check_or_later_is_reported(string name, string expected) => AssertReported(name, expected);
 
     [Fact]
@@ -180,15 +195,18 @@ public sealed class LockOrderTests(ModuleCycleFixture fixture, ProductionCode pr
     [InlineData("AnswerThrownAway")]
     [InlineData("AnswerOverwritten")]
     [InlineData("AnswerOverwrittenByOut")]
+    [InlineData("AnswerOverwrittenByALocalFunction")]
     [InlineData("AnswerOverwrittenInFinally")]
     [InlineData("AnswerOnlyCopied")]
     [InlineData("AnswerPutIntoAField")]
+    [InlineData("AnswerPutIntoAParameterOfTheClass")]
     [InlineData("AnswerPutIntoAProperty")]
     [InlineData("AnswerPutIntoAnObject")]
     [InlineData("AnswerWrittenThroughAReference")]
     [InlineData("AnswerReadAfterThePortCall")]
     [InlineData("AnswerReadOnOneBranchOnly")]
     [InlineData("AnswerWaitsDuringThePortCall")]
+    [InlineData("AnswerHandedToOwnCode")]
     public void M33_a_re_check_in_another_shape_or_without_a_reading_is_reported(string name) => AssertReported(name, $"{Unguarded} {ModuleCycleFixture.Recheck}");
 
     [Theory]
@@ -214,7 +232,7 @@ public sealed class LockOrderTests(ModuleCycleFixture fixture, ProductionCode pr
     [InlineData("OwnRecheckWithAnOpenEnd", "GuardAsync", "can end without the answer of a re-check")]
     [InlineData("OwnRecheckCanBeOverridden", "GuardAsync", "can be overridden")]
     [InlineData("OwnRecheckGivesNoAnswer", "GuardAsync", "gives no answer")]
-    [InlineData("OwnRecheckLeadsElsewhere", "GuardAsync", "can end without the answer of a re-check")]
+    [InlineData("OwnRecheckLeadsElsewhere", "GuardAsync", "never calls " + ModuleCycleFixture.Recheck)]
     public void M34_an_own_method_that_is_no_re_check_is_reported(string name, string own, string expected) => AssertReported(name, expected, own: [(own, [ModuleCycleFixture.Recheck])]);
 
     [Fact]
@@ -231,9 +249,37 @@ public sealed class LockOrderTests(ModuleCycleFixture fixture, ProductionCode pr
         Assert.Equal([$"{reserve}: is listed with {ModuleCycleFixture.LockInvitation}, which is approved for other methods only"], violations);
     }
 
+    /// <summary>For every other handler such an own method is a port call like the re-check behind it, and it may only call the re-check.</summary>
+    [Fact]
+    public void M34_an_own_method_that_leads_to_a_restricted_re_check_is_a_port_call_for_others()
+    {
+        var solution = fixture.With("RestrictedRecheckFirstBehindAnOwnOne");
+        var (accept, reserve, guard) = (Key(solution, "AcceptHandler.HandleAsync"), Key(solution, "Cases.RestrictedRecheckFirstBehindAnOwnOne.ReserveHandler.HandleAsync"), Key(solution, "Writer.GuardAsync"));
+        var violations = Check(solution, [new(accept, [guard]), new(reserve, [ModuleCycleFixture.Recheck])], [new(guard, [ModuleCycleFixture.LockInvitation])], [], accept);
+        Assert.Equal([$"{reserve}: reaches {guard} {Unguarded} {ModuleCycleFixture.Recheck}"], violations);
+
+        solution = fixture.With("OwnRecheckGivesTheLockAway");
+        (accept, guard) = (Key(solution, "AcceptHandler.HandleAsync"), Key(solution, "Writer.GuardAsync"));
+        AssertOnly(NoHandlerInterface, Check(solution, [new(accept, [guard])], [new(guard, [ModuleCycleFixture.LockInvitation])], [], accept));
+    }
+
     [Fact]
     public void M34_own_re_checks_of_every_form_pass() => AssertPasses("OwnRechecks", ("GuardAsync", [ModuleCycleFixture.Recheck]), ("CheckAsync", [ModuleCycleFixture.Recheck]),
         ("CheckNowAsync", [ModuleCycleFixture.Recheck]), ("MayAsync", [ModuleCycleFixture.Recheck]), ("GuardOwnerAsync", ["GuardAsync", "CheckAsync"]));
+
+    /// <summary>The entry is exact here too (§4.4): no row that nothing uses, and no re-check in a row that the method never calls.</summary>
+    [Fact]
+    public void M34_an_own_row_that_says_more_than_the_code_is_reported()
+    {
+        var unused = fixture.With("HandlerWithoutAPort");
+        var method = Key(unused, "HandlerWithoutAPort.Handler.HandleAsync");
+        Assert.Equal([$"{method}: is listed as an own re-check that no row uses"], Check(unused, [], [new(method, [ModuleCycleFixture.Recheck])], []));
+
+        var solution = fixture.With("OwnRechecks");
+        var own = OwnRows(solution, [("GuardAsync", [ModuleCycleFixture.Recheck, ModuleCycleFixture.RecheckNow]), ("CheckAsync", [ModuleCycleFixture.Recheck]), ("CheckNowAsync", [ModuleCycleFixture.Recheck]),
+            ("MayAsync", [ModuleCycleFixture.Recheck]), ("GuardOwnerAsync", ["GuardAsync", "CheckAsync"])]);
+        AssertOnly($"is listed as an own re-check, but never calls {ModuleCycleFixture.RecheckNow}", Check(solution, ApprovedRows(solution, own), own, []));
+    }
 
     // ---------- M25: rows of command handlers ----------
 
@@ -277,6 +323,23 @@ public sealed class LockOrderTests(ModuleCycleFixture fixture, ProductionCode pr
         var handler = Key(other, "RecheckOfAnotherHandler.Handler.HandleAsync");
         AssertOnly("which is approved for other methods only", Check(other, [new(handler, [ModuleCycleFixture.LockInvitation])], [], [], accept));
         AssertOnly("which its class never calls", Check(other, [new(handler, [ModuleCycleFixture.Recheck])], [], [], accept));
+    }
+
+    /// <summary>For every method that it is not approved for, such a re-check is a port call like any other one (invariant I-7).</summary>
+    [Fact]
+    public void M25_a_restricted_re_check_is_a_port_call_for_every_other_method()
+    {
+        var first = fixture.With("RestrictedRecheckFirst");
+        var handler = Key(first, "RestrictedRecheckFirst.Handler.HandleAsync");
+        Assert.Equal([$"{handler}: reaches {ModuleCycleFixture.LockInvitation} {Unguarded} {ModuleCycleFixture.Recheck}"], Check(first, [new(handler, [ModuleCycleFixture.Recheck])], [], []));
+
+        var after = fixture.With("RestrictedRecheckAfterTheMembership");
+        handler = Key(after, "RestrictedRecheckAfterTheMembership.Handler.HandleAsync");
+        Assert.Empty(Check(after, [new(handler, [ModuleCycleFixture.Recheck])], [], []));
+        AssertOnly("without an approved re-check, but reaches", Check(after, [], [], []));
+
+        AssertReported("RestrictedRecheckInAHelper", NoHandlerInterface, "IInvitation.LockAsync");
+        Assert.Contains("where no port may be called", Assert.Single(InAHost("RestrictedRecheckInAHelper")), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -407,26 +470,50 @@ public sealed class LockOrderTests(ModuleCycleFixture fixture, ProductionCode pr
         };
         foreach (var (module, type) in correct)
         {
-            Assert.DoesNotContain(WithRealPorts(module), v => v.StartsWith(type, StringComparison.Ordinal));
+            var report = WithRealPorts(module);
+            Assert.True(report.PortCalls > 0, $"no port call was seen in {module}");
+            Assert.DoesNotContain(report.Violations, v => v.StartsWith(type, StringComparison.Ordinal));
         }
 
         // Nothing changes for Templates while it is in no component; the story that registers it moves both calls into handler classes (design T7).
-        var found = WithRealPorts("Templates");
+        var found = WithRealPorts("Templates").Violations;
         Assert.Contains(found, static v => v.StartsWith($"{templates}TemplateMembershipLookup: names DocRelay.Workspaces.Contracts.IWorkspaceAccessQuery.FindForCurrentUserAsync(", StringComparison.Ordinal));
         Assert.Contains(found, static v => v.StartsWith($"{templates}TemplateAuthorizer.MayWriteAsync(", StringComparison.Ordinal) && v.Contains(NoHandlerMethod, StringComparison.Ordinal));
         Assert.Contains(found, static v => v.StartsWith($"{templates}LoadTemplateVersionHandler", StringComparison.Ordinal) && v.Contains($"enters {templates}TemplateAuthorizer.MayWriteAsync(", StringComparison.Ordinal));
         Assert.DoesNotContain(found, static v => v.StartsWith($"{templates}TemplateAuthorizer.AuthorizeAsync", StringComparison.Ordinal) || v.StartsWith($"{templates}TemplateWriter", StringComparison.Ordinal));
 
-        // The helpers that the compiler writes into Automation and Identity are no way to run unnamed code.
-        Assert.DoesNotContain(DependencyRules.Modules.SelectMany(WithRealPorts), static v => v.Contains("<PrivateImplementationDetails>", StringComparison.Ordinal));
+    }
 
-        IReadOnlyList<string> WithRealPorts(string module)
+    /// <summary>
+    /// (a) What the rule exempts is reported in none of the twelve modules, although their code uses it: the dispatcher in endpoints, the compiler's own
+    /// helpers with <c>Unsafe</c>, and the harmless members of reflection.
+    /// </summary>
+    [Fact]
+    public void M27_nothing_that_the_rule_exempts_is_reported_in_real_code()
+    {
+        var code = production.Solution.Types.Where(t => production.Solution.ModuleOf(t) is not null).ToList();
+        Assert.Contains(code, static t => t.Assembly.Name.EndsWith(".Endpoints", StringComparison.Ordinal) && t.Mentions.Any(static m => m.Type == TypeId.Of(typeof(IDispatcher))));
+        Assert.Contains(code, static t => t.Name.StartsWith("<PrivateImplementationDetails>", StringComparison.Ordinal) && t.Mentions.Any(static m => m.Type.FullName == "System.Runtime.CompilerServices.Unsafe"));
+        var harmless = new[]
         {
-            var solution = production.Solution;
-            return Approved(solution, new LockOrderScope([.. solution.TypesOf(module)], [.. solution.Types.Where(t => solution.ModuleOf(t) is null)], solution.ModuleOf,
-                (type, member) => solution.IsContracts(member.DeclaringType.Id.Assembly) && solution.ModuleOf(member.DeclaringType.Id.Assembly) != solution.ModuleOf(type)
-                    && solution.Catalog.Read(member.DeclaringType.Id) is { IsInterface: true }), module).Violations;
-        }
+            "System.Type.GetTypeFromHandle", "System.Type.op_Equality", "System.Type.get_Assembly", "System.Type.get_FullName", "System.Reflection.MemberInfo.get_Name",
+            "System.Reflection.MethodBase.GetMethodFromHandle", "System.Reflection.FieldInfo.GetFieldFromHandle", "System.Reflection.Assembly.GetManifestResourceStream",
+        };
+        Assert.Contains(code.SelectMany(static t => t.Mentions), m => m.Member is not null && harmless.Contains($"{m.Type}.{m.Member}"));
+
+        var found = DependencyRules.Modules.SelectMany(m => WithRealPorts(m).Violations).ToList();
+        Assert.DoesNotContain(found, static v => v.Contains(".Endpoints.", StringComparison.Ordinal) && v.Contains("the dispatcher", StringComparison.Ordinal));
+        Assert.DoesNotContain(found, static v => v.Contains("<PrivateImplementationDetails>", StringComparison.Ordinal));
+        Assert.DoesNotContain(found, v => harmless.Any(h => v.EndsWith($"({h})", StringComparison.Ordinal)));
+    }
+
+    /// <summary>The whole rule for one module, with the ports of every other module.</summary>
+    private LockOrderReport WithRealPorts(string module)
+    {
+        var solution = production.Solution;
+        return Approved(solution, new LockOrderScope([.. solution.TypesOf(module)], [.. solution.Types.Where(t => solution.ModuleOf(t) is null)], solution.ModuleOf,
+            (type, member) => solution.IsContracts(member.DeclaringType.Id.Assembly) && solution.ModuleOf(member.DeclaringType.Id.Assembly) != solution.ModuleOf(type)
+                && solution.Catalog.Read(member.DeclaringType.Id) is { IsInterface: true }), module);
     }
 
     /// <summary>
@@ -558,7 +645,7 @@ public sealed class LockOrderTests(ModuleCycleFixture fixture, ProductionCode pr
         var own = module is "Contacts" or "Templates" ? new[] { new OwnRecheckRow(Key(solution, $"{module[..^1]}Writer.GuardAsync"), [guard]) } : [];
         var recheck = module == "Workspaces" ? membershipLock : own is [var row] ? row.Method : guard;
         var reached = LockOrder.Check(solution.Catalog, scope, new([], own, []), LockOrderSettings.Production);
-        return LockOrder.Check(solution.Catalog, scope, new([.. reached.CommandMethods.Select(m => new CommandHandlerRow(m, [recheck]))], own, [.. reached.JobCalls.Select(static j => new JobExceptionRow(j.Method, j.PortMember, "measured"))]),
-            LockOrderSettings.Production);
+        return LockOrder.Check(solution.Catalog, scope, new([.. reached.CommandMethods.Select(m => new CommandHandlerRow(m, [recheck]))], reached.CommandMethods.Count > 0 ? own : [],
+            [.. reached.JobCalls.Select(static j => new JobExceptionRow(j.Method, j.PortMember, "measured"))]), LockOrderSettings.Production);
     }
 }

@@ -55,6 +55,40 @@ namespace DocRelay.Tests.ModuleCycles.Alpha.Application.Cases
         }
     }
 
+    namespace RestrictedRecheckFirst
+    {
+        /// <summary>Takes a lock of Beta that is approved for another handler, and only then re-checks the membership.</summary>
+        internal sealed class Handler(IMembership membership, IInvitation invitation, IQuota quota) : ICommandHandler<Reserve, bool>
+        {
+            public async Task<Result<bool>> HandleAsync(Reserve command, CancellationToken ct)
+            {
+                if (!await invitation.LockAsync(ct))
+                {
+                    return Error.NotFound;
+                }
+
+                return await membership.RecheckAsync(ct) && (await quota.ReserveAsync(1, ct)).Used > 0;
+            }
+        }
+    }
+
+    namespace RestrictedRecheckAfterTheMembership
+    {
+        /// <summary>Correct: for this handler the lock is a port call like any other one.</summary>
+        internal sealed class Handler(IMembership membership, IInvitation invitation) : ICommandHandler<Reserve, bool>
+        {
+            public async Task<Result<bool>> HandleAsync(Reserve command, CancellationToken ct) => await membership.RecheckAsync(ct) && await invitation.LockAsync(ct);
+        }
+    }
+
+    namespace RestrictedRecheckInAHelper
+    {
+        internal sealed class Helper(IInvitation invitation)
+        {
+            public Task<bool> LockAsync(CancellationToken ct) => invitation.LockAsync(ct);
+        }
+    }
+
     namespace OneRecheckPerCase
     {
         internal sealed class Handler(IMembership membership, IInvitation invitation, IQuota quota) : ICommandHandler<Accept, bool>

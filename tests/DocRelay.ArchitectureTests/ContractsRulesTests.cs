@@ -44,6 +44,9 @@ public sealed class ContractsRulesTests(ModuleCycleFixture fixture, ProductionCo
     [InlineData("OpenClass", "can be derived from outside (5)")]
     [InlineData("OpenRecord", "can be derived from outside (5)")]
     [InlineData("OpenSubtype", "can be derived from outside (5)")]
+    [InlineData("GenericMethod", "method RunAsync has a type parameter, which can stand for a delegate or an interface (2, 4)")]
+    [InlineData("GenericType", "Bad`1: has a type parameter, which can stand for a delegate or an interface (2, 4)")]
+    [InlineData("InheritsAnInterface", "inherits from System.IAsyncDisposable, whose members no check sees as members of a port")]
     public void M35_a_prohibited_form_is_reported(string name, string expected)
     {
         var violations = ContractsRules.Violations(fixture.With(name));
