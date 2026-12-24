@@ -2,7 +2,9 @@
 
 - **Status:** **Accepted** by the owner on 2026-12-20.
 - **Amendment A1 (scheduling a module's own job from a port):** approved by the owner on 2026-12-23 with the N01 design
-  (revision 4, `549b4ed`); see the last section. It amends §2.5.3 (2) and §2.5.4.
+  (revision 4, `549b4ed`); see its section at the end. It amends §2.5.3 (2) and §2.5.4.
+- **Amendment A2 (enforcement as built):** approved by the owner on 2026-12-24 with the ADR019-T01 design (revision 3,
+  `a0ebb57`); see the last section. It amends §2.4, §2.5.2 to §2.5.4, §2.6, §3 and §5, and wins over them where they differ.
 - **Date:** 2026-12-19. **Owner:** product/engineering owner. **Decision:** OD-6 (`docs/evidence/ENT-00.md` §13 OD-6 row,
   §19); gate `GATE-OD6`. **Risk:** HIGH (loosens an enforced architecture rule).
 - **Direction:** the owner's preferred option (a) in a narrowly constrained form, not a blanket Contracts-cycle exception
@@ -421,3 +423,45 @@ gaps → genuine-override check, namespace-qualified synthesized types, nested `
 - **The job runtime's other new types** dispatch, register handlers or are called back, so they join §2.5.4's prohibited list, as
   §2.5.3 (2) requires in the same PR.
 - **Tests:** `ModuleJobTypeOwnershipTests`, `JobSchedulerTests` (T35), `JobTypeRegistryTests`.
+
+## Amendment A2 — Enforcement as built (owner-approved 2026-12-24, ADR019-T01)
+
+- **Status:** approved with the ADR019-T01 design (`docs/evidence/ADR019-T01.md` revision 3 at `a0ebb57`, OD-1 to OD-7), as proposed there in Appendix A. A2.7 is mandatory for every registering story, beside the interleaving tests of §2.6.
+- **What the tests are not:** they check the structure of compiled code. They prove neither that an operation is authorized nor that no deadlock can occur (design §7).
+
+It registers no component. It is stricter or more precise than the text it amends, with one narrowing, A2.4 (d).
+- **A2.1 Controls (§2.4, §2.5.4).** The must-pass controls are every implementation of an interface declared in a module's Contracts and every Contracts assembly, whether another module uses them or not.
+  They replace the three implementations named in §2.5.4, one of which no longer exists.
+- **A2.2 One closure rule (§2.5.2 to §2.5.4; stricter).** The closure also takes the declaring type of a nested type. §2.5.3 (2) to (5) apply to every implementation of a Contracts interface, inside and outside registered components. Rule (1) stays limited to
+  components. The allow-list is exact by assembly and name and replaces the prohibited list: a BuildingBlocks or SharedKernel type that is not allowed fails. From SharedKernel only `AssemblyReference` is allowed. Rule (3) covers the whole
+  namespace `Microsoft.Extensions.DependencyInjection`. Rule (4) also covers `MethodInvoker`, `ConstructorInvoker`, `PropertyInfo.GetValue` and `SetValue`, and `[UnsafeAccessor]`. Any method, hosts included, that takes a service provider
+  and names a closure type is a factory and fails.
+- **A2.3 Contracts (§2.4; stricter).** ARCH-C7 runs on every Contracts assembly permanently. An interface type is also forbidden as the direct result of a member, except for the static members that (1)
+  allows. `<Module>` is not a type in the sense of this section while it declares no member.
+- **A2.4 Lock order (§2.6; stricter, with one narrowing).**
+  - (a) **Place.** In the modules of a component, the hosts and BuildingBlocks, an instruction that names a member of another member's port, apart from a re-check of (c), stands only in a handler class of a member: sealed, not generic, derived directly from `object`, and without an interface that is not a handler
+    interface. There it stands in a handler method, or in private code that the handler methods of the class use, and runs when it is called: no iterator and no own async
+    method builder.
+  - (b) **Order.** In a command handler method, which implements a member of `ICommandHandler<,>` or `IIdempotentHandler<,>`, every path from its start passes an approved re-check, and reads its answer, before a port call. The re-check counts only if its
+    task is returned directly or awaited directly, in the same `try`. The answer stays in a local variable; put into a field, a property or a new object it is lost. Read means that a branch, a comparison or a call uses the answer or one of its
+    members. What cannot be followed counts as unguarded.
+  - (c) **Re-checks** are a closed list in the test code: `IWorkspaceMembershipGuard.RevalidateWriteAsync` and, inside Workspaces, `IWorkspaceStore.LockMembershipAsync`. The entry approves re-checks per command handler method; every path needs one of
+    them, and no other counts. A re-check that is not about the membership also names the only handler methods it is approved for, and that also holds for own methods that lead to it. Every re-check on the list refuses to run without
+    an active unit of work. An own method may stand for a re-check if it returns an answer, cannot be overridden, and each of its normal ends
+    comes after the answer of such a re-check; one may lead to another, without a circle. New rows are reviewed like a change of the allow-list.
+  - (d) **Narrowing:** an async body is followed as in a synchronous completion. The jumps to resume points, at its start and at the start of a `try`, are not paths of their own.
+  - (e) **Side entries.** No class of the module names a member of a handler interface, and no other class names a method that reaches a port. In the modules only endpoints name the dispatcher. Code that reaches a port is called, or handed as a
+    delegate directly to a member of the closed list of executors: `ITenantUnitOfWork.ExecuteAsync`, `IControlPlaneTransaction.ExecuteAsync`, `TenantTransactionExtensions.ExecuteInTenantTransactionAsync`. From `System.Type` and `System.Reflection`,
+    code of the module uses only an allow-list of harmless members; `Activator`, `dynamic`, compiled expressions, expression factories that take the name of a member, the Visual Basic runtime, `Unsafe` (but for the compiler's own helpers), function
+    pointers and `[UnsafeAccessor]` fail. No type of a member or a host implements an executor, or the re-check of another module.
+  - (f) **Exceptions** exist only for methods of `IDatabaseJobHandler` and `IExternalJobHandler`: one method, one port member, both with their signatures, and a reason. Command handlers have none. Query handlers, authorizers and event handlers
+    need none, because §2.6 does not bind them.
+- **A2.5 Identity and ids.** DocRelay types are identified by assembly and full name, methods by type, name and signature. What a framework or package type is, comes from the assembly that defines it; a delegate is `System.Delegate` and everything
+  that derives from it. ARCH-C5 includes §2.5.5, ARCH-C9 includes the job ownership of Amendment A1.
+- **A2.6 Record.** The test matrix adopted in §3 stands in `docs/evidence/ADR019-T01.md`, Appendix B, and the measured state of `b2c0171` in its §2.
+- **A2.7 Duties that no test covers (§5).** Reviewers check the following, and each registering story proves it per handler on PostgreSQL, with a removed and a downgraded member and no effect. For an operation without a membership, a revoked
+  invitation or grant takes their place.
+  - A re-check is for the same workspace, for the caller, and in the same transaction as the port call. Its answer is respected, for `LockMembershipAsync` with the status of membership and workspace. Operations for owners and admins check the role.
+  - A command handler that schedules an excepted job, or publishes an event whose handler calls another member's port, passes the membership re-check itself.
+
+  A gated story whose module is in no component gets nothing from ARCH-C6; the IL check of ENT-00 §20 stays its duty.

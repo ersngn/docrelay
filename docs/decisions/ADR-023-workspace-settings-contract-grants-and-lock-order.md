@@ -23,6 +23,9 @@
    declared in `Workspaces.Contracts` and implemented by Automation (dependency inversion; Workspaces never references
    Automation); an unknown id and another workspace's id get the same answer; N02/K01 resolve a removed default at use.
    No reminder infrastructure is added by W02.
+   **Pointer (owner, 2026-12-24, ADR019-T01 OD-4):** ADR-019 §2.5.1 prevails over the words "declared in
+   `Workspaces.Contracts` and implemented by Automation": only the module that declares a port implements it. N02's HIGH
+   design chooses a form that complies. The rest of this decision stays binding until that design is approved.
 3. **Settings locale (OD-W02-3).** `updateWorkspace.locale` changes `workspace.workspaces.locale` only;
    `workspace.settings.locale` is untouched and no story reads it before a contract exposes it with a defined meaning.
 4. **Grants (OD-W02-7).** Runtime role `docrelay_app`, column level: `workspace.workspaces` UPDATE `(name, locale,

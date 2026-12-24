@@ -36,7 +36,7 @@ public sealed class ModuleCycleFixture
             new("Alpha", "Beta", [Port("IQuota"), Port("QuotaState"), Port("QuotaLevel"), Port("QuotaRule"), Port("QuotaRule+Limit"), Port("IMembership"), new($"{BetaContracts}.BetaOpened", AllowedKind.Event)]),
             new("Beta", "Alpha", [new($"{AlphaContracts}.IAlphaAccess", AllowedKind.Port), new($"{AlphaContracts}.AlphaState", AllowedKind.Port)]),
         ],
-        Approval = new("docs/evidence/ADR019-T01.md", "a0ebb57", new DateOnly(2026, 12, 24), "made up for the fixtures"),
+        Approval = new("docs/evidence/MADE-UP.md", "0123abc", new DateOnly(2026, 12, 24), "made up for the fixtures"),
         LockOrder = ["Beta membership", "Beta quota"],
         InterleavingTests = [new("DocRelay.ArchitectureTests", "DocRelay.ArchitectureTests.ModuleGraphTests.The_registry_is_empty")],
         Methods = new(

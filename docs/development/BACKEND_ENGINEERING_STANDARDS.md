@@ -20,16 +20,19 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
 |---|---|---|---|
 | Domain | Entities, value objects, pure policies, invariants, domain enums | SharedKernel, BCL | EF Core, Npgsql, ASP.NET Core, FluentValidation, `System.Data`, I/O, clocks, randomness, logging |
 | Application | Commands, queries, handlers (use cases), narrow ports, application errors | Its own Domain, BuildingBlocks.Application, other modules' **Contracts** | DbContext, SQL, `UserManager`, framework or provider types, provider exceptions |
-| Infrastructure | Port implementations, EF Core model and migrations, PostgreSQL-specific code, framework adapters, cryptography, serialization, validators (FluentValidation, ADR-014) | Its own Application/Domain, BuildingBlocks.Infrastructure | Use-case orchestration (handlers) |
+| Infrastructure | Port implementations, EF Core model and migrations, PostgreSQL-specific code, framework adapters, cryptography, serialization, validators (FluentValidation, ADR-014) | Its own Application/Domain, BuildingBlocks.Infrastructure | Use-case orchestration (handlers). Inside a registered module cycle a job handler class calls the port of another member itself, after its Application class; that call is no orchestration (ADR-019 Amendment A2) |
 | Endpoints | HTTP mapping, request→command mapping, Problem Details | Its own Application, BuildingBlocks.Endpoints | Persistence (EF/Npgsql), business rules |
-| Contracts | Cross-module DTOs and integration events | SharedKernel | Persistence entities, internal types |
+| Contracts | Cross-module DTOs, ports and integration events | Nothing (ADR-019 §2.1) | Persistence entities, internal types, behaviour that could forward a call (ADR-019 §2.4) |
 
 - **Hosts** (Api, Worker, Migrator) are the only composition roots.
 - Modules talk to each other only through Contracts or events; never through another module's DbContext, entities or
   internals (SAD §03).
+- **A module cycle fails** unless it equals an entry of `ModuleCycleRegistry`, which is empty. Only the module that declares a
+  port implements it, and what the implementation may name is an allow-list (ADR-019 §2.5, Amendment A2).
 - Gates:
   - `SolutionArchitectureTests`;
   - `DependencyRulesTests`;
+  - `ModuleGraphTests`, `EdgeRulesTests`, `PortRulesTests`, `ContractsRulesTests`, `LockOrderTests` (ADR-019, ARCH-C1 to C9);
   - `BackendStandardsTests.Use_case_handlers_live_in_their_module_application_layer`;
   - `…Domain_and_application_types_carry_no_persistence_or_framework_types_in_their_signatures`;
   - `…Module_contexts_live_in_infrastructure_and_map_only_their_own_entities`;
@@ -401,6 +404,11 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
 | Rule | Gate |
 |---|---|
 | Layer dependencies, framework-free Domain/Application, no persistence in Endpoints | `SolutionArchitectureTests`, `DependencyRulesTests` |
+| Module cycles only as an exact registry entry (none today); every assembly is read | `ModuleGraphTests` (ARCH-C1, C2, C6, C8) |
+| Who implements a port, and what an implementation may name | `PortRulesTests` (ARCH-C5) |
+| What a Contracts assembly may hold | `ContractsRulesTests` (ARCH-C7) |
+| Inside a registered cycle: allowed types, events, and a membership re-check before a port call. Structure only: authorization and deadlocks are proven by the registering story (ADR-019 A2.7) | `EdgeRulesTests`, `LockOrderTests` (ARCH-C3, C4, C6) |
+| A module schedules only its own jobs | `ModuleJobTypeOwnershipTests` (ARCH-C9, ADR-019 Amendment A1) |
 | No framework or persistence types in Domain/Application signatures | `BackendStandardsTests.Domain_and_application_types_carry_no_persistence_or_framework_types_in_their_signatures` |
 | Handlers in a module's Application layer (explicit F04 baseline) | `BackendStandardsTests.Use_case_handlers_live_in_their_module_application_layer` |
 | Module context ownership, no cross-module entities or contexts | `BackendStandardsTests.Module_contexts_*`, `…No_code_outside_*` |
