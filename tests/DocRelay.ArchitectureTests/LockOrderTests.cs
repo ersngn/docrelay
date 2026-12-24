@@ -297,7 +297,11 @@ public sealed class LockOrderTests(ModuleCycleFixture fixture, ProductionCode pr
 
         var overload = fixture.With("OverloadOfTheHandlerMethod");
         withoutRow = Assert.Single(Check(overload, [new(Key(overload, "OverloadOfTheHandlerMethod.Handler.HandleAsync", "Reserve"), [ModuleCycleFixture.Recheck])], [], []));
-        Assert.StartsWith($"{Key(overload, "OverloadOfTheHandlerMethod.Handler.HandleAsync", "Accept")}: is a command handler method without an approved re-check", withoutRow, StringComparison.Ordinal);
+        var (reserve, accept) = (Key(overload, "OverloadOfTheHandlerMethod.Handler.HandleAsync", "Reserve"), Key(overload, "OverloadOfTheHandlerMethod.Handler.HandleAsync", "Accept"));
+        Assert.StartsWith($"{accept}: is a command handler method without an approved re-check", withoutRow, StringComparison.Ordinal);
+        Assert.Collection(Check(overload, [new(accept, [ModuleCycleFixture.Recheck])], [], []), // the row of the one never serves the other
+            v => Assert.StartsWith($"{accept}: reaches ", v, StringComparison.Ordinal),
+            v => Assert.StartsWith($"{reserve}: is a command handler method without an approved re-check", v, StringComparison.Ordinal));
     }
 
     // ---------- M47: exceptions ----------
