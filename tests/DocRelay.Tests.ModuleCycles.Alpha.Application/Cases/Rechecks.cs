@@ -380,6 +380,17 @@ namespace DocRelay.Tests.ModuleCycles.Alpha.Application.Cases
         }
     }
 
+    namespace AnswerWaitsDuringThePortCall
+    {
+        internal sealed class Handler(IMembership membership, IQuota quota) : ICommandHandler<Reserve, bool>
+        {
+            // The answer lies on the evaluation stack while the port is called for the second argument. Only then is it read.
+            public async Task<Result<bool>> HandleAsync(Reserve command, CancellationToken ct) => Both(await membership.RecheckAsync(ct), quota.ReleaseAsync(1, ct));
+
+            private static bool Both(bool allowed, Task released) => allowed && released.IsCompleted;
+        }
+    }
+
     namespace AnswerIsOnlyTheArgument
     {
         internal sealed class Handler(IMembership membership, IQuota quota) : ICommandHandler<Reserve, bool>

@@ -3,6 +3,7 @@ global using DocRelay.BuildingBlocks.Application.Idempotency;
 global using DocRelay.BuildingBlocks.Application.Jobs;
 global using DocRelay.BuildingBlocks.Application.Messaging;
 global using DocRelay.BuildingBlocks.Application.Results;
+global using DocRelay.BuildingBlocks.Application.Security;
 global using DocRelay.BuildingBlocks.Application.Transactions;
 global using DocRelay.BuildingBlocks.Infrastructure.Jobs;
 global using DocRelay.BuildingBlocks.Infrastructure.Messaging;

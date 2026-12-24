@@ -211,16 +211,7 @@ internal sealed class MethodFlow
             }
 
             var i = _body[n];
-            foreach (var handler in Handlers(i))
-            {
-                pending.Push((handler, places));
-            }
-
-            if (target(i))
-            {
-                found.Add(i);
-            }
-
+            Visit(i, places);
             if (AwaitShape.After(_method, n, recheck, _indexes) is { } passed)
             {
                 if (passed.Answer is { } answer)
@@ -272,9 +263,22 @@ internal sealed class MethodFlow
 
         return found;
 
+        void Visit(Instruction i, ImmutableSortedSet<string> places)
+        {
+            foreach (var handler in Handlers(i))
+            {
+                pending.Push((handler, places));
+            }
+
+            if (target(i))
+            {
+                found.Add(i);
+            }
+        }
+
         void Follow(int from, ImmutableSortedSet<string> places)
         {
-            var (reader, next, now) = Settle(from, places);
+            var (reader, next, now) = Settle(from, places, Visit);
             if (reader is null)
             {
                 pending.Push((next, now.Except(_writtenInFinally)));
@@ -288,9 +292,9 @@ internal sealed class MethodFlow
 
     /// <summary>
     /// Follows an answer from the evaluation stack in a straight line until an instruction reads it, or until it is gone. A branch, a comparison and a call read it. A copy to a local variable does
-    /// not. Put into a field of the source code, a property, a new object, an array or a reference, it is lost.
+    /// not. Put into a field of the source code, a property, a new object, an array or a reference, it is lost. <paramref name="passed"/> gets every instruction that the walk passes while the answer is still unread.
     /// </summary>
-    private (Instruction? Reader, int Next, ImmutableSortedSet<string> Places) Settle(int start, ImmutableSortedSet<string> places)
+    private (Instruction? Reader, int Next, ImmutableSortedSet<string> Places) Settle(int start, ImmutableSortedSet<string> places, Action<Instruction, ImmutableSortedSet<string>> passed)
     {
         var stack = new Stack<bool>([true]); // whether each value is the answer
         bool Pop() => stack.TryPop(out var answer) && answer;
@@ -302,6 +306,30 @@ internal sealed class MethodFlow
                 return (null, n, places);
             }
 
+            if (i is { Name: "call" or "callvirt" or "newobj", Member.Signature: { } signature })
+            {
+                var isNew = i.Name == "newobj";
+                var given = false;
+                for (var left = signature.ParameterTypes.Length + (signature.Header.IsInstance && !isNew ? 1 : 0); left > 0; left--)
+                {
+                    given |= Pop();
+                }
+
+                if (given && !isNew && !i.Member.Name.StartsWith("set_", StringComparison.Ordinal))
+                {
+                    return (i, n, places);
+                }
+
+                passed(i, places); // it runs while the answer still waits
+                if (isNew || signature.ReturnType.ToString() != "System.Void")
+                {
+                    stack.Push(false);
+                }
+
+                continue;
+            }
+
+            passed(i, places);
             if (IsNothing(i) || IsCopy(i))
             {
                 continue;
@@ -332,25 +360,6 @@ internal sealed class MethodFlow
             else if (i.Name == "ldfld")
             {
                 stack.Push(Pop() || (PlaceRead(i) is { } place && places.Contains(place)));
-            }
-            else if (i is { Name: "call" or "callvirt" or "newobj", Member.Signature: { } signature })
-            {
-                var isNew = i.Name == "newobj";
-                var given = false;
-                for (var left = signature.ParameterTypes.Length + (signature.Header.IsInstance && !isNew ? 1 : 0); left > 0; left--)
-                {
-                    given |= Pop();
-                }
-
-                if (given && !isNew && !i.Member.Name.StartsWith("set_", StringComparison.Ordinal))
-                {
-                    return (i, n, places);
-                }
-
-                if (isNew || signature.ReturnType.ToString() != "System.Void")
-                {
-                    stack.Push(false);
-                }
             }
             else
             {

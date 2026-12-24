@@ -186,6 +186,7 @@ public sealed class LockOrderTests(ModuleCycleFixture fixture, ProductionCode pr
     [InlineData("AnswerWrittenThroughAReference")]
     [InlineData("AnswerReadAfterThePortCall")]
     [InlineData("AnswerReadOnOneBranchOnly")]
+    [InlineData("AnswerWaitsDuringThePortCall")]
     public void M33_a_re_check_in_another_shape_or_without_a_reading_is_reported(string name) => AssertReported(name, $"{Unguarded} {ModuleCycleFixture.Recheck}");
 
     [Theory]
@@ -310,6 +311,19 @@ public sealed class LockOrderTests(ModuleCycleFixture fixture, ProductionCode pr
         AssertOnly("without exactly one exception", Check(solution, [], [], [exact, exact]));
         Assert.Contains(Check(fixture.With("HandlerWithoutAPort"), [], [], [exact]), static v => v.EndsWith("that nothing uses", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void M47_the_method_of_an_external_job_needs_an_exception_too()
+    {
+        var solution = fixture.With("OneExternalJob");
+        var record = Key(solution, "OneExternalJob.Job.RecordAsync");
+        Assert.Empty(Check(solution, [], [], [new(record, ModuleCycleFixture.ReleaseByKey, "it records what an external step has done")]));
+        AssertOnly("without exactly one exception", Check(solution, [], [], []));
+        AssertOnly("without exactly one exception", Check(solution, [], [], [new(Key(solution, "OneExternalJob.Job.PrepareAsync"), ModuleCycleFixture.ReleaseByKey, "the other method of the class")]));
+    }
+
+    [Fact]
+    public void M47_an_authorizer_and_an_event_handler_need_no_row() => Assert.Empty(Check(fixture.With("HandlersThatNeedNoRow"), [], [], []));
 
     [Theory]
     [InlineData("WithoutAnyRecheck", "Handler.HandleAsync", "is a command handler method without an approved re-check")]
@@ -455,10 +469,11 @@ public sealed class LockOrderTests(ModuleCycleFixture fixture, ProductionCode pr
         Assert.Empty(Check(solution, commands, rows, []));
     }
 
+    /// <summary>The expected reason is among the violations, and all of them name the case.</summary>
     private static void AssertOnly(string expected, IReadOnlyList<string> violations)
     {
-        Assert.NotEmpty(violations);
         Assert.Contains(violations, v => v.Contains(expected, StringComparison.Ordinal));
+        Assert.All(violations, static v => Assert.Contains(".Cases.", v, StringComparison.Ordinal));
     }
 
     /// <summary>The correct part with its entry, together with the rows of a case.</summary>

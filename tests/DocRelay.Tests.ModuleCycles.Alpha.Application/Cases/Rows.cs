@@ -119,6 +119,35 @@ namespace DocRelay.Tests.ModuleCycles.Alpha.Application.Cases
         }
     }
 
+    namespace OneExternalJob
+    {
+        internal sealed class Job(IQuota quota) : IExternalJobHandler
+        {
+            public Task<ExternalStepPreparation> PrepareAsync(ExternalJobContext job, CancellationToken ct) => Task.FromResult<ExternalStepPreparation>(null!);
+
+            public async Task<ExternalStepResult> RecordAsync(ExternalJobContext job, ExternalStepResult? result, CancellationToken ct)
+            {
+                await quota.ReleaseAsync("external", ct);
+                return result!;
+            }
+        }
+    }
+
+    namespace HandlersThatNeedNoRow
+    {
+        /// <summary>Correct: §2.6 does not bind an authorizer or an event handler.</summary>
+        internal sealed class Authorizer(IQuota quota) : IRequestAuthorizer<Reserve>
+        {
+            public async Task<AuthorizationDecision> AuthorizeAsync(Reserve request, ICurrentActor actor, CancellationToken ct) =>
+                (await quota.ReserveAsync(0, ct)).Used > 0 ? AuthorizationDecision.Allow() : AuthorizationDecision.Deny(Error.Forbidden);
+        }
+
+        internal sealed class Consumer(IQuota quota) : IIntegrationEventHandler<string>
+        {
+            public async Task<Result<bool>> HandleAsync(IntegrationEventContext context, string payload, CancellationToken ct) => (await quota.ReserveAsync(0, ct)).Used > 0;
+        }
+    }
+
     namespace JobAndCommandShareCode
     {
         internal sealed class Handler(IMembership membership, IQuota quota) : ICommandHandler<Reserve, bool>, IDatabaseJobHandler
