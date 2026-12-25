@@ -78,7 +78,8 @@ the structure of compiled code; it proves neither that an operation is authorize
 ADR amends ADR-012 §2 and SAD §03. **Amendment A1** (2026-12-23, N01) lets a port implementation schedule its own
 module's job through the insert-only `IJobScheduler`; `IOutbox` stays prohibited there. **Amendment A2** (2026-12-24,
 three additions 2026-12-25, ADR019-T01) makes the rules precise for their enforcement; its A2.7 lists what every
-registering story has to prove itself.
+registering story has to prove itself. The checks do not enforce A2.4 completely: three gaps (FU-ADR019-1 to
+FU-ADR019-3) are resolved before the first registration is accepted (owner, 2026-12-25).
 
 ADR-022 (**Accepted** by the owner 2026-12-18, T03) records the publish-only template metadata precondition
 (`X-Template-If-Match`) required by owner decision OD-T03-1, its idempotency binding and the compatibility exception
