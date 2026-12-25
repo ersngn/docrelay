@@ -1,4 +1,5 @@
 using System.Reflection;
+using DocRelay.ArchitectureTests.ModuleRules;
 using DocRelay.BuildingBlocks.Application.Jobs;
 
 namespace DocRelay.ArchitectureTests;
@@ -6,9 +7,9 @@ namespace DocRelay.ArchitectureTests;
 /// <summary>
 /// ADR-019 Amendment A1 (N01 design Appendix A.2, matrix T35): a module schedules only its own jobs. A declaration
 /// (<see cref="ModuleJobType"/>) is never visible outside its module, and no other DocRelay assembly uses the type that holds it.
-/// ADR019-T01 takes this check over. The fixtures below are the negative controls.
+/// ADR019-T01 took this check over (ARCH-C9). The fixtures below and the cases in <c>JobTypes.cs</c> are the negative controls.
 /// </summary>
-public sealed class ModuleJobTypeOwnershipTests
+public sealed class ModuleJobTypeOwnershipTests(ModuleCycleFixture fixture, ProductionCode production)
 {
     private const BindingFlags All = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly;
 
@@ -51,6 +52,56 @@ public sealed class ModuleJobTypeOwnershipTests
         Assert.NotEmpty(users);
         Assert.All(users, static u => Assert.Equal(Module(u.Field.DeclaringType!.Assembly.GetName().Name!), Module(u.User)));
     }
+
+    /// <summary>
+    /// Every place in a module that makes a job type is the initializer of a pinned declaration (ADR019-T01, matrix row M38). A job type that a method makes would escape the other tests, which look for static fields.
+    /// </summary>
+    [Fact]
+    public void Every_place_that_makes_a_job_type_is_a_pinned_declaration() =>
+        Assert.Equal(["DocRelay.Automation.Application.Invitations.NotificationJobs.ExpireNotification", "DocRelay.Automation.Application.Invitations.NotificationJobs.SendInvitation"], MakersOfJobTypes(production.Solution));
+
+    [Theory]
+    [InlineData("JobTypeMadeInAMethod", "Jobs+<GoAsync>d__0.MoveNext()")]
+    [InlineData("JobTypeHandedOut", "Jobs.get_Release()")]
+    [InlineData("JobTypeOfAnotherModule", "Jobs.Expire")]
+    public void Another_place_that_makes_a_job_type_is_found(string name, string place) =>
+        Assert.Equal([$"{ModuleCycleFixture.AlphaApplication}.AlphaJobs.Release", $"{ModuleCycleFixture.AlphaApplication}.Cases.{name}.{place}"], MakersOfJobTypes(fixture.With(name)));
+
+    /// <summary>
+    /// The same comparison as in <see cref="Each_declaration_is_used_by_its_own_module_only"/>, on the compiled model, so that it can have a faulty case (M38):
+    /// a method of Beta that names the declaration of Alpha.
+    /// </summary>
+    [Fact]
+    public void A_declaration_that_another_module_uses_is_found()
+    {
+        Assert.Empty(UsersInAnotherModule(production.Solution));
+        Assert.Empty(UsersInAnotherModule(fixture.With("JobTypeUsed")));
+
+        var changed = fixture.Changed(static assemblies =>
+        {
+            var use = assemblies.SelectMany(static a => a.Types).Single(static t => ModuleCycleFixture.CaseOf(t) == "JobTypeUsed").Methods.SelectMany(static m => m.Body).Single(static i => i.Name == "ldsfld");
+            assemblies.Single(static a => a.Name == ModuleCycleFixture.BetaApplication).Types.Single(static t => t.Name == "Quota").Methods.Single(static m => m.Name == "ReserveAsync").Body.Add(use);
+        }, "JobTypeUsed");
+        Assert.Equal([$"{ModuleCycleFixture.BetaApplication}.Quota.ReserveAsync names {ModuleCycleFixture.AlphaApplication}.AlphaJobs.Release"], UsersInAnotherModule(changed));
+    }
+
+    private static List<string> UsersInAnotherModule(CompiledSolution solution) =>
+    [
+        .. from method in solution.Types.SelectMany(static t => t.Methods)
+           from field in method.Body.Select(static i => i.Member).OfType<MemberUse>().Where(static m => m.Signature is null)
+           where solution.Catalog.Read(field.DeclaringType.Id) is { } holder && solution.ModuleOf(holder) != solution.ModuleOf(method.Type)
+               && holder.Fields.Any(f => f.Name == field.Name && f.Type.Id == TypeId.Of(typeof(ModuleJobType)))
+           select $"{method} names {field.Key}",
+    ];
+
+    /// <summary>The static field that a class initializer fills, or the method if it is anything else.</summary>
+    private static List<string> MakersOfJobTypes(CompiledSolution solution) =>
+    [
+        .. (from method in solution.Types.Where(t => solution.ModuleOf(t) is not null).SelectMany(static t => t.Methods)
+            from index in Enumerable.Range(0, method.Body.Count)
+            where method.Body[index] is { Name: "newobj", Member: { } made } && made.DeclaringType.Id == TypeId.Of(typeof(ModuleJobType))
+            select method.Name == ".cctor" && method.Body[index + 1] is { Name: "stsfld", Member: { } field } ? $"{field.Owner}.{field.Name}" : $"{method}()").Order(StringComparer.Ordinal),
+    ];
 
     /// <summary><c>internal</c> protects a declaration only while no assembly opens its internals to another module or to a host.</summary>
     [Fact]

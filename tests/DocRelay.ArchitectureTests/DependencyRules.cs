@@ -84,7 +84,13 @@ public static class DependencyRules
         return new(ProjectKind.Unknown);
     }
 
-    public static IReadOnlyList<string> FindViolations(IReadOnlyCollection<ProjectInfo> projects)
+    /// <summary>Module cycles are reported against the registry (ADR-019 §2.2), which is empty: every cycle fails.</summary>
+    public static IReadOnlyList<string> FindViolations(IReadOnlyCollection<ProjectInfo> projects) => FindViolations(projects, ModuleCycleRegistry.Entries);
+
+    /// <summary>
+    /// The same against other entries. A cycle inside the members of an entry is left to ARCH-C2, which compares the entry with the project files and the compiled code in both directions.
+    /// </summary>
+    internal static IReadOnlyList<string> FindViolations(IReadOnlyCollection<ProjectInfo> projects, IReadOnlyList<ModuleCycle> registry)
     {
         var violations = new List<string>();
 
@@ -108,7 +114,7 @@ public static class DependencyRules
             violations.AddRange(CheckFrameworkIndependence(project, source));
         }
 
-        violations.AddRange(FindModuleCycles(projects));
+        violations.AddRange(FindModuleCycles(projects).Where(cycle => !registry.Any(e => cycle.Split(": ")[1].Split(" -> ").All(e.Members.Contains))));
         return violations;
     }
 

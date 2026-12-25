@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using DocRelay.Audit.Contracts;
 using DocRelay.BuildingBlocks.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -12,7 +13,7 @@ namespace DocRelay.Audit.Infrastructure.Persistence;
 /// </summary>
 internal sealed class ActivityQuery(AuditDbContext db) : IActivityQuery
 {
-    public async Task<IReadOnlyList<ActivityRow>> ListAsync(ActivityFilter filter, ActivityPosition? after, int take, CancellationToken cancellationToken)
+    public async Task<ImmutableArray<ActivityRow>> ListAsync(ActivityFilter filter, ActivityPosition? after, int take, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(filter);
         ArgumentOutOfRangeException.ThrowIfLessThan(take, 1);
@@ -49,6 +50,6 @@ internal sealed class ActivityQuery(AuditDbContext db) : IActivityQuery
             .Select(static e => new ActivityRow(e.Id, e.ActorType, e.ActorId, e.ActionCode, e.ResourceType, e.ResourceId, e.OccurredAt,
                 e.Outcome, e.ReasonCode, e.CorrelationId))
             .ToListAsync(ct), cancellationToken).ConfigureAwait(false);
-        return rows;
+        return [.. rows];
     }
 }

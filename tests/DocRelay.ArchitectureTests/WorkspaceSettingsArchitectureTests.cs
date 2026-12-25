@@ -13,8 +13,8 @@ public sealed class WorkspaceSettingsArchitectureTests
     private static readonly string[] SettingsWords = ["Settings", "TimeZone", "Locale", "AccessPolicy", "Reminder", "Retention"];
 
     /// <summary>
-    /// ADR-023 decision 2 (OD-W02-2): Workspaces never references Automation. N02's validation port is declared in
-    /// Workspaces.Contracts and implemented by Automation (dependency inversion), so no module cycle can form.
+    /// ADR-023 decision 2 (OD-W02-2): Workspaces never references Automation. Where N02's validation port is declared and
+    /// implemented is open: ADR-019 §2.5.1 lets only the declaring module implement it (ADR019-T01 OD-4).
     /// </summary>
     [Fact]
     public void ARC_W_workspaces_never_references_automation()

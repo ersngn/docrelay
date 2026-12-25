@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    ADR019-T01 fixtures (design §4.8), TEST-ONLY: the code of the made-up module Alpha, which uses the Contracts of Beta. See DocRelay.Tests.ModuleCycles.Alpha.Contracts. It also holds what a real module has in
+    Infrastructure (job handlers, contexts, registration), so it references BuildingBlocks.Infrastructure.
+  -->
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <IsTestProject>false</IsTestProject>
+    <!-- The cases are faulty on purpose: no analyzers, and no warnings about code that is never run. -->
+    <AnalysisMode>None</AnalysisMode>
+    <NoWarn>$(NoWarn);CS0067;CS0162;CS0169;CS0219;CS0414;CS0649;CS1998;CS4014;CS8618;CS8892;CS9113;CS9124</NoWarn>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Remove="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../DocRelay.Tests.ModuleCycles.Alpha.Contracts/DocRelay.Tests.ModuleCycles.Alpha.Contracts.csproj" />
+    <ProjectReference Include="../DocRelay.Tests.ModuleCycles.Beta.Contracts/DocRelay.Tests.ModuleCycles.Beta.Contracts.csproj" />
+    <ProjectReference Include="../../src/BuildingBlocks/Infrastructure/DocRelay.BuildingBlocks.Infrastructure.csproj" />
+  </ItemGroup>
+
+</Project>

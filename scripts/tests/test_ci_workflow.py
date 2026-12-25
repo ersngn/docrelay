@@ -176,6 +176,16 @@ class WorkflowTestPreservationTests(unittest.TestCase):
         self.assertIn("pnpm --filter @docrelay/portal exec playwright install chromium", JOBS["backend"])
         self.assertIn("if: ${{ !cancelled() && steps.build.outcome == 'success' }}", JOBS["backend"])
 
+    def test_the_architecture_tests_also_run_in_debug_under_the_condition_of_the_test_step(self):
+        # ADR019-T01 (OD-6, matrix row M46): one step per configuration; neither hides the other or may fail silently.
+        steps = re.split(r"^      - ", JOBS["backend"], flags=re.M)
+        for command in ('dotnet test --solution DocRelay.slnx -c Release --no-build --filter-not-trait "Category=RemoteAws"',
+                        "dotnet test --project tests/DocRelay.ArchitectureTests -c Debug --no-restore"):
+            found = [step for step in steps if f"        run: {command}\n" in step]
+            self.assertEqual(1, len(found), command)
+            self.assertIn("        if: ${{ !cancelled() && steps.build.outcome == 'success' }}\n", found[0], command)
+            self.assertNotIn("continue-on-error", found[0], command)
+
     def test_every_existing_check_is_still_present(self):
         for step in ("python3 scripts/check_repo_hygiene.py", "python3 -m unittest discover -s scripts/tests -p 'test_*.py'",
                      "python3 scripts/backlog.py validate", "python3 scripts/check_dependency_plan.py",

@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+
 namespace DocRelay.Audit.Contracts;
 
 /// <summary>
@@ -9,7 +11,7 @@ namespace DocRelay.Audit.Contracts;
 public interface IActivityQuery
 {
     /// <summary>At most <paramref name="take"/> rows matching <paramref name="filter"/>, strictly after <paramref name="after"/>.</summary>
-    Task<IReadOnlyList<ActivityRow>> ListAsync(ActivityFilter filter, ActivityPosition? after, int take, CancellationToken cancellationToken);
+    Task<ImmutableArray<ActivityRow>> ListAsync(ActivityFilter filter, ActivityPosition? after, int take, CancellationToken cancellationToken);
 }
 
 /// <summary>Validated filters: exact resource id and action, and the half-open occurrence range [<see cref="From"/>, <see cref="To"/>).</summary>

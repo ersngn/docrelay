@@ -1,0 +1,14 @@
+global using DocRelay.BuildingBlocks.Application.Cqrs;
+global using DocRelay.BuildingBlocks.Application.Idempotency;
+global using DocRelay.BuildingBlocks.Application.Jobs;
+global using DocRelay.BuildingBlocks.Application.Messaging;
+global using DocRelay.BuildingBlocks.Application.Results;
+global using DocRelay.BuildingBlocks.Application.Security;
+global using DocRelay.BuildingBlocks.Application.Transactions;
+global using DocRelay.BuildingBlocks.Infrastructure.Jobs;
+global using DocRelay.BuildingBlocks.Infrastructure.Messaging;
+global using DocRelay.BuildingBlocks.Infrastructure.Persistence;
+global using DocRelay.Tests.ModuleCycles.Alpha.Contracts;
+global using DocRelay.Tests.ModuleCycles.Beta.Contracts;
+global using Microsoft.EntityFrameworkCore;
+global using Microsoft.Extensions.DependencyInjection;

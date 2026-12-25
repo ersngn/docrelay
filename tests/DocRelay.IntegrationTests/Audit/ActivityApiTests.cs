@@ -221,6 +221,42 @@ public sealed class ActivityApiTests(PostgresFixture fixture) : IAsyncLifetime
     }
 
     /// <summary>
+    /// ADR019-T01 M43: the edges of a page, which the count of the rows from the port decides. No row, exactly one page, one row more, and the page after it.
+    /// </summary>
+    [Fact]
+    public async Task M43_only_a_page_with_a_row_behind_it_has_a_cursor()
+    {
+        const string query = "?limit=2&action=workspace.updated";
+        var start = new DateTimeOffset(2026, 12, 3, 9, 0, 0, TimeSpan.Zero);
+        await AssertLastPageAsync(query);
+
+        var recorded = await RecordAsync(2, start);
+        await AssertLastPageAsync(query, recorded[1], recorded[0]);
+
+        var newest = (await RecordAsync(1, start.AddHours(1)))[0];
+        var (items, cursor) = await PageAsync(query);
+        Assert.Equal([newest, recorded[1]], items);
+        Assert.NotNull(cursor);
+        await AssertLastPageAsync($"{query}&cursor={Uri.EscapeDataString(cursor)}", recorded[0]);
+
+        async Task AssertLastPageAsync(string page, params Guid[] expected)
+        {
+            var (found, next) = await PageAsync(page);
+            Assert.Equal(expected, found);
+            Assert.Null(next);
+        }
+
+        async Task<(List<Guid> Items, string? Cursor)> PageAsync(string page)
+        {
+            using var response = await _kit.ListAsync(_kit.Owner.Browser, page);
+            var json = await JsonAsync(response);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            return ([.. json.GetProperty("items").EnumerateArray().Select(static i => i.GetProperty("id").GetGuid())],
+                json.TryGetProperty("nextCursor", out var next) && next.ValueKind == JsonValueKind.String ? next.GetString() : null);
+        }
+    }
+
+    /// <summary>
     /// RD-5 and the response half of RX-1: workspace A's resource id queried in B is an empty page of the same shape; every item
     /// carries exactly the <c>AuditView</c> fields (<c>reasonCode</c> only when set), the stored source and correlation ids are the
     /// row's, and nothing else is serialized.

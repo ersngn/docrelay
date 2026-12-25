@@ -26,7 +26,7 @@ saves runner time by **not running irrelevant scopes**. It never reduces the tes
 | `classify` (Change classification) | — | always |
 | `hygiene` (repository hygiene and backlog scripts) | always on | every run except visual-candidate rendering |
 | `contract` (OpenAPI breaking-change check) | `contract` | the contract is selected |
-| `backend` (.NET build, unit, architecture, integration; D01 offline browser regression) | `backend` | the backend is selected |
+| `backend` (.NET build, unit, architecture, integration; the architecture tests once more in Debug; D01 offline browser regression) | `backend` | the backend is selected |
 | `frontend`, `marketing-e2e`, `portal-e2e`, `identity-e2e`, `ui-components` | `frontend` | the frontend is selected (`ui-components` also for candidates) |
 | `gate` (`CI gate`) | — | always, after every other job; check name per §4 and §6 |
 
@@ -203,7 +203,7 @@ A backend-only PR that becomes ready does **not** render the visual matrix.
 
 | Scope | What runs |
 |---|---|
-| Backend | the full `dotnet test` of the solution: real PostgreSQL with restricted roles, RLS, tenant isolation, transactions and concurrency, Identity, outbox, inbox, jobs, idempotency, architecture and offline storage tests; the D01 offline browser regression. `RemoteAws` stays excluded and operator-gated |
+| Backend | the full `dotnet test` of the solution: real PostgreSQL with restricted roles, RLS, tenant isolation, transactions and concurrency, Identity, outbox, inbox, jobs, idempotency, architecture and offline storage tests; the architecture tests once more in Debug, because the module rules read compiled code (ADR019-T01); the D01 offline browser regression. `RemoteAws` stays excluded and operator-gated |
 | Frontend | `pnpm verify` (lint, typecheck, build, unit tests, including `api-types` and design-token drift); marketing and portal E2E; Storybook story tests with axe; the visual preflight and tiers |
 | Contract | pinned, checksum-verified oasdiff; the narrow exception matching (CR-I01-05 semantics); negative controls C1–C7 |
 

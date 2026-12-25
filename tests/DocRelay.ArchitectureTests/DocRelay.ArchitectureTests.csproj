@@ -11,4 +11,12 @@
     <ProjectReference Include="../../src/Hosts/DocRelay.Migrator/DocRelay.Migrator.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Fixtures that the tests read by path, from the output of their own project: built with this one, never copied beside it. -->
+    <ProjectReference Include="../DocRelay.Tests.ModuleCycles.Alpha.Application/DocRelay.Tests.ModuleCycles.Alpha.Application.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../DocRelay.Tests.ModuleCycles.Beta.Application/DocRelay.Tests.ModuleCycles.Beta.Application.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../DocRelay.Tests.RequirementConsumer.Endpoints/DocRelay.Tests.RequirementConsumer.Endpoints.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../DocRelay.Tests.RequirementConsumer.Infrastructure/DocRelay.Tests.RequirementConsumer.Infrastructure.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
 </Project>

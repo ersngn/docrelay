@@ -1,7 +1,14 @@
 using System.Linq.Expressions;
 using System.Reflection;
+using DocRelay.ArchitectureTests.ModuleRules;
 using DocRelay.Automation.Contracts;
+using DocRelay.BuildingBlocks.Application.Jobs;
 using DocRelay.BuildingBlocks.Application.Messaging;
+using DocRelay.BuildingBlocks.Application.Results;
+using DocRelay.BuildingBlocks.Application.Security;
+using DocRelay.BuildingBlocks.Application.Tenancy;
+using DocRelay.BuildingBlocks.Application.Transactions;
+using DocRelay.BuildingBlocks.Infrastructure.Persistence;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace DocRelay.ArchitectureTests;
@@ -10,24 +17,37 @@ namespace DocRelay.ArchitectureTests;
 /// N01 guardrails (design §4.2, §4.4, §4.5, §4.8; INV-10, matrix T26): the invitation port obeys the port and Contracts rules of ADR-019, each host registers its own side only, the two sides of the
 /// payload share no type that could turn one into the other, and one place builds recipient links.
 /// </summary>
-public sealed class InvitationPortArchitectureTests
+public sealed class InvitationPortArchitectureTests(ProductionCode production)
 {
     private const BindingFlags All = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly;
 
     private static readonly List<Assembly> Assemblies = IlCalls.DocRelayAssemblies();
 
+    /// <summary>
+    /// N01's design is narrower for this port than ADR-019: 22 BuildingBlocks types instead of 30, nothing of another module, and no static field of an interface type.
+    /// </summary>
+    private static readonly PortLimits Limits = new()
+    {
+        Allowed = new[]
+        {
+            typeof(Result<>), typeof(Error), typeof(FieldError), typeof(ErrorCodes), typeof(FieldErrorCodes), typeof(ITenantUnitOfWork), typeof(TransactionOutcome), typeof(TransactionOutcome<>), typeof(TenantTransactionExtensions),
+            typeof(IWorkspaceScope), typeof(ICurrentActor), typeof(ActorAudience), typeof(ModuleDbContext), typeof(ModuleDbContextOptions), typeof(TenantDbContext), typeof(ITenantRow), typeof(TenantSql), typeof(DatabaseRoles),
+            typeof(IJobScheduler), typeof(ModuleJobType), typeof(JobLane), typeof(ExternalOutcomePolicy),
+        }.Select(TypeId.Of).ToHashSet(),
+        IsClosedToModules = true,
+    };
+
     private static Type Automation(string name) => Assemblies.Where(static a => a.GetName().Name!.StartsWith("DocRelay.Automation.", StringComparison.Ordinal)).SelectMany(static a => a.GetTypes())
         .Single(t => t.FullName!.StartsWith("DocRelay.Automation.", StringComparison.Ordinal) && t.Name == name);
 
-    private static bool InAutomation(Type type) => type.Assembly.GetName().Name!.StartsWith("DocRelay.Automation.", StringComparison.Ordinal);
+    private TypeModel Compiled(string name) => production.Solution.TypesOf("Automation").Single(t => t.Name == name);
 
     // ---------- T26: the closure of the port implementation ----------
 
     [Fact]
     public void T26_the_port_implementation_reaches_nothing_that_could_call_back_or_locate_a_service()
     {
-        var port = Automation("InvitationNotifications");
-        var closure = PortClosure.Of(port, InAutomation).Select(static t => t.Name).ToHashSet(StringComparer.Ordinal);
+        var closure = PortRules.Closure(production.Solution, Compiled("InvitationNotifications")).Select(static t => t.Name).ToHashSet(StringComparer.Ordinal);
 
         // The closure is the real one: the encryption, the store and the context are in it; the Worker's side is not.
         Assert.Superset(new HashSet<string>(StringComparer.Ordinal) { "InvitationNotifications", "InvitationPayloadProtector", "NotificationQueueStore", "AutomationDbContext", "NotificationJobs", "InvitationRules" }, closure);
@@ -36,8 +56,22 @@ public sealed class InvitationPortArchitectureTests
             Assert.DoesNotContain(other, closure);
         }
 
-        Assert.Empty(PortClosure.Violations(port, InAutomation));
-        Assert.Empty(PortClosure.Violations(Automation("UnavailableInvitationNotifications"), InAutomation));
+        Assert.Equal(22, Limits.Allowed.Count);
+        Assert.Empty(PortRules.Violations(production.Solution, Compiled("InvitationNotifications"), Limits));
+        Assert.Empty(PortRules.Violations(production.Solution, Compiled("UnavailableInvitationNotifications"), Limits));
+    }
+
+    /// <summary>The narrower limits are the ones that count: with them, a type of another module, a type of the wider list and a static set are refused.</summary>
+    [Fact]
+    public void The_limits_of_this_port_are_narrower_than_the_general_ones()
+    {
+        var others = PortRules.Implementations(production.Solution).Where(i => production.Solution.ModuleOf(i) != "Automation").SelectMany(i => PortRules.Violations(production.Solution, i, Limits)).ToList();
+        Assert.Contains(others, static v => v.EndsWith("references DocRelay.BuildingBlocks.Application.Transactions.IControlPlaneTransaction", StringComparison.Ordinal));
+        Assert.Contains(others, static v => v.Contains("is a static holder of IReadOnly", StringComparison.Ordinal));
+
+        var billing = production.Solution.Types.Single(static t => t.Name == "TrialProvisioningHandler"); // no port, but it names one of Workspaces
+        Assert.Contains(PortRules.Violations(production.Solution, billing, Limits), static v => v.Contains("references DocRelay.Workspaces.Contracts.", StringComparison.Ordinal));
+        Assert.DoesNotContain(PortRules.Violations(production.Solution, billing, new PortLimits()), static v => v.Contains("references DocRelay.Workspaces.Contracts.", StringComparison.Ordinal));
     }
 
     /// <summary>The negative controls: each forbidden way out is found, also inside a lambda, behind an interface and in a static field.</summary>
@@ -54,9 +88,20 @@ public sealed class InvitationPortArchitectureTests
     [InlineData(typeof(UsesAnOpenClass), "LocatesInAnOverride locates services (IServiceProvider)")]
     [InlineData(typeof(UsesAnOpenClass), "LocatesInAnInterceptor locates services (IServiceProvider)")] // no type names it; EF runs it around every statement
     [InlineData(typeof(UsesAnOpenClass), "LocatesInAnOptionsCheck locates services (IServiceProvider)")]
-    public void T26_a_forbidden_way_out_is_reported(Type fixture, string expected) =>
-        Assert.Contains(PortClosure.Violations(fixture, static t => t.Assembly == typeof(LocatesAService).Assembly && t.Namespace == typeof(LocatesAService).Namespace),
+    // The seven shapes that the reviews of ADR019-T01 added (its design §4.7).
+    [InlineData(typeof(HoldsATimerCallback), "HoldsATimerCallback.Held is a static holder of TimerCallback")]
+    [InlineData(typeof(HoldsAnEventHandler), "HoldsAnEventHandler.Held is a static holder of EventHandler`1")]
+    [InlineData(typeof(HoldsAConverter), "HoldsAConverter.Held is a static holder of Converter`2")]
+    [InlineData(typeof(HoldsAnyDelegate), "HoldsAnyDelegate.Held is a static holder of Delegate")]
+    [InlineData(typeof(HoldsAVolatileCallback), "HoldsAVolatileCallback.Held is a static holder of Action")]
+    [InlineData(typeof(UsesAnOpenClass), "LocatesInAnOptionsBase locates services (IServiceProvider)")]
+    [InlineData(typeof(UsesANestedType), "HoldsAroundANestedType.Held is a static holder of Action")]
+    public void T26_a_forbidden_way_out_is_reported(Type fixture, string expected)
+    {
+        var solution = production.SolutionWithTests;
+        Assert.Contains(PortRules.Violations(solution, solution.Catalog.Read(TypeId.Of(fixture))!, Limits, static t => t.FullName.StartsWith(typeof(InvitationPortArchitectureTests).FullName + "+", StringComparison.Ordinal)),
             v => v.Contains(expected, StringComparison.Ordinal));
+    }
 
     // ---------- ADR-019 §2.4: the Contracts assembly ----------
 
@@ -89,7 +134,7 @@ public sealed class InvitationPortArchitectureTests
         Assert.Equal(["DocRelay.Worker"], Callers("AddInvitationDelivery"));
 
         // Registered by type: no factory of the module's API side ever sees the service provider (§2.5.2).
-        Assert.DoesNotContain(PortClosure.Violations(Automation("InvitationNotificationsServiceCollectionExtensions"), InAutomation), static v => v.Contains("locates services", StringComparison.Ordinal));
+        Assert.DoesNotContain(PortRules.Closure(production.Solution, Compiled("InvitationNotificationsServiceCollectionExtensions")).SelectMany(static t => t.Mentions), static m => PortRules.IsN01Locator(m.Type));
         Assert.Empty(IlCalls.Unresolved);
     }
 
@@ -203,5 +248,49 @@ public sealed class InvitationPortArchitectureTests
     {
         public Microsoft.Extensions.Options.ValidateOptionsResult Validate(string? name, object options) =>
             services.GetService(typeof(string)) is null ? Microsoft.Extensions.Options.ValidateOptionsResult.Skip : Microsoft.Extensions.Options.ValidateOptionsResult.Success;
+    }
+
+#pragma warning disable CS0649 // the fields themselves are the findings
+    private static class HoldsATimerCallback
+    {
+        public static TimerCallback? Held;
+    }
+
+    private static class HoldsAnEventHandler
+    {
+        public static EventHandler<EventArgs>? Held;
+    }
+
+    private static class HoldsAConverter
+    {
+        public static Converter<int, int>? Held;
+    }
+
+    private static class HoldsAnyDelegate
+    {
+        public static Delegate? Held;
+    }
+
+    private static class HoldsAVolatileCallback
+    {
+        public static volatile Action? Held;
+    }
+
+    private static class HoldsAroundANestedType
+    {
+        public static Action? Held;
+
+        public sealed class Inner;
+    }
+#pragma warning restore CS0649
+
+    private static class UsesANestedType
+    {
+        public static object Queue() => new HoldsAroundANestedType.Inner();
+    }
+
+    private sealed class LocatesInAnOptionsBase(IServiceProvider services) : Microsoft.Extensions.Options.ValidateOptions<object>(null, static _ => true, "no")
+    {
+        public object? Queue() => services.GetService(typeof(string));
     }
 }

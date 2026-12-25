@@ -191,6 +191,11 @@ jobs:
         # Runs even if the D01 regression above failed, so one failure never hides the .NET results.
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: dotnet test --solution DocRelay.slnx -c Release --no-build --filter-not-trait "Category=RemoteAws"
+      # The module rules of ADR-019 read compiled code, and the compiler writes other code in Debug (ADR019-T01, OD-6).
+      # The condition is the one of the Test step, so one failure never hides the other.
+      - name: Architecture tests in Debug
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: dotnet test --project tests/DocRelay.ArchitectureTests -c Debug --no-restore
 
   frontend:
     name: Frontend lint, typecheck, build and tests
