@@ -4,7 +4,7 @@
 - **Amendment A1 (scheduling a module's own job from a port):** approved by the owner on 2026-12-23 with the N01 design
   (revision 4, `549b4ed`); see its section at the end. It amends §2.5.3 (2) and §2.5.4.
 - **Amendment A2 (enforcement as built):** approved by the owner on 2026-12-24 with the ADR019-T01 design (revision 3,
-  `a0ebb57`); see the last section. It amends §2.4, §2.5.2 to §2.5.4, §2.6, §3 and §5, and wins over them where they differ.
+  `a0ebb57`), and three additions to it on 2026-12-25; see the last section. It amends §2.4, §2.5.2 to §2.5.4, §2.6, §3 and §5, and wins over them where they differ.
 - **Date:** 2026-12-19. **Owner:** product/engineering owner. **Decision:** OD-6 (`docs/evidence/ENT-00.md` §13 OD-6 row,
   §19); gate `GATE-OD6`. **Risk:** HIGH (loosens an enforced architecture rule).
 - **Direction:** the owner's preferred option (a) in a narrowly constrained form, not a blanket Contracts-cycle exception
@@ -427,6 +427,10 @@ gaps → genuine-override check, namespace-qualified synthesized types, nested `
 ## Amendment A2 — Enforcement as built (owner-approved 2026-12-24, ADR019-T01)
 
 - **Status:** approved with the ADR019-T01 design (`docs/evidence/ADR019-T01.md` revision 3 at `a0ebb57`, OD-1 to OD-7), as proposed there in Appendix A. A2.7 is mandatory for every registering story, beside the interleaving tests of §2.6.
+- **Three additions, approved word for word on 2026-12-25** with PR #113 at `85a645d` (implementation decisions I10 to I14, evidence §13.3): the last two sentences of A2.3, the last two of A2.4 (a), and in A2.4 (b) the sentence on a call of own code.
+  The tests do not enforce the additions to A2.4 completely. The two open cases, and how the tests read the additions, stand in §14.3 of the evidence.
+- **Binding prerequisite of the first registration (owner, 2026-12-25).** FU-ADR019-1, FU-ADR019-2 and FU-ADR019-3 (evidence §14.3) are resolved before the first entry of the registry is accepted, with regression tests and negative controls in Release and
+  Debug. Correcting the checks is preferred to weakening this ADR. A2.7 and the proofs on PostgreSQL stay as they are. Until an explicitly approved registration the registry stays empty.
 - **What the tests are not:** they check the structure of compiled code. They prove neither that an operation is authorized nor that no deadlock can occur (design §7).
 
 It registers no component. It is stricter or more precise than the text it amends, with one narrowing, A2.4 (d).
@@ -438,13 +442,14 @@ It registers no component. It is stricter or more precise than the text it amend
   and names a closure type is a factory and fails.
 - **A2.3 Contracts (§2.4; stricter).** ARCH-C7 runs on every Contracts assembly permanently. An interface type is also forbidden as the direct result of a member, except for the static members that (1)
   allows. `<Module>` is not a type in the sense of this section while it declares no member.
+  A Contracts assembly declares no type parameter, because one can stand for a delegate or an interface. Its interfaces inherit from no interface outside it, because a call of such a member names no port.
 - **A2.4 Lock order (§2.6; stricter, with one narrowing).**
   - (a) **Place.** In the modules of a component, the hosts and BuildingBlocks, an instruction that names a member of another member's port, apart from a re-check of (c), stands only in a handler class of a member: sealed, not generic, derived directly from `object`, and without an interface that is not a handler
     interface. There it stands in a handler method, or in private code that the handler methods of the class use, and runs when it is called: no iterator and no own async
-    method builder.
+    method builder. For a method that it is not approved for, a re-check of (c) is a port call like any other. `async void` fails like an own async method builder.
   - (b) **Order.** In a command handler method, which implements a member of `ICommandHandler<,>` or `IIdempotentHandler<,>`, every path from its start passes an approved re-check, and reads its answer, before a port call. The re-check counts only if its
     task is returned directly or awaited directly, in the same `try`. The answer stays in a local variable; put into a field, a property or a new object it is lost. Read means that a branch, a comparison or a call uses the answer or one of its
-    members. What cannot be followed counts as unguarded.
+    members. A call of own code that reaches a port does not read the answer that it gets. What cannot be followed counts as unguarded.
   - (c) **Re-checks** are a closed list in the test code: `IWorkspaceMembershipGuard.RevalidateWriteAsync` and, inside Workspaces, `IWorkspaceStore.LockMembershipAsync`. The entry approves re-checks per command handler method; every path needs one of
     them, and no other counts. A re-check that is not about the membership also names the only handler methods it is approved for, and that also holds for own methods that lead to it. Every re-check on the list refuses to run without
     an active unit of work. An own method may stand for a re-check if it returns an answer, cannot be overridden, and each of its normal ends

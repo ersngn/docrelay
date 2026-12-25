@@ -407,7 +407,7 @@ Where this standard and an accepted ADR disagree, the ADR wins, and the conflict
 | Module cycles only as an exact registry entry (none today); every assembly is read | `ModuleGraphTests` (ARCH-C1, C2, C6, C8) |
 | Who implements a port, and what an implementation may name | `PortRulesTests` (ARCH-C5) |
 | What a Contracts assembly may hold | `ContractsRulesTests` (ARCH-C7) |
-| Inside a registered cycle: allowed types, events, and a membership re-check before a port call. Structure only: authorization and deadlocks are proven by the registering story (ADR-019 A2.7) | `EdgeRulesTests`, `LockOrderTests` (ARCH-C3, C4, C6) |
+| Inside a registered cycle: allowed types, events, and a membership re-check before a port call. Structure only: authorization and deadlocks are proven by the registering story (ADR-019 A2.7). Not complete: FU-ADR019-1 to FU-ADR019-3 are resolved before the first registration (`docs/evidence/ADR019-T01.md` §14.3) | `EdgeRulesTests`, `LockOrderTests` (ARCH-C3, C4, C6) |
 | A module schedules only its own jobs | `ModuleJobTypeOwnershipTests` (ARCH-C9, ADR-019 Amendment A1) |
 | No framework or persistence types in Domain/Application signatures | `BackendStandardsTests.Domain_and_application_types_carry_no_persistence_or_framework_types_in_their_signatures` |
 | Handlers in a module's Application layer (explicit F04 baseline) | `BackendStandardsTests.Use_case_handlers_live_in_their_module_application_layer` |
