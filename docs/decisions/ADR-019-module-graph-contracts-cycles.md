@@ -428,7 +428,7 @@ gaps → genuine-override check, namespace-qualified synthesized types, nested `
 
 - **Status:** approved with the ADR019-T01 design (`docs/evidence/ADR019-T01.md` revision 3 at `a0ebb57`, OD-1 to OD-7), as proposed there in Appendix A. A2.7 is mandatory for every registering story, beside the interleaving tests of §2.6.
 - **Three additions, approved word for word on 2026-12-25** with PR #113 at `85a645d` (implementation decisions I10 to I14, evidence §13.3): the last two sentences of A2.3, the last two of A2.4 (a), and in A2.4 (b) the sentence on a call of own code.
-  How the tests read them stands in §14.3 of the evidence.
+  The tests do not enforce the additions to A2.4 in every case. The two open cases, and how the tests read the additions, stand in §14.3 of the evidence.
 - **What the tests are not:** they check the structure of compiled code. They prove neither that an operation is authorized nor that no deadlock can occur (design §7).
 
 It registers no component. It is stricter or more precise than the text it amends, with one narrowing, A2.4 (d).

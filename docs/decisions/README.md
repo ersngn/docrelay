@@ -70,10 +70,10 @@ component: its edges go through dependency-free Contracts with exact per-edge ty
 only by their handler and its single registration, port implementations inside it obey the leaf rule, and it declares a
 lock order. Project and assembly cycles stay forbidden. Some rules bind every module, even with an empty registry:
 Contracts types are implemented only by their owning module; every implementation of a Contracts interface, with its
-closure, names only BuildingBlocks types of an allow-list, no service location and none of the listed invoking members;
-every Contracts assembly follows the Contracts rule; module DbContexts do not override SaveChanges. A component is added
-or widened only through an owner-approved HIGH design with an independent architect review; no component is registered,
-so every module cycle still fails. The enforcement (ARCH-C1..C9) is merged (ADR019-T01, PR #113, 2026-12-25). It checks
+closure, names only BuildingBlocks and SharedKernel types of an allow-list, no service location, none of the listed
+invoking members and no forbidden static holder; every Contracts assembly follows the Contracts rule; module DbContexts
+do not override SaveChanges. A component is added or widened only through an owner-approved HIGH design with an
+independent architect review; no component is registered, so every module cycle still fails. The enforcement (ARCH-C1..C9) is merged (ADR019-T01, PR #113, 2026-12-25). It checks
 the structure of compiled code; it proves neither that an operation is authorized nor that no deadlock can occur. The
 ADR amends ADR-012 §2 and SAD §03. **Amendment A1** (2026-12-23, N01) lets a port implementation schedule its own
 module's job through the insert-only `IJobScheduler`; `IOutbox` stays prohibited there. **Amendment A2** (2026-12-24,
