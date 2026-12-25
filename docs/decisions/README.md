@@ -68,14 +68,17 @@ accepted**: the owner decides each clarification individually.
 ADR-019 (**Accepted** by the owner 2026-12-20, OD-6, gate `GATE-OD6`) allows a module-graph cycle only as a registered
 component: its edges go through dependency-free Contracts with exact per-edge type allow-lists, event types are used
 only by their handler and its single registration, port implementations inside it obey the leaf rule, and it declares a
-lock order. Project and assembly cycles stay forbidden. Some rules bind every module once enforced, even with an empty
-registry: Contracts types are implemented only by their owning module, every port implementation used by another
-module is checked for dispatch, messaging, job and callback types, service location and invoking members, and module
-DbContexts do not override SaveChanges. A component is added or widened only through an
-owner-approved HIGH design with an independent architect review; no component is registered yet. The enforcement
-(ARCH-C1..C9) is the planned item ADR019-T01 (execution-plan revision 2); the exception is effective only once it is
-merged. It amends ADR-012 §2 and SAD §03. **Amendment A1** (2026-12-23, N01) lets a port implementation schedule its own
-module's job through the insert-only `IJobScheduler`; `IOutbox` stays prohibited there.
+lock order. Project and assembly cycles stay forbidden. Some rules bind every module, even with an empty registry:
+Contracts types are implemented only by their owning module; every implementation of a Contracts interface, with its
+closure, names only BuildingBlocks types of an allow-list, no service location and none of the listed invoking members;
+every Contracts assembly follows the Contracts rule; module DbContexts do not override SaveChanges. A component is added
+or widened only through an owner-approved HIGH design with an independent architect review; no component is registered,
+so every module cycle still fails. The enforcement (ARCH-C1..C9) is merged (ADR019-T01, PR #113, 2026-12-25). It checks
+the structure of compiled code; it proves neither that an operation is authorized nor that no deadlock can occur. The
+ADR amends ADR-012 §2 and SAD §03. **Amendment A1** (2026-12-23, N01) lets a port implementation schedule its own
+module's job through the insert-only `IJobScheduler`; `IOutbox` stays prohibited there. **Amendment A2** (2026-12-24,
+three additions 2026-12-25, ADR019-T01) makes the rules precise for their enforcement; its A2.7 lists what every
+registering story has to prove itself.
 
 ADR-022 (**Accepted** by the owner 2026-12-18, T03) records the publish-only template metadata precondition
 (`X-Template-If-Match`) required by owner decision OD-T03-1, its idempotency binding and the compatibility exception
